@@ -853,6 +853,28 @@ impl ShowHistory {
         self.redo.retain(keep);
     }
 
+    /// Drops every step of songs being deleted for good, and takes their items out of the steps
+    /// that hold others too. `places` are where their items are in each playlist now.
+    fn forget_songs(&mut self, gone: &removed::GoneSongs, places: &[Vec<usize>]) {
+        for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
+            // The newest is taken back (or done again) first.
+            let mut places = places.to_vec();
+            let mut kept: Vec<_> = std::mem::take(steps)
+                .into_iter()
+                .rev()
+                .filter_map(|(mut step, when, by)| {
+                    let keep = match &mut step {
+                        ShowStep::Song(at, _) => !gone.has(*at),
+                        ShowStep::Removed(removed) => removed.forget_songs(gone, &mut places, redo),
+                    };
+                    keep.then_some((step, when, by))
+                })
+                .collect();
+            kept.reverse();
+            *steps = kept;
+        }
+    }
+
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
@@ -1794,6 +1816,25 @@ pub(crate) fn duplicate_song(
         None => true,
     };
     Some((at, opens))
+}
+
+/// Takes songs deleted for good (`gone`, their places among the songs) out of all the window and
+/// the history name them in: the song list, every library, every item of theirs in every
+/// playlist, and the steps Undo and Redo hold, so neither brings back an item whose song is gone.
+/// No step is kept of it. Returns what opens another song in place of the one open, when that is
+/// one of them ([`home::HomeState::take_songs_away`]).
+fn delete_songs(
+    show: &mut Show,
+    state: &mut home::HomeState,
+    history: &mut ShowHistory,
+    gone: &[usize],
+) -> Option<Command> {
+    state.take_songs_away(show, gone, |show, state| {
+        let songs = removed::GoneSongs::new(show, state, gone);
+        let places = songs.places_in(&state.services);
+        history.forget_songs(&songs, &places);
+        state.delete_songs(gone, &places);
+    })
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
@@ -7460,7 +7501,8 @@ impl App {
             &format!(
                 "{name}{held}: {waited}went to {goes:?}; picked {}, chosen song {}, on screen {}, find box {}, keyboard with {keyboard}",
                 at(state.pick(&self.show)),
-                self.show.selected() + 1,
+                // None once the one chosen was deleted.
+                self.show.selected().checked_add(1).map_or_else(|| "none".to_owned(), |song| song.to_string()),
                 at(self.show.live()),
                 match (&state.library_search, state.search_resting) {
                     (Some(_), false) => "open",
@@ -15359,98 +15401,86 @@ impl App {
     }
 
     /// Carries out a change asked for from a song's right-click menu in the library, and
-    /// deletes songs Delete was pressed on, one by one, as a song's own Delete does.
+    /// deletes the songs Delete was answered yes for.
     fn handle_song_request(&mut self) {
-        let many = self.running.as_mut().map(|r| std::mem::take(&mut r.home_state.songs_to_delete)).unwrap_or_default();
-        for index in many {
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.song_request = Some((index, home::SongRequest::Delete));
-            }
-            self.handle_one_song_request();
-        }
-        self.handle_one_song_request();
+        let gone = self.running.as_mut().map(|r| std::mem::take(&mut r.home_state.songs_to_delete)).unwrap_or_default();
+        self.delete_songs(&gone);
+        self.duplicate_asked_for();
     }
 
-    fn handle_one_song_request(&mut self) {
-        use home::SongRequest;
-        let Some((index, request)) = self.running.as_mut().and_then(|r| r.home_state.song_request.take()) else {
+    fn duplicate_asked_for(&mut self) {
+        let Some((index, home::SongRequest::Duplicate { item })) =
+            self.running.as_mut().and_then(|r| r.home_state.song_request.take())
+        else {
             return;
         };
         if index >= self.show.presentations().len() {
             return;
         }
-        match request {
-            SongRequest::Duplicate { item } => {
-                // The copy, in the show and beside its original in the window; then its own
-                // file (handed to the library's writer before the libraries and playlists that
-                // name it are written), and it opens, unless the song on screen stays open.
-                let state = self.running.as_mut().map(|running| &mut running.home_state);
-                let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
-                let path = song_ids::library_path(self.show.presentations()[at].id);
-                if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
-                    let _ = std::fs::create_dir_all(folder);
-                }
-                self.sources.push(path);
-                self.unsaved.push(at);
-                self.save_unsaved();
-                if opens {
-                    self.apply(vec![Command::Select(at)]);
-                }
-            }
-            SongRequest::Delete => {
-                // A song made in the app goes to the Trash; one opened from elsewhere stays put.
-                // Its file goes on the library writer's thread, after any save of it still on
-                // its way (which would otherwise make the file again); a file that won't go is
-                // said then.
-                let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
-                if let (Some(Some(path)), Some(own)) = (self.sources.get(index), own)
-                    && path.starts_with(&own)
-                {
-                    let path = path.clone();
-                    self.writer.then(move || {
-                        if !path.exists() {
-                            return Ok(());
-                        }
-                        sweep::to_trash(&path).map_err(|e| {
-                            crate::i18n::tf(
-                                "notices.song.not_trashed",
-                                "Could not move the presentation to the Trash: {error}",
-                                &[("error", &e.to_string())],
-                            )
-                        })
-                    });
-                }
-                if self.show.live().is_some_and(|live| live.presentation == index) {
-                    self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
-                }
-                self.unsaved.retain(|at| *at != index);
-                // A deleted song can't be brought back by Undo, which would save it again.
-                self.history.forget(index);
-                if let Some(running) = self.running.as_mut() {
-                    let state = &mut running.home_state;
-                    state.removed_songs.push(index);
-                    state.notices.settle(outside::Waiting::Song(index));
-                    // Nor is it in any library any more.
-                    if let Some(key) = state.song_keys.get(index).cloned() {
-                        for library in &mut state.libraries {
-                            let before = library.songs.len();
-                            library.songs.retain(|have| *have != key);
-                            state.libraries_changed |= library.songs.len() != before;
-                        }
-                    }
-                }
-                // Another song is shown in its place.
-                let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-                let next = (0..self.show.presentations().len()).find(|at| !removed.contains(at) && !self.app_made(*at));
-                if self.show.selected() == index
-                    && let Some(next) = next
-                {
-                    self.apply(vec![Command::Select(next)]);
-                }
-            }
+        // The copy, in the show and beside its original in the window; then its own file (handed
+        // to the library's writer before the libraries and playlists that name it are written),
+        // and it opens, unless the song on screen stays open.
+        let state = self.running.as_mut().map(|running| &mut running.home_state);
+        let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
+        let path = song_ids::library_path(self.show.presentations()[at].id);
+        if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        self.sources.push(path);
+        self.unsaved.push(at);
+        self.save_unsaved();
+        if opens {
+            self.apply(vec![Command::Select(at)]);
         }
         if let Some(running) = self.running.as_mut() {
             running.home_window.request_redraw();
+        }
+    }
+
+    /// Deletes songs, by their places among the songs, for good: off the screens, out of the
+    /// song list, every library and every playlist (see [`delete_songs`]).
+    fn delete_songs(&mut self, gone: &[usize]) {
+        let gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        // What was taken out of a playlist just before goes in the history first, to be cleaned
+        // of these songs with the rest.
+        self.keep_removed();
+        // A song made in the app goes to the Trash; one opened from elsewhere stays put. Its
+        // file goes on the library writer's thread, after any save of it still on its way (which
+        // would otherwise make the file again); a file that won't go is said then.
+        let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
+        for &index in &gone {
+            if let (Some(Some(path)), Some(own)) = (self.sources.get(index), &own)
+                && path.starts_with(own)
+            {
+                let path = path.clone();
+                self.writer.then(move || {
+                    if !path.exists() {
+                        return Ok(());
+                    }
+                    sweep::to_trash(&path).map_err(|e| {
+                        crate::i18n::tf(
+                            "notices.song.not_trashed",
+                            "Could not move the presentation to the Trash: {error}",
+                            &[("error", &e.to_string())],
+                        )
+                    })
+                });
+            }
+        }
+        if self.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
+            self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
+        }
+        self.unsaved.retain(|at| !gone.contains(at));
+        let Some(running) = self.running.as_mut() else { return };
+        for &index in &gone {
+            running.home_state.notices.settle(outside::Waiting::Song(index));
+        }
+        running.home_window.request_redraw();
+        if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
+            self.apply(vec![opens]);
         }
     }
 
@@ -21713,6 +21743,381 @@ mod tests {
     const NOTHING_TO_ADD: &str = "Open a presentation in a library, or a passage in Bible, to add it to the playlist.";
     const NOTHING_PICKED: &str = "Pick an item in the playlist to take it out.";
 
+    /// Alpha, Beta, Gamma and Delta, known by their ids as the library's songs are, the first
+    /// three in the playlist in front (Service), which is listed with nothing on screen. Returns
+    /// where each is among the songs.
+    fn four_songs_three_listed() -> (Keyboard, [usize; 4]) {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        let mut more = |title: &str| {
+            keyboard.show.add_presentation(Arc::new(parse_song_text(title, "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n")))
+        };
+        let songs = [0, 1, more("Gamma"), more("Delta")];
+        keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+        keyboard.state.song_keys = (0..keyboard.show.presentations().len()).map(|at| key_of(&keyboard, at)).collect();
+        for at in &songs[..3] {
+            let item = song_item(&keyboard, *at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.chosen = None;
+        (keyboard, songs)
+    }
+
+    fn key_of(keyboard: &Keyboard, song: usize) -> String {
+        keyboard.show.presentations()[song].id.to_string()
+    }
+
+    fn song_item(keyboard: &Keyboard, song: usize) -> crate::service::Item {
+        crate::service::Item::song(key_of(keyboard, song), keyboard.show.presentations()[song].title.clone())
+    }
+
+    /// A playlist item opened and picked, as a click on its row does, its song chosen.
+    fn open_item(keyboard: &mut Keyboard, item: usize, song: usize) {
+        open_and_pick(&mut keyboard.state, item);
+        keyboard.show.apply(Command::Select(song));
+        keyboard.draw();
+        keyboard.draw();
+    }
+
+    /// Return pressed at the question these songs' Delete asks, and the songs deleted as the app
+    /// deletes them (`App::delete_songs`); the window drawn after.
+    fn delete_for_good(keyboard: &mut Keyboard, history: &mut ShowHistory, songs: &[usize]) {
+        keyboard.state.confirm_delete_songs = songs.to_vec();
+        keyboard.draw();
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        keyboard.draw();
+        let gone = std::mem::take(&mut keyboard.state.songs_to_delete);
+        assert_eq!(gone, songs, "Return answers yes");
+        keep_removed(keyboard, history);
+        if keyboard.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
+            keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+        }
+        if let Some(opens) = delete_songs(&mut keyboard.show, &mut keyboard.state, history, &gone) {
+            keyboard.show.apply(opens);
+        }
+        keyboard.draw();
+        keyboard.draw();
+    }
+
+    /// What was just taken out goes in the history, as `App::keep_removed` does.
+    fn keep_removed(keyboard: &mut Keyboard, history: &mut ShowHistory) {
+        for removed in std::mem::take(&mut keyboard.state.removed) {
+            history.remember_removed(removed);
+        }
+    }
+
+    /// Undo (or Redo) of something taken out, as the app does it; false when it couldn't.
+    fn undo(keyboard: &mut Keyboard, history: &mut ShowHistory, redo: bool) -> bool {
+        let step = history.step_removed(redo).expect("a step");
+        let done = step.redo(&mut keyboard.state, !redo);
+        keyboard.draw();
+        keyboard.draw();
+        done
+    }
+
+    /// The open item's title, and the song chosen's.
+    fn open_now(keyboard: &Keyboard) -> (Option<String>, Option<String>) {
+        let state = &keyboard.state;
+        let item = state.services.chosen.map(|at| state.services.front().items[at].title().to_owned());
+        (item, keyboard.show.presentations().get(keyboard.show.selected()).map(|song| song.title.clone()))
+    }
+
+    fn both(title: &str) -> (Option<String>, Option<String>) {
+        (Some(title.to_owned()), Some(title.to_owned()))
+    }
+
+    /// An operator's report: deleting a song from within a playlist went to the library the song
+    /// was in, and sometimes left the song in the playlist. The playlist stays, without the song,
+    /// with the song below it open, or for the last one the song above.
+    #[test]
+    fn a_song_deleted_from_a_playlist_leaves_the_playlist_open_on_its_neighbour() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        // Beta, Gamma and Delta: the first song there is, Alpha, isn't in the playlist.
+        keyboard.state.services.list[0].items = [beta, gamma, delta].map(|at| song_item(&keyboard, at)).to_vec();
+        open_item(&mut keyboard, 0, beta);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert!(keyboard.state.playlist_open, "the playlist stays listed");
+        assert_eq!(playlist_items(&keyboard), ["Gamma", "Delta"], "without the song deleted");
+        assert!(keyboard.state.services.changed, "the playlists are to be saved");
+        assert_eq!((open_now(&keyboard), keyboard.show.selected()), (both("Gamma"), gamma), "the next is open");
+        open_item(&mut keyboard, 1, delta);
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert!(keyboard.state.playlist_open);
+        assert_eq!(playlist_items(&keyboard), ["Gamma"]);
+        assert_eq!((open_now(&keyboard), keyboard.show.selected()), (both("Gamma"), gamma), "the last: the one above");
+        assert!(!crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown.contains(&beta));
+        assert_eq!(crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown, [alpha, gamma]);
+        assert_eq!(keyboard.live(), None, "nothing went on screen");
+    }
+
+    /// With no other song in the playlist it stays listed, with what else it has or empty;
+    /// nothing is open, and Next has nothing to put on screen: not the song deleted, even when
+    /// it was the one on screen.
+    #[test]
+    fn the_last_song_of_a_playlist_deleted_leaves_it_listed_with_nothing_open() {
+        for header in [true, false] {
+            let mut history = ShowHistory::default();
+            let (mut keyboard, [_, beta, ..]) = four_songs_three_listed();
+            keyboard.state.services.remove_items(0, &[0, 2]);
+            let mut left = Vec::new();
+            if header {
+                keyboard.state.services.put_at(0, crate::service::Item::Header { name: "Welcome".to_owned() });
+                left.push("Welcome");
+            }
+            open_item(&mut keyboard, usize::from(header), beta);
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: beta, slide: 0 }));
+            keyboard.draw();
+            delete_for_good(&mut keyboard, &mut history, &[beta]);
+            assert!(keyboard.state.playlist_open, "the playlist stays listed");
+            assert_eq!(playlist_items(&keyboard), left);
+            assert_eq!(open_now(&keyboard), (None, None), "no other song is opened");
+            for command in [Command::Next, Command::Previous, Command::First] {
+                keyboard.show.apply(command);
+                assert_eq!(keyboard.live(), None, "{command:?}: a song deleted is never put on screen");
+            }
+            // A song opened by the operator that the playlist doesn't have: the library, as ever.
+            keyboard.show.apply(Command::Select(0));
+            keyboard.draw();
+            assert!(!keyboard.state.playlist_open);
+        }
+    }
+
+    /// Every item of the song goes, out of every playlist, whether it names the song by its key,
+    /// its id or its title; an item that means another song of the same title stays, and so does
+    /// one whose song is only missing. The open item stays open, at its new place.
+    #[test]
+    fn a_song_deleted_goes_out_of_every_playlist_and_nothing_else_does() {
+        use crate::service::Item;
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        // Beta is known by a file opened from elsewhere, and named by its id too.
+        keyboard.state.song_keys[beta] = "/songs/Beta".to_owned();
+        // Another song called Gamma, so a title alone doesn't say which.
+        let other = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nAnother\n")));
+        keyboard.state.song_keys.push(key_of(&keyboard, other));
+        let by_id = song_item(&keyboard, beta);
+        let items = [
+            Item::song("/songs/Beta", "Beta"),
+            Item::song("title:Gamma", "Gamma"),
+            song_item(&keyboard, other),
+            by_id.clone(),
+            Item::song("/Volumes/away/Beta", "Beta"),
+            Item::song("title:Beta", "Beta"),
+            song_item(&keyboard, alpha),
+        ];
+        keyboard.state.services.list[0].items = items.to_vec();
+        keyboard.state.services.add_service();
+        for item in [by_id, song_item(&keyboard, delta)] {
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.show(0);
+        (keyboard.state.libraries, keyboard.state.library_shown) =
+            (vec![crate::libraries::Library::new("Songs".to_owned())], None);
+        keyboard.state.libraries[0].songs = vec!["/songs/Beta".to_owned(), key_of(&keyboard, alpha)];
+        open_item(&mut keyboard, 6, alpha);
+        // Alpha is on screen from its item, and its row and Gamma's are picked.
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: alpha, slide: 1 }));
+        keyboard.draw();
+        keyboard.state.item_picks.places = vec![0, 2, 6];
+        keyboard.state.item_picks.made_in(&keyboard.state.services);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(
+            keyboard.state.services.list[0].items,
+            [items[1].clone(), items[2].clone(), items[4].clone(), items[6].clone()]
+        );
+        assert_eq!(keyboard.state.services.list[1].items, [song_item(&keyboard, delta)], "the other playlist too");
+        assert_eq!(keyboard.state.libraries[0].songs, [key_of(&keyboard, alpha)]);
+        assert_eq!((keyboard.state.services.chosen, keyboard.state.live_item), (Some(3), Some(3)), "Alpha's item");
+        assert_eq!(keyboard.state.item_picks.places, [1, 3], "the rows picked are the same ones");
+        assert_eq!(keyboard.live(), Some((alpha, 1)), "the screens don't change");
+        assert_eq!((keyboard.state.playlist_open, keyboard.show.selected()), (true, alpha));
+        // The other Gamma deleted: the item that could mean either now means the one left.
+        delete_for_good(&mut keyboard, &mut history, &[other]);
+        assert_eq!(keyboard.state.services.list[0].items, [items[1].clone(), items[4].clone(), items[6].clone()]);
+        delete_for_good(&mut keyboard, &mut history, &[gamma]);
+        assert_eq!(keyboard.state.services.list[0].items, [items[4].clone(), items[6].clone()]);
+        assert!(keyboard.state.removed.is_empty() && history.undo.is_empty(), "none of it is a step for Undo");
+    }
+
+    /// Deleting the song chosen while something else of the playlist is open (a passage, a header)
+    /// leaves that open.
+    #[test]
+    fn another_kind_of_item_open_stays_open_when_the_song_chosen_is_deleted() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [_, beta, gamma, _]) = four_songs_three_listed();
+        keyboard.state.services.add(crate::service::Item::Placeholder { name: "Offering".to_owned() });
+        open_item(&mut keyboard, 1, beta);
+        keyboard.state.services.chosen = Some(3);
+        keyboard.draw();
+        assert_eq!(open_now(&keyboard), (Some("Offering".to_owned()), Some("Beta".to_owned())));
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(open_now(&keyboard).0.as_deref(), Some("Offering"));
+        assert_eq!((keyboard.state.playlist_open, keyboard.show.selected()), (true, gamma));
+        // A playlist listed while the song chosen is one it doesn't have (opened in a library, then
+        // the playlist clicked): nothing of it is opened.
+        let (mut keyboard, [.., delta]) = four_songs_three_listed();
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(delta));
+        keyboard.draw();
+        keyboard.state.playlist_open = true;
+        keyboard.draw();
+        assert!(keyboard.state.playlist_open);
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert_eq!((keyboard.state.playlist_open, open_now(&keyboard)), (true, (None, None)));
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Gamma"]);
+    }
+
+    /// In a library the song the library lists next is opened (its own order, not the order the
+    /// songs were loaded in), else the one above; with no other, the library stays shown, empty.
+    #[test]
+    fn a_song_deleted_from_a_library_leaves_the_library_shown_on_its_neighbour() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        let mut library = crate::libraries::Library::new("Christmas".to_owned());
+        library.songs = [delta, gamma, beta].map(|at| key_of(&keyboard, at)).to_vec();
+        let id = library.id;
+        keyboard.state.libraries = vec![library];
+        keyboard.state.library_shown = Some(id);
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(gamma));
+        keyboard.draw();
+        let now = |keyboard: &Keyboard| (keyboard.state.library_shown, keyboard.state.playlist_open);
+        delete_for_good(&mut keyboard, &mut history, &[gamma]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((Some(id), false), beta), "the next in the library");
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((Some(id), false), delta), "the one above");
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert_eq!((now(&keyboard), open_now(&keyboard).1), ((Some(id), false), None), "empty, and nothing is open");
+        assert!(keyboard.words.iter().any(|(words, _)| words == "Nothing is open"), "the middle says so");
+        assert_eq!(playlist_items(&keyboard), ["Alpha"], "they went out of the playlist too");
+        // Several picked out in All Presentations, the one open among them: its neighbour that stays.
+        let (mut keyboard, [alpha2, beta2, gamma2, delta2]) = four_songs_three_listed();
+        assert_eq!([alpha2, beta2, gamma2, delta2], [alpha, beta, gamma, delta]);
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(beta));
+        keyboard.draw();
+        delete_for_good(&mut keyboard, &mut history, &[beta, gamma]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((None, false), delta));
+        // Another song deleted, not the one open: nothing else is opened.
+        delete_for_good(&mut keyboard, &mut history, &[alpha]);
+        assert_eq!(keyboard.show.selected(), delta);
+    }
+
+    /// A step taken before the song was deleted puts nothing of it back: not the song's item
+    /// taken out of a playlist, nor the rows of it in a playlist deleted. What else the steps hold
+    /// goes back where it belongs, and the same steps can be done again.
+    #[test]
+    fn undo_and_redo_bring_back_nothing_that_names_a_song_deleted_since() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, _, delta]) = four_songs_three_listed();
+        // Service: Alpha, Beta, Gamma, Beta, Delta. Evening: Beta, Alpha.
+        for at in [beta, delta] {
+            let item = song_item(&keyboard, at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.add_service();
+        for at in [beta, alpha] {
+            let item = song_item(&keyboard, at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.list[1].name = "Evening".to_owned();
+        keyboard.state.services.show(0);
+        open_item(&mut keyboard, 0, alpha);
+        // Taken out, in this order: Gamma; Beta (the first) and Delta; Alpha; then Evening deleted;
+        // and Evening's Undo, so it is a step to redo.
+        for places in [&[2][..], &[1, 3], &[0]] {
+            keyboard.state.take_out_items(0, places);
+            keep_removed(&mut keyboard, &mut history);
+        }
+        assert_eq!(playlist_items(&keyboard), ["Beta"]);
+        keyboard.state.delete_playlist(1);
+        keep_removed(&mut keyboard, &mut history);
+        assert!(undo(&mut keyboard, &mut history, false));
+        keyboard.state.services.show(0);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert!(playlist_items(&keyboard).is_empty());
+        let titles = |keyboard: &Keyboard, list: usize| -> Vec<String> {
+            keyboard.state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect()
+        };
+        assert_eq!(titles(&keyboard, 1), ["Alpha"]);
+        // Evening deleted again, and put back, without Beta.
+        assert!(undo(&mut keyboard, &mut history, true));
+        assert_eq!(keyboard.state.services.list.len(), 1);
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(titles(&keyboard, 1), ["Alpha"]);
+        for expected in [&["Alpha"][..], &["Alpha", "Delta"], &["Alpha", "Gamma", "Delta"]] {
+            assert!(undo(&mut keyboard, &mut history, false), "{expected:?}");
+            assert_eq!(titles(&keyboard, 0), expected);
+        }
+        assert!(history.undo.is_empty());
+        for expected in [&["Alpha", "Delta"][..], &["Alpha"], &[]] {
+            assert!(undo(&mut keyboard, &mut history, true), "{expected:?}");
+            assert_eq!(titles(&keyboard, 0), expected);
+        }
+        // A step that held only the song deleted is gone, so Undo takes back the one before it.
+        let (mut keyboard, [_, beta, ..]) = four_songs_three_listed();
+        let mut history = ShowHistory::default();
+        keyboard.state.take_out_items(0, &[0]);
+        keyboard.state.take_out_items(0, &[0]);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(history.undo.len(), 1);
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Gamma"]);
+    }
+
+    /// Remove from Playlist and the Delete key on the item open, on screen, the last, and the
+    /// only one: the playlist stays listed, nothing else is opened, and Undo puts it back.
+    #[test]
+    fn an_item_taken_out_of_a_playlist_leaves_the_playlist_open() {
+        for (by_key, keep, live) in
+            [(true, 3, false), (true, 3, true), (true, 1, true), (false, 3, true), (false, 1, false)]
+        {
+            let mut history = ShowHistory::default();
+            let (mut keyboard, songs) = four_songs_three_listed();
+            if keep == 1 {
+                keyboard.state.services.remove_items(0, &[0, 1]);
+            }
+            let last = keep - 1;
+            open_item(&mut keyboard, last, songs[2]);
+            if live {
+                keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: songs[2], slide: 0 }));
+                keyboard.draw();
+            }
+            let (before, on_screen) = (playlist_items(&keyboard), keyboard.live());
+            if by_key {
+                keyboard.waiting.push(egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else {
+                let mut commands = Vec::new();
+                let remove = crate::studio::ItemAsk::Remove(last);
+                crate::studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut commands, remove);
+                assert!(commands.is_empty(), "{commands:?}");
+            }
+            keyboard.draw();
+            keyboard.draw();
+            let how = format!("by key {by_key}, {keep} items, on screen {live}");
+            assert!(keyboard.state.confirm_delete_songs.is_empty(), "{how}: no song is deleted");
+            assert!(keyboard.state.playlist_open, "{how}");
+            assert_eq!(playlist_items(&keyboard), before[..last], "{how}");
+            assert_eq!((keyboard.state.services.chosen, keyboard.live()), (None, on_screen), "{how}");
+            keep_removed(&mut keyboard, &mut history);
+            assert!(undo(&mut keyboard, &mut history, false), "{how}");
+            assert_eq!(playlist_items(&keyboard), before, "{how}");
+            assert_eq!((keyboard.state.playlist_open, open_now(&keyboard)), (true, both("Gamma")), "{how}");
+        }
+    }
+
     /// Command-D on a slide of the song on screen, pressed as the window gets it (Control-D off a
     /// Mac): it reaches the window, never the show (a slide's own hot key D included), and the
     /// copy the app then puts in leaves the audience on the same slide.
@@ -21766,7 +22171,7 @@ mod tests {
         keyboard.draw();
     }
 
-    /// The song Duplicate was asked for, copied as the app copies it (`handle_one_song_request`:
+    /// The song Duplicate was asked for, copied as the app copies it (`App::duplicate_asked_for`:
     /// `duplicate_song`, then the copy opened when it is to be), and the window drawn after.
     /// Returns the copy's place among the songs, and whether it was opened.
     fn duplicate_asked(keyboard: &mut Keyboard) -> (usize, bool) {

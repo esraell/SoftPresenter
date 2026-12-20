@@ -650,7 +650,7 @@ better; the replies and the JSON are the same, and the JSON's fields keep their 
 | `song info SONG [artist=… author=… publisher=… year=… ccli=…]` | Reads or sets the song's details (a year is four digits, a CCLI number digits) |
 | `song arrangements SONG`, `song arrangement SONG use NAME\|none`, `song arrangement SONG set NAME GROUP…`, `song arrangement SONG delete NAME` | The song's groups in another order; Next follows the one in use. `song arrangements` marks the one made to sing the chorus after each verse "follows the song's parts" (`"auto": true` in its JSON) while nobody has changed it; `set` makes it the operator's |
 | `song arrangement SONG chorus-after` | Chorus After Each Verse, as in the window's Arrangement menu: the arrangement that sings the chorus after each verse, as SoftProjector does, made (named in the app's language) or brought up to date, and used. A song without a verse and a chorus is refused |
-| `song delete SONG --yes` | Deletes a song (one made in SoftPresenter goes to the Trash) |
+| `song delete SONG --yes` | Deletes a song (one made in SoftPresenter goes to the Trash). It comes out of every library and playlist too, and the playlist or library open stays open |
 | `song reload [SONG [--now]]`, `song keep SONG` | [Song files edited outside the app](#song-files-edited-outside-the-app) |
 | `song export …`, `song import FILE.sppack …` | [Song packs](#song-packs) |
 

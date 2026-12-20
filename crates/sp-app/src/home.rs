@@ -105,6 +105,17 @@ impl ItemPicks {
         self.made_in(services);
     }
 
+    /// Keeps the picks across items taken out: `now` says where the item at a place is now, and
+    /// one taken out isn't picked any more.
+    pub fn kept_without(&mut self, now: impl Fn(usize) -> Option<usize>, services: &crate::service::Services) {
+        if self.of.is_none() {
+            return;
+        }
+        self.places = self.places.iter().filter_map(|at| now(*at)).collect();
+        self.anchor = self.anchor.and_then(now);
+        self.made_in(services);
+    }
+
     /// Whether several are picked, so that they are lit together and move together.
     pub fn several(&self) -> bool {
         self.places.len() > 1
@@ -3356,6 +3367,54 @@ impl HomeState {
             self.items_moved(|place| before.get(place).and_then(|uid| after.iter().position(|have| have == uid)));
         }
         said
+    }
+
+    /// Songs go from the song list (`gone`, by their places: deleted, a songbook removed, an import
+    /// undone), as `take` takes them away. The playlist or library listed stays listed (nothing
+    /// the operator didn't ask to move moves them out of it), so when the song chosen is one of
+    /// them, what is chosen is its neighbour there: the next song down the list, else the one
+    /// above, else nothing. An open item of another kind stays open. Returns what chooses the
+    /// neighbour, for the app to carry out.
+    pub fn take_songs_away(
+        &mut self,
+        show: &mut Show,
+        gone: &[usize],
+        take: impl FnOnce(&Show, &mut HomeState),
+    ) -> Option<Command> {
+        let chosen_goes = gone.contains(&show.selected());
+        let neighbour = if chosen_goes { self.neighbour_of_chosen(show, gone) } else { None };
+        take(show, self);
+        self.picked_songs.retain(|song| !gone.contains(song));
+        gone.iter().for_each(|song| show.let_go_of(*song));
+        // Seen already: no song was chosen elsewhere for the list to follow (`slides::keep_in_step`).
+        if chosen_goes && self.playlist_open {
+            let selected = neighbour.unwrap_or(show.selected());
+            self.open_seen = Some((self.services.current, self.services.chosen, selected));
+        }
+        neighbour.map(Command::Select)
+    }
+
+    /// The song beside the one chosen in the list in front that isn't one of `gone`: the next
+    /// down, else the one above. In a playlist, its item becomes the open one if the open one
+    /// was the song's.
+    fn neighbour_of_chosen(&mut self, show: &Show, gone: &[usize]) -> Option<usize> {
+        let (chosen, hidden) = (show.selected(), self.hidden_slots());
+        self.lists.songs.check(show, &self.song_keys, hidden, &self.removed_songs);
+        if !self.playlist_open {
+            let list = crate::studio::listed_songs(show, self);
+            let at = list.shown.iter().position(|song| *song == chosen)?;
+            let (above, below) = (&list.shown[..at], &list.shown[at + 1..]);
+            return below.iter().chain(above.iter().rev()).copied().find(|song| !gone.contains(song));
+        }
+        let songs = slides::playlist_songs(show, self);
+        let open = self.services.chosen.filter(|item| songs.get(*item) == Some(&Some(chosen)));
+        let at = open.or_else(|| songs.iter().position(|song| *song == Some(chosen)))?;
+        let stays = |item: &usize| songs[*item].is_some_and(|song| !gone.contains(&song) && !self.app_made(song));
+        let item = (at + 1..songs.len()).find(stays).or_else(|| (0..at).rev().find(stays))?;
+        if open.is_some() {
+            self.services.chosen = Some(item);
+        }
+        songs[item]
     }
 
     /// Which of the items of the playlist in front that show what is on screen (`holds`, their
@@ -6927,10 +6986,7 @@ pub fn media_of(slide: &Slide) -> Option<sp_model::Uuid> {
 pub enum SongRequest {
     /// A copy beside it: next in the song list, in the libraries it is in, and, asked from a
     /// playlist's item (its place here), as a new item just after it, opened.
-    Duplicate {
-        item: Option<usize>,
-    },
-    Delete,
+    Duplicate { item: Option<usize> },
 }
 
 /// The group names a slide's Group menu, and Insert Group in Edit Words, offer: each a key and
@@ -9063,6 +9119,9 @@ fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         )
     }
     .to_owned();
+    if let Some(playlists) = crate::removed::out_of_playlists(show, state, &songs) {
+        note = format!("{playlists} {note}");
+    }
     // A song on the screens comes off them when it is deleted: say so first.
     if show.live().is_some_and(|live| songs.contains(&live.presentation)) {
         let on_screen = if songs.len() == 1 {
@@ -13637,7 +13696,7 @@ mod tests {
         state.chooser_open = true;
         frame_commands(&ctx, &show, &mut state, command_d(), 0.5);
         assert_eq!(state.song_request, None);
-        // The copy made as the app makes it (`handle_one_song_request`): its item is the open
+        // The copy made as the app makes it (`duplicate_asked_for`): its item is the open
         // one, so the left column stays on the playlist.
         state.chooser_open = false;
         let (at, opens) = crate::duplicate_song(&mut show, Some(&mut state), 1, Some(0)).expect("copied");
@@ -25388,6 +25447,55 @@ mod tests {
         assert!(note(&show, vec![1]).starts_with("It\u{2019}s on the screens now; it comes off. "));
         assert!(note(&show, vec![0, 1]).starts_with("One of them is on the screens now; it comes off. "));
         assert!(!note(&show, vec![0, 2]).contains("screens"), "another song on screen: nothing said");
+    }
+
+    /// Deleting a song takes it out of the playlists for good, so the question says so first: the
+    /// one playlist by its name, several by how many; nothing when none has it. A playlist that
+    /// has it twice counts once.
+    #[test]
+    fn deleting_a_song_in_playlists_says_it_comes_out_of_them() {
+        use crate::i18n::{Language, with_language};
+        use crate::service::Item;
+        with_language(Language::English, || {
+            let ctx = egui::Context::default();
+            let mut show = three_songs();
+            let mut state = HomeState {
+                song_keys: ["One", "Two", "Three"].iter().map(|title| format!("title:{title}")).collect(),
+                ..HomeState::default()
+            };
+            let note = |show: &Show, state: &mut HomeState, songs: Vec<usize>| {
+                state.confirm_delete_songs = songs;
+                frame_texts(&ctx, show, state, vec![], 0.0);
+                let texts = frame_texts(&ctx, show, state, vec![], 0.1);
+                let words = texts.into_iter().map(|(text, _)| text).find(|text| text.contains("Trash"));
+                words.expect("the question shows").replace('\n', " ")
+            };
+            for title in ["One", "Two", "One"] {
+                state.services.add(Item::song(format!("title:{title}"), title));
+            }
+            let one = note(&show, &mut state, vec![0]);
+            assert!(
+                one.starts_with("It comes out of the playlist \u{201c}Service\u{201d} too. A presentation made"),
+                "{one}"
+            );
+            assert!(one.ends_with("This can\u{2019}t be undone."), "{one}");
+            assert!(!note(&show, &mut state, vec![2]).contains("playlist"), "in none: nothing said");
+            let two = note(&show, &mut state, vec![1, 2]);
+            assert!(
+                two.starts_with("They come out of the playlist \u{201c}Service\u{201d} too. Presentations"),
+                "{two}"
+            );
+            state.services.add_service();
+            state.services.add(Item::song("title:One", "One"));
+            assert!(note(&show, &mut state, vec![0]).starts_with("It comes out of 2 playlists too. "));
+            assert!(note(&show, &mut state, vec![0, 1]).starts_with("They come out of 2 playlists too. "));
+            show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+            let live = note(&show, &mut state, vec![1]);
+            assert!(
+                live.starts_with("It\u{2019}s on the screens now; it comes off. It comes out of the playlist "),
+                "{live}"
+            );
+        });
     }
 
     #[test]

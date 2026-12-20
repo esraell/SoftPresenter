@@ -4598,6 +4598,73 @@ mod tests {
         assert!(away.min.y > bottom, "the operator's scrolling is left alone: {away:?}");
     }
 
+    /// Songs deleted as the app deletes them (`delete_songs` in `main.rs`).
+    fn delete(show: &mut Show, state: &mut HomeState, gone: &[usize]) {
+        let opens = state.take_songs_away(show, gone, |show, state| {
+            let places = crate::removed::GoneSongs::new(show, state, gone).places_in(&state.services);
+            state.delete_songs(gone, &places);
+        });
+        if let Some(opens) = opens {
+            show.apply(opens);
+        }
+    }
+
+    /// Deleting a song leaves the slides where they were scrolled to: the slides looked at don't
+    /// move when a song above them goes, and when the song they are of goes, the one after it
+    /// takes its place at the top.
+    #[test]
+    fn the_slides_stay_where_they_were_scrolled_to_when_a_song_is_deleted() {
+        let (mut show, mut state) =
+            playlist(&[("Alpha", 30), ("Beta", 30), ("Gamma", 30), ("Delta", 30), ("Epsilon", 30)]);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        // Scrolled by hand into Gamma, with Alpha still the one open.
+        let over = rect_of(&state, 0, 0).center();
+        run(&ctx, &show, &mut state, vec![Event::PointerMoved(over)], &mut time);
+        for _ in 0..60 {
+            if state.slides_top.is_some_and(|(item, into)| item == 2 && into > 100.0) {
+                break;
+            }
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -200.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            run(&ctx, &show, &mut state, vec![wheel], &mut time);
+            for _ in 0..10 {
+                run(&ctx, &show, &mut state, Vec::new(), &mut time);
+            }
+        }
+        let (item, into) = state.slides_top.expect("an item at the top");
+        assert_eq!(item, 2, "Gamma is at the top");
+        let in_view: Vec<(SlideRef, Rect)> =
+            state.slide_rects.iter().filter(|(at, _)| at.presentation == 2).copied().collect();
+        assert!(!in_view.is_empty());
+        // The open song, above, goes: the slides looked at stay exactly where they were.
+        delete(&mut show, &mut state, &[0]);
+        for _ in 0..10 {
+            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        }
+        assert_eq!((state.services.chosen, show.selected(), state.playlist_open), (Some(0), 1, true), "Beta is open");
+        let (item, now) = state.slides_top.expect("an item at the top");
+        assert!(item == 1 && (now - into).abs() < 1.0, "Gamma, as far into it: {item} {now} {into}");
+        for (at, was) in in_view {
+            let now = rect_of(&state, at.presentation, at.slide);
+            assert!((now.min.y - was.min.y).abs() < 1.0, "{at:?}: {was:?} then {now:?}");
+        }
+        // The one looked at goes: the next takes its place, from its start.
+        delete(&mut show, &mut state, &[2]);
+        for _ in 0..10 {
+            run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        }
+        let (item, into) = state.slides_top.expect("an item at the top");
+        assert!(item == 1 && into.abs() < 1.0, "Delta at the top: {item} {into}");
+        assert!(state.slide_rects.iter().any(|(at, _)| *at == SlideRef { presentation: 3, slide: 0 }));
+        assert_eq!((state.services.chosen, show.selected()), (Some(0), 1), "Beta is still the one open");
+    }
+
     #[test]
     fn a_playlist_of_many_passages_is_made_a_few_a_frame_and_asks_to_be_drawn_until_all_are() {
         let (mut show, mut state) = playlist(&[("Alpha", 1)]);

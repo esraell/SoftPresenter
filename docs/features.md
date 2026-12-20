@@ -1446,6 +1446,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   can't bring back asks first, and the question always ends "This can't be undone.": songs
   deleted from the library, media bin items, a theme, a screen, and Disconnect for VoxLive and
   Canva Sync.
+  A song deleted also comes out of every library and every playlist, each copy of it. When a
+  playlist has it, the question says so: "It comes out of the playlist “Sunday” too.", or how
+  many playlists when there are several. An item whose song is only missing (its file is on a
+  drive that isn't there) stays. The playlist or library open stays open, scrolled where it was.
+  The next song down opens in place of the one deleted, or the one above when there is none
+  below; with no other song, nothing is open. Undo and Redo of earlier steps don't bring the
+  song's items back.
   `sp undo` and `sp redo` do the same from the command line whatever the window shows, and say
   which song and slides changed.
 - A song's menu (its ⋯, or a right-click): Add to the playlist in front, Add to Playlist (any

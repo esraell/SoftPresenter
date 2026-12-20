@@ -7559,6 +7559,60 @@ fn sp_search_lists_a_hymns_number_first() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song deleted goes out of every playlist at once, and the playlist listed stays listed, with
+/// the song below it open, else the one above, else nothing: never a library. An undo after it
+/// brings none of it back.
+#[test]
+fn a_song_deleted_leaves_the_playlist_listed_without_it() {
+    let Some(run) = Run::new("a_song_deleted_leaves_the_playlist_listed_without_it") else { return };
+    let titles = |copy: &Copy<'_>, list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Beta", "Gamma"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    for (list, songs) in [("Evening", &["Beta", "Alpha"][..]), ("Sunday", &["Beta", "Gamma", "Beta"])] {
+        copy.ok(&["playlist", "new", list]);
+        for song in songs {
+            copy.ok(&["playlist", "add", song, "to", list]);
+        }
+    }
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    let now = |copy: &Copy<'_>| {
+        let status = copy.status();
+        assert_eq!(status["playlist"]["name"], "Sunday", "{status}");
+        assert_eq!(status["playlist"]["listed"], true, "the playlist stays listed: {status}");
+        status["playlist"]["item_last_opened"].as_str().map(str::to_owned)
+    };
+    assert_eq!(now(&copy).as_deref(), Some("Beta"));
+    // On screen from its item, which another item just taken out stands beside.
+    copy.ok(&["playlist", "remove", "3", "from", "Sunday"]);
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    assert_eq!(now(&copy).as_deref(), Some("Gamma"), "the next is open");
+    assert_eq!(
+        (titles(&copy, "Sunday"), titles(&copy, "Evening")),
+        (vec!["Gamma".to_owned()], vec!["Alpha".to_owned()])
+    );
+    run.sp(&["undo"]);
+    assert_eq!(titles(&copy, "Sunday"), ["Gamma"], "nothing of the song comes back");
+    copy.ok(&["song", "delete", "Gamma", "--yes"]);
+    assert_eq!(now(&copy), None, "the playlist is empty, and nothing is open");
+    assert!(titles(&copy, "Sunday").is_empty());
+    // With no song open, the show keys put nothing on screen, and the list stays.
+    for key in ["next", "previous", "first", "last"] {
+        run.sp(&[key]);
+        let status = copy.status();
+        assert!(status["live"].is_null(), "{key} put nothing on screen: {status}");
+        assert_eq!(now(&copy), None, "{key}");
+    }
+    // A song the operator opens that the playlist doesn't have is shown from a library, as ever.
+    copy.ok(&["select", "Alpha"]);
+    wait_until(&run, "the library listed", Duration::from_secs(10), || copy.status()["playlist"]["listed"] == false);
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp song new` makes the song in the library only, even with a playlist listed in the left
 /// column: only the window's New Presentation sheet puts a new one into the playlist listed too.
 #[test]
@@ -8535,6 +8589,8 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let id = added.data["id"].as_str().expect("the song's id");
     let file = run.data.join("Songs").join(format!("{id}.sppres"));
     wait_until(&run, "the song's file", Duration::from_secs(10), || file.is_file());
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Old Hymn", "to", "Sunday"]);
     let (page, mut socket, name, _) = page_for_confirmation_test(&copy);
     let asked = page.command(&mut socket, 1, &["song", "delete", "Old Hymn"]);
     assert_eq!(asked["ok"], false, "{asked}");
@@ -8544,6 +8600,8 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
         asked["text"].as_str().is_some_and(|text| text.starts_with("Delete “Old Hymn”?") && text.contains("Trash")),
         "{asked}"
     );
+    let playlists = "It comes out of the playlist “Sunday” too.";
+    assert!(asked["text"].as_str().is_some_and(|text| text.contains(playlists)), "{asked}");
     assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
     let declined = page.command(&mut socket, 5, &["song", "delete", "Old Hymn", "--yes"]);
     assert_eq!(declined["ok"], false, "{declined}");

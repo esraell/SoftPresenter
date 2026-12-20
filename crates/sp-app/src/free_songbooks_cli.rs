@@ -312,9 +312,13 @@ impl crate::App {
                 _ => taken.push(at),
             }
         }
-        for &at in &taken {
-            self.unsaved.retain(|have| *have != at);
-            self.history.forget(at);
+        self.unsaved.retain(|have| !taken.contains(have));
+        // Nor does Undo put back an item of one of them, taken out of a playlist before.
+        self.keep_removed();
+        if let Some(running) = self.running.as_ref() {
+            let songs = crate::removed::GoneSongs::new(&self.show, &running.home_state, &taken);
+            let none = vec![Vec::new(); running.home_state.services.list.len()];
+            self.history.forget_songs(&songs, &none);
         }
         for &at in &kept {
             if let Some(song) = self.show.presentations().get(at) {
@@ -325,32 +329,28 @@ impl crate::App {
         }
         let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
         let state = &mut running.home_state;
-        let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
-        state.removed_songs.extend(taken.iter().copied());
-        for library in &mut state.libraries {
-            let before = library.songs.len();
-            library.songs.retain(|key| !keys.contains(key));
-            state.libraries_changed |= library.songs.len() != before;
-        }
-        // Its library goes once nothing is left in it.
-        if let Some(at) =
-            state.libraries.iter().position(|library| library.name == book.name && library.songs.is_empty())
-        {
-            let id = state.libraries.remove(at).id;
-            if state.library_shown == Some(id) {
-                state.library_shown = None;
+        let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
+            let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
+            state.removed_songs.extend(taken.iter().copied());
+            for library in &mut state.libraries {
+                let before = library.songs.len();
+                library.songs.retain(|key| !keys.contains(key));
+                state.libraries_changed |= library.songs.len() != before;
             }
-            state.libraries_changed = true;
-        }
-        running.home_window.request_redraw();
-        // Another song is shown if the one shown went.
-        if taken.contains(&self.show.selected()) {
-            let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-            if let Some(next) =
-                (0..self.show.presentations().len()).find(|at| !removed.contains(at) && !self.app_made(*at))
+            // Its library goes once nothing is left in it.
+            if let Some(at) =
+                state.libraries.iter().position(|library| library.name == book.name && library.songs.is_empty())
             {
-                self.apply(vec![sp_engine::Command::Select(next)]);
+                let id = state.libraries.remove(at).id;
+                if state.library_shown == Some(id) {
+                    state.library_shown = None;
+                }
+                state.libraries_changed = true;
             }
+        });
+        running.home_window.request_redraw();
+        if let Some(opens) = opens {
+            self.apply(vec![opens]);
         }
         if let (Some(staging), Some(folder)) = (staging, folder) {
             let id = book.id;
