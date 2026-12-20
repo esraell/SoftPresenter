@@ -17,6 +17,7 @@
 //! switches and the policy before anything is done, and logs each one as `[mcp]` without its
 //! words.
 
+pub mod audit;
 pub mod connect;
 mod grant;
 pub mod pane;
@@ -106,6 +107,24 @@ impl crate::App {
         let call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);
         let switches = self.running.as_ref().map(|running| running.home_state.mcp.switches);
+        // A refusal `sp mcp` made itself, for the assistants' log: one refusal line is added,
+        // while assistants are let in, and nothing else is done. It comes only this way, on the
+        // control socket with an assistant's `mcp` field, which pages, keys and `run_command`
+        // never set.
+        if let Some(refusal) = &call.refusal {
+            let record = switches
+                .filter(|switches| switches.allowed)
+                .and_then(|_| audit::refusal_record(&call, refusal, &request.args, &tool));
+            let answer = match record {
+                Some(record) => {
+                    audit::keep(&record);
+                    Reply::done("Kept.")
+                }
+                None => Reply::refused(Code::RefusedAssistant, "Not kept."),
+            };
+            let _ = reply.send(answer);
+            return;
+        }
         let decided = match switches {
             Some(switches) => policy::decide(switches, &request.args, &call).map_err(|why| {
                 let code = policy::refusal_code(&why);
@@ -130,6 +149,8 @@ impl crate::App {
                 let reply_now = if code == Code::NotReady {
                     reply_now.retry_after(std::time::Duration::from_secs(1))
                 } else {
+                    // Every refusal goes in the assistants' log, reads and checks too.
+                    audit::keep(&audit::record(&call, &request.args, &tool, &reply_now));
                     reply_now
                 };
                 let _ = reply.send(reply_now);
@@ -140,7 +161,9 @@ impl crate::App {
                 let _ = reply.send(checked.unwrap_or_else(|why| crate::control::refusal_of(why, "screen")));
             }
             Ok(_) if call.check => {
-                let _ = reply.send(Reply::done("Allowed."));
+                // With the level the person chose, which `list_commands` asks for.
+                let screens = switches.is_some_and(|switches| switches.screens);
+                let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
             }
             Ok(kind) => {
                 self.keep_removed();
@@ -181,6 +204,7 @@ impl crate::App {
                 if audio.is_some() || capture.is_some() {
                     // Its reply waits for the track or camera while the window goes on.
                     let logged = kind != policy::Kind::Reads;
+                    let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
@@ -191,6 +215,7 @@ impl crate::App {
                         if logged {
                             let outcome = if answer.ok { "done" } else { "not done" };
                             crate::applog::event("mcp", &format!("{tool}: {outcome}"));
+                            audit::keep(&audit::record(&call, &args, &tool, &answer));
                         }
                         let _ = reply.send(answer);
                     };
@@ -212,6 +237,9 @@ impl crate::App {
                             None => format!("{tool}: {}", if answer.ok { "done" } else { "not done" }),
                         };
                         crate::applog::event("mcp", &line);
+                        // What changes something goes in the assistants' log (`audit`), done or
+                        // not; what only reads doesn't, as above.
+                        audit::keep(&audit::record(&call, &request.args, &tool, &answer));
                     }
                     let _ = reply.send(answer);
                 }

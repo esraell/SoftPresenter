@@ -1121,3 +1121,97 @@ fn a_change_made_but_not_saved_is_ok_with_a_warning() {
     assert_eq!(changed.data()["applied"], true, "§4.1: and `data.applied`: {}", changed.reply);
     copy.quit();
 }
+
+/// What an AI assistant's `sp mcp` sends that changes something, and every request the app
+/// refuses it, is kept in the data folder's `agent-actions.jsonl` (what only reads isn't), with
+/// no secret in it; `sp agents log` reads it at the computer, without the app.
+#[test]
+fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
+    let Some(run) = Run::new("what_an_assistant_changes_or_is_refused_is_kept_in_its_log") else { return };
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": false}"#)
+        .expect("the switches");
+    let copy = run.start();
+    let mcp = |tool: &str, asked: bool| json!({"tool": tool, "asked": asked, "session_id": "0a1b2c3d4e5f6071", "client": "Test\u{202e} Client"});
+    let made = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Sunday"], "mcp": mcp("create_playlist", false)}));
+    assert_eq!(made["ok"], true, "{made}{}", run.context());
+    let read = copy.raw(&json!({"v": 2, "args": ["songs"], "mcp": mcp("search_songs", false)}));
+    assert_eq!(read["ok"], true, "{read}");
+    let secret = copy
+        .raw(&json!({"v": 2, "args": ["remote", "password", "hunter2-kept-out"], "mcp": mcp("run_command", false)}));
+    assert_eq!(secret["ok"], false, "{secret}");
+    let next = copy.raw(&json!({"v": 2, "args": ["next"], "mcp": mcp("run_command:next_slide", true)}));
+    assert_eq!(next["ok"], false, "the screens switch is off: {next}");
+    // A refusal `sp mcp` made itself (here the person's No), told to the app for the log only:
+    // one refusal line, and nothing carried out, whatever its words.
+    let mut said_no = mcp("run_command", false);
+    said_no["refusal"] = json!({"code": "nothing_done", "words": ["playlist", "new", "Kept Out"], "text": "The person said no.\u{1b}[2J"});
+    let noted = copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"], "mcp": said_no}));
+    assert_eq!(noted["ok"], true, "{noted}");
+    // Never with a command's words, nor with a code that isn't a refusal's.
+    let mut posing = mcp("run_command", false);
+    posing["refusal"] = json!({"code": "nothing_done", "words": []});
+    let refused = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Kept Out"], "mcp": posing}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let mut done = mcp("run_command", false);
+    done["refusal"] = json!({"code": "ok", "words": ["playlist", "new", "Kept Out"]});
+    assert_eq!(copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"], "mcp": done}))["ok"], false);
+    // Nor without the assistant's field: then it is no command at all.
+    assert_eq!(copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"]}))["ok"], false);
+    let lists = copy.ok(&["playlists"]);
+    assert!(!lists.text().contains("Kept Out"), "nothing made: {lists:?}");
+    copy.quit();
+
+    let mut command = run.program();
+    command.args(["agents", "log", "--json"]);
+    let (status, stdout, stderr) = run_to_end(command, COMMAND_WITHIN);
+    assert_eq!(status.and_then(|status| status.code()), Some(0), "{stderr}");
+    assert!(!stdout.contains("hunter2-kept-out"), "{stdout}");
+    let kept: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let kept = kept.as_array().expect("a list of the records");
+    assert_eq!(kept.len(), 4, "a change and three refusals, not the reading: {kept:#?}");
+    let who = json!({"kind": "assistant", "id": "0a1b2c3d4e5f6071", "client": "Test Client"});
+    assert_eq!(kept[0]["who"], who);
+    assert_eq!(
+        (&kept[0]["tool"], &kept[0]["cmd"], &kept[0]["code"]),
+        (&json!("create_playlist"), &json!("playlist.new"), &json!("ok"))
+    );
+    assert_eq!(kept[0]["params"], json!(["playlist", "new", "Sunday"]));
+    assert!(kept[0]["summary"].as_str().is_some_and(|summary| !summary.is_empty()), "{:?}", kept[0]);
+    assert_eq!((&kept[1]["tool"], &kept[1]["cmd"]), (&json!("run_command"), &json!("remote.password")));
+    assert_ne!(kept[1]["code"], "ok");
+    assert_eq!(
+        (&kept[2]["tool"], &kept[2]["cmd"], &kept[2]["asked"]),
+        (&json!("run_command:next_slide"), &json!("next"), &json!(true))
+    );
+    assert_ne!(kept[2]["code"], "ok");
+    assert_eq!(
+        (&kept[3]["tool"], &kept[3]["cmd"], &kept[3]["code"]),
+        (&json!("run_command"), &json!("playlist.new"), &json!("nothing_done"))
+    );
+    assert_eq!(kept[3]["params"], json!(["playlist", "new", "Kept Out"]));
+    assert!(kept[3].get("asked").is_none() && kept[3].get("checked").is_none(), "{:?}", kept[3]);
+    let reason = kept[3]["summary"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("The person said no.") && !reason.chars().any(char::is_control), "{reason:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(run.data.join("agent-actions.jsonl")).expect("the log").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the user's alone");
+    }
+    // As lines, for a person.
+    let mut command = run.program();
+    command.args(["agents", "log", "--last", "1"]);
+    let (status, stdout, _) = run_to_end(command, COMMAND_WITHIN);
+    assert_eq!(status.and_then(|status| status.code()), Some(0));
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.contains(
+            "Test Client 0a1b2c3d  run_command  playlist new \"Kept Out\"  nothing_done: The person said no."
+        ),
+        "{stdout}"
+    );
+    let mut command = run.program();
+    command.args(["agents", "log", "--last", "0"]);
+    assert_eq!(run_to_end(command, COMMAND_WITHIN).0.and_then(|status| status.code()), Some(2), "a usage mistake");
+}

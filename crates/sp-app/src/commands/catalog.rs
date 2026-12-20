@@ -3503,6 +3503,14 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "app", of: Kind::App }])
         .says("Take SoftPresenter out of an assistant app.")
         .ex(&["mcp disconnect code"]),
+    row("agents.log", Settings, &["agents", "log"], Read, Computer)
+        .since(UNRELEASED)
+        .params(&[
+            Param::Optional(&Param::Number { key: "--last", min: 1.0, max: 10000.0, unit: Unit::Count }),
+            Param::Optional(&Param::Flag { word: "--json" }),
+        ])
+        .says("What AI assistants changed, and what they were refused, from the data folder's log.")
+        .ex(&["agents log", "agents log --last 50"]),
 ];
 
 #[cfg(test)]

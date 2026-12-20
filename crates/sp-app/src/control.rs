@@ -243,6 +243,39 @@ pub struct McpCall {
     /// The screen and changes as they were when the setup question was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_setup: Option<String>,
+    /// Which `sp mcp` sent it: a random id that process makes when it starts, for the assistants'
+    /// log (`agent-actions.jsonl`). It names; it grants nothing and is no secret (any program
+    /// running as the user could send another), so it never stands in for a grant's token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The assistant app's own name for itself, as its client said it (`clientInfo`), for the
+    /// same log: words from another program, cleaned before they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// A refusal `sp mcp` made itself (the person's No, a client that can't ask, `run_command`'s
+    /// own), for the assistants' log only: sent with the words [`McpRefusal::ARGS`], which no
+    /// handler takes, so an app that doesn't know this field refuses the request and carries out
+    /// nothing; the app that does only adds one refusal line (`mcp::audit::refusal_record`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<McpRefusal>,
+}
+
+/// A refusal made in `sp mcp`, told to the app for its log of what assistants do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpRefusal {
+    /// `refused_assistant`, `nothing_done` (the person said no) or `bad_request`.
+    pub code: String,
+    /// The command's words, as the log keeps any (`grant::AuditRecord::params_of`).
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// Why, on one line.
+    #[serde(default)]
+    pub text: String,
+}
+
+impl McpRefusal {
+    /// The words such a request is sent with: never a command.
+    pub const ARGS: [&str; 2] = ["mcp", "refusal"];
 }
 
 /// One reply: whether it worked, what to tell the person, and the same as data for programs.
@@ -2523,6 +2556,9 @@ AI assistants (answered by sp itself, without the app; docs/mcp.md)
                                chatgpt, cursor, copilot, antigravity or grok (--replace points an
                                entry that starts another program at this copy)
   mcp disconnect APP           take it out again
+  agents log [--last N] [--json]
+                               what assistants changed, and what they were refused, from
+                               agent-actions.jsonl in the data folder (the last 20 unless N)
 
 Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several
 things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can
@@ -7318,7 +7354,13 @@ mod tests {
             let _ = incoming.reply.send(Reply::done("heard"));
         })
         .expect("listening");
-        let call = McpCall { tool: "show_song".to_owned(), asked: true, check: true, screen_setup: None };
+        let call = McpCall {
+            tool: "show_song".to_owned(),
+            asked: true,
+            check: true,
+            screen_setup: None,
+            ..McpCall::default()
+        };
         let reply = send_as(|| Some(path.clone()), &names(&["status"]), Some(&call)).expect("a reply");
         assert!(reply.ok);
         say_to(&path, &["status"]).expect("a reply");

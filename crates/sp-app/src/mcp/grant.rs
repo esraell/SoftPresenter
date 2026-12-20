@@ -597,14 +597,24 @@ impl Hold {
 // ---------------------------------------------------------------------------------------------
 // The audit log
 
-/// One line of `agent-actions.jsonl` in the data folder: a request from an agent, refused or
-/// not, reads included. Local only: song titles and words may be in it, so no report ever
-/// carries it.
+/// The most characters of each of a command's words the audit log keeps, the most words, and the
+/// most characters of a reply's words.
+pub const WORD_MOST: usize = 200;
+pub const WORDS_MOST: usize = 32;
+pub const SUMMARY_MOST: usize = 200;
+
+/// One line of `agent-actions.jsonl` in the data folder (`mcp::audit`): a request from an
+/// agent that changed something or was refused. Local only: song titles and words may be in it,
+/// so no report ever carries it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct AuditRecord {
     /// When, in milliseconds since 1970 (the clock `now` replies use).
     pub at: u64,
     pub who: Who,
+    /// The tool that sent it, as the log shows a tool (`run_command:show_song` when
+    /// `run_command` carried it out through that tool).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tool: String,
     /// The command's id in the catalog.
     pub cmd: String,
     /// The command's words, without secrets ([`AuditRecord::params_of`]).
@@ -615,6 +625,15 @@ pub struct AuditRecord {
     pub key: Option<String>,
     /// `ok`, or the code it was refused or failed with.
     pub code: String,
+    /// The person said yes to the question first (as the assistant's server says).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// Only asked whether it would be allowed: refused before anything was done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
+    /// The reply's words, on one line and cut short ([`SUMMARY_MOST`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
     /// What it changed: ids and revisions (the reply's `data.changed`).
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub changed: serde_json::Value,
@@ -628,11 +647,15 @@ impl AuditRecord {
         AuditRecord {
             at,
             who,
+            tool: String::new(),
             cmd: cmd.to_owned(),
             params: AuditRecord::params_of(args),
             dry_run: false,
             key: None,
             code: code.to_owned(),
+            asked: false,
+            checked: false,
+            summary: String::new(),
             changed: serde_json::Value::Null,
             undo: None,
         }
@@ -641,8 +664,24 @@ impl AuditRecord {
     /// A command's words as the log keeps them. A never-list command keeps only its first two
     /// words: several carry a key, or an address and its headers (`source add`). Any other
     /// goes through `control::shown_args`, then the word after an option named for a secret, a
-    /// password or a token (or the value of `--option=value`) is left out too.
+    /// password or a token (or the value of `--option=value`) is left out too. Then each word is
+    /// cut to [`WORD_MOST`] characters, and the words to [`WORDS_MOST`] (a song's words can be
+    /// long; the log says what was done, not all it held).
     pub fn params_of(args: &[String]) -> Vec<String> {
+        let mut kept = AuditRecord::without_secrets(args);
+        if kept.len() > WORDS_MOST {
+            kept.truncate(WORDS_MOST);
+            kept.push("…".to_owned());
+        }
+        for word in &mut kept {
+            if word.chars().count() > WORD_MOST {
+                *word = format!("{}…", word.chars().take(WORD_MOST).collect::<String>());
+            }
+        }
+        kept
+    }
+
+    fn without_secrets(args: &[String]) -> Vec<String> {
         if never_kind(args).is_some() {
             let mut kept: Vec<String> = args.iter().take(2).cloned().collect();
             if args.len() > 2 {
@@ -650,10 +689,11 @@ impl AuditRecord {
             }
             return kept;
         }
-        let secret_option = |word: &str| {
+        let secretly_named = |word: &str| {
             let word = word.to_lowercase();
-            word.starts_with('-') && ["secret", "password", "token"].iter().any(|part| word.contains(part))
+            ["secret", "password", "token"].iter().any(|part| word.contains(part))
         };
+        let secret_option = |word: &str| word.starts_with('-') && secretly_named(word);
         let mut kept = crate::control::shown_args(args);
         let mut hide_next = false;
         for word in &mut kept {
@@ -664,6 +704,9 @@ impl AuditRecord {
                     Some((option, _)) => *word = format!("{option}=…"),
                     None => hide_next = true,
                 }
+            } else if let Some((key, _)) = word.split_once('=').filter(|(key, _)| secretly_named(key)) {
+                // A setting named for one (`api_token=…`), as `settings set` and `screen set` take.
+                *word = format!("{key}=…");
             }
         }
         kept
@@ -1293,6 +1336,20 @@ mod tests {
         assert_eq!(read["undo"], 7);
         assert_eq!(read["key"], "k-1");
         assert_eq!(read["changed"]["songs"][0]["rev"], "abc");
+    }
+
+    /// Long words are cut, and many words too: the log says what was done, not all it held.
+    #[test]
+    fn an_audit_line_keeps_words_short() {
+        let long = "La ".repeat(400);
+        let mut args = vec!["song".to_owned(), "new".to_owned(), "Hymn".to_owned(), "--words".to_owned(), long];
+        let params = AuditRecord::params_of(&args);
+        assert_eq!(params[4].chars().count(), WORD_MOST + 1);
+        assert!(params[4].ends_with('…'));
+        args.extend((0..50).map(|n| n.to_string()));
+        let params = AuditRecord::params_of(&args);
+        assert_eq!(params.len(), WORDS_MOST + 1);
+        assert_eq!(params.last().map(String::as_str), Some("…"));
     }
 
     #[test]

@@ -1690,6 +1690,14 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line("mcp disconnect APP", &["mcp.disconnect"], &["take it out again"]),
+            line(
+                "agents log [--last N] [--json]",
+                &["agents.log"],
+                &[
+                    "what assistants changed, and what they were refused, from",
+                    "agent-actions.jsonl in the data folder (the last 20 unless N)",
+                ],
+            ),
         ],
     },
 ];
@@ -1752,7 +1760,8 @@ pub fn json() -> Value {
     })
 }
 
-fn row(spec: &Spec) -> Value {
+/// One row as data, as `sp help --json` and an assistant's `describe_command` give it.
+pub fn row(spec: &Spec) -> Value {
     let help: Vec<Value> = lines_of(spec.id)
         .map(|line| {
             json!({
@@ -1998,9 +2007,9 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step, 9 for the overlay pages, 1 for the lists with revisions and 1 for `until`, less the one that
-        // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 319, "the help's command lines");
+        // in one step, 9 for the overlay pages, 1 for the lists with revisions, 1 for `until` and 1 for `agents log`,
+        // less the one that gives the general names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 320, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }
