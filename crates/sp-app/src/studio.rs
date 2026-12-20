@@ -1759,10 +1759,11 @@ fn toolbar_at(
         // starts.
         let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
         // The name is shown while the search has its least room beside it, and again where
-        // the search has no room even without it, unless the views would then reach the clock
-        // (a long language with Stop assistants in the bar).
+        // the search has no room even without it; but with Stop assistants in the bar it stays
+        // away where the views would otherwise reach the clock (a long language).
         let (with_name, without) = if name_shown { (room, room + name_room) } else { (room - name_room, room) };
-        let name_fits = with_name >= FIND_LEAST || (without < FIND_LEAST && with_name >= 0.0);
+        let reaches_clock = state.mcp.shows_full() && with_name < 0.0;
+        let name_fits = with_name >= FIND_LEAST || (without < FIND_LEAST && !reaches_clock);
         if name_fits != name_shown {
             ui.data_mut(|data| data.insert_temp(bar_name_id(), name_fits));
             ui.ctx().request_repaint();
