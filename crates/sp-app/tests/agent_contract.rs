@@ -10,9 +10,9 @@
 //!   lands, the pinning test fails on purpose, and the contract test for the rule takes its place.
 //! - **Contract tests** hold the replies as §4 says they are to be: one envelope (`ok`, `code`,
 //!   `id`, `text`, `data.changed`, `data.state`, `warnings`), a code for each kind of refusal,
-//!   exit codes from one table, the request's id echoed back, and the state after a change. Those
-//!   still to be built (`dry_run`, `if_rev`) are `#[ignore = "phase A"]` and fail today; run them
-//!   with `cargo test -p sp-app --test agent_contract -- --ignored`.
+//!   exit codes from one table, the request's id echoed back, revisions and `if_rev`, and the
+//!   state after a change. Those still to be built (`dry_run`) are `#[ignore = "phase A"]` and fail
+//!   today; run them with `cargo test -p sp-app --test agent_contract -- --ignored`.
 //!
 //! The launcher is a small copy of the one in `e2e.rs`, which keeps its helpers to itself. One
 //! copy runs at a time, whatever `--test-threads` says. A copy is always quit when its test ends,
@@ -604,23 +604,73 @@ fn today_audio_previous_needs_a_track_playing() {
     copy.quit();
 }
 
-/// A playlist item, a timer and a song copy, each made from the command line: the reply names no
-/// id for it in `data.changed` (a new song's has it), and only a list finds it.
+/// A playlist item and a timer, each made from the command line: the reply names the playlist
+/// the item went into (with its revision), but not the item's own `uid`, and nothing of the timer
+/// (timers have no revision yet); only a list finds them.
 #[test]
-fn today_a_made_thing_is_answered_without_its_id() {
-    let Some(run) = Run::new("today_a_made_thing_is_answered_without_its_id") else { return };
+fn today_a_made_item_or_timer_is_answered_without_its_id() {
+    let Some(run) = Run::new("today_a_made_item_or_timer_is_answered_without_its_id") else { return };
     let why = pinned(MADE_THINGS);
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     copy.ok(&["playlist", "new", "Sunday"]);
     let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
-    assert!(added.data()["changed"].is_null(), "{why}: no uid for the item: {}", added.reply);
+    let changed = added.data()["changed"].as_array().cloned().unwrap_or_default();
+    assert!(changed.iter().all(|thing| thing["uid"].is_null()), "{why}: no uid for the item: {}", added.reply);
     let made = copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
     assert!(made.data()["changed"].is_null(), "{why}: no id for the timer: {}", made.reply);
-    let copied = copy.ok(&["song", "duplicate", "River"]);
-    assert!(copied.data()["changed"].is_null(), "{why}: no id for the copy: {}", copied.reply);
     let items = copy.ok(&["playlist", "Sunday"]);
     assert!(items.data()[0]["uid"].is_string(), "the list has the item's uid: {}", items.reply);
+    copy.quit();
+}
+
+/// §4.1 and §4.6: a change names in `data.changed` each kept thing it made, changed or removed,
+/// with its id and new revision, whichever command made it: a song's copy, the playlist an item
+/// went into, a song renamed, a playlist deleted (`removed`). The revision is the one the list
+/// gives.
+#[test]
+fn a_change_names_what_it_made_changed_or_removed_with_its_rev() {
+    let Some(run) = Run::new("a_change_names_what_it_made_changed_or_removed_with_its_rev") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let copied = copy.ok(&["song", "duplicate", "River", "as", "River Copy"]);
+    let named = |answer: &Answer, kind: &str| -> Vec<Value> {
+        let list = answer.data()["changed"].as_array().cloned().unwrap_or_default();
+        list.into_iter().filter(|thing| thing["kind"] == kind).collect()
+    };
+    let copies = named(&copied, "song");
+    let copy_entry = song_entry(&copy, "River Copy");
+    assert!(
+        copies.iter().any(|thing| thing["id"] == copy_entry["id"] && thing["rev"] == copy_entry["rev"]),
+        "§4.1: the copy named, with its id and the rev `songs` gives: {} / {copy_entry}",
+        copied.reply
+    );
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let lists = named(&added, "playlist");
+    let revs = copy.ok(&["playlists", "--rev"]);
+    let sunday = revs.data()["playlists"].as_array().into_iter().flatten().find(|list| list["name"] == "Sunday");
+    let sunday = sunday.cloned().unwrap_or_else(|| panic!("playlists --rev lists Sunday: {}", revs.reply));
+    assert!(
+        lists.iter().any(|thing| thing["id"] == "Sunday" && thing["rev"] == sunday["rev"]),
+        "§4.6: the playlist named with its new rev: {} / {sunday}",
+        added.reply
+    );
+    let renamed = copy.ok(&["song", "rename", "River Copy", "to", "Stream"]);
+    let river_copy = copy_entry["id"].clone();
+    assert!(
+        named(&renamed, "song").iter().any(|thing| thing["id"] == river_copy && thing["title"] == "Stream"),
+        "§4.1: a song renamed is named: {}",
+        renamed.reply
+    );
+    let deleted = copy.ok(&["playlist", "delete", "Sunday"]);
+    assert!(
+        named(&deleted, "playlist").iter().any(|thing| thing["id"] == "Sunday" && thing["removed"] == true),
+        "§4.1: a playlist deleted is named as removed: {}",
+        deleted.reply
+    );
+    let read = copy.ok(&["songs"]);
+    assert!(read.data()["changed"].is_null(), "a read names nothing: {}", read.reply);
     copy.quit();
 }
 
@@ -708,8 +758,8 @@ fn each_kind_of_refusal_has_its_code() {
 }
 
 /// §4.7: `sp`'s exit code comes from the reply's code, from one table: 0 success, 2 usage or an
-/// unknown command, 3 not found or ambiguous, 6 not running. (`changed`'s 5 needs `if_rev`,
-/// which `sp`'s words can't carry yet.)
+/// unknown command, 3 not found or ambiguous, 6 not running. (`changed`'s 5 is `if_rev`'s test's,
+/// below.)
 #[test]
 fn exit_codes_follow_one_table() {
     let Some(run) = Run::new("exit_codes_follow_one_table") else { return };
@@ -795,7 +845,6 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
 /// `changed`, with the current rev; lists show that rev; with it, the change is made and answers
 /// the new one.
 #[test]
-#[ignore = "phase A"]
 fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
     let Some(run) = Run::new("if_rev_that_has_moved_on_answers_changed_and_changes_nothing") else { return };
     let copy = run.start();
@@ -826,6 +875,16 @@ fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
         "§4.6: answering the new rev of what it changed: {done}"
     );
     assert_ne!(song_entry(&copy, "River")["rev"], current, "§4.6: the song's rev has moved on");
+    // From `sp`'s words: the rev read before the change has moved on, `changed`, exit 5, and
+    // `data.moved` names the song.
+    let stale = format!("{key}={}", current.as_str().unwrap_or_default());
+    let typed = copy.sp(&["slide", "text", "River", "1", "The river stops", "--if-rev", &stale]);
+    assert_eq!((typed.reply["code"].as_str(), typed.exit), (Some("changed"), Some(5)), "§4.7: {typed:?}");
+    assert_eq!(typed.data()["moved"], json!([key]), "§4.6: {}", typed.reply);
+    assert_eq!(words_of(&copy, "River", 1), "The river runs", "§4.6: nothing was done");
+    let fresh = format!("{key}={}", song_entry(&copy, "River")["rev"].as_str().unwrap_or_default());
+    copy.ok(&["slide", "text", "River", "1", "The river stops", "--if-rev", &fresh]);
+    assert_eq!(words_of(&copy, "River", 1), "The river stops", "§4.6: with the rev read now, it is done");
     copy.quit();
 }
 

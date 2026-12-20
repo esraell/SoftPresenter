@@ -17719,6 +17719,11 @@ impl App {
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
+                // A change sent with `if_rev` is done only if what it names is as it was read.
+                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref()) {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 // When the command was carried out, for a reply held after it and sent later (a
                 // track or camera asked to play): the timing a tester may ask for says the hold apart
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.

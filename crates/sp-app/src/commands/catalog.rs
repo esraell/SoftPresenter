@@ -418,6 +418,8 @@ const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
 const VERSION: Param = Param::Name { key: "version", of: Kind::Version };
 const SCREEN: Param = Param::Name { key: "screen", of: Kind::Screen };
 const LAYOUT: Param = Param::Name { key: "layout", of: Kind::Layout };
+/// `--rev` after a list: each thing's revision too, for `--if-rev`.
+const REVS: Param = Param::Optional(&Param::Flag { word: "--rev" });
 const MESSAGE: Param = Param::Name { key: "message", of: Kind::Message };
 const PROP: Param = Param::Name { key: "prop", of: Kind::Prop };
 const TIMER: Param = Param::Name { key: "timer", of: Kind::Timer };
@@ -730,13 +732,19 @@ pub const CATALOG: &[Spec] = &[
         .params(&[SONG])
         .says("A song's slides.")
         .ex(&["slides \"Amazing Grace\"", "slides 3"]),
-    row("playlists", Playlists, &["playlists"], Read, Everyone).says("The playlists.").ex(&["playlists"]),
+    row("playlists", Playlists, &["playlists"], Read, Everyone)
+        .params(&[REVS])
+        .says("The playlists; with --rev, each one's revision and the order's.")
+        .ex(&["playlists"]),
     row("playlist", Playlists, &["playlist"], Read, Everyone)
         .params(&[Param::Optional(&PLAYLIST)])
         .says("A playlist's items: the one in front, or the one named.")
         .ex(&["playlist", "playlist 2", "playlist Sunday"]),
     row("media", Media, &["media"], Read, Everyone).says("The pictures and videos of the media bin.").ex(&["media"]),
-    row("themes", Themes, &["themes"], Read, Everyone).says("The themes.").ex(&["themes"]),
+    row("themes", Themes, &["themes"], Read, Everyone)
+        .params(&[REVS])
+        .says("The themes; with --rev, each one's id and revision.")
+        .ex(&["themes"]),
     row("screens", Screens, &["screens"], Read, Everyone).says("Each screen and what it is doing.").ex(&["screens"]),
     row("timers", Timers, &["timers"], Read, Everyone).says("The timers.").ex(&["timers"]),
     row("messages", Messages, &["messages"], Read, Everyone).says("The messages.").ex(&["messages"]),

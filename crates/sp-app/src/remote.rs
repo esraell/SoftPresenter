@@ -47,6 +47,8 @@ pub enum ToApp {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        /// What the change depends on (`control::revs`), as the page sent it.
+        if_rev: Option<serde_json::Value>,
         ask: Option<String>,
         reply: oneshot::Sender<Reply>,
     },
@@ -99,6 +101,7 @@ impl server::Backend for Bridge {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        if_rev: Option<serde_json::Value>,
         ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
@@ -116,13 +119,13 @@ impl server::Backend for Bridge {
                         let _ = reply.send(Reply::refused(Code::RefusedHere, refused));
                     }
                     None => {
-                        send(ToApp::Command { caller, args, expect, ask, reply });
+                        send(ToApp::Command { caller, args, expect, if_rev, ask, reply });
                     }
                 }
             });
             return answer;
         }
-        (self.send)(ToApp::Command { caller, args, expect, ask, reply });
+        (self.send)(ToApp::Command { caller, args, expect, if_rev, ask, reply });
         answer
     }
 
@@ -2000,7 +2003,7 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, mut args, expect, ask, reply } => {
+            ToApp::Command { caller, mut args, expect, if_rev, ask, reply } => {
                 let now = Instant::now();
                 // Spend the token even if the command is later refused (for example by expect).
                 let confirmation =
@@ -2057,6 +2060,11 @@ impl crate::App {
                                 let _ = reply.send(Reply::refused(code, refused));
                                 return;
                             }
+                        }
+                        // Done only if what it names is as the page read it (`if_rev`).
+                        if let Some(refused) = self.refused_by_if_rev(if_rev.as_ref()) {
+                            let _ = reply.send(reply_for_page(refused));
+                            return;
                         }
                         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
                         // Files and folders on the computer stay closed while it runs, at the
@@ -2332,18 +2340,19 @@ mod tests {
         };
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
-            bridge.command(caller(policy::Via::Password), words("output add osc localhost:9000"), None, None)
+            bridge.command(caller(policy::Via::Password), words("output add osc localhost:9000"), None, None, None)
         })
         .blocking_recv()
         .expect("an answer");
         assert!(!refused.ok);
         assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
         for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
-            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None);
+            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None);
             assert!(answer.blocking_recv().expect("an answer").ok, "{line}");
         }
         // A device paired is refused by the policy in the app: nothing is looked up for it.
-        let answer = bridge.command(caller(policy::Via::Paired), words("output add osc localhost:9000"), None, None);
+        let answer =
+            bridge.command(caller(policy::Via::Paired), words("output add osc localhost:9000"), None, None, None);
         assert!(answer.blocking_recv().expect("an answer").ok, "passed on as it came");
         assert_eq!(reached.lock().unwrap().len(), 4);
     }

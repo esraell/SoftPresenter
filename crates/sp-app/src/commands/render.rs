@@ -76,6 +76,10 @@ const OUTRO: &[&str] = &[
     "Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several",
     "things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can",
     "also be named by its id, as song info and the JSON replies give it.",
+    "",
+    "A change sent with --if-rev KIND:ID=REV (KIND song, playlist, theme, screen or layout; a",
+    "playlist by its name) is done only while that thing is at the revision REV a list gave; else it",
+    "is refused as changed (exit 5), and nothing is done.",
 ];
 
 /// The help's parts, each a heading and its lines, in the help's order.
@@ -111,6 +115,14 @@ pub const SECTIONS: &[Section] = &[
                 "slides SONG --full",
                 &["slides.full"],
                 &["every slide with its objects and looks (as slide SONG N), in one go"],
+            ),
+            line(
+                "playlists --rev | themes --rev",
+                &["playlists", "themes"],
+                &[
+                    "the same, each with its revision, as songs, screens, stage",
+                    "layouts and song info give theirs (for --if-rev, below)",
+                ],
             ),
         ],
     },
@@ -1845,9 +1857,9 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step and 9 for the overlay pages, less the one that gives the general names (`presentation …`), which names
-        // words, not a shape of its own.
-        assert_eq!(commands, 317, "the help's command lines");
+        // in one step, 9 for the overlay pages and 1 for the lists with revisions, less the one that gives the general
+        // names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 318, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

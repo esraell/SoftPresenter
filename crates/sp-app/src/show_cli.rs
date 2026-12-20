@@ -962,7 +962,12 @@ impl crate::App {
                     .filter(|s| s.stage_layout == Some(layout.id))
                     .map(|s| s.name.as_str())
                     .collect();
-                serde_json::json!({"name": layout.name, "screens": on})
+                serde_json::json!({
+                    "name": layout.name,
+                    "screens": on,
+                    "id": layout.id,
+                    "rev": crate::control::revs::rev_of(layout),
+                })
             })
             .collect();
         Ok(Reply::with(crate::control::numbered(&lines), serde_json::json!(data)))

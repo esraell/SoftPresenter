@@ -19,5 +19,6 @@
   "control.undo.items_out_again": "Se volvió a quitar de {name} lo siguiente: {what}.",
   "control.undo.deleted_back": "Se restauró {name} ({kind}).",
   "control.undo.deleted_again": "Se volvió a eliminar {name} ({kind}).",
-  "control.menu.nothing_done": "Se eligió {id} en el menú, pero no había nada sobre lo que actuar: no cambió nada."
+  "control.menu.nothing_done": "Se eligió {id} en el menú, pero no había nada sobre lo que actuar: no cambió nada.",
+  "control.if_rev.moved": "{what} cambió desde que se leyó, así que no se hizo nada. Vuelve a leerlo e inténtalo de nuevo."
 }
