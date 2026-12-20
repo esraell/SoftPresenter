@@ -4336,7 +4336,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   rows [BIBLE…]`, `bible options key=value…`, `bible history`, `bibles` (installed and to
   download), `bible install NAME|FILE [--name --short --language]` (a Bible file in any of the formats above), `bible remove NAME --yes`; `theme templates THEME`, `theme
   main THEME`, `theme duplicate|rename|delete`, `theme box THEME TEMPLATE BOX key=value…` (the
-  slide style keys and x= y= w= h=), `theme template THEME TEMPLATE for=songs|bible|both|none`;
+  slide style keys and x= y= w= h=), `theme template THEME TEMPLATE for=songs|bible|both|none`,
+  `theme template add|duplicate|delete|rename|move THEME …` (the Theme Editor's keys over the
+  templates, a version's with `in VERSION`, and a version's Add a Copy Of with `duplicate …
+  to VERSION`; a delete is undone as the editor's);
   `song arrangements SONG`, `song arrangement SONG use NAME|none`, `set NAME GROUP…`, `delete
   NAME`.
 - Screens and settings from the command line: `screen add audience|stage NAME [on display

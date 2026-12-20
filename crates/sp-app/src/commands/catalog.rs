@@ -2407,6 +2407,54 @@ pub const CATALOG: &[Spec] = &[
         .params(&[THEME, TEMPLATE, Param::Choice { key: "for", values: &["songs", "bible", "both", "none"] }])
         .says("Whether a template is used for songs, for the Bible, both, or neither.")
         .ex(&["theme template Classic Lyrics for=songs"]),
+    // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
+    // version's.
+    row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            Param::Optional(&Param::Name { key: "after", of: Kind::Template }),
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Optional(&Param::Words { key: "as", most: usize::MAX }),
+        ])
+        .since(UNRELEASED)
+        .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
+        .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]),
+    row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            TEMPLATE,
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Optional(&Param::Words { key: "as", most: usize::MAX }),
+        ])
+        .since(UNRELEASED)
+        .says("A copy of a template, after it.")
+        .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]),
+    row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
+        .since(UNRELEASED)
+        .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
+        .ex(&["theme template duplicate Classic Lyrics to Offering"]),
+    row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version })])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete a template at once, as the Theme Editor does; undo puts it back.")
+        .ex(&["theme template delete Classic \"Lyrics copy\"", "theme template delete Classic Lyrics in Offering"]),
+    row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version }), NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a template.")
+        .ex(&["theme template rename Classic Lyrics to Words"]),
+    row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            TEMPLATE,
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Words { key: "to", most: 1 },
+        ])
+        .since(UNRELEASED)
+        .says("Move a template up or down the list, or to a place in it.")
+        .ex(&["theme template move Classic Lyrics up", "theme template move Classic Lyrics in Offering 1"]),
     row("version.list", Themes, &["version", "list"], Read, Everyone)
         .says("The theme versions, the themes that have each, and the one on.")
         .ex(&["version list"]),

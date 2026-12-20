@@ -692,6 +692,10 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // phones were given what they have, and changing them is none of theirs. Listing and
         // reading them stay open.
         ("object", "add" | "set" | "delete" | "duplicate" | "order" | "rename" | "hide" | "lock" | "build") => Some(2),
+        // The Theme Editor's keys over a theme's templates (adding, copying, deleting, renaming and
+        // moving one): made commands after room phones were given what they have, and none of
+        // theirs. The shape is read where the handler reads it.
+        ("theme", "template") if crate::theme_cli::template_verb(args).is_some() => Some(3),
         _ => None,
     }
 }
@@ -1981,6 +1985,8 @@ mod tests {
         "stage frame L 1 x=1",
         "stage picture L off",
         "object build prop P Sun in dissolve",
+        "theme template add Classic",
+        "theme template delete Classic Lyrics",
         "undo",
         "redo",
         "notices clear",
@@ -2549,6 +2555,11 @@ mod tests {
         "audio playlist rename Walk-in to Prelude",
         "canva stop",
         "object build prop P Sun in dissolve",
+        "theme template add Classic",
+        "theme template duplicate Classic Lyrics to Offering",
+        "theme template delete Classic Lyrics in Offering",
+        "theme template rename Classic Lyrics to Words",
+        "theme template move Classic Lyrics up",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -2688,8 +2699,13 @@ mod tests {
     ];
 
     /// Shapes Room's own list refuses by their third word, which [`ROOM_DECISIONS`] can't say by
-    /// the second: the Audio tab's playlist chosen or renamed (making and deleting one stay open).
-    const ROOM_THIRD_WORDS: &[(&str, &str, &[&str])] = &[("audio", "playlist", &["use", "rename"])];
+    /// the second: the Audio tab's playlist chosen or renamed (making and deleting one stay open),
+    /// and the Theme Editor's keys over a theme's templates (`theme template THEME TEMPLATE for=…`
+    /// stays open).
+    const ROOM_THIRD_WORDS: &[(&str, &str, &[&str])] = &[
+        ("audio", "playlist", &["use", "rename"]),
+        ("theme", "template", &["add", "duplicate", "delete", "rename", "move"]),
+    ];
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
     /// pages are set at the computer: `refused_here` to every page and Stream Deck key, in every

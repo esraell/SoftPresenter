@@ -1435,11 +1435,24 @@ listed, and the other rules alone name them.
 
 | Command | Does |
 |---|---|
-| `themes`, `theme templates THEME` | The themes; a theme's templates, what each is for, and their boxes (font, size, place) |
+| `themes`, `theme templates THEME` | The themes; a theme's templates, what each is for, and their boxes (font, size, place); then each version's templates (JSON `versions`: `name`, `templates`) |
 | `theme main THEME` | The theme songs and Bible slides use unless they set their own |
 | `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in and the main theme stay) |
 | `theme box THEME TEMPLATE BOX key=value…` | A template box's look (the `slide style` keys) and place (`x= y= w= h=`) |
 | `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template) |
+| `theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]` | A template, as the Theme Editor's Add makes it, after the one named (the last if none is): with that one's main box only, called "Template N", by hand among the usual templates and for songs in a version |
+| `theme template duplicate THEME TEMPLATE [in VERSION] [as NAME]` | A copy of a template after it, called "… copy", as the editor's Duplicate |
+| `theme template duplicate THEME TEMPLATE to VERSION` | A copy of one of the usual templates in one of the theme's versions, as the version's Add a Copy Of |
+| `theme template delete THEME TEMPLATE [in VERSION]` | Deletes a template at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. A theme keeps one usual template; a version's last takes the version out of the theme (undo puts both back). Bible slides that used it use the template that suits them best |
+| `theme template rename THEME TEMPLATE [in VERSION] to NAME`, `theme template move THEME TEMPLATE [in VERSION] up\|down\|N` | Renames a template; moves it one place up or down the list, or to number N |
+
+With `in VERSION` these work on one of the theme's versions' templates (`theme templates` lists
+them). A Theme Editor open on the theme keeps the template it has open; while a slide is on
+screen, the screens show the change from the next slide shown, as the editor's changes do. Each
+reply's JSON has `theme`, `version`, `template` (`name`, `number`, `id`) and `templates`, the
+names in order. A theme called one of the verbs is reached by `theme template THEME TEMPLATE
+for=…` as before. Adding, copying, renaming and moving are set back by another command, as in
+the editor; only a delete is undone.
 
     $ sp theme templates Built-in
     Built-in
@@ -1457,6 +1470,12 @@ listed, and the other rules alone name them.
     Copied Built-in as Evening.
     $ sp theme box Evening "One language" main size=90 color=#ffcc00 y=600 h=400
     Evening, One language, Main: size 90, color #ffcc00, at x=120 y=600 w=1680 h=400.
+    $ sp theme template duplicate Evening "One language" as Big
+    Added a copy, the template Big, number 3.
+    $ sp theme template move Evening Big 1
+    Big is number 1 of 5 now.
+    $ sp theme template delete Evening Big
+    Deleted the template Big. Undo puts it back.
     $ sp theme main Evening
     Evening is the main theme: songs that don't set their own use it.
     $ sp theme delete Built-in --yes
@@ -1498,8 +1517,9 @@ and the copyright line keep their look.
     $ sp version off
     The screens show the usual look.
 
-A version's templates are changed in Edit › Themes; `theme templates` and `theme box` work on
-the usual ones.
+A version's templates are added, copied, deleted, renamed and moved with `theme template … in
+VERSION` (above), and their objects changed in Edit › Themes; `theme box` and `object … template`
+work on the usual ones.
 
 ## Screens and settings
 

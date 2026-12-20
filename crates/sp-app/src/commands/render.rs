@@ -1090,6 +1090,32 @@ pub const SECTIONS: &[Section] = &[
             .at(44),
             line("theme template THEME TEMPLATE for=songs|bible|both|none", &["theme.template"], &[]),
             line(
+                "theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]",
+                &["theme.template-add"],
+                &[
+                    "the Theme Editor's Add: a template with the main box of the one",
+                    "it follows (the last if none is named), in a version with in",
+                ],
+            ),
+            line(
+                "theme template duplicate THEME TEMPLATE [in VERSION] [as NAME|to VERSION]",
+                &["theme.template-duplicate", "theme.template-copy-to"],
+                &[
+                    "a copy after it; to VERSION, a copy of a usual template in that",
+                    "version, as the version's Add a Copy Of",
+                ],
+            ),
+            line(
+                "theme template delete THEME TEMPLATE [in VERSION]",
+                &["theme.template-delete"],
+                &[
+                    "at once, as the editor's Delete; undo puts it back (a version's",
+                    "last template takes the version with it)",
+                ],
+            ),
+            line("theme template rename THEME TEMPLATE [in VERSION] to NAME", &["theme.template-rename"], &[]),
+            line("theme template move THEME TEMPLATE [in VERSION] up|down|N", &["theme.template-move"], &[]),
+            line(
                 "version list",
                 &["version.list"],
                 &[
@@ -1923,9 +1949,9 @@ mod tests {
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
-        // or a stage layout and 2 for their builds, less the one that gives the general names
+        // or a stage layout, 2 for their builds and 5 for a theme's templates, less the one that gives the general names
         // (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 328, "the help's command lines");
+        assert_eq!(commands, 333, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

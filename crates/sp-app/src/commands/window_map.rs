@@ -636,7 +636,7 @@ routes! {
         VersionAsk::Use { version: None, .. } => Themes, Command("version.off");
         VersionAsk::Keep(_) => Themes, Command("version.keep");
         VersionAsk::Add { .. } => Themes, Command("version.add");
-        VersionAsk::AddCopy { .. } => Themes, Missing("`version copy THEME TEMPLATE to VERSION` (T23)");
+        VersionAsk::AddCopy { .. } => Themes, Command("theme.template-copy-to");
         VersionAsk::Rename { .. } => Themes, Command("version.rename");
         VersionAsk::Remove { .. } => Themes, Command("version.remove");
     }

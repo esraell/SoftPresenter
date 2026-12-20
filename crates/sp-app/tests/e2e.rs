@@ -4363,6 +4363,52 @@ fn builds_templates_stage_layouts_and_props_from_the_command_line() {
     copy.refused(&["object", "set", "stage", "Words Only", "1", "build_in=dissolve"], "has no builds");
     copy.refused(&["object", "builds", "stage", "Words Only"], "has no builds");
 
+    // A theme's templates, as the Theme Editor's keys change them; a delete is one step for undo.
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    let names = |reply: &Reply| -> Vec<String> {
+        reply.data["templates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let added = copy.ok(&["theme", "template", "add", "Evening"]);
+    say(&format!("theme template add: {}", added.text));
+    let new_name = added.data["template"]["name"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(names(&added).last(), Some(&new_name), "added after the last: {:?}", added.data);
+    let copied = copy.ok(&["theme", "template", "duplicate", "Evening", "One language", "as", "Big"]);
+    say(&format!("theme template duplicate: {}", copied.text));
+    assert_eq!(copied.data["template"]["number"], 3, "{:?}", copied.data);
+    let moved = copy.ok(&["theme", "template", "move", "Evening", "Big", "1"]);
+    say(&format!("theme template move: {}", moved.text));
+    assert_eq!(names(&moved)[0], "Big");
+    copy.ok(&["theme", "template", "rename", "Evening", "Big", "to", "Bigger"]);
+    let deleted = copy.ok(&["theme", "template", "delete", "Evening", "Bigger"]);
+    say(&format!("theme template delete: {}", deleted.text));
+    assert!(!names(&deleted).contains(&"Bigger".to_owned()), "{:?}", deleted.data);
+    copy.ok(&["undo"]);
+    let back = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(back.data["templates"][0]["name"], "Bigger", "undo puts it back where it was: {}", back.text);
+    copy.refused(&["theme", "template", "move", "Evening", "Bigger"], "theme template move THEME TEMPLATE");
+    copy.refused(&["theme", "template", "rename", "Evening", "Nowhere", "to", "X"], "No template");
+    // A version's templates: a copy of a usual one added to it, and its last deleted taking the
+    // version with it, undo putting both back.
+    copy.ok(&["version", "add", "Offering", "to", "Evening", "from", "One language"]);
+    let to_version = copy.ok(&["theme", "template", "duplicate", "Evening", "Two languages", "to", "Offering"]);
+    say(&format!("theme template duplicate … to: {}", to_version.text));
+    let versions = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(versions.data["versions"][0]["templates"].as_array().map(Vec::len), Some(2), "{}", versions.text);
+    copy.ok(&["theme", "template", "delete", "Evening", "Two languages", "in", "Offering"]);
+    let last = copy.ok(&["theme", "template", "delete", "Evening", "1", "in", "Offering"]);
+    say(&format!("a version's last: {}", last.text));
+    assert!(last.text.contains("the version is gone"), "{}", last.text);
+    assert!(copy.ok(&["theme", "templates", "Evening"]).data["versions"].as_array().is_some_and(Vec::is_empty));
+    copy.ok(&["undo"]);
+    let again = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(again.data["versions"][0]["name"], "Offering", "{}", again.text);
+    copy.refused(&["theme", "template", "add", "Evening", "in", "Christmas"], "Christmas");
+
     copy.quit().assert_clean(&run);
 }
 

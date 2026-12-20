@@ -2388,6 +2388,17 @@ Themes
   theme box THEME TEMPLATE BOX key=value…   a template box's look (slide style keys) and place
                                (x= y= w= h=); quote names with spaces
   theme template THEME TEMPLATE for=songs|bible|both|none
+  theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]
+                               the Theme Editor's Add: a template with the main box of the one
+                               it follows (the last if none is named), in a version with in
+  theme template duplicate THEME TEMPLATE [in VERSION] [as NAME|to VERSION]
+                               a copy after it; to VERSION, a copy of a usual template in that
+                               version, as the version's Add a Copy Of
+  theme template delete THEME TEMPLATE [in VERSION]
+                               at once, as the editor's Delete; undo puts it back (a version's
+                               last template takes the version with it)
+  theme template rename THEME TEMPLATE [in VERSION] to NAME
+  theme template move THEME TEMPLATE [in VERSION] up|down|N
   version list                 the theme versions (other templates for a moment in the service,
                                such as the offering), the themes that have each, and the one on
   version add NAME to THEME [from TEMPLATE…]
