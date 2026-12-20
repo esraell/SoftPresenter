@@ -278,15 +278,17 @@ the tools keep:
   carried a command out through that tool.
 - **The structured form** (`cmd` with `params`) is turned into the command's words by the app's
   own catalog, with each param by the key `describe_command` gives it (a flag by its word, such
-  as `"--show": true`), and those words go on exactly as typed ones do. A param missing, one the
+  as `"--show": true`, put in the words only when given), and those words go on exactly as
+  typed ones do. A param missing, one the
   command hasn't, or a value of the wrong kind is refused (`usage`, naming it), and so is a file
   or a secret (`refused_assistant`), before anything is sent.
 - **`dry_run: true`** sends the command only to be told what would happen: the app decides it at
   the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
-  which command it is, what it changes and whether undo takes it back, with `dry_run: "policy"`
-  (an app from before dry runs only checks it, and the answer says `"check"`). A refusal is the
-  one the command would get, and goes in the assistants' log as any refusal does.
+  which command it is, what it changes and whether undo takes it back, with `dry_run: "policy"`.
+  An app from before dry runs refuses it (`bad_request`, the protocol's version) rather than
+  carrying it out. A refusal is the one the command would get, and goes in the assistants' log
+  as any refusal does.
 
 ## What is refused, and why
 

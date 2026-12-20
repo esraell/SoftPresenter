@@ -47,7 +47,8 @@
   "control.structured.both": "Un comando se da como args o como cmd, no de las dos formas.",
   "control.structured.params_alone": "params va con cmd, el id de un comando.",
   "control.structured.dry_run": "dry_run es true o false.",
-  "control.structured.older": "cmd, params y dry_run llegan con la versión 3 del protocolo.",
+  "control.structured.older": "cmd y params llegan con la versión 3 del protocolo.",
+  "control.dry_run.older": "dry_run llega con la versión 4 del protocolo: una app anterior ejecuta el comando.",
   "control.dry_run.allowed": "Permitido: {cmd}. No se hizo nada: una prueba en seco comprueba si se puede enviar y lo que nombra, no el cambio en sí.",
   "control.dry_run.asks_first": "Permitido con un sí: {cmd}. SoftPresenter pregunta primero cuando se envía. No se hizo nada.",
   "control.dry_run.no_row": "Esas palabras no son una forma de {command}: sp help {command} muestra cómo va."

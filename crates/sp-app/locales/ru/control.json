@@ -47,7 +47,8 @@
   "control.structured.both": "Команду передают как args или как cmd, но не обоими способами.",
   "control.structured.params_alone": "params передаются вместе с cmd — id команды.",
   "control.structured.dry_run": "dry_run — true или false.",
-  "control.structured.older": "cmd, params и dry_run появились в версии 3 протокола.",
+  "control.structured.older": "cmd и params появились в версии 3 протокола.",
+  "control.dry_run.older": "dry_run появился в версии 4 протокола: приложение до неё выполняет команду.",
   "control.dry_run.allowed": "Разрешено: {cmd}. Ничего не сделано: пробный запуск проверяет, можно ли её отправить и что в ней названо, но не само изменение.",
   "control.dry_run.asks_first": "Разрешено с подтверждением: {cmd}. При отправке SoftPresenter сначала спросит. Ничего не сделано.",
   "control.dry_run.no_row": "Эти слова не подходят под {command}: sp help {command} показывает, как надо."

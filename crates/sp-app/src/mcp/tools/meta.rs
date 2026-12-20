@@ -411,7 +411,8 @@ pub fn dry_run(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
 /// The fixed words of the row a structured `run_command` names by `cmd` (or `id`), for the log of a refusal
 /// made before its words were made (a parameter that is a file or a secret): never its values.
 pub fn named_row_words(args: &Args) -> Option<Vec<String>> {
-    let id = args.get("cmd").or_else(|| args.get("id")).and_then(Value::as_str)?;
+    // Trimmed, as `structured::words_of` reads it, so a refusal it makes is always kept.
+    let id = args.get("cmd").or_else(|| args.get("id")).and_then(Value::as_str)?.trim();
     let spec = CATALOG.iter().find(|spec| spec.id == id)?;
     Some(spec.words.iter().map(|word| (*word).to_owned()).collect())
 }
@@ -668,6 +669,16 @@ mod tests {
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// The fixed words of a row named by `cmd` (or `id`), read as `words_of` reads it.
+    #[test]
+    fn a_named_rows_words_are_read_as_its_id_is() {
+        for given in [json!({"cmd": " remote.password "}), json!({"id": "remote.password\n"})] {
+            let args = given.as_object().unwrap();
+            assert_eq!(named_row_words(args), Some(words(&["remote", "password"])), "{given}");
+        }
+        assert_eq!(named_row_words(json!({"cmd": "no.such"}).as_object().unwrap()), None);
     }
 
     #[test]

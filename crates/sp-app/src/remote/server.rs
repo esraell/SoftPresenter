@@ -2796,6 +2796,11 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
     )
 }
 
+/// What a command message may carry that a server from before didn't take, as every snapshot
+/// lists it (`takes`): the structured form (`cmd`, with `params`), and `dry_run`, which a server
+/// from before ignored, carrying the command out. A page sends them only when listed.
+const TAKES: &str = r#"["cmd","dry_run"]"#;
+
 /// The whole state as the page asked for it (`wanted`: the parts it subscribed to, all with
 /// none, of those its role is sent), with `seq`: the last event before it.
 fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[String]>, seq: u64) -> String {
@@ -2804,7 +2809,7 @@ fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[Str
     let you =
         serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word(), "room": room});
     format!(
-        "{{\"type\":\"snapshot\",\"api\":{},\"epoch\":{},\"version\":{},\"seq\":{seq},\"now\":{},\"you\":{},\"parts\":{}}}",
+        "{{\"type\":\"snapshot\",\"api\":{},\"epoch\":{},\"version\":{},\"seq\":{seq},\"now\":{},\"you\":{},\"takes\":{TAKES},\"parts\":{}}}",
         crate::showstate::API,
         serde_json::to_string(hub.epoch()).unwrap_or_default(),
         hub.version(),

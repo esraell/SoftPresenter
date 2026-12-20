@@ -44,9 +44,13 @@ pub(crate) mod until;
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
 /// carry an `id`, given back in its reply, and a `key`, so that the same change sent again is
-/// done once. This app takes versions 1 (without the mark, as from an older `sp` at the
-/// computer) to 3.
-pub const PROTOCOL: u32 = 3;
+/// done once. 4: a request may carry `dry_run`, to be only told what would happen; an app from
+/// before ignored the field and carried the command out, so it must refuse the request instead.
+/// This app takes versions 1 (without the mark, as from an older `sp` at the computer) to 4.
+pub const PROTOCOL: u32 = 4;
+
+/// The version a dry run is sent as, and the first that takes one (see [`PROTOCOL`]).
+pub(crate) const DRY_RUN: u32 = 4;
 
 /// The version `sp` sends: 2, which every app since the mark takes, as it carries no id or key.
 const SENT: u32 = 2;
@@ -190,17 +194,23 @@ impl Drop for KeyGuard {
 /// is still being carried out. A command in the structured form is turned into its words here,
 /// first (or refused, [`structured_words`]); a dry run is never kept by a key.
 fn begin(request: &mut Request) -> Result<(Option<serde_json::Value>, Option<KeyGuard>), Reply> {
+    // An older request can't carry them: refused, never carried out as if it didn't.
+    if request.v < 3 && (request.cmd.is_some() || request.params.is_some()) {
+        return Err(Reply::refused(
+            Code::BadRequest,
+            crate::i18n::t("control.structured.older", "cmd and params come with version 3 of the protocol."),
+        ));
+    }
+    if request.v < DRY_RUN && request.is_dry_run() {
+        return Err(Reply::refused(
+            Code::BadRequest,
+            crate::i18n::t(
+                "control.dry_run.older",
+                "dry_run comes with version 4 of the protocol: an app from before carries the command out.",
+            ),
+        ));
+    }
     if request.v < 3 {
-        // An older request can't carry them: refused, never carried out as if it didn't.
-        if request.cmd.is_some() || request.params.is_some() || request.dry_run {
-            return Err(Reply::refused(
-                Code::BadRequest,
-                crate::i18n::t(
-                    "control.structured.older",
-                    "cmd, params and dry_run come with version 3 of the protocol.",
-                ),
-            ));
-        }
         return Ok((None, None));
     }
     let id = match &request.id {
@@ -1505,12 +1515,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     } else if if_rev.is_empty() && !dry_run {
         send(&args).unwrap_or_else(unsent)
     } else {
-        // Version 3, which an app that doesn't know `if_rev` or `dry_run` refuses rather than
-        // making the change unchecked.
+        // Version 3 for `if_rev`, which an app from before it refuses rather than making the
+        // change unchecked; version 4 for a dry run, which an app from before it (version 3
+        // among them) refuses rather than carrying the command out.
         let if_rev: serde_json::Map<String, serde_json::Value> =
             if_rev.into_iter().map(|(key, rev)| (key, serde_json::Value::String(rev))).collect();
         let request = Request {
-            v: PROTOCOL,
+            v: if dry_run { DRY_RUN } else { 3 },
             args: args.clone(),
             if_rev: (!if_rev.is_empty()).then_some(serde_json::Value::Object(if_rev)),
             dry_run,
@@ -2006,6 +2017,18 @@ fn send_within(
 ) -> Result<Reply, String> {
     let request = Request { v: SENT, args: args.to_vec(), mcp: mcp.cloned(), ..Request::default() };
     send_request(at, &request, most)
+}
+
+/// Sends an assistant's dry run (`sp mcp`), as version 4: an app from before dry runs refuses it,
+/// rather than carrying the command out. (It is marked a check too, which carries nothing out.)
+pub(crate) fn send_dry_run(
+    at: impl FnOnce() -> Option<PathBuf>,
+    args: &[String],
+    mcp: &McpCall,
+) -> Result<Reply, String> {
+    let request =
+        Request { v: DRY_RUN, args: args.to_vec(), mcp: Some(mcp.clone()), dry_run: true, ..Request::default() };
+    send_request(at, &request, None)
 }
 
 /// Sends a whole request (one with more than words: `if_rev`, as version 3) and reads its reply,
@@ -7284,13 +7307,22 @@ mod tests {
         assert!(kept.is_none(), "a dry run is kept by no key");
         let (_, kept) = begin(&mut dry(false)).expect("the change itself");
         assert!(kept.is_some());
-        // Version 2 knows none of them.
+        // Version 2 knows none of them, and version 3 no dry run: an app of either from before
+        // would carry it out. An assistant's dry run (its mark's) the same.
+        let marked = super::McpCall { check: true, dry_run: true, ..super::McpCall::default() };
         for older in [
             Request { v: 2, ..structured("next", serde_json::json!({})) },
             Request { v: 2, args: names(&["next"]), dry_run: true, ..Request::default() },
+            Request { v: 3, args: names(&["next"]), dry_run: true, ..Request::default() },
+            Request { v: 3, args: names(&["next"]), mcp: Some(marked.clone()), ..Request::default() },
+            Request { v: 3, dry_run: true, ..structured("next", serde_json::json!({})) },
         ] {
             assert_eq!(refused(older).code.as_deref(), Some("bad_request"));
         }
+        assert!(
+            begin(&mut Request { v: super::DRY_RUN, mcp: Some(marked), ..structured("next", serde_json::json!({})) })
+                .is_ok()
+        );
     }
 
     /// The quoted words of a match's arms, from `start` to the next `_ =>` at that indent.

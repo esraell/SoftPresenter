@@ -701,6 +701,7 @@ for `hello` still applies, and state updates begin after it.
 
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
+     "takes": ["cmd", "dry_run"],
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
                "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
@@ -711,7 +712,10 @@ last [event](#events) so far (`0` before any); those after it come as they happe
 server's clock in milliseconds since 1970 when it was sent ([times](#times)).
 `you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
 the room's screen shows it (`sp settings set room_name=…`, or the computer's name until one is
-set): a room phone's page shows whose screens it runs.
+set): a room phone's page shows whose screens it runs. `takes` lists what a
+[command](#commands-and-replies) may carry that a server from before didn't take: `cmd` (the
+structured form) and `dry_run`. A server from before ignored `dry_run` and carried the command
+out, so send it only to a server whose snapshot lists it.
 
 ### Changes and versions
 
@@ -826,8 +830,9 @@ as those words are:
 A `cmd` that is no command is refused `unknown_command`; a param missing, one the command hasn't,
 a value of the wrong kind, or params that make another command's words, `usage`, naming the param
 in `data.param`; `args` and `cmd` together, `bad_request`. A param that is a file or a secret is
-never a page's: refused `refused_here` before it is put in any words. With `"dry_run": true` the
-command is only checked, and nothing is done: the role's policy as for any command, then its
+never a page's: refused `refused_here` before it is put in any words. An option is put in the
+words only when given (`"--yes": true`): `--yes` left out is asked for, as typed words without
+it are. With `"dry_run": true` (when the snapshot's `takes` lists it) the command is only checked, and nothing is done: the role's policy as for any command, then its
 `if_rev`, and that the things it acts on are there. Its reply says which command it is, what it
 changes and whether undo takes it back, with `data.dry_run: "policy"`, or the refusal the command
 would get, marked the same way. A command the window asks about first says so

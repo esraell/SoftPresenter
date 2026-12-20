@@ -1030,6 +1030,13 @@ fn a_structured_command_reaches_the_app_as_its_rows_words() {
     let test = start_test("command-structured");
     let token = test.token();
     test.runtime.block_on(async {
+        // The snapshot says the server takes them, so a page may send them.
+        let mut reader = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        reader.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut reader).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["takes"], json!(["cmd", "dry_run"]), "{snapshot}");
+        drop(reader);
         let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
         let messages = [
             (1, json!({"cmd": "playlist.go", "params": {"item": 2, "in": "Sunday"}}), None, None),
