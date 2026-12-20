@@ -1217,12 +1217,14 @@ a comment. A name that fits several objects (a copy keeps its name) is refused w
 | `object info TARGET OBJECT` | One object: the same, with what it shows and each box setting that isn't the usual; its JSON adds `settings`, everything the object keeps (a VoxLive display's address left out) |
 | `object keys` | The settings `object set` and `object add` take |
 | `object add TARGET KIND [WHAT] [key=value…]` | An object, made as the editor's Add menu makes it, then given the settings: `text [WORDS]`, `shape [SHAPE]` (a rectangle when none is named), `media ITEM` (a picture or video from the media bin), `web URL` (at the computer only, as `slide web`), `ndi [SOURCE]`, `airplay`, or `linked WHAT`, one of Add › Linked Text's choices there (`Clock`, `Slide Notes`, a timer by its name…; the stage's for a stage layout, a template's own for a template). A text box added to a template holds the main words if no box does (on a Bible template, then the reference), or else is fixed text, as the Theme Editor settles it |
-| `object set TARGET OBJECT key=value…` | Changes an object as the inspector's tabs do: its box (`x`, `y`, `w`, `h`, `rotation`, `opacity`, `flip_h`, `flip_v`, `name`, `hidden`, `locked`), fill (`behind`, a shape's `fill`, `gradient`, `gradient_to`, `gradient_angle`), outline (`stroke`, `stroke_color`) and shadow (`box_shadow`, `box_shadow_color`, `_opacity`, `_angle`, `_offset`, `_blur`); a text box's `text` and every `slide style` key; a shape's `shape` and a rectangle's `corners`; a picture's `fit`; a web page box's `url` (at the computer only); an NDI box's `source`, `scaling`, `quality` and `sound`; and builds (`build_in`, `build_in_side`, `_seconds`, `_delay`, `_start`, `_paragraphs`, and the same for `build_out`). Nothing is changed when one setting is wrong |
+| `object set TARGET OBJECT key=value…` | Changes an object as the inspector's tabs do: its box (`x`, `y`, `w`, `h`, `rotation`, `opacity`, `flip_h`, `flip_v`, `name`, `hidden`, `locked`), fill (`behind`, a shape's `fill`, `gradient`, `gradient_to`, `gradient_angle`), outline (`stroke`, `stroke_color`) and shadow (`box_shadow`, `box_shadow_color`, `_opacity`, `_angle`, `_offset`, `_blur`); a text box's `text` and every `slide style` key; a shape's `shape` and a rectangle's `corners`; a picture's `fit`; a web page box's `url` (at the computer only); an NDI box's `source`, `scaling`, `quality` and `sound`; and builds (`build_in`, `build_in_side`, `_seconds`, `_delay`, `_start`, `_paragraphs`, and the same for `build_out`; on a slide or a prop only, as the inspector's Animation tab is). Nothing is changed when one setting is wrong |
 | `object delete TARGET OBJECT` | Deletes it |
 | `object duplicate TARGET OBJECT` | A copy beside it, as Cmd-D makes one; the copy keeps the name |
 | `object order TARGET OBJECT front\|forward\|backward\|bottom\|N` | Bring to Front, Bring Forward, Send Backward, Send to Back (`bottom` or `back`), or number N from the bottom. On a template its boxes for words stay above (or below) its shapes, as the Theme Editor keeps them |
 | `object rename TARGET OBJECT NAME` | Renames it (a box named after its role keeps following it) |
 | `object hide TARGET OBJECT [on\|off]`, `object lock TARGET OBJECT [on\|off]` | Hides it from the screens or shows it again; locks it, so a click on the canvas leaves it, or unlocks it |
+| `object builds TARGET` | A slide's or a prop's builds, as the inspector's Animation tab shows them: each object with one, how it comes on and goes off ("Fly In from left, on a click of Next, over 0.6 s"), then the Click order, the order clicks of Next set them going (each build in that waits for a click, one for each paragraph of one that comes a paragraph at a time, from the bottom object up, then each build out). Its JSON: `objects` (as `object list` gives them, with `build_in` and `build_out`: `effect`, `side` for `fly`, `seconds`, `delay`, `start` `slide` or `click`, and `paragraphs` coming in; `null` for none) and `clicks` (`step`, the object's `number`, `id` and `name`, `build` `in` or `out`, `effect`). The order follows the objects' order: `object order` changes it |
+| `object build TARGET OBJECT in\|out [none\|dissolve\|fly\|zoom] [key=value…]` | How an object comes on (`in`) or goes off (`out`), as the Animation tab's two rows set it: the effect (a new one starts with the usual settings, a change keeps the ones there; `none` takes it off), then `side=left\|right\|top\|bottom` (for `fly`), `seconds=0-10`, `delay=0-30`, and coming in `start=slide\|click` and, for a text box, `paragraphs=on\|off`. With no effect, the build there takes the settings. A build out always waits for a click. Builds are for a slide's and a prop's objects; a template's and a stage layout's have none, and are refused |
 
 A template's boxes for words have ids that stay the same from one command to the next. `slide
 SONG N` and `stage objects LAYOUT` give each object's `id` in their JSON too.
@@ -1254,6 +1256,13 @@ Buttons pages or room phones.
     the prop Welcome: Star is number 1 of 2 from the bottom.
     $ sp undo
     Put the objects of the prop Welcome back as they were. The original change was made from the command line.
+    $ sp object build prop Welcome Star in fly side=left start=click
+    the prop Welcome: Star build in Fly In, build in From Left, build in on a click.
+    $ sp object builds prop Welcome
+    the prop Welcome, the objects with builds:
+     2. Star: comes on: Fly In from left, on a click of Next, over 0.6 s; goes off: stays until the slide changes.
+    Click order:
+     1. Star: Fly In (in)
 
 ## Playlists and libraries
 

@@ -373,7 +373,8 @@ Settings for object set and object add (key=value):
   web       url=ADDRESS (at the computer only)
   ndi       source=NAME   scaling=fit|fill|stretch   quality=full|light   sound=on|off
   airplay   scaling=fit|fill|stretch
-  builds    build_in=none|dissolve|fly|zoom   build_in_side=left|right|top|bottom
+  builds    (on slides and props only; sp object build sets them too)
+            build_in=none|dissolve|fly|zoom   build_in_side=left|right|top|bottom
             build_in_seconds=0-10   build_in_delay=0-30   build_in_start=slide|click
             build_in_paragraphs=on|off   build_out=none|dissolve|fly|zoom   build_out_side=…
             build_out_seconds=0-10   build_out_delay=0-30
@@ -512,6 +513,151 @@ fn set_build(object: &mut Object, key: &str, value: &str) -> Option<Result<Strin
             _ => return Err(format!("{key} isn't a setting of a build. See: sp object keys")),
         })
     })())
+}
+
+/// Whether a target's objects come on and go off by builds, as the inspector's Animation tab is
+/// shown for them: a slide's and a prop's, not a template's or a stage layout's.
+pub fn has_builds(target: &Target) -> bool {
+    matches!(target, Target::Slide { .. } | Target::Prop { .. })
+}
+
+/// The refusal of builds where a target's objects have none.
+pub fn no_builds(target: &Target) -> String {
+    format!("{} has no builds: objects come on and go off by builds on slides and props only.", target.noun())
+}
+
+/// Refuses build settings (`build_in…`, `build_out…`) for a target whose objects have no builds
+/// (see [`has_builds`]).
+pub fn builds_allowed(target: &Target, settings: &[String]) -> Result<(), String> {
+    let asks = settings.iter().any(|setting| {
+        setting.split_once('=').is_some_and(|(key, _)| {
+            let key = plain(key);
+            key.starts_with("build_in") || key.starts_with("build_out")
+        })
+    });
+    if asks && !has_builds(target) { Err(no_builds(target)) } else { Ok(()) }
+}
+
+/// How `object build` is typed after its object.
+pub const BUILD_WORDS: &str = "in|out [none|dissolve|fly|zoom] [side=left|right|top|bottom] [seconds=0-10] \
+                               [delay=0-30] [start=slide|click] [paragraphs=on|off]";
+
+/// `object build`'s words, `in|out [EFFECT] [key=value…]`, as the settings [`set`] takes: each key
+/// the build's own (`side=left` coming in is `build_in_side=left`). With no effect, the build there
+/// keeps its own and takes the settings.
+pub fn build_settings(words: &[String]) -> Result<Vec<String>, String> {
+    let [which, rest @ ..] = words else { return Err(BUILD_WORDS.to_owned()) };
+    let which = match plain(which).as_str() {
+        "in" => "build_in",
+        "out" => "build_out",
+        _ => return Err(BUILD_WORDS.to_owned()),
+    };
+    let mut settings = Vec::new();
+    let mut rest = rest;
+    if let [effect, more @ ..] = rest
+        && !is_setting(effect)
+    {
+        settings.push(format!("{which}={effect}"));
+        rest = more;
+    }
+    for setting in rest {
+        let (key, value) = setting.split_once('=').ok_or_else(|| BUILD_WORDS.to_owned())?;
+        settings.push(format!("{which}_{}={value}", plain(key)));
+    }
+    if settings.is_empty() {
+        return Err(BUILD_WORDS.to_owned());
+    }
+    Ok(settings)
+}
+
+fn side_word(side: sp_model::Direction) -> &'static str {
+    match side {
+        sp_model::Direction::FromLeft => "left",
+        sp_model::Direction::FromRight => "right",
+        sp_model::Direction::FromTop => "top",
+        sp_model::Direction::FromBottom => "bottom",
+    }
+}
+
+fn effect_word(effect: sp_model::BuildEffect) -> &'static str {
+    match effect {
+        sp_model::BuildEffect::Dissolve => "dissolve",
+        sp_model::BuildEffect::Fly => "fly",
+        sp_model::BuildEffect::Zoom => "zoom",
+    }
+}
+
+/// A build as data, in the words `object build` takes; `null` for none.
+pub fn build_data(build: Option<sp_model::Build>, coming_in: bool) -> Value {
+    let Some(build) = build else { return Value::Null };
+    let mut data = json!({
+        "effect": effect_word(build.effect),
+        "seconds": build.seconds,
+        "delay": build.delay,
+        // A build out always waits for a click.
+        "start": if build.on_click || !coming_in { "click" } else { "slide" },
+    });
+    if build.effect == sp_model::BuildEffect::Fly {
+        data["side"] = json!(side_word(build.direction));
+    }
+    if coming_in {
+        data["paragraphs"] = json!(build.by_paragraph);
+    }
+    data
+}
+
+/// What a build does, as the Animation tab says it under its row: `Dissolve, on a click of Next,
+/// over 0.6 s.`, or what happens with none.
+pub fn build_said(build: Option<sp_model::Build>, coming_in: bool) -> String {
+    let Some(build) = build else {
+        return (if coming_in { "shows with the slide, at once" } else { "stays until the slide changes" }).to_owned();
+    };
+    let mut parts = vec![build.effect.name(coming_in).to_owned()];
+    if build.effect == sp_model::BuildEffect::Fly {
+        let side = side_word(build.direction);
+        parts[0] = format!("{} {} {side}", parts[0], if coming_in { "from" } else { "to" });
+    }
+    parts.push(
+        match (coming_in, build.on_click) {
+            (true, true) => "on a click of Next",
+            (true, false) => "with the slide",
+            (false, _) => "when Next is clicked",
+        }
+        .to_owned(),
+    );
+    if coming_in && build.by_paragraph {
+        parts.push("a paragraph at a time".to_owned());
+    }
+    parts.push(format!("over {} s", build.seconds));
+    if build.delay > 0.0 {
+        parts.push(format!("after {} s", build.delay));
+    }
+    parts.join(", ")
+}
+
+/// The order clicks of Next set a slide's builds going in, as the Animation tab's Click order
+/// lists it: each object's build in that waits for a click (one for each paragraph of one that
+/// comes a paragraph at a time), in the objects' order from the bottom, then each build out. Each
+/// step in words, and as data.
+pub fn click_order(slide: &sp_model::Slide) -> (Vec<String>, Vec<Value>) {
+    let mut lines = Vec::new();
+    let mut data = Vec::new();
+    for (step, (at, coming_in)) in slide.click_steps().into_iter().enumerate() {
+        let Some(object) = slide.objects.get(at) else { continue };
+        let Some(build) = (if coming_in { object.build_in } else { object.build_out }) else { continue };
+        let name = crate::slide_cli::object_name(object);
+        let which = if coming_in { "in" } else { "out" };
+        lines.push(format!("{:>2}. {name}: {} ({which})", step + 1, build.effect.name(coming_in)));
+        data.push(json!({
+            "step": step + 1,
+            "number": at + 1,
+            "id": object.id.to_string(),
+            "name": name,
+            "build": which,
+            "effect": effect_word(build.effect),
+        }));
+    }
+    (lines, data)
 }
 
 /// Changes an object's settings as the inspector's tabs change them (see [`SET_KEYS`]), and says
@@ -923,6 +1069,52 @@ mod tests {
         assert_eq!(text, "Good\nmorning");
         assert_eq!(style.size, Some(90.0));
         assert!(set(&mut title, place, &words(&["size=nine"])).is_err());
+    }
+
+    /// `object build`'s words are the Animation tab's settings, as `set` takes them; and builds are
+    /// refused where the tab isn't shown (a template's and a stage layout's objects).
+    #[test]
+    fn a_build_is_set_as_the_animation_tab_sets_it_on_slides_and_props_only() {
+        let settings = build_settings(&words(&["in", "fly", "side=left", "Seconds=1", "start=click"])).expect("words");
+        assert_eq!(
+            settings,
+            words(&["build_in=fly", "build_in_side=left", "build_in_seconds=1", "build_in_start=click"])
+        );
+        assert_eq!(build_settings(&words(&["OUT", "delay=2"])), Ok(words(&["build_out_delay=2"])));
+        assert!(build_settings(&words(&["in"])).is_err());
+        assert!(build_settings(&words(&["sideways", "fly"])).is_err());
+        let place = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        let mut sun = Object::shape(Shape::Star);
+        set(&mut sun, place, &settings).expect("a build in");
+        let build = sun.build_in.expect("a build in");
+        assert_eq!(
+            (build.effect, build.direction, build.seconds, build.on_click),
+            (sp_model::BuildEffect::Fly, sp_model::Direction::FromLeft, 1.0, true)
+        );
+        assert_eq!(build_said(sun.build_in, true), "Fly In from left, on a click of Next, over 1 s");
+        assert_eq!(build_said(None, false), "stays until the slide changes");
+        assert_eq!(build_data(sun.build_in, true)["side"], "left");
+        assert_eq!(build_data(sun.build_in, true)["start"], "click");
+        // A build out waits for a click, always; a build out has no start of its own.
+        set(&mut sun, place, &build_settings(&words(&["out", "dissolve"])).expect("words")).expect("a build out");
+        assert_eq!(build_data(sun.build_out, false)["start"], "click");
+        assert!(set(&mut sun, place, &words(&["build_out_start=slide"])).is_err());
+        // The order clicks set them going: the build in on a click, then the build out.
+        let mut title = Object::text(Role::primary(), "Hello");
+        title.build_in = Some(sp_model::Build::of(sp_model::BuildEffect::Dissolve));
+        let slide = sp_model::Slide::new(vec![title, sun]);
+        let (order, steps) = click_order(&slide);
+        assert_eq!(order.len(), 2, "{order:?}");
+        assert_eq!(steps[0]["number"], 2);
+        assert_eq!(steps[0]["build"], "in");
+        assert_eq!(steps[1]["build"], "out");
+        // Builds only where the tab is.
+        let prop = Target::Prop { prop: "Welcome".into() };
+        let stage = Target::StageLayout { layout: "Band".into() };
+        assert_eq!(builds_allowed(&prop, &words(&["build_in=fly"])), Ok(()));
+        assert!(builds_allowed(&stage, &words(&["build_in=fly"])).unwrap_err().contains("has no builds"));
+        assert!(builds_allowed(&stage, &words(&["Build_Out_Seconds=2"])).is_err());
+        assert_eq!(builds_allowed(&stage, &words(&["opacity=50", "text=build_in=x"])), Ok(()));
     }
 
     /// A place in the editors' Objects list (front first, counted before the move) that takes an

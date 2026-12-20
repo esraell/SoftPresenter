@@ -4305,7 +4305,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   editor's Add menu has (text, a shape, a picture or video from the media bin, a web page at the
   computer, NDI, AirPlay, linked text), `object set` changes what the inspector's tabs change
   (box, fill, outline, shadow, words and their look, shape, media, NDI and builds), and `object
-  delete|duplicate|order|rename|hide|lock` do what the editor's do. Each is one step for undo and
+  delete|duplicate|order|rename|hide|lock` do what the editor's do. `object builds` reads a slide's
+  or a prop's builds and their click order as the Animation tab shows them, and `object build`
+  sets how an object comes on or goes off as its two rows do. Each is one step for undo and
   reaches the screens as the editor's changes do.
 - Reading a playlist from the command line, for a script or a control page: `slides item N [in
   PLAYLIST]` lists an item's slides, a saved Bible passage's too (made as opening it would make

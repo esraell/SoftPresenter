@@ -229,7 +229,24 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("words", &["hide", "show"]),
     // The objects of a slide, a prop, a template or a stage layout: listed, read and changed as
     // the editors change them (a web page box only at the computer: `control_refusal`).
-    ("object", &["list", "info", "keys", "add", "set", "delete", "duplicate", "order", "rename", "hide", "lock"]),
+    (
+        "object",
+        &[
+            "list",
+            "info",
+            "keys",
+            "builds",
+            "add",
+            "set",
+            "delete",
+            "duplicate",
+            "order",
+            "rename",
+            "hide",
+            "lock",
+            "build",
+        ],
+    ),
     // What values hold, and which item of a list shows; making, changing and removing a value
     // is done at the computer.
     ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
@@ -354,7 +371,7 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("slide", &["item", "#"]),
     // The objects of a slide, a prop, a template or a stage layout, listed and read; changing
     // them keeps something.
-    ("object", &["list", "info", "keys"]),
+    ("object", &["list", "info", "keys", "builds"]),
     ("playlists", &["", "--rev"]),
     ("libraries", &[""]),
     // A library's songs by its number, or shown in the window.
@@ -674,7 +691,7 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The objects of slides, props, templates and stage layouts: made commands after room
         // phones were given what they have, and changing them is none of theirs. Listing and
         // reading them stay open.
-        ("object", "add" | "set" | "delete" | "duplicate" | "order" | "rename" | "hide" | "lock") => Some(2),
+        ("object", "add" | "set" | "delete" | "duplicate" | "order" | "rename" | "hide" | "lock" | "build") => Some(2),
         _ => None,
     }
 }
@@ -1963,6 +1980,7 @@ mod tests {
         "bible options verses=off",
         "stage frame L 1 x=1",
         "stage picture L off",
+        "object build prop P Sun in dissolve",
         "undo",
         "redo",
         "notices clear",
@@ -2530,6 +2548,7 @@ mod tests {
         "audio playlist use Walk-in",
         "audio playlist rename Walk-in to Prelude",
         "canva stop",
+        "object build prop P Sun in dissolve",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -2586,7 +2605,7 @@ mod tests {
         ("songs", &[]),
         ("slides", &[]),
         ("slide", &[]),
-        ("object", &["add", "set", "delete", "duplicate", "order", "rename", "hide", "lock"]),
+        ("object", &["add", "set", "delete", "duplicate", "order", "rename", "hide", "lock", "build"]),
         ("playlists", &[]),
         ("libraries", &[]),
         ("library", &["delete"]),

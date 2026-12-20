@@ -704,6 +704,15 @@ const MESSAGE_KEYS: &[Key] = &[
     Key { key: "name", value: ANY_WORD },
 ];
 
+/// A build's settings, after `object build … in|out [EFFECT]`, as the Animation tab has them.
+const BUILD_KEYS: &[Key] = &[
+    Key { key: "side", value: Param::Choice { key: "side", values: &["left", "right", "top", "bottom"] } },
+    Key { key: "seconds", value: Param::Number { key: "seconds", min: 0.0, max: 10.0, unit: Unit::Seconds } },
+    Key { key: "delay", value: Param::Number { key: "delay", min: 0.0, max: 30.0, unit: Unit::Seconds } },
+    Key { key: "start", value: Param::Choice { key: "start", values: &["slide", "click"] } },
+    Key { key: "paragraphs", value: ON_OFF_VALUE },
+];
+
 /// A live value's settings (`live_values::options`); `name=` with `value edit` only.
 const VALUE_KEYS: &[Key] = &[
     Key { key: "kind", value: Param::Choice { key: "kind", values: &["text", "number", "picture", "record", "list"] } },
@@ -2745,6 +2754,29 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Lock an object so a click on the slide leaves it, or unlock it.")
         .ex(&["object lock template Evening Lyrics Logo", "object lock template Evening Lyrics Logo off"]),
+    // The inspector's Animation tab, which slides and props have (a template's and a stage
+    // layout's objects have no builds): its Click order, read, and its two rows.
+    row("object.builds", Slides, &["object", "builds"], Read, Everyone)
+        .params(&[TARGET])
+        .since(UNRELEASED)
+        .says("How each object of a slide or a prop comes on and goes off, and the order clicks set them going.")
+        .ex(&["object builds slide \"Amazing Grace\" 2", "object builds prop Welcome"]),
+    row("object.build", Slides, &["object", "build"], Edit, NotButtons)
+        .params(&[
+            TARGET,
+            OBJECT,
+            Param::Choice { key: "build", values: &["in", "out"] },
+            Param::Optional(&Param::Choice { key: "effect", values: &["none", "dissolve", "fly", "zoom"] }),
+            Param::Settings { keys: BUILD_KEYS },
+        ])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("How an object of a slide or a prop comes on or goes off, as the Animation tab sets it.")
+        .ex(&[
+            "object build prop Welcome Sun in fly side=left seconds=1 start=click",
+            "object build slide \"Amazing Grace\" 2 main out dissolve",
+            "object build prop Welcome Sun in delay=0.5",
+        ]),
     // Screens and settings.
     row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
     row("decklink", Screens, &["decklink"], Read, Everyone)

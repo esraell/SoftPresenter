@@ -4334,6 +4334,38 @@ fn objects_are_made_changed_and_undone_from_the_command_line() {
     copy.quit().assert_clean(&run);
 }
 
+/// The build tab, the Theme Editor's and the Stage editor's lists, and the Props tab's settings,
+/// from the command line, each through the editor's own steps: one step for undo where the
+/// editor's is, and reaching the screens as the editor's changes do.
+#[test]
+fn builds_templates_stage_layouts_and_props_from_the_command_line() {
+    let Some(run) = Run::new("builds_templates_stage_layouts_and_props_from_the_command_line") else { return };
+    let copy = run.start(&[]);
+
+    // Builds: a prop's star flies in on a click of Next; one step for undo. A stage layout's
+    // objects have none, as the inspector has no Animation tab there.
+    copy.ok(&["prop", "new", "Welcome"]);
+    copy.ok(&["object", "add", "prop", "Welcome", "shape", "star", "name=Sun"]);
+    let built = copy.ok(&["object", "build", "prop", "Welcome", "Sun", "in", "fly", "side=left", "start=click"]);
+    say(&format!("object build: {}", built.text));
+    let builds = copy.ok(&["object", "builds", "prop", "Welcome"]);
+    say(&format!("object builds: {}", builds.text));
+    assert_eq!(builds.data["clicks"][0]["name"], "Sun", "{:?}", builds.data);
+    assert_eq!(builds.data["objects"][0]["build_in"]["side"], "left", "{:?}", builds.data);
+    assert_eq!(builds.data["objects"][0]["build_in"]["start"], "click");
+    copy.ok(&["object", "build", "prop", "Welcome", "Sun", "in", "seconds=2"]);
+    assert_eq!(copy.ok(&["object", "builds", "prop", "Welcome"]).data["objects"][0]["build_in"]["seconds"], 2.0);
+    copy.ok(&["undo"]);
+    copy.ok(&["undo"]);
+    let none = copy.ok(&["object", "builds", "prop", "Welcome"]);
+    assert!(none.text.contains("No builds wait for a click"), "{}", none.text);
+    copy.refused(&["object", "build", "stage", "Words Only", "1", "in", "dissolve"], "has no builds");
+    copy.refused(&["object", "set", "stage", "Words Only", "1", "build_in=dissolve"], "has no builds");
+    copy.refused(&["object", "builds", "stage", "Words Only"], "has no builds");
+
+    copy.quit().assert_clean(&run);
+}
+
 /// The video inputs from the command line: listed as Add a video input lists them, and the
 /// bin's input tiles made, given another input (on the screens too), renamed and muted, each by
 /// the window's own request.

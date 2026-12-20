@@ -1343,6 +1343,23 @@ pub const SECTIONS: &[Section] = &[
                 &["object.hide", "object.lock"],
                 &[],
             ),
+            line(
+                "object builds TARGET",
+                &["object.builds"],
+                &[
+                    "how each object of a slide or a prop comes on and goes off,",
+                    "and the order clicks of Next set them going",
+                ],
+            ),
+            line(
+                "object build TARGET OBJECT in|out [none|dissolve|fly|zoom] [key=value…]",
+                &["object.build"],
+                &[
+                    "how an object of a slide or a prop comes on or goes off, as the",
+                    "Animation tab sets it: side=left|right|top|bottom seconds=0-10",
+                    "delay=0-30 start=slide|click paragraphs=on|off",
+                ],
+            ),
         ],
     },
     Section {
@@ -1906,9 +1923,9 @@ mod tests {
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
-        // or a stage layout, less the one that gives the general names (`presentation …`), which
-        // names words, not a shape of its own.
-        assert_eq!(commands, 326, "the help's command lines");
+        // or a stage layout and 2 for their builds, less the one that gives the general names
+        // (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 328, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

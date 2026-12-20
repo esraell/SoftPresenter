@@ -133,7 +133,7 @@ fn box_id(template: Uuid, role: &str) -> Uuid {
 }
 
 impl App {
-    /// `object list|info|keys|add|set|delete|duplicate|order|rename|hide|lock …`.
+    /// `object list|info|keys|add|set|delete|duplicate|order|rename|hide|lock|build|builds …`.
     pub(crate) fn ctl_object(&mut self, args: &[String]) -> Result<Reply, String> {
         let verb = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         if verb == "keys" && args.len() == 2 {
@@ -148,20 +148,38 @@ impl App {
             "order" => format!("object order {TARGET_WORDS} OBJECT front|forward|backward|bottom|N"),
             "rename" => format!("object rename {TARGET_WORDS} OBJECT NAME"),
             "hide" | "lock" => format!("object {verb} {TARGET_WORDS} OBJECT [on|off]"),
+            "builds" => format!("object builds {TARGET_WORDS}"),
+            "build" => format!("object build {TARGET_WORDS} OBJECT {}", objects::BUILD_WORDS),
             _ => format!(
-                "object list|info|add|set|delete|duplicate|order|rename|hide|lock {TARGET_WORDS} …, object keys"
+                "object list|info|add|set|delete|duplicate|order|rename|hide|lock|build|builds {TARGET_WORDS} …, object keys"
             ),
         };
         let (target, rest) = Target::parse(args.get(2..).unwrap_or_default()).ok_or_else(|| usage.clone())?;
         match (verb.as_str(), rest) {
             ("list", []) => self.objects_list(target),
             ("info", [object]) => self.object_info(target, object),
-            ("add", [_, ..]) => self.change_objects(target, None, |app, opened| app.add_object(opened, rest)),
+            ("add", [_, ..]) => {
+                objects::builds_allowed(&target, rest)?;
+                self.change_objects(target, None, |app, opened| app.add_object(opened, rest))
+            }
             ("set", [object, settings @ ..]) if !settings.is_empty() => {
+                objects::builds_allowed(&target, settings)?;
                 self.change_objects(target, Some(object), |_, opened| {
                     let at = selected(opened)?;
                     let place = opened.place_of(&opened.draft.slide.objects[at]);
                     let said = objects::set(&mut opened.draft.slide.objects[at], place, settings)?;
+                    Ok(said.join(", "))
+                })
+            }
+            ("builds", []) => self.object_builds(target),
+            // The Animation tab's two rows: how the object comes on, and how it goes off.
+            ("build", [object, build @ ..]) if !build.is_empty() => {
+                let settings = objects::build_settings(build).map_err(|_| usage.clone())?;
+                objects::builds_allowed(&target, &settings)?;
+                self.change_objects(target, Some(object), move |_, opened| {
+                    let at = selected(opened)?;
+                    let place = opened.place_of(&opened.draft.slide.objects[at]);
+                    let said = objects::set(&mut opened.draft.slide.objects[at], place, &settings)?;
                     Ok(said.join(", "))
                 })
             }
@@ -506,6 +524,46 @@ impl App {
             format!("{}, from the bottom up:\n{}", opened.title, lines.join("\n"))
         };
         Ok(Reply::with(text, json!({"of": opened.about(), "objects": data})))
+    }
+
+    /// `object builds TARGET`: how each of a slide's or a prop's objects with a build comes on and
+    /// goes off, and the order clicks of Next set them going, as the Animation tab shows them.
+    fn object_builds(&mut self, target: Target) -> Result<Reply, String> {
+        if !objects::has_builds(&target) {
+            return Err(objects::no_builds(&target));
+        }
+        let opened = self.open_objects(target)?;
+        let slide = &opened.draft.slide;
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        for (number, object) in slide.objects.iter().enumerate() {
+            if object.build_in.is_none() && object.build_out.is_none() {
+                continue;
+            }
+            lines.push(format!(
+                "{:>2}. {}: comes on: {}; goes off: {}.",
+                number + 1,
+                crate::slide_cli::object_name(object),
+                objects::build_said(object.build_in, true),
+                objects::build_said(object.build_out, false)
+            ));
+            let mut facts = objects::facts(object, number, opened.place_of(object));
+            facts["build_in"] = objects::build_data(object.build_in, true);
+            facts["build_out"] = objects::build_data(object.build_out, false);
+            data.push(facts);
+        }
+        let (order, steps) = objects::click_order(slide);
+        let mut text = if lines.is_empty() {
+            format!("{}: no object has a build.", opened.title)
+        } else {
+            format!("{}, the objects with builds:\n{}", opened.title, lines.join("\n"))
+        };
+        if order.is_empty() {
+            text.push_str("\nNo builds wait for a click. Next goes straight to the next slide.");
+        } else {
+            text.push_str(&format!("\nClick order:\n{}", order.join("\n")));
+        }
+        Ok(Reply::with(text, json!({"of": opened.about(), "objects": data, "clicks": steps})))
     }
 
     /// `object info TARGET OBJECT`: one object, with all it keeps.

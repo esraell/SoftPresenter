@@ -1603,8 +1603,8 @@ pub fn only_reads(args: &[String]) -> bool {
         // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
         // item N SLIDE …`, not `slide text …`.
         "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
-        // `object list …`, `object info …` and `object keys`, not a change.
-        "object" => matches!(word(1).as_str(), "list" | "info" | "keys"),
+        // `object list …`, `object info …`, `object builds …` and `object keys`, not a change.
+        "object" => matches!(word(1).as_str(), "list" | "info" | "keys" | "builds"),
         _ => false,
     }
 }
@@ -2479,6 +2479,12 @@ Objects on a slide, a prop, a template or a stage layout (each change is one ste
                                to Back, or number N from the bottom
   object rename TARGET OBJECT NAME
   object hide TARGET OBJECT [on|off] | object lock TARGET OBJECT [on|off]
+  object builds TARGET         how each object of a slide or a prop comes on and goes off,
+                               and the order clicks of Next set them going
+  object build TARGET OBJECT in|out [none|dissolve|fly|zoom] [key=value…]
+                               how an object of a slide or a prop comes on or goes off, as the
+                               Animation tab sets it: side=left|right|top|bottom seconds=0-10
+                               delay=0-30 start=slide|click paragraphs=on|off
 
 Screens and settings
   screens                      each screen and what it is doing
@@ -6737,6 +6743,8 @@ mod tests {
             ("object list prop Welcome", false),
             ("OBJECT INFO stage Band 2", false),
             ("object keys", false),
+            ("object builds prop Welcome", false),
+            ("object build prop Welcome Sun in dissolve", true),
             ("object add prop Welcome text Hello", true),
             ("Object Hide prop Welcome Bar off", true),
             ("a-command-not-made-yet", true),
