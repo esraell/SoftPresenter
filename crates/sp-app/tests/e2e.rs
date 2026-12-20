@@ -11431,6 +11431,231 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     copy.quit().assert_clean(&run);
 }
 
+/// A prop that follows live values, as the owner makes a fundraiser's: its total in words and a
+/// bar filled to raised out of goal, linked with `prop link`, shown over a song's slide. Each
+/// total set reaches the prop on screen: its words in `props` and the bar's width and the words'
+/// reach in the pictures an audience screen on NDI was sent (told by how bright parts of them
+/// are, never by pixels); and the prop keeps its value as the slide underneath changes. A bar
+/// of the song's theme's own (`theme link`) follows the total too. Then, with that screen
+/// see-through and a key of it on NDI too (a switcher's fill and key), each change is painted
+/// once for NDI, never again for the key, which is made from the fill's picture
+/// (`SOFTPRESENTER_TRACE_LIVE` counts the pictures painted for each change).
+#[test]
+fn a_prop_follows_live_values_over_the_slides_and_its_key() {
+    let name = "a_prop_follows_live_values_over_the_slides_and_its_key";
+    let Some(run) = Run::new(name) else { return };
+    // A song in a theme of its own, whose templates then get a white bar along the very bottom.
+    let copy = run.start(&[]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["song", "new", "Alpha", "--words", &song_text(&[("Verse 1", "One"), ("Verse 2", "Two")])]);
+    copy.ok(&["song", "theme", "Alpha", "Evening"]);
+    copy.refused(&["theme", "link", "Evening", "Nothing", "Track", "fields"], "Nothing");
+    copy.quit().assert_clean(&run);
+    let file = std::fs::read_dir(run.data.join("Themes"))
+        .expect("the themes' folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
+        .unwrap_or_else(|| panic!("the Evening theme's file{}", run.context()));
+    let mut theme: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the theme")).expect("JSON");
+    let mut templates = Vec::new();
+    for (at, template) in theme["theme"]["templates"].as_array_mut().expect("templates").iter_mut().enumerate() {
+        templates.push(template["name"].as_str().expect("a template's name").to_owned());
+        template["objects"] = serde_json::json!([{
+            "id": format!("6f0e1c52-8d1e-4d39-9f38-1a2b3c4d6f{at:02}"),
+            "name": "Track",
+            "frame": {"x": 100.0, "y": 990.0, "w": 1000.0, "h": 40.0},
+            "fill": {"r": 255, "g": 255, "b": 255, "a": 255},
+            "kind": "shape",
+            "shape": "rectangle"
+        }]);
+    }
+    std::fs::write(&file, serde_json::to_string_pretty(&theme).expect("JSON")).expect("the theme's file");
+    // The prop as the editor saves it: the total's words along the top, big and white, and a
+    // white bar 1000 wide along the bottom, clear of the slide's words in the middle.
+    let white = serde_json::json!({"r": 255, "g": 255, "b": 255, "a": 255});
+    let prop = serde_json::json!([{
+        "id": "5f2b1a3c-0000-4000-8000-000000000001",
+        "name": "Fundraiser",
+        "slide": {"id": "5f2b1a3c-0000-4000-8000-000000000002", "objects": [
+            {"id": "5f2b1a3c-0000-4000-8000-000000000003", "name": "Raised",
+             "frame": {"x": 100, "y": 40, "w": 1720, "h": 160}, "kind": "text", "text": "{fundraiser.raised:money}",
+             "style": {"size": 110, "weight": 700, "fill": white, "align": "left", "valign": "middle"}},
+            {"id": "5f2b1a3c-0000-4000-8000-000000000004", "name": "Bar",
+             "frame": {"x": 100, "y": 900, "w": 1000, "h": 60}, "fill": white, "kind": "shape", "shape": "rectangle"}
+        ]}
+    }]);
+    std::fs::write(run.data.join("props.json"), serde_json::to_string_pretty(&prop).unwrap()).expect("the prop");
+    // Sampled in each picture sent: the prop's bar's first half, which every total here fills;
+    // from 55% to 85% of it, which only the second fills; past its end, which none does; the
+    // part of the top a long total's words reach and a short one's don't; and the middle of
+    // the theme's bar.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_NDI", "Fill"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "150,910,400,40;650,910,300,40;1120,910,200,40;560,60,440,120;600,995,300,30"),
+        ("SOFTPRESENTER_TRACE_LIVE", "1"),
+    ]);
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    let linked = copy.ok(&["prop", "link", "Fundraiser", "Raised", "fields"]);
+    assert!(linked.text.contains("Raised follows"), "{}", linked.text);
+    copy.ok(&["prop", "link", "Fundraiser", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"]);
+    copy.refused(&["prop", "link", "Fundraiser", "Nothing", "fields"], "Nothing");
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["prop", "show", "Fundraiser"]);
+    const WITHIN: Duration = Duration::from_secs(30);
+    let prop_shows = |what: &str| {
+        let began = Instant::now();
+        loop {
+            let props = copy.ok(&["props"]).data;
+            let prop = &props[0];
+            if prop["on"] == true && prop["shown_words"] == serde_json::json!([what]) {
+                return;
+            }
+            assert!(began.elapsed() < WITHIN, "the prop never showed {what}: {props}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The pictures sent from a place in the log on, with the screen each was handed to: each
+    // part's brightness, in the order above.
+    let sent_to = |from: usize| -> Vec<(String, Vec<f64>)> {
+        run.log()
+            .get(from..)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                line.split_once("Testing aid: the NDI picture of the audience screen ")?.1.split_once(" is ")
+            })
+            .map(|(id, means)| (id.to_owned(), means.split_whitespace().filter_map(|mean| mean.parse().ok()).collect()))
+            .filter(|(_, means): &(String, Vec<f64>)| means.len() == 5)
+            .collect()
+    };
+    let sent = |from: usize| -> Vec<Vec<f64>> { sent_to(from).into_iter().map(|(_, means)| means).collect() };
+    let sent_until = |from: usize, what: &str, ready: &dyn Fn(&[f64]) -> bool| -> Vec<f64> {
+        let began = Instant::now();
+        loop {
+            if let Some(last) = sent(from).last().filter(|last| ready(last)) {
+                return last.clone();
+            }
+            assert!(began.elapsed() < WITHIN, "{what} was never sent: {:?}{}", sent(from).last(), run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let (lit, dark) = (|mean: f64| mean > 180.0, |mean: f64| mean < 60.0);
+    // Half way: the bar's first half only, and a short total.
+    let from = run.log().len();
+    copy.ok(&["value", "set-many", r#"{"fundraiser": {"raised": 25000, "goal": 50000}}"#]);
+    prop_shows("$25,000");
+    let half = sent_until(from, "the bar half full", &|means| {
+        lit(means[0]) && dark(means[1]) && dark(means[2]) && lit(means[4])
+    });
+    // Nine tenths, and a long total: the bar reaches further, the words too, and never past.
+    let from = run.log().len();
+    copy.ok(&["value", "set-many", r#"{"fundraiser": {"raised": 1125000, "goal": 1250000}}"#]);
+    prop_shows("$1,125,000");
+    let most = sent_until(from, "the bar nine tenths full", &|means| lit(means[0]) && lit(means[1]) && dark(means[2]));
+    assert!(most[3] > half[3] + 5.0, "the longer total's words reach further: {half:?} then {most:?}");
+    // The slide underneath changes, with a dissolve: the prop stays on with its value in every
+    // picture sent through it and after it.
+    let from = run.log().len();
+    copy.ok(&["go", "Alpha", "2"]);
+    copy.assert_live("Alpha", 2);
+    let began = Instant::now();
+    while !run.log().get(from..).unwrap_or_default().contains(" fade of ") {
+        assert!(began.elapsed() < WITHIN, "the dissolve to the next slide never ended{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    prop_shows("$1,125,000");
+    let through = sent(from);
+    assert!(!through.is_empty(), "nothing was sent as the slide changed{}", run.context());
+    for means in &through {
+        assert!(
+            lit(means[0]) && lit(means[1]) && dark(means[2]) && (means[3] - most[3]).abs() < 5.0,
+            "a picture as the slide changed lost the prop or its value: {means:?}, against {most:?}: {through:?}"
+        );
+    }
+    // The theme's bar, linked in every template, follows the total too: under a tenth leaves
+    // its middle dark, where it was drawn whole before.
+    for template in &templates {
+        let reply = copy.ok(&[
+            "theme",
+            "link",
+            "Evening",
+            template,
+            "Track",
+            "fill",
+            "fundraiser.raised",
+            "/",
+            "fundraiser.goal",
+        ]);
+        assert!(reply.text.contains("Track follows"), "{}", reply.text);
+    }
+    let from = run.log().len();
+    copy.ok(&["value", "set", "fundraiser.raised", "100000"]);
+    prop_shows("$100,000");
+    sent_until(from, "the theme's bar under a tenth full", &|means| dark(means[1]) && dark(means[4]));
+    copy.ok(&["theme", "link", "Evening", &templates[0], "Track", "off"]);
+    // A key of the screen, made see-through, as a switcher takes them. The key's source is
+    // handed each change's picture (the fill's pixels, which it makes its key from); and each
+    // change is painted once for NDI, never again for the key.
+    // (The screen SOFTPRESENTER_NDI adds is called NDI.)
+    let fill: std::collections::HashSet<String> = sent_to(0).into_iter().map(|(id, _)| id).collect();
+    copy.ok(&["screen", "set", "NDI", "background=see-through"]);
+    copy.ok(&["screen", "add", "audience", "Key", "on", "ndi", "Key"]);
+    copy.ok(&["screen", "set", "Key", "key=NDI"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    let err_from = std::fs::read_to_string(&copy.err).unwrap_or_default().len();
+    for (raised, words, far) in
+        [("250000", "$250,000", false), ("1125000", "$1,125,000", true), ("375000", "$375,000", false)]
+    {
+        let from = run.log().len();
+        copy.ok(&["value", "set", "fundraiser.raised", raised]);
+        prop_shows(words);
+        let began = Instant::now();
+        loop {
+            let to = |key: bool| {
+                sent_to(from).into_iter().rev().find(|(id, _)| fill.contains(id) != key).map(|(_, means)| means)
+            };
+            let reaches = |means: &Option<Vec<f64>>| {
+                means.as_ref().is_some_and(|means| if far { lit(means[1]) } else { dark(means[1]) })
+            };
+            if reaches(&to(false)) && reaches(&to(true)) {
+                break;
+            }
+            assert!(
+                began.elapsed() < WITHIN,
+                "the fill and its key weren't both handed {words}: {:?} and {:?}{}",
+                to(false),
+                to(true),
+                run.context()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let err = std::fs::read_to_string(&copy.err).unwrap_or_default();
+    let handed: Vec<(f64, [u32; 3])> = err
+        .get(err_from..)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once("trace live values: handed to the screens ")?.1.split_once(" ms after"))
+        .filter_map(|(took, rest)| {
+            let counts = rest.split_once("pictures painted: ")?.1;
+            let numbers: Vec<u32> = counts.split_whitespace().filter_map(|word| word.parse().ok()).collect();
+            Some((took.parse().ok()?, <[u32; 3]>::try_from(numbers).ok()?))
+        })
+        .collect();
+    say(&format!(
+        "{name}: for each change, ms from the screens' thread having it to the pictures handed over, and the \
+         pictures painted (windows, NDI and DeckLink, preview): {handed:?}"
+    ));
+    assert!(!handed.is_empty(), "no change of the values was drawn: {err}{}", run.context());
+    assert!(handed.iter().all(|(_, [_, ndi, _])| *ndi <= 1), "a change painted more than once for NDI: {handed:?}");
+    assert!(handed.iter().any(|(_, [_, ndi, _])| *ndi == 1), "no change painted for NDI: {handed:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
 /// except that one that has finished begins again from the top: a countdown that has reached
 /// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start

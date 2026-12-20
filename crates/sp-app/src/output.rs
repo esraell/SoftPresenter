@@ -299,7 +299,9 @@ pub(crate) fn filled_announcement(
 
 /// Testing aid: `SOFTPRESENTER_TRACE_LIVE` also says on the standard error when a change of the
 /// live values came to the screens' thread and when the drawing that shows it was handed to the
-/// screens (on a display's planes: its commit made, shown at the display's next refresh).
+/// screens (on a display's planes: its commit made, shown at the display's next refresh), with
+/// how many pictures were painted for it, for the windows, for NDI and DeckLink, and for the
+/// preview (a key is made from its fill's picture, and painted for none).
 fn trace_values() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SOFTPRESENTER_TRACE_LIVE").is_some())
@@ -3449,6 +3451,10 @@ struct Output {
     live_values_after: Option<Instant>,
     /// Testing aid (`trace_values`): when a change of the live values not yet drawn came.
     values_came: Option<Instant>,
+    /// Testing aid (`trace_values`): the pictures painted since then, by where they go: the
+    /// screens' windows, NDI and DeckLink (a see-through screen and its keys are one picture),
+    /// and the operator's preview.
+    values_paints: [u32; 3],
     /// The playing video's latest picture, and the texture on the GPU its pixels are sent
     /// into: one for each video, so the picture a fade starts from keeps the old video's.
     video_picture: Option<Picture>,
@@ -4378,6 +4384,7 @@ impl Output {
             next_live_values: None,
             live_values_after: None,
             values_came: None,
+            values_paints: [0; 3],
             video_picture: None,
             video_texture: None,
             capture_pictures: HashMap::new(),
@@ -7734,7 +7741,11 @@ impl Output {
         self.end_round();
         if let Some(came) = self.values_came.take() {
             let (took, now) = (came.elapsed().as_secs_f64() * 1000.0, crate::live_values::now_ms());
-            eprintln!("trace live values: handed to the screens {took:.1} ms after they came, at {now} ms");
+            let [windows, ndi, preview] = std::mem::take(&mut self.values_paints);
+            eprintln!(
+                "trace live values: handed to the screens {took:.1} ms after they came, at {now} ms; pictures painted: \
+                 {windows} for windows, {ndi} for NDI and DeckLink, {preview} for the preview"
+            );
         }
     }
 
@@ -7756,6 +7767,14 @@ impl Output {
             self.pretend_slow.as_ref().is_some_and(|slow| slow.left > 0 && self.started.elapsed() >= slow.after);
         if self.pretend_slow.is_some() {
             self.painter.wait_at_most(pretending.then_some(Duration::ZERO));
+        }
+        if self.values_came.is_some() {
+            let at = match what {
+                For::Ndi(_) => 1,
+                For::Preview => 2,
+                _ => 0,
+            };
+            self.values_paints[at] += 1;
         }
         let painting = Instant::now();
         let painted = if see_through {
@@ -8302,6 +8321,9 @@ impl Output {
     /// is to be drawn.
     fn trace_values_came(&mut self, changed: &HashSet<String>) {
         if trace_values() {
+            if self.values_came.is_none() {
+                self.values_paints = [0; 3];
+            }
             self.values_came.get_or_insert_with(Instant::now);
             let now = crate::live_values::now_ms();
             eprintln!("trace live values: {} changed came to the screens at {now} ms", changed.len());
