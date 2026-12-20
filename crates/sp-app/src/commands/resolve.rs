@@ -235,6 +235,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
             [_] if on_off(0) => pick("atem.switch"),
             _ => None,
         },
+        // Alone it reads each input's sound; an input and what to set it to set it.
+        "atem audio" => either(rest.is_empty(), "atem.audio", "atem.audio-set"),
         "atem dsk" => pick(if has("tie") {
             "atem.dsk-tie"
         } else if has("premultiplied") {

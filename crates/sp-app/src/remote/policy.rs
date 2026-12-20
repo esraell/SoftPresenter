@@ -822,6 +822,26 @@ mod tests {
         }
     }
 
+    /// A device paired to run the show (Companion, a Stream Deck: the Buttons role) sets a
+    /// picture value to a web address, as a page signed in with the password does. The fetch
+    /// keeps its own guards whoever set it: never this computer or its local network, and its
+    /// size and time limits (`pictures::remote`). A phone joined by the room's code sets no value.
+    #[test]
+    fn a_paired_device_may_set_a_picture_value_to_a_web_address() {
+        let lines = [
+            "value set speaker https://example.org/ann.jpg",
+            "value set testimonial.photo http://example.org/faces/bob.png",
+            r#"value set-many {"testimonial.photo":"https://example.org/cy.jpg","speaker":"https://example.org/d.jpg"}"#,
+            "value set needs.current.photo https://example.org/needs/1.jpg",
+        ];
+        for line in lines {
+            for role in [Role::Buttons, Role::Control] {
+                assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
+            }
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for Room");
+        }
+    }
+
     /// A page sees how the sources are doing; adding, changing, pausing or trying one (which
     /// reads any address or file it is given, and can hold a token) is the computer's alone.
     #[test]
@@ -1202,6 +1222,9 @@ mod tests {
             "atem cut",
             "atem stream start",
             "atem keyer fill 7 key 8",
+            "atem audio",
+            "atem audio 7 on",
+            "atem allow audio",
         ];
         for line in closed {
             for role in [Role::Buttons, Role::Control, Role::Room, Role::Main] {
@@ -1348,6 +1371,8 @@ mod tests {
         "message new N",
         "message set N text=hi",
         "prop new P",
+        "prop link P Raised fields",
+        "theme link Main Lyrics Bar fill fundraiser.raised",
         "timer new T countdown 5",
         "timer delete T",
         "theme duplicate Christmas",
@@ -1901,6 +1926,9 @@ mod tests {
         "theme delete Christmas --yes",
         "library delete Hymns",
         "prop delete Logo",
+        "prop link Fundraiser Raised fields",
+        "prop link Fundraiser Bar fill fundraiser.raised / fundraiser.goal",
+        "theme link Evening Lyrics Total show-when fundraiser.raised",
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
@@ -2023,6 +2051,7 @@ mod tests {
         "prop.move",
         "prop.set",
         "prop.set-picture",
+        "prop.link",
         "macro.delete",
         "macro.startup",
         "audio.pause-set",
@@ -2060,6 +2089,7 @@ mod tests {
         "theme.template-delete",
         "theme.template-rename",
         "theme.template-move",
+        "theme.link",
         "slide.add-blank",
         "slide.add-media",
         "object.add",

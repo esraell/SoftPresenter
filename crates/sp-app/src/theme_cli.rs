@@ -520,11 +520,12 @@ impl crate::App {
         Ok(Reply::done(format!("Removed the {}; its file is in the Trash.", names[at])))
     }
 
-    /// `theme templates|main|duplicate|rename|delete|box|template …`.
+    /// `theme templates|main|duplicate|rename|delete|box|link|template …`.
     pub(crate) fn ctl_theme(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "theme templates THEME | theme main THEME | theme duplicate THEME [as NAME] | theme rename THEME to NAME | \
                      theme delete THEME --yes | theme box THEME TEMPLATE BOX key=value… | theme template THEME TEMPLATE for=songs|bible|both|none | \
-                     theme template add|duplicate|delete|rename|move THEME …";
+                     theme template add|duplicate|delete|rename|move THEME … | \
+                     theme link THEME TEMPLATE OBJECT fields|picture|fill|show-when|off …";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         let words = args.get(2..).unwrap_or_default();
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
@@ -650,6 +651,7 @@ impl crate::App {
                 Ok(Reply::done(format!("Deleted the theme {}.", names[at])))
             }
             "box" => self.theme_box(words),
+            "link" => self.theme_link(words),
             "template" => match template_verb(args) {
                 Some(verb) => self.template_change(verb, words.get(1..).unwrap_or_default()),
                 None => self.theme_template(words),
@@ -724,6 +726,51 @@ impl crate::App {
         self.theme_saved_and_shown(at);
         let template_name = self.themes[at].templates[t].name.clone();
         Ok(Reply::done(format!("{}, {template_name}, {}: {}.", names[at], labels[b], said.join(", "))))
+    }
+
+    /// `theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when
+    /// PATH | off [WHAT]`: what live values change on one of a template's layout objects (the
+    /// shapes, pictures and text the layout puts behind or in front of a slide's words, not the
+    /// boxes for those words), in the words and the one way `slide link` has
+    /// (`slide_cli::Link`). Every slide drawn with the template shows it; saved as `theme box`'s
+    /// changes are. Theme, template and object are each one word, or quoted; the object is named
+    /// as `object … template THEME TEMPLATE` names it (`commands::objects::find`: its number
+    /// among the boxes for words too, as the editor stacks them, its name, role or `#ID`).
+    fn theme_link(&mut self, words: &[String]) -> Result<Reply, String> {
+        let usage = format!("theme link THEME TEMPLATE OBJECT {}", crate::slide_cli::LINK_WORDS);
+        let [theme, template, object, what, rest @ ..] = words else { return Err(usage) };
+        let link = crate::slide_cli::Link::parse(what, rest, &usage)?;
+        let opened = self.open_objects(crate::commands::objects::Target::Template {
+            theme: theme.clone(),
+            template: template.clone(),
+        })?;
+        let crate::object_cli::Place::Template { theme: at, template: t } = opened.place else {
+            return Err("That template is gone.".to_owned());
+        };
+        let (theme_name, template_name) = (self.themes[at].name.clone(), self.themes[at].templates[t].name.clone());
+        let kept = &self.themes[at].templates[t].objects;
+        if kept.is_empty() {
+            return Err(format!(
+                "{theme_name}, {template_name}, has no objects of its own to link (its boxes for words take their words from each slide)."
+            ));
+        }
+        let which = opened.find(object)?;
+        let named = &opened.draft.slide.objects[which];
+        let Some(own) = kept.iter().position(|kept| kept.id == named.id) else {
+            return Err(format!(
+                "{theme_name}, {template_name}: {} is a box for a slide's words, which takes its words from each slide; theme link changes the template's own objects (its shapes, pictures and text).",
+                crate::slide_cli::object_name(named)
+            ));
+        };
+        let mut changed = kept[own].clone();
+        link.put_on(&mut changed)?;
+        let said = crate::slide_cli::follows(
+            &crate::slide_cli::object_name(&changed),
+            &crate::slide_cli::link_words(&changed),
+        );
+        self.themes[at].templates[t].objects[own] = changed;
+        self.theme_saved_and_shown(at);
+        Ok(Reply::done(format!("{theme_name}, {template_name}: {said}")))
     }
 
     /// `theme template THEME TEMPLATE for=songs|bible|both|none`: what a template is for.

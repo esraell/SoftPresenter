@@ -5,7 +5,13 @@
 //!
 //! The state is written byte by byte from the documented layouts, not with the client's own
 //! code, so the two can't agree by sharing a mistake.
+//!
+//! Its sound mixer takes a change of an input's sound as a real one does: it reads the command
+//! by its own layout, sets only what the command's mask names, and tells every client the
+//! channel as it now is. A mask that named more than the mix option would show in what comes
+//! back.
 
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,6 +24,19 @@ use super::wire::{self, Header};
 pub const STREAM_KEY: &str = "live_SECRET-KEY-0123456789";
 /// The address it streams to, which is as private.
 pub const STREAM_URL: &str = "rtmp://a.rtmp.example.invalid/live2";
+
+/// One channel of an input's sound, as the pretend switcher holds it. The numbers are the
+/// wire's: on the Fairlight mixer off 1, on 2, AFV 4, and the options it takes as those bits; on
+/// the classic mixer off 0, on 1, AFV 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    pub takes: u8,
+    pub mix: u8,
+    /// Fairlight's fader and gain in hundredths of a dB; the classic mixer's gain is 32768 for
+    /// 0 dB.
+    pub fader: i32,
+    pub gain: i32,
+}
 
 struct Sess {
     peer: SocketAddr,
@@ -50,6 +69,11 @@ pub struct Inner {
     pub goodbyes: u32,
     /// Every datagram that came, as it came.
     pub seen: Vec<Vec<u8>>,
+    /// Its sound mixer is the classic one (`CAMI`, `AMIP`); otherwise Fairlight (`CFSP`,
+    /// `FASP`).
+    pub classic: bool,
+    /// Each input's channels, by the input and the channel's number (0 on the classic mixer).
+    pub sound: BTreeMap<(u16, i64), Sound>,
     sessions: Vec<Sess>,
     to_push: Vec<Vec<u8>>,
     given: u16,
@@ -80,7 +104,7 @@ impl Fake {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket on this computer");
         socket.set_read_timeout(Some(Duration::from_millis(5))).expect("a timeout");
         let address = socket.local_addr().expect("its address");
-        let inner = Arc::new(Mutex::new(Inner { dump, ..Inner::default() }));
+        let inner = Arc::new(Mutex::new(Inner { dump, sound: studio_sound(), ..Inner::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let (shared, stopping) = (inner.clone(), stop.clone());
         let thread = std::thread::spawn(move || run(&socket, &shared, &stopping));
@@ -218,13 +242,65 @@ fn took(socket: &UdpSocket, inner: &mut Inner, datagram: &[u8], peer: SocketAddr
         }
         if header.id == (inner.sessions[at].last_from_client + 1) % wire::MAX_ID {
             inner.sessions[at].last_from_client = header.id;
-            inner.received.extend(wire::commands(payload).map(|(name, body)| (name, body.to_vec())));
+            let commands: Vec<([u8; 4], Vec<u8>)> =
+                wire::commands(payload).map(|(name, body)| (name, body.to_vec())).collect();
+            for (name, body) in &commands {
+                mix(inner, *name, body);
+            }
+            inner.received.extend(commands);
         } else if !wire::covers(inner.sessions[at].last_from_client, header.id) {
             // Ahead of its turn: not acknowledged, so the client sends from the lost one again.
             return;
         }
         let reply = Header { flags: wire::ACK, session: header.session, acked: header.id, resend_from: 0, id: 0 };
         let _ = socket.send_to(&wire::datagram(reply, &[]).expect("an ack"), peer);
+    }
+}
+
+fn u16_at(body: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([body[at], body[at + 1]])
+}
+
+fn i32_at(body: &[u8], at: usize) -> i32 {
+    i32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]])
+}
+
+/// A change to an input's sound, set as its mask says, and told to every client. A command too
+/// short, for the other mixer, or for a channel it hasn't changes nothing.
+fn mix(inner: &mut Inner, name: [u8; 4], body: &[u8]) {
+    match (&name, inner.classic) {
+        // The mask at 0 (two bytes): 0x0002 the gain at 20, 0x0080 the fader at 40, 0x0100 the
+        // mix option at 44; the input at 2 and the channel's number at 8.
+        (b"CFSP", false) if body.len() >= 48 => {
+            let (mask, input) = (u16_at(body, 0), u16_at(body, 2));
+            let source = i64::from_be_bytes(body[8..16].try_into().expect("eight bytes"));
+            let Some(sound) = inner.sound.get_mut(&(input, source)) else { return };
+            if mask & 0x0002 != 0 {
+                sound.gain = i32_at(body, 20);
+            }
+            if mask & 0x0080 != 0 {
+                sound.fader = i32_at(body, 40);
+            }
+            if mask & 0x0100 != 0 {
+                sound.mix = body[44];
+            }
+            let told = fairlight_source(input, source, *sound);
+            inner.to_push.push(told);
+        }
+        // The mask at 0 (one byte): 1 the mix option at 4, 2 the gain at 6; the input at 2.
+        (b"CAMI", true) if body.len() >= 12 => {
+            let (mask, input) = (body[0], u16_at(body, 2));
+            let Some(sound) = inner.sound.get_mut(&(input, 0)) else { return };
+            if mask & 1 != 0 {
+                sound.mix = body[4];
+            }
+            if mask & 2 != 0 {
+                sound.gain = i32::from(u16_at(body, 6));
+            }
+            let told = classic_input(input, *sound);
+            inner.to_push.push(told);
+        }
+        _ => {}
     }
 }
 
@@ -362,6 +438,59 @@ pub fn disk(id: u32, seconds_left: u32, status: u16, name: &str) -> Vec<u8> {
     wire::command(b"RTMD", &body)
 }
 
+/// Which mixer: `_FAC` (Fairlight) or `_AMC` (classic), with its count of inputs first.
+pub fn mixer(classic: bool, inputs: u8) -> Vec<u8> {
+    wire::command(if classic { b"_AMC" } else { b"_FAC" }, &[inputs, 1, 0, 0])
+}
+
+/// A channel of an input on the Fairlight mixer, 52 bytes as a Mini Extreme ISO sends it: the
+/// input at 0, the channel's number at 8, stereo (1) or mono (0) at 16, the gain at 20, the
+/// balance at 40, the fader at 44, the options it takes at 48, its option at 49. A real one
+/// leaves odd bytes in the gaps; so does this.
+pub fn fairlight_source(input: u16, source: i64, sound: Sound) -> Vec<u8> {
+    let mut body = vec![0u8; 52];
+    body[..2].copy_from_slice(&input.to_be_bytes());
+    body[2..4].copy_from_slice(&[0x42, 0x50]);
+    body[8..16].copy_from_slice(&source.to_be_bytes());
+    body[16] = u8::from(source == -65280);
+    body[20..24].copy_from_slice(&sound.gain.to_be_bytes());
+    body[28] = 6;
+    body[42..44].copy_from_slice(&[0xfb, 0x50]);
+    body[44..48].copy_from_slice(&sound.fader.to_be_bytes());
+    body[48] = sound.takes;
+    body[49] = sound.mix;
+    wire::command(b"FASP", &body)
+}
+
+/// An input on the classic mixer, 16 bytes: the input at 0, its kind at 2 (0 a picture's sound),
+/// its option at 8, its gain at 10.
+pub fn classic_input(input: u16, sound: Sound) -> Vec<u8> {
+    let mut body = vec![0u8; 16];
+    body[..2].copy_from_slice(&input.to_be_bytes());
+    body[6..8].copy_from_slice(&[0, 2]);
+    body[8] = sound.mix;
+    body[10..12].copy_from_slice(&(sound.gain as u16).to_be_bytes());
+    wire::command(b"AMIP", &body)
+}
+
+/// The studio's Fairlight mixer: camera 1 split into mono (left -256, right -255), the other
+/// cameras and our fill and key in stereo (-65280), all off, and two microphones that take no
+/// AFV, on. Camera 2's fader is down 12 dB, and its gain up 3.
+pub fn studio_sound() -> BTreeMap<(u16, i64), Sound> {
+    let off = Sound { takes: 7, mix: 1, fader: 0, gain: 0 };
+    let mut sound = BTreeMap::new();
+    sound.insert((1, -256), off);
+    sound.insert((1, -255), off);
+    for input in 2..=8 {
+        sound.insert((input, -65280), off);
+    }
+    sound.insert((2, -65280), Sound { fader: -1200, gain: 300, ..off });
+    for microphone in [1301, 1302] {
+        sound.insert((microphone, -65280), Sound { takes: 3, mix: 2, fader: 0, gain: 0 });
+    }
+    sound
+}
+
 /// A studio's switcher as it stands before a stream: a Mini Extreme ISO in 1080p23.98, two
 /// cameras, our fill on input 7 and key on input 8 in downstream keyer 1, off air. `program` is
 /// the camera on program.
@@ -392,7 +521,9 @@ pub fn studio(on_program: u16) -> Vec<Vec<u8>> {
         macro_slot(4, "Open the show"),
         macro_run(false, 0),
     ];
+    let sound = studio_sound().into_iter().map(|((input, source), sound)| fairlight_source(input, source, sound));
     let last = vec![
+        mixer(false, 10),
         stream_state(1),
         wire::command(b"SRSS", &[0, 0x5b, 0x8d, 0x80, 0, 3, 0, 0]),
         stream_service(),
@@ -401,7 +532,7 @@ pub fn studio(on_program: u16) -> Vec<Vec<u8>> {
         disk(1, 12_000, 1, "Studio SSD"),
         // One a client has never heard of.
         wire::command(b"Zzzz", &[1, 2, 3, 4]),
-        wire::command(b"InCm", &[1, 0, 0, 0]),
     ];
-    [first, inputs, mix, keyers, last].iter().map(|commands| commands.concat()).collect()
+    let audio: Vec<Vec<u8>> = sound.chain([wire::command(b"InCm", &[1, 0, 0, 0])]).collect();
+    [first, inputs, mix, keyers, last, audio].iter().map(|commands| commands.concat()).collect()
 }

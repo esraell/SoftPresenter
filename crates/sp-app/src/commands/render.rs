@@ -445,6 +445,14 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
+                "prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]",
+                &["prop.link"],
+                &[
+                    "what live values change on one of a prop's objects, as slide",
+                    "link (a prop on screen shows it at once)",
+                ],
+            ),
+            line(
                 "macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME",
                 &["macro.new", "macro.add", "macro.remove", "macro.delete"],
                 &[
@@ -789,6 +797,14 @@ pub const SECTIONS: &[Section] = &[
                 &["start or stop streaming | recording"],
             )
             .at(53),
+            line(
+                "atem audio | atem audio INPUT on|off|afv",
+                &["atem.audio", "atem.audio-set"],
+                &[
+                    "each input's sound in the switcher's mixer | an input's sound",
+                    "on, off or following the video (AFV), by number or name",
+                ],
+            ),
             line(
                 "deck | deck list",
                 &["deck"],
@@ -1179,6 +1195,15 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("theme template rename THEME TEMPLATE [in VERSION] to NAME", &["theme.template-rename"], &[]),
             line("theme template move THEME TEMPLATE [in VERSION] up|down|N", &["theme.template-move"], &[]),
+            line(
+                "theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]",
+                &["theme.link"],
+                &[
+                    "what live values change on one of a template's own objects (its",
+                    "shapes, pictures and text, not the boxes for a slide's words), as",
+                    "slide link",
+                ],
+            ),
             line(
                 "version list",
                 &["version.list"],
@@ -2151,9 +2176,11 @@ mod tests {
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
         // or a stage layout, 2 for their builds, 5 for a theme's templates, 3 for the stage
         // layouts and 2 for props, 1 for the lists with revisions, 1 for `until`, 1 for `agents
-        // log` and 1 for the lists with each thing's id (`media --ids`…), less the one that gives
-        // the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 342, "the help's command lines");
+        // log`, 1 for the lists with each thing's id (`media --ids`…) and 3 for live values on a
+        // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
+        // `atem audio`), less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(commands, 345, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

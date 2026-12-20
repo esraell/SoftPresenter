@@ -570,6 +570,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `prop new NAME [PICTURE]`, `prop delete NAME` | A prop showing a picture, or its name in words (deleted at once; `sp undo` puts it back) |
 | `prop rename NAME to NEW`, `prop duplicate NAME`, `prop move NAME up\|down\|N` | Renames a prop, copies it (after it, "… copy"), or moves it one place up or down the list, or to number N. A prop open in the editor stays open; a copy isn't opened |
 | `prop set NAME key=value…` | The Props tab's settings: `name=`, `clears=SECONDS\|on\|off` (Clears itself; `on` is 30 seconds, as the switch starts) and `picture=ITEM`, a picture of the media bin that becomes all the prop shows (one step for `sp undo`, as the tab's Picture is). Nothing changes when one setting is wrong; a prop on screen shows the change when it is next shown. Its objects are changed with `object … prop NAME` |
+| `prop link PROP OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values one of a prop's objects follows, in the same words as `slide link` ([Live values](#live-values)). A prop on screen shows the change at once and keeps its time there; `sp undo` takes it back. `props --json` gives a prop on screen that follows values its `shown_words` and `shown_pictures`, as the screens show them. The object is named as `object … prop PROP` names it: its number, name or `#ID` |
 | `timer start\|stop\|reset NAME` | A timer |
 | `timer new NAME countdown M:SS \| to HH:MM \| up [to M:SS]` | A timer counting down from a length (`30` alone is 30 minutes), down to a time of day (`23:00` or `11:00 pm`), or up. Replies show the target in the app computer's clock format |
 | `timer set NAME countdown …\|to …\|up …\|overrun on\|off\|name NEW`, `timer rename OLD to NEW`, `timer delete NAME` | Changes a timer, or deletes it (at once; `sp undo` puts it back). As its settings in the window: a new length keeps it running, and another kind starts it again, stopped. A new name goes into every message that shows the timer, in the same change; a name another timer has is refused |
@@ -724,7 +725,9 @@ whole list. `value set-many` answers with the paths that changed, and `value nex
 
 **Objects that follow values.** Besides a box's fields, a picture can show a picture value, a
 shape can be drawn to a share of its width (a progress bar), and any object can show only while
-a value holds something: `slide link` below sets each. A value with a picture changes as a
+a value holds something: `slide link` below sets each on a slide's object, `prop link` on a
+prop's (a fundraiser's total and bar that stay up over every slide) and `theme link` on a
+template's own. A value with a picture changes as a
 whole: while its new picture is coming, the screens keep what they showed of it, words and
 picture, so a testimonial never shows a new name with the last person's face. Pictures from a
 web address are fetched off the screens' thread, and never from this computer or its own
@@ -1212,7 +1215,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [DIRECTION] [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
 | `slide macro SONG N MACRO\|none`, `slide timer SONG N TIMER\|none` | A macro the slide runs, or a timer it starts, when it goes on screen (what dropping the macro's or the timer's card on the slide does); one it has already stays as it is. `none` takes them all off, `MACRO off` or `TIMER off` only that one. `slide SONG N` lists them with its actions ("Run Macro: NAME", "Start Timer: NAME") |
-| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). Not for a theme's layout boxes or props yet |
+| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). `prop link` and `theme link` do the same for a prop's objects and a template's own |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"`. Replies label VoxLive live displays and omit their addresses. In the object description's JSON, the label goes in `"page"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |
 
@@ -1541,6 +1544,7 @@ listed, and the other rules alone name them.
 | `theme template duplicate THEME TEMPLATE to VERSION` | A copy of one of the usual templates in one of the theme's versions, as the version's Add a Copy Of |
 | `theme template delete THEME TEMPLATE [in VERSION]` | Deletes a template at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. A theme keeps one usual template; a version's last takes the version out of the theme (undo puts both back). Bible slides that used it use the template that suits them best |
 | `theme template rename THEME TEMPLATE [in VERSION] to NAME`, `theme template move THEME TEMPLATE [in VERSION] up\|down\|N` | Renames a template; moves it one place up or down the list, or to number N |
+| `theme link THEME TEMPLATE OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values one of a template's own objects follows (its shapes, pictures and text; not the boxes for a slide's words, which take their words from each slide), in the same words as `slide link`. Every slide drawn with the template shows it, on every screen with that theme. The object is named as `object … template THEME TEMPLATE` names it: its number (the boxes for words are counted too), name or `#ID`; a box for words is refused |
 
 With `in VERSION` these work on one of the theme's versions' templates (`theme templates` lists
 them). A Theme Editor open on the theme keeps the template it has open; while a slide is on
@@ -2056,11 +2060,11 @@ for a test on a real desk.
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
 | `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
 | `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
-| `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording |
+| `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
 | `atem connect ADDRESS` | Connects to it, now and at each start. It is only read unless a kind of action is allowed |
 | `atem off`, `atem on` | Connects to nothing, with the address kept; connects again |
 | `atem disconnect` | Disconnects and forgets the address |
-| `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key |
+| `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key, and whether the sound sent with the fill goes into the program (only On does: the fill is keyed, never on program, so AFV never opens) |
 | `atem allow SWITCH…\|all`, `atem forbid SWITCH…\|all` | Which kinds of action may be sent to it. None, as it comes |
 | `atem keyer [N] fill INPUT key INPUT [straight]` | Which of its inputs take SoftPresenter's fill and key, and which keyer (`atem check` reads it back) |
 | `atem cut`, `atem auto` | Preview to program, at once or with the switcher's transition (switches `cut`, `auto`) |
@@ -2072,6 +2076,8 @@ for a test on a real desk.
 | `atem macro run NAME\|NUMBER`, `atem macro stop` | Runs one of its macros, or stops the one running (`macro`) |
 | `atem label INPUT NAME [short ABCD]` | An input's name on the switcher, and its four-letter short name (`label`) |
 | `atem stream start\|stop`, `atem record start\|stop` | Starts or stops its stream or its recording (`stream`, `record`) |
+| `atem audio` | Each input's sound as its mixer (classic or Fairlight) has it: off (muted), on or AFV, and the fader; an input split into mono shows its left and right. JSON: `mixer`, `inputs` (`input`, `name`, `channels` with `source`, `mix`, `offers`, `level` in hundredths of a dB), `fill_sound` |
+| `atem audio INPUT on\|off\|afv` | Sets an input's sound in the switcher's mixer, every channel of it; the input by its number or name. Only with the `audio` switch on (`atem allow audio`). It changes nothing else of the input: not its gain, fader or balance. A microphone input can't be set to AFV |
 
 An action is sent only while its switch (in brackets) is allowed with `atem allow`, and is
 refused with the reason when the switcher isn't connected or hasn't the input, keyer or macro

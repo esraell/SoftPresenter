@@ -11,6 +11,8 @@
   "control.undo.redid_import": "Импорт повторён.",
   "control.undo.prop_before": "Накладка «{name}» снова показывает то, что было до выбора картинки.",
   "control.undo.prop_again": "В накладку «{name}» снова поставлена выбранная картинка.",
+  "control.undo.prop_links_before": "Накладка «{name}» снова следует прежним значениям в эфире.",
+  "control.undo.prop_links_again": "Накладка «{name}» снова следует своим значениям в эфире.",
   "control.undo.backdrop_again": "«{name}» снова служит заставкой.",
   "control.undo.objects_back": "{kind} «{name}»: объекты снова такие, как были.",
   "control.undo.objects_again": "{kind} «{name}»: изменение объектов сделано снова.",

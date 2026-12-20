@@ -2135,6 +2135,9 @@ Layers and controls
   prop set NAME name=… clears=SECONDS|on|off picture=ITEM
                                the Props tab's settings: Clears itself, and a picture from
                                the media bin (undo takes a picture back)
+  prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on one of a prop's objects, as slide
+                               link (a prop on screen shows it at once)
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
                                steps: clear all|slide|media|props|messages|audio|announcements,
                                show|hide message NAME, show|hide prop NAME, start|stop|reset timer
@@ -2237,6 +2240,9 @@ Layers and controls
   atem macro run NAME|NUMBER | atem macro stop    run one of its macros | stop it
   atem label INPUT NAME [short ABCD]    an input's name on the switcher, and its short one
   atem stream start|stop | atem record start|stop    start or stop streaming | recording
+  atem audio | atem audio INPUT on|off|afv
+                               each input's sound in the switcher's mixer | an input's sound
+                               on, off or following the video (AFV), by number or name
   deck | deck list             the Stream Decks plugged into this computer (those left alone
                                too), and every page's keys with what each does
   deck page next|previous|NUMBER|NAME    turn the decks' page
@@ -2364,6 +2370,10 @@ Themes
                                last template takes the version with it)
   theme template rename THEME TEMPLATE [in VERSION] to NAME
   theme template move THEME TEMPLATE [in VERSION] up|down|N
+  theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on one of a template's own objects (its
+                               shapes, pictures and text, not the boxes for a slide's words), as
+                               slide link
   version list                 the theme versions (other templates for a moment in the service,
                                such as the offering), the themes that have each, and the one on
   version add NAME to THEME [from TEMPLATE…]
@@ -3977,10 +3987,25 @@ impl crate::App {
         let on = |id: sp_model::Uuid| state.props_live.iter().any(|(have, _)| have.id == id);
         let lines: Vec<String> =
             state.props.iter().map(|p| format!("{}{}", p.name, if on(p.id) { " (on screen)" } else { "" })).collect();
+        // A prop on screen that follows live values: its words and the values' pictures, as the
+        // screens show them (as `status` gives the live slide's).
+        let live = state.live_values.shared();
+        let shown = |id: sp_model::Uuid| {
+            let (prop, _) = state.props_live.iter().find(|(have, _)| have.id == id)?;
+            Some((crate::links::shown_words(&prop.slide, &live), crate::links::shown_pictures(&prop.slide, &live)))
+        };
         let data: Vec<serde_json::Value> = state
             .props
             .iter()
-            .map(|p| serde_json::json!({"id": p.id, "name": p.name, "on": on(p.id), "clears_after": p.auto_clear}))
+            .map(|p| {
+                let mut entry =
+                    serde_json::json!({"id": p.id, "name": p.name, "on": on(p.id), "clears_after": p.auto_clear});
+                if let Some((words, pictures)) = shown(p.id) {
+                    entry["shown_words"] = serde_json::json!(words);
+                    entry["shown_pictures"] = serde_json::json!(pictures);
+                }
+                entry
+            })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
@@ -7244,6 +7269,7 @@ mod tests {
             "help song",
             "bible text John 3:16",
             "bible search valley",
+            "atem audio",
         ] {
             assert!(only_reads(&words(read)), "{read} only reads");
         }
@@ -7271,6 +7297,8 @@ mod tests {
             "playlist passage John 3:16 in Friday",
             "song text River words.txt",
             "library add River to Hymns",
+            "atem audio 7 on",
+            "atem allow audio",
             "something new",
         ] {
             assert!(!only_reads(&words(change)), "{change} is logged");

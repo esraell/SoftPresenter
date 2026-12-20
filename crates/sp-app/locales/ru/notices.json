@@ -565,6 +565,7 @@
   "notices.undo.label.import": "импорт",
   "notices.undo.label.samples": "добавление образцов фонов",
   "notices.undo.label.prop_picture": "смена картинки в накладке «{name}»",
+  "notices.undo.label.prop_links": "изменение значений в эфире в накладке «{name}»",
   "notices.undo.label.backdrop": "смена заставки",
   "notices.undo.label.objects": "изменение объектов «{name}» ({kind})",
   "notices.undo.label.deleted": "{kind} «{name}» (удаление)",

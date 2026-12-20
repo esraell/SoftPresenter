@@ -8,6 +8,18 @@
 //! **The stream key is never read.** `SRSU` carries the service's name, its address and the key
 //! in plain text; only the name's 64 bytes are looked at, so neither the address nor the key
 //! ever reaches a value, a log line or a reply.
+//!
+//! **The sound mixer** is read as the switcher has it: the classic mixer (`_AMC`, then an `AMIP`
+//! for each input) or the Fairlight mixer of the ATEM Mini range and later models (`_FAC`, then
+//! an `FASP` for each of an input's channels, and `FASD` when one goes, as when an input is
+//! split into two mono channels). The places are those the open-source atem-connection library
+//! reads (github.com/Sofie-Automation/sofie-atem-connection at de1156fb:
+//! `src/commands/Audio/AudioMixerInputCommand.ts`,
+//! `src/commands/Fairlight/FairlightMixerSourceCommand.ts`,
+//! `src/commands/DeviceProfile/*AudioMixerConfigCommand.ts`), checked against the state a Mini
+//! Extreme ISO on 9.5 sent it (`src/__tests__/connection/mini-extreme-iso-v9.5.data` there).
+//! Neither mixer has a mute of its own: an input's sound is off, on, or follows the video
+//! (AFV), and off is how it is muted.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +32,8 @@ const MOST_INPUTS: usize = 512;
 const MOST_MACROS: u16 = 1000;
 const MOST_DISKS: usize = 16;
 const MOST_MODES: usize = 64;
+/// A Fairlight input has one channel, or two when split into mono; a few more are allowed for.
+const MOST_CHANNELS: usize = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AtemState {
@@ -45,6 +59,100 @@ pub struct AtemState {
     pub streaming: Option<Streaming>,
     /// Present on the models that record.
     pub recording: Option<Recording>,
+    /// The sound mixer and its inputs, once the switcher has said which mixer it has.
+    pub audio: Option<Audio>,
+}
+
+/// Which sound mixer the switcher has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mixer {
+    /// The older models' mixer: one channel an input.
+    Classic,
+    /// The ATEM Mini range's and the later models': an input has one channel, or two when it is
+    /// split into mono.
+    Fairlight,
+}
+
+/// Whether an input's sound goes into the program: off (muted), on, or only while the input is
+/// on program (audio follows video, AFV).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixOption {
+    Off,
+    On,
+    Afv,
+}
+
+impl MixOption {
+    pub const ALL: [MixOption; 3] = [MixOption::Off, MixOption::On, MixOption::Afv];
+
+    /// The option's word, as `atem audio INPUT on|off|afv` takes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            MixOption::Off => "off",
+            MixOption::On => "on",
+            MixOption::Afv => "afv",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<MixOption> {
+        MixOption::ALL.into_iter().find(|option| option.word() == word)
+    }
+
+    /// The option's number on the wire, which differs between the two mixers.
+    pub fn wire(self, mixer: Mixer) -> u8 {
+        match (mixer, self) {
+            (Mixer::Classic, MixOption::Off) => 0,
+            (Mixer::Classic, MixOption::On) => 1,
+            (Mixer::Classic, MixOption::Afv) => 2,
+            (Mixer::Fairlight, MixOption::Off) => 1,
+            (Mixer::Fairlight, MixOption::On) => 2,
+            (Mixer::Fairlight, MixOption::Afv) => 4,
+        }
+    }
+
+    fn from_wire(mixer: Mixer, byte: u8) -> Option<MixOption> {
+        MixOption::ALL.into_iter().find(|option| option.wire(mixer) == byte)
+    }
+}
+
+/// The sound mixer, as the switcher says it is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Audio {
+    pub mixer: Mixer,
+    /// Each input with sound, by its number (the microphone inputs too, 1301 and on, which have
+    /// no picture), with its channels.
+    pub inputs: BTreeMap<u16, Vec<AudioChannel>>,
+}
+
+/// One channel of an input's sound.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AudioChannel {
+    /// Fairlight's number for the channel: -65280 an input's stereo pair, -256 and -255 its left
+    /// and right once it is split into mono. 0 on the classic mixer, which has one an input.
+    pub source: i64,
+    /// `None` for a number this version doesn't know.
+    pub mix: Option<MixOption>,
+    /// The options the channel takes: a microphone has no AFV.
+    pub offers: Vec<MixOption>,
+    /// The fader, in hundredths of a dB (Fairlight's own unit; the classic mixer's gain is
+    /// worked out into it). -10000 or below is silence.
+    pub level: i32,
+}
+
+impl Audio {
+    fn new(mixer: Mixer) -> Audio {
+        Audio { mixer, inputs: BTreeMap::new() }
+    }
+}
+
+/// The classic mixer's gain, 32768 for 0 dB, in hundredths of a dB (0 is silence, -10000).
+fn classic_level(gain: u16) -> i32 {
+    if gain == 0 {
+        return -10_000;
+    }
+    ((f64::from(gain) / 32768.0).log10() * 2000.0).round().max(-10_000.0) as i32
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -215,6 +323,15 @@ impl Body<'_> {
         Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
+    fn i32(&self, at: usize) -> Option<i32> {
+        self.u32(at).map(|value| value as i32)
+    }
+
+    fn i64(&self, at: usize) -> Option<i64> {
+        let bytes = self.0.get(at..at.checked_add(8)?)?;
+        Some(i64::from_be_bytes(bytes.try_into().ok()?))
+    }
+
     /// Text of at most `length` bytes ending at its first zero, without control characters.
     fn text(&self, at: usize, length: usize) -> Option<String> {
         let bytes = self.0.get(at..at.checked_add(length)?)?;
@@ -246,6 +363,31 @@ impl AtemState {
             return None;
         }
         Some(self.mix_effect(me)?.keyers.entry(keyer).or_default())
+    }
+
+    /// The mixer's inputs, when the switcher's mixer is this one. Before the switcher has said
+    /// which it has, the first input's command says it; one for the other mixer is not read.
+    fn audio_inputs(&mut self, mixer: Mixer) -> Option<&mut BTreeMap<u16, Vec<AudioChannel>>> {
+        let audio = self.audio.get_or_insert_with(|| Audio::new(mixer));
+        (audio.mixer == mixer).then_some(&mut audio.inputs)
+    }
+
+    /// An input's channel, as the switcher says it now: put in its place, or added.
+    fn audio_channel(&mut self, mixer: Mixer, input: u16, channel: AudioChannel) -> Option<()> {
+        let inputs = self.audio_inputs(mixer)?;
+        if inputs.len() >= MOST_INPUTS && !inputs.contains_key(&input) {
+            return None;
+        }
+        let channels = inputs.entry(input).or_default();
+        match channels.iter().position(|known| known.source == channel.source) {
+            Some(at) => channels[at] = channel,
+            None if channels.len() < MOST_CHANNELS => {
+                channels.push(channel);
+                channels.sort_by_key(|known| known.source);
+            }
+            None => return None,
+        }
+        Some(())
     }
 
     /// Takes in one command. `false` for one it doesn't read, or whose body is too short.
@@ -451,9 +593,52 @@ impl AtemState {
                     disks.insert(id, Disk { name, seconds_left, status });
                 }
             }
+            // Which mixer, as the switcher describes itself; what was read of the other is gone.
+            b"_AMC" | b"_FAC" => {
+                body.u8(0)?;
+                let mixer = if &name == b"_AMC" { Mixer::Classic } else { Mixer::Fairlight };
+                if self.audio.as_ref().is_none_or(|audio| audio.mixer != mixer) {
+                    self.audio = Some(Audio::new(mixer));
+                }
+            }
+            // An input on the classic mixer: its kind at 2 (2 is sound alone, which can't follow
+            // a picture), its option at 8, its gain at 10.
+            b"AMIP" => {
+                let (input, kind, option, gain) = (body.u16(0)?, body.u8(2)?, body.u8(8)?, body.u16(10)?);
+                let offers = if kind == 2 { vec![MixOption::Off, MixOption::On] } else { MixOption::ALL.to_vec() };
+                let mix = MixOption::from_wire(Mixer::Classic, option);
+                let channel = AudioChannel { source: 0, mix, offers, level: classic_level(gain) };
+                self.audio_channel(Mixer::Classic, input, channel)?;
+            }
+            // A channel of an input on the Fairlight mixer: its number at 8, the fader at 44, the
+            // options it takes as bits at 48, its option at 49.
+            b"FASP" => {
+                let (input, source, level) = (body.u16(0)?, body.i64(8)?, body.i32(44)?);
+                let (takes, option) = (body.u8(48)?, body.u8(49)?);
+                let offers = MixOption::ALL.into_iter().filter(|o| takes & o.wire(Mixer::Fairlight) != 0).collect();
+                let mix = MixOption::from_wire(Mixer::Fairlight, option);
+                self.audio_channel(Mixer::Fairlight, input, AudioChannel { source, mix, offers, level })?;
+            }
+            // A channel gone, as when an input is split into mono or joined again.
+            b"FASD" => {
+                let (input, source) = (body.u16(0)?, body.i64(8)?);
+                let inputs = self.audio_inputs(Mixer::Fairlight)?;
+                if let Some(channels) = inputs.get_mut(&input) {
+                    channels.retain(|known| known.source != source);
+                    if channels.is_empty() {
+                        inputs.remove(&input);
+                    }
+                }
+            }
             _ => return None,
         }
         Some(())
+    }
+
+    /// An input's sound channels, where the switcher has said them.
+    pub fn audio_of(&self, input: u16) -> Option<(Mixer, &[AudioChannel])> {
+        let audio = self.audio.as_ref()?;
+        audio.inputs.get(&input).map(|channels| (audio.mixer, channels.as_slice()))
     }
 
     /// An input as people name it: the switcher's name for it, or its number.
@@ -688,5 +873,109 @@ mod tests {
         assert_eq!(state.macro_run, MacroRun { running: true, waiting: false, looping: false, index: Some(4) });
         assert!(state.apply(*b"MRPr", &[0, 0, 0xff, 0xff]));
         assert_eq!(state.macro_run.index, None);
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect()
+    }
+
+    /// The bytes a Mini Extreme ISO on 9.5 sent, as atem-connection recorded them
+    /// (`src/__tests__/connection/mini-extreme-iso-v9.5.data`, commit de1156fb), odd bytes in
+    /// the gaps and all.
+    #[test]
+    fn the_fairlight_mixer_is_read_from_what_a_mini_extreme_iso_sends() {
+        let mut state = AtemState::default();
+        assert!(state.apply(*b"_FAC", &hex("0a010000")));
+        // Input 7 (our fill): stereo, fader 0 dB, takes off, on and AFV, off.
+        assert!(state.apply(
+            *b"FASP",
+            &hex("0007425000040000ffffffffffff01000100000000000000000400000601031e00000000000000000000fb500000000007010000")
+        ));
+        // Input 1, split into mono: its left and right.
+        assert!(state.apply(
+            *b"FASP",
+            &hex("0001020300286665ffffffffffffff00000000000000000000000000060100000000000000000000000000020000000007014343")
+        ));
+        assert!(state.apply(
+            *b"FASP",
+            &hex("0001000000000000ffffffffffffff01000000650000000000000000060100000000000000000000000001000000000007010000")
+        ));
+        // Microphone 1: takes off and on only.
+        assert!(state.apply(
+            *b"FASP",
+            &hex("0515425000060000ffffffffffff01000108000000000000000400000601031e0000000000000000000000000000000003010000")
+        ));
+        let audio = state.audio.clone().unwrap();
+        assert_eq!(audio.mixer, Mixer::Fairlight);
+        let channel = |source, offers: &[MixOption]| AudioChannel {
+            source,
+            mix: Some(MixOption::Off),
+            offers: offers.to_vec(),
+            level: 0,
+        };
+        assert_eq!(audio.inputs[&7], [channel(-65280, &MixOption::ALL)]);
+        assert_eq!(audio.inputs[&1], [channel(-256, &MixOption::ALL), channel(-255, &MixOption::ALL)]);
+        assert_eq!(audio.inputs[&1301], [channel(-65280, &[MixOption::Off, MixOption::On])]);
+        assert_eq!(state.audio_of(7).map(|(mixer, channels)| (mixer, channels.len())), Some((Mixer::Fairlight, 1)));
+
+        // Joined into stereo again: the two mono channels go, the pair comes.
+        assert!(state.apply(*b"FASD", &hex("0001000000000000ffffffffffffff00")));
+        let mut gone = vec![0, 1, 0, 0, 0, 0, 0, 0];
+        gone.extend_from_slice(&(-255i64).to_be_bytes());
+        assert!(state.apply(*b"FASD", &gone));
+        assert_eq!(state.audio_of(1), None, "no channel left: the input is gone from the mixer");
+        let mut pair = hex(
+            "0001000000000000ffffffffffff01000100000000000000000400000601031e00000000000000000000fb500000000007020000",
+        );
+        pair[44..48].copy_from_slice(&(-1250i32).to_be_bytes());
+        assert!(state.apply(*b"FASP", &pair));
+        let joined = &state.audio.as_ref().unwrap().inputs[&1];
+        assert_eq!(
+            (joined.len(), joined[0].source, joined[0].mix, joined[0].level),
+            (1, -65280, Some(MixOption::On), -1250)
+        );
+        // An option this version doesn't know is kept as not known.
+        pair[49] = 8;
+        assert!(state.apply(*b"FASP", &pair));
+        assert_eq!(state.audio.as_ref().unwrap().inputs[&1][0].mix, None);
+        // The other mixer's commands, and bodies cut short, change nothing.
+        let before = state.clone();
+        assert!(!state.apply(*b"AMIP", &hex("000100e8000100020000800000000000")));
+        assert!(!state.apply(*b"FASP", &pair[..49]));
+        assert!(!state.apply(*b"FASD", &gone[..15]));
+        assert_eq!(state, before);
+    }
+
+    /// The classic mixer, from what a Television Studio HD on 8.2 sent
+    /// (`src/__tests__/connection/tvshd-v8.2.0.data`, commit de1156fb).
+    #[test]
+    fn the_classic_mixer_is_read_from_what_a_television_studio_hd_sends() {
+        let mut state = AtemState::default();
+        assert!(state.apply(*b"_AMC", &hex("0a000100")));
+        // Input 1: a picture's sound, off, 0 dB. An external sound input (kind 2), on, can't
+        // follow a picture.
+        assert!(state.apply(*b"AMIP", &hex("000100e8000100020000800000000000")));
+        assert!(state.apply(*b"AMIP", &hex("03e902f4000100200175800000000100")));
+        let audio = state.audio.clone().unwrap();
+        assert_eq!(audio.mixer, Mixer::Classic);
+        assert_eq!(
+            audio.inputs[&1],
+            [AudioChannel { source: 0, mix: Some(MixOption::Off), offers: MixOption::ALL.to_vec(), level: 0 }]
+        );
+        assert_eq!(audio.inputs[&1001][0].mix, Some(MixOption::On));
+        assert_eq!(audio.inputs[&1001][0].offers, [MixOption::Off, MixOption::On]);
+        // The gain worked out in hundredths of a dB; none at all is silence.
+        assert_eq!(
+            (classic_level(32768), classic_level(16384), classic_level(65381), classic_level(0)),
+            (0, -602, 600, -10_000)
+        );
+        // A Fairlight channel isn't read into a classic mixer.
+        assert!(!state.apply(
+            *b"FASP",
+            &hex("0007425000040000ffffffffffff01000100000000000000000400000601031e00000000000000000000fb500000000007010000")
+        ));
+        // A switcher that says it has the other mixer starts it afresh.
+        assert!(state.apply(*b"_FAC", &hex("0a010000")));
+        assert_eq!(state.audio, Some(Audio { mixer: Mixer::Fairlight, inputs: BTreeMap::new() }));
     }
 }

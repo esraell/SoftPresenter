@@ -29,13 +29,18 @@
 //! - **A trace** of every byte written and read, in hex with the milliseconds since the
 //!   connection opened, goes to the log with `SOFTPRESENTER_TRACE_MIXER=1`, for a test on a real
 //!   desk.
+//! - **A desk that floods the connection,** or a broken one, never grows what waits without end.
+//!   What it sends waits for the worker up to [`BYTES_WAITING_MOST`]; past that the reading thread
+//!   waits too, and the network holds the desk back (nothing it sent is dropped, so its messages
+//!   stay whole). What the worker found waits for the window up to [`HEARD_MOST`]; past that,
+//!   what newer news makes old is let go ([`Told`]): the newest value always wins.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -178,6 +183,130 @@ pub enum Heard {
     Dropped(usize),
 }
 
+/// How much of what the worker found may wait for the window to read it ([`Told`]) before what
+/// newer news makes old is let go. The window reads it on a timer, so this is reached only by a
+/// desk that says far more than any desk does (flooding the connection, or broken): a CQ knows
+/// about 400 values, and what is kept once room is made is at most two of each.
+pub(super) const HEARD_MOST: usize = 4096;
+
+/// What the worker tells the window, kept in the order it was said until the window reads it
+/// ([`Told::take`]). Never more than [`HEARD_MOST`]: past that, what newer news makes old is let
+/// go (`make_room`), so the newest always wins and nothing is lost to something older.
+#[derive(Clone, Default)]
+pub(super) struct Told {
+    waiting: Arc<Mutex<VecDeque<Heard>>>,
+}
+
+impl Told {
+    /// Keeps what the worker says for the window; never waits for the window.
+    pub fn say(&self, heard: Heard) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push_back(heard);
+        if waiting.len() >= HEARD_MOST {
+            make_room(&mut waiting);
+        }
+    }
+
+    /// Everything said since the window last read it, oldest first.
+    pub fn take(&self) -> Vec<Heard> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *waiting).into()
+    }
+
+    /// How much waits now (for the tests).
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
+
+/// Lets go of what newer news in `waiting` (oldest first) makes old, keeping the rest in order:
+/// of a value the desk said, only the newest, and the newest change made on the desk if that is
+/// older (so the window still knows the engineer touched it, for the guard that lets the desk
+/// win); of a scene, only the newest; nothing of either said before a snapshot, which holds
+/// every value and the scene; of how the connection stands, only the newest; of a step not
+/// taken or not answered, once for each value; steps dropped are counted together, said last.
+/// What is left is at most two of each value the desk knows, and a few.
+fn make_room(waiting: &mut VecDeque<Heard>) {
+    let mut values = HashSet::new();
+    let mut desk_changes = HashSet::new();
+    let mut not_taken = HashSet::new();
+    let mut no_answer = HashSet::new();
+    let (mut status, mut scene, mut snapshot) = (false, false, false);
+    let mut dropped = 0;
+    let mut kept = VecDeque::with_capacity(waiting.len());
+    // From the newest back: whatever is kept is newer than what it makes old.
+    while let Some(heard) = waiting.pop_back() {
+        let keep = match &heard {
+            Heard::Value { param, by, .. } => {
+                let newest = values.insert(*param);
+                let newest_on_desk = *by == By::Desk && desk_changes.insert(*param);
+                !snapshot && (newest || newest_on_desk)
+            }
+            Heard::Scene(_) => !snapshot && !std::mem::replace(&mut scene, true),
+            Heard::Snapshot(_) => !std::mem::replace(&mut snapshot, true),
+            Heard::Status { .. } => !std::mem::replace(&mut status, true),
+            Heard::NotTaken(param) => not_taken.insert(*param),
+            Heard::NoAnswer(param) => no_answer.insert(*param),
+            Heard::Dropped(count) => {
+                dropped += count;
+                false
+            }
+        };
+        if keep {
+            kept.push_front(heard);
+        }
+    }
+    if dropped > 0 {
+        kept.push_back(Heard::Dropped(dropped));
+    }
+    *waiting = kept;
+}
+
+/// How many bytes the desk sent may wait for the worker before the thread reading them waits
+/// too, and the network holds the desk back: a quarter of a megabyte, some 20,000 values.
+pub(super) const BYTES_WAITING_MOST: usize = 256 * 1024;
+
+/// How often the thread reading the desk looks whether the worker has caught up, while it waits.
+const ROOM_LOOK_EVERY: Duration = Duration::from_millis(2);
+
+/// How many of the bytes the desk sent are read and wait for the worker, shared by the thread
+/// reading them and the worker.
+#[derive(Clone, Default)]
+pub(super) struct BytesWaiting(Arc<AtomicUsize>);
+
+impl BytesWaiting {
+    /// Waits while `most` bytes or more wait for the worker, unless `ended` is set; true when
+    /// there is room.
+    pub(super) fn room(&self, most: usize, ended: &AtomicBool) -> bool {
+        while self.0.load(Ordering::Acquire) >= most {
+            if ended.load(Ordering::SeqCst) {
+                return false;
+            }
+            std::thread::sleep(ROOM_LOOK_EVERY);
+        }
+        true
+    }
+
+    pub(super) fn read(&self, count: usize) {
+        self.0.fetch_add(count, Ordering::AcqRel);
+    }
+
+    /// The worker took what came: bytes it took no longer wait. (They were counted before they
+    /// were handed over, by the thread that read them, so the count never goes below none.)
+    pub(super) fn took(&self, input: &Input) {
+        if let Input::Bytes { bytes, .. } = input {
+            self.0.fetch_sub(bytes.len(), Ordering::AcqRel);
+        }
+    }
+
+    /// How many wait now (for the tests).
+    #[cfg(test)]
+    pub fn now(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// The waits the worker keeps. Tests shorten them.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
@@ -267,10 +396,36 @@ pub(super) struct Wires {
     pub inputs: Receiver<Input>,
     /// For the thread that reads the desk: what it reads goes in beside the steps.
     pub feed: Sender<Input>,
-    pub heard: Sender<Heard>,
+    /// How many of the bytes it read wait in `inputs`, and the most that may.
+    pub bytes: BytesWaiting,
+    pub bytes_most: usize,
+    pub heard: Told,
     pub stop: Arc<AtomicBool>,
     /// How many times the worker and the thread reading the desk have woken, in all.
     pub wakes: Arc<AtomicU64>,
+}
+
+impl Wires {
+    /// The next thing handed in, as [`Receiver::recv_timeout`] (`None`: as [`Receiver::recv`]).
+    fn next(&self, wait: Option<Duration>) -> Result<Input, RecvTimeoutError> {
+        let got = match wait {
+            Some(wait) => self.inputs.recv_timeout(wait),
+            None => self.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        if let Ok(input) = &got {
+            self.bytes.took(input);
+        }
+        got
+    }
+
+    /// Everything handed in that waits now, without waiting.
+    fn waiting(&self) -> Vec<Input> {
+        let inputs: Vec<Input> = self.inputs.try_iter().collect();
+        for input in &inputs {
+            self.bytes.took(input);
+        }
+        inputs
+    }
 }
 
 /// Where to connect.
@@ -289,9 +444,7 @@ enum Ended {
 /// Runs until `stop` is set: connects, reads, sends, and tries again when the connection fails.
 pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wires: Wires) {
     let trace = std::env::var_os("SOFTPRESENTER_TRACE_MIXER").is_some();
-    let say = |status: Status, epoch: u64| {
-        let _ = wires.heard.send(Heard::Status { status, epoch });
-    };
+    let say = |status: Status, epoch: u64| wires.heard.say(Heard::Status { status, epoch });
     let mut epoch = 0;
     let mut wait = timing.first_wait;
     while !wires.stop.load(Ordering::SeqCst) {
@@ -332,12 +485,10 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
         let until = Instant::now() + wait;
         while !wires.stop.load(Ordering::SeqCst) {
             let left = until.saturating_duration_since(Instant::now());
-            let got = wires.inputs.recv_timeout(left);
+            let got = wires.next(Some(left));
             wires.wakes.fetch_add(1, Ordering::Relaxed);
             match got {
-                Ok(Input::Job(_)) => {
-                    let _ = wires.heard.send(Heard::Dropped(1));
-                }
+                Ok(Input::Job(_)) => wires.heard.say(Heard::Dropped(1)),
                 // Stop is set before it is sent: the loop's own test ends it.
                 Ok(Input::Stop) => {}
                 // What a connection already ended read, or its closing.
@@ -374,9 +525,9 @@ fn open(target: &Target, timeout: Duration) -> Result<TcpStream, Status> {
 /// Drops every step handed over and not sent, counting them, and what a connection already ended
 /// read.
 fn drop_waiting(wires: &Wires) {
-    let dropped = wires.inputs.try_iter().filter(|input| matches!(input, Input::Job(_))).count();
+    let dropped = wires.waiting().iter().filter(|input| matches!(input, Input::Job(_))).count();
     if dropped > 0 {
-        let _ = wires.heard.send(Heard::Dropped(dropped));
+        wires.heard.say(Heard::Dropped(dropped));
     }
 }
 
@@ -442,14 +593,17 @@ impl Session<'_> {
         stream.set_read_timeout(Some(READ_WAKE))?;
         let done = Arc::new(AtomicBool::new(false));
         let (feed, epoch, wakes, ended) = (self.wires.feed.clone(), self.epoch, self.wires.wakes.clone(), done.clone());
+        let (waiting, most) = (self.wires.bytes.clone(), self.wires.bytes_most);
         let thread = std::thread::Builder::new().name("mixer-read".to_owned()).spawn(move || {
             let mut buffer = [0u8; 4096];
-            while !ended.load(Ordering::SeqCst) {
+            // (Not read while the worker is that far behind: the desk is held back meanwhile.)
+            while waiting.room(most, &ended) && !ended.load(Ordering::SeqCst) {
                 let got = stream.read(&mut buffer);
                 wakes.fetch_add(1, Ordering::Relaxed);
                 match got {
                     Ok(0) => break,
                     Ok(n) => {
+                        waiting.read(n);
                         if feed.send(Input::Bytes { epoch, bytes: buffer[..n].to_vec() }).is_err() {
                             return;
                         }
@@ -473,10 +627,7 @@ impl Session<'_> {
         if self.wires.stop.load(Ordering::SeqCst) {
             return Some(Input::Stop);
         }
-        let got = match until {
-            Some(until) => self.wires.inputs.recv_timeout(until.saturating_duration_since(Instant::now())),
-            None => self.wires.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
+        let got = self.wires.next(until.map(|until| until.saturating_duration_since(Instant::now())));
         self.wires.wakes.fetch_add(1, Ordering::Relaxed);
         match got {
             Ok(input) => Some(input),
@@ -509,7 +660,7 @@ impl Session<'_> {
     }
 
     fn say(&self, heard: Heard) {
-        let _ = self.wires.heard.send(heard);
+        self.wires.heard.say(heard);
     }
 
     /// Reads every mute and level, sending nothing but gets, one at a time; then sends what it is
@@ -644,7 +795,7 @@ impl Session<'_> {
                 .min();
             let Some(first) = self.next(wake) else { continue };
             let mut late = 0;
-            for input in std::iter::once(first).chain(self.wires.inputs.try_iter().collect::<Vec<_>>()) {
+            for input in std::iter::once(first).chain(self.wires.waiting()) {
                 match input {
                     Input::Stop => return Ended::Stopped,
                     Input::Closed { epoch } if epoch == self.epoch => return Ended::As(Status::Lost),

@@ -1611,6 +1611,20 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("A picture from the media bin, which becomes all the prop shows.")
         .ex(&["prop set Logo picture=\"Welcome.png\""]),
+    // What live values change on one of a prop's objects, in `slide link`'s words (a prop on
+    // screen shows it at once). Not a room phone's, as the values aren't: what the prop then shows
+    // goes on air as they change, and the room's code is on its screen for anyone to scan.
+    row("prop.link", Values, &["prop", "link"], Edit, NotButtons)
+        .params(&[PROP, OBJECT, Param::Words { key: "link", most: usize::MAX }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("What live values change on one of a prop's objects.")
+        .ex(&[
+            "prop link Fundraiser Raised fields",
+            "prop link Fundraiser Bar fill fundraiser.raised / fundraiser.goal",
+            "prop link Fundraiser Photo picture testimonial.photo",
+            "prop link Fundraiser Bar off",
+        ]),
     row("macro.new", Macros, &["macro", "new"], Prepare, NotButtons)
         .room()
         .params(&[MACRO])
@@ -2258,6 +2272,18 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Start or stop the switcher's recording.")
         .ex(&["atem record start", "atem record stop"]),
+    // Each input's sound in the switcher's mixer; set, like the actions above, only while its
+    // kind is allowed (`atem allow audio`). What the room and the stream hear is a show move.
+    row("atem.audio", Settings, &["atem", "audio"], Read, Admin)
+        .since(UNRELEASED)
+        .says("Each input's sound in the switcher's mixer: off, on or following the video, and its fader.")
+        .ex(&["atem audio"]),
+    row("atem.audio-set", Settings, &["atem", "audio"], Live, Admin)
+        .params(&[ATEM_INPUT, Param::Choice { key: "mix", values: &["on", "off", "afv"] }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("An input's sound on or off in the switcher's mixer, or following the video (AFV).")
+        .ex(&["atem audio 7 on", "atem audio 1301 off", "atem audio 2 afv"]),
     // A Stream Deck plugged into this computer. Its keys as they stand and its page are open to
     // a device paired to run the show; setting a key needs editing allowed; a key's picture is a
     // file on the computer; which decks are used is chosen at the computer. Room phones get
@@ -2934,6 +2960,19 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Move a template up or down the list, or to a place in it.")
         .ex(&["theme template move Classic Lyrics up", "theme template move Classic Lyrics in Offering 1"]),
+    // What live values change on one of a template's own objects (its shapes, pictures and
+    // text, not the boxes for a slide's words), in `slide link`'s words, saved as `theme box`'s
+    // changes are. Not a room phone's, for the reason `prop.link` isn't.
+    row("theme.link", Values, &["theme", "link"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, OBJECT, Param::Words { key: "link", most: usize::MAX }])
+        .since(UNRELEASED)
+        .says("What live values change on one of a template's own objects.")
+        .ex(&[
+            "theme link Evening Lyrics Total fields",
+            "theme link Evening Lyrics Bar fill fundraiser.raised / fundraiser.goal",
+            "theme link Evening Lyrics Total show-when fundraiser.raised",
+            "theme link Evening Lyrics Bar off",
+        ]),
     row("version.list", Themes, &["version", "list"], Read, Everyone)
         .read()
         .room()

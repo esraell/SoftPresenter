@@ -424,6 +424,8 @@ its number but not its name, say, or a transition with no direction.
 | `atem label` | `atem label 1 Pulpit` | An input's name on the switcher, and its short name. | Computer | A setting |
 | `atem stream` | `atem stream start` | Start or stop the switcher's stream. | Computer | What is on screen or playing |
 | `atem record` | `atem record start` | Start or stop the switcher's recording. | Computer | What is on screen or playing |
+| `atem audio` | `atem audio` | Each input's sound in the switcher's mixer: off, on or following the video, and its fader. | Computer | Nothing |
+| `atem audio` | `atem audio 7 on` | An input's sound on or off in the switcher's mixer, or following the video (AFV). | Computer | What is on screen or playing |
 | `deck` | `deck` | The Stream Decks plugged in, and every page's keys with what each does. | Computer, Control, Buttons | Nothing |
 | `deck page` | `deck page next` | Turn the decks' page: the next, the one before, or one by number or name. | Computer, Control, Buttons | What is on screen or playing |
 | `deck set` | `deck set 1 9 Lower --color #112233 --do prop show Logo --when-on prop hide Logo` | A key's words, its colour, what lights it and what a press does. | Computer, Control | Something kept |
@@ -529,6 +531,8 @@ its number but not its name, say, or a transition with no direction.
 | `output pause` | `output pause osc-1` | Pause an output; it sends nothing until it is resumed. | Computer, Admin | A setting |
 | `output resume` | `output resume osc-1` | Send through a paused output again. | Computer, Admin | A setting |
 | `output test` | `output test webhook-1` | Send one sample through an output now and say what happened. | Computer, Admin | The screens' setup |
+| `prop link` | `prop link Fundraiser Raised fields` | What live values change on one of a prop's objects. | Computer, Control | Something kept; undo takes it back |
+| `theme link` | `theme link Evening Lyrics Total fields` | What live values change on one of a template's own objects. | Computer, Control | Something kept |
 | `slide link` | `slide link Fundraiser 1 Total fields` | What live values change on an object of a slide, or on every slide. | Computer, Control, Room | Something kept; undo takes it back |
 
 ## Bible

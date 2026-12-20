@@ -565,6 +565,7 @@
   "notices.undo.label.import": "імпорт",
   "notices.undo.label.samples": "додавання зразків фонів",
   "notices.undo.label.prop_picture": "зміна зображення в накладці «{name}»",
+  "notices.undo.label.prop_links": "зміна значень в ефірі в накладці «{name}»",
   "notices.undo.label.backdrop": "зміна заставки",
   "notices.undo.label.objects": "зміна об’єктів «{name}» ({kind})",
   "notices.undo.label.deleted": "{name} ({kind}, видалення)",

@@ -406,8 +406,10 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
   change no content, and the same key flips them back.
 - **Live values:** `values` and `value list` read them. `value set`, `value set-many` and
-  `value clear` change what a value the operator has set up holds; `value next`, `value prev`
-  and `value current` choose a list's item. Making, changing and removing live values is done
+  `value clear` change what a value the operator has set up holds, a picture's web address
+  (`http` or `https`) among it; `value next`, `value prev` and `value current` choose a list's
+  item. A picture is fetched the same whoever set it: never from this computer or its local
+  network, in 10 seconds and 10 MB at most. Making, changing and removing live values is done
   at the computer.
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
@@ -540,7 +542,8 @@ reads a few things Room isn't sent (each screen's output, the displays).
   - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,
     `current`). What they hold goes on air, and the room's code is on its screen, so they go only
     to a device paired to run the show and to a sign-in with the password. `values`, `sources`
-    and `source list` stay open;
+    and `source list` stay open. For the same reason `prop link` and `theme link` (an object made
+    to follow a value) are refused too; `slide link` is open, as editing a slide is;
   - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
   - **the window's own show moves:** `words hide|show`, `pick` (reading it too), `show-picked`,
     `video level` and any `video … --layer`. They became commands after room phones were given
@@ -699,8 +702,9 @@ for `hello` still applies, and state updates begin after it.
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
-               "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
-               "macros": […], "screens": {…}, "notices": […], "versions": {…}}}
+               "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
+               "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
+               "versions": {…}}}
 
 `api` is the API's version, `1`; within it, fields are only ever added. `seq` is the number of the
 last [event](#events) so far (`0` before any); those after it come as they happen. `now` is the
@@ -1514,19 +1518,29 @@ the page like the rest of `audio`.
 A countdown to a time of day also has a localised `description` with the target in the
 computer's 12- or 24-hour format.
 
-**`values`**: the live values set up on the computer, as `sp status --json` gives them.
+**`values`**: the live values set up on the computer, as the `values` field of `sp status
+--json` gives them. The part is the array itself, so a change carrying it is
+`"parts": {"values": [{…}, {…}]}`, and the part is `[]` with no values set up:
 
-    {"values": [{"name": "fundraiser", "kind": "record", "shown": null, "stale": false,
-                 "set_at": 1766059200000, "value": {"goal": 50000.0, "raised": 15200.0}},
-                {"name": "needs", "kind": "list", "shown": null, "stale": false, "set_at": 1766059200000,
-                 "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]}
+    [{"name": "fundraiser", "kind": "record", "shown": null, "stale": false,
+      "set_at": 1766059200000, "value": {"goal": 50000.0, "raised": 15200.0}},
+     {"name": "needs", "kind": "list", "shown": null, "stale": false, "set_at": 1766059200000,
+      "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]
 
 `kind` is `text`, `number`, `picture`, `record` or `list`. `shown` is what a field naming only
-the value shows, in the app's number format, or `null`. `value` is what it holds as JSON; for a
-list, only its current item, with `count` and `current` (from 1) beside it. A stale value may
-still show its last data or a text of the operator's. This part changes as the others do,
-including when a value goes stale or a list moves on its timer. Treat an absent part on an
-older server as an empty list.
+the value shows, in the app's number format, or `null`. `set_at` is when it was last set, in
+Unix milliseconds, or `null` for a value never set. `value` is what it holds as JSON, or `null`
+for a value never set; for a list, only its current item, with `count` and `current` (from 1)
+beside it. A list never set has neither `count` nor `current`. An empty list has `count: 0`,
+`current: null` and `value: null`. A stale value may still show its last data or a text of the
+operator's. A path in a value's words (`shown`, a text, a picture's file, a record's field) that
+starts in a home, volume or system folder (`/Users/`, `/home/`, `/Volumes/`, `/tmp/` and the
+like, `file://`, a network share) or at a drive letter is cut to its file name, as everywhere in
+the state: `/Users/sam/Pictures/goal.png` and `C:\Users\sam\goal.png` are sent as `goal.png`.
+This part changes as the others do, including when a value goes stale or a list moves on its
+timer. Treat an absent part on an older server as an empty list. The reply to `["values"]` or
+`["value","list"]` is the same array with each value's `id` beside it and a list's every item
+in `value`.
 
 Both roles can send `["value","set","fundraiser.raised","15200"]`,
 `["value","set-many","{\"fundraiser.raised\":15200,\"needs.current\":2}"]`,

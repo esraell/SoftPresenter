@@ -1,9 +1,10 @@
-//! Three checks on what the switcher says, as plain functions: which picture format to send
-//! it, whether its keyer is set up for our fill and key, and whether our graphics are on air.
+//! Four checks on what the switcher says, as plain functions: which picture format to send
+//! it, whether its keyer is set up for our fill and key, whether our graphics are on air, and
+//! whether the sound sent with our fill goes into the program.
 
 use serde::Serialize;
 
-use super::state::AtemState;
+use super::state::{AtemState, MixOption};
 use crate::i18n::{t, tf};
 
 /// A picture format, exactly: 23.98 is 24000/1001 and never 24.
@@ -261,10 +262,71 @@ pub fn on_air(state: &AtemState, input: u16) -> OnAir {
     found
 }
 
+/// How the sound that comes with our fill is set in the switcher's mixer. The fill is keyed,
+/// never put on program, so only On takes the video sound SoftPresenter sends with it into the
+/// program: AFV would wait for a cut to the fill that never comes. Off may be meant, where the
+/// sound reaches the sound desk another way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillSound {
+    /// Every channel of the fill input is on.
+    On,
+    /// A channel is off, and none follows the video.
+    Off,
+    /// A channel follows the video (AFV).
+    FollowsVideo,
+    /// The switcher hasn't said (no mixer read, or the input has no sound there).
+    NotSaid,
+}
+
+/// How `fill`'s sound is set, from all its channels (both, when split into mono).
+pub fn fill_sound(state: &AtemState, fill: u16) -> FillSound {
+    let Some((_, channels)) = state.audio_of(fill) else { return FillSound::NotSaid };
+    let mixes: Vec<Option<MixOption>> = channels.iter().map(|channel| channel.mix).collect();
+    if mixes.is_empty() || mixes.contains(&None) {
+        FillSound::NotSaid
+    } else if mixes.contains(&Some(MixOption::Afv)) {
+        FillSound::FollowsVideo
+    } else if mixes.contains(&Some(MixOption::Off)) {
+        FillSound::Off
+    } else {
+        FillSound::On
+    }
+}
+
+impl FillSound {
+    pub fn said(&self, state: &AtemState, fill: u16) -> String {
+        let (input, number) = (state.input_name(fill), fill.to_string());
+        let words = [("input", input.as_str()), ("number", number.as_str())];
+        match self {
+            FillSound::On => tf(
+                "integrations.atem.sound.on",
+                "The sound of {input} (input {number}) is on in the ATEM\u{2019}s mixer, so the video sound sent with the fill goes into the program.",
+                &words,
+            ),
+            FillSound::Off => tf(
+                "integrations.atem.sound.off",
+                "The sound of {input} (input {number}) is off in the ATEM\u{2019}s mixer, so the video sound sent with the fill doesn\u{2019}t go into the program.",
+                &words,
+            ),
+            FillSound::FollowsVideo => tf(
+                "integrations.atem.sound.afv",
+                "The sound of {input} (input {number}) follows the video (AFV) in the ATEM\u{2019}s mixer, so it is heard only while that input is on program. A keyed fill never is: set it to On.",
+                &words,
+            ),
+            FillSound::NotSaid => tf(
+                "integrations.atem.sound.not_said",
+                "The ATEM hasn\u{2019}t said how the sound of {input} (input {number}) is set.",
+                &words,
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atem::state::{AutoMode, DownstreamKeyer, MixEffect, UpstreamKeyer};
+    use crate::atem::state::{Audio, AudioChannel, AutoMode, DownstreamKeyer, MixEffect, Mixer, UpstreamKeyer};
     use crate::i18n::{Language, with_language};
 
     #[test]
@@ -355,5 +417,37 @@ mod tests {
         let upstream = UpstreamKeyer { on_air: true, fill: 5, ..UpstreamKeyer::default() };
         state.mix_effects.get_mut(&0).unwrap().keyers.insert(1, upstream);
         assert_eq!(on_air(&state, 5).upstream, [(0, 1)]);
+    }
+
+    #[test]
+    fn the_fills_sound_is_on_only_when_every_channel_is_on() {
+        let mut state = AtemState::default();
+        assert_eq!(fill_sound(&state, 7), FillSound::NotSaid);
+        let channel = |source: i64, mix: MixOption| AudioChannel {
+            source,
+            mix: Some(mix),
+            offers: MixOption::ALL.to_vec(),
+            level: 0,
+        };
+        let set = |state: &mut AtemState, channels: Vec<AudioChannel>| {
+            state.audio = Some(Audio { mixer: Mixer::Fairlight, inputs: [(7, channels)].into() });
+        };
+        set(&mut state, vec![channel(-65280, MixOption::On)]);
+        assert_eq!(fill_sound(&state, 7), FillSound::On);
+        assert_eq!(fill_sound(&state, 8), FillSound::NotSaid);
+        set(&mut state, vec![channel(-65280, MixOption::Off)]);
+        assert_eq!(fill_sound(&state, 7), FillSound::Off);
+        set(&mut state, vec![channel(-65280, MixOption::Afv)]);
+        assert_eq!(fill_sound(&state, 7), FillSound::FollowsVideo);
+        // Split into mono: on only when both are.
+        set(&mut state, vec![channel(-256, MixOption::On), channel(-255, MixOption::Off)]);
+        assert_eq!(fill_sound(&state, 7), FillSound::Off);
+        set(&mut state, vec![channel(-256, MixOption::On), channel(-255, MixOption::On)]);
+        assert_eq!(fill_sound(&state, 7), FillSound::On);
+        let said = with_language(Language::English, || FillSound::FollowsVideo.said(&state, 7));
+        assert_eq!(
+            said,
+            "The sound of 7 (input 7) follows the video (AFV) in the ATEM\u{2019}s mixer, so it is heard only while that input is on program. A keyed fill never is: set it to On."
+        );
     }
 }

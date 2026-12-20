@@ -11,6 +11,8 @@
   "control.undo.redid_import": "Se rehizo la importación.",
   "control.undo.prop_before": "Se restauró lo que mostraba el gráfico {name} antes de elegir su imagen.",
   "control.undo.prop_again": "Se volvió a poner la imagen elegida en el gráfico {name}.",
+  "control.undo.prop_links_before": "El gráfico {name} vuelve a seguir los valores en directo de antes.",
+  "control.undo.prop_links_again": "El gráfico {name} vuelve a seguir sus valores en directo.",
   "control.undo.backdrop_again": "{name} vuelve a ser el telón de fondo.",
   "control.undo.objects_back": "Los objetos de {name} ({kind}) volvieron a quedar como estaban.",
   "control.undo.objects_again": "Se volvió a hacer el cambio en los objetos de {name} ({kind}).",

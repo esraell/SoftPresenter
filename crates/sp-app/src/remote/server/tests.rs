@@ -1682,6 +1682,29 @@ fn a_program_pairs_with_the_code_and_connects_with_its_role() {
     assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![vec!["next".to_owned()]]);
 }
 
+/// Companion or a Stream Deck, paired to run the show (Buttons), sets a picture value to a web
+/// address: the command reaches the app as it was sent. (The fetch keeps its own guards
+/// whoever set it: `pictures::remote`.)
+#[test]
+fn a_program_paired_to_run_the_show_sets_a_picture_value_to_a_web_address() {
+    let test = start_test("pair-buttons-picture");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let answer = test.pair(&code, "Companion on test");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let token = said(&answer)["token"].as_str().expect("a token").to_owned();
+    let args = ["value", "set", "speaker", "https://example.org/faces/ann.jpg"].map(str::to_owned);
+    test.runtime.block_on(async {
+        let mut program = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["you"]["role"], "buttons");
+        let set = serde_json::json!({"type": "command", "id": 1, "args": args});
+        program.send(tungstenite::Message::text(set.to_string())).await.expect("sent");
+        let reply = next_json(&mut program).await;
+        assert_eq!((&reply["id"], &reply["reply"]["ok"]), (&serde_json::json!(1), &serde_json::json!(true)), "{reply}");
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![args.to_vec()]);
+}
+
 #[test]
 fn pairing_with_editing_gives_control() {
     let test = start_test("pair-control");

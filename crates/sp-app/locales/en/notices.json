@@ -10,6 +10,7 @@
   "notices.undo.label.import": "the import",
   "notices.undo.label.samples": "the sample backgrounds added",
   "notices.undo.label.prop_picture": "a picture change to the prop {name}",
+  "notices.undo.label.prop_links": "a live value change to the prop {name}",
   "notices.undo.label.backdrop": "a change to the backdrop",
   "notices.undo.label.objects": "a change to the objects of the {kind} {name}",
   "notices.undo.label.deleted": "the {kind} {name} deleted"

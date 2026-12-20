@@ -74,6 +74,9 @@ pub(crate) struct Shared {
     /// screens show.
     pub(crate) chip: Mutex<ChipSlots>,
     pub(crate) chip_shown: Arc<plan::Shown>,
+    /// The card was opened beside whoever has the say over its displays ([`Card::open_beside`]):
+    /// nothing is asked of it for a decoder's pictures.
+    pub(crate) beside: bool,
     /// Its closing, when the last copy of the card is let go, ends the thread that hears the
     /// card's flips.
     _ends_hearing: io::PipeWriter,
@@ -135,6 +138,18 @@ impl Card {
     /// displays (on a Pi the GPU is one card and the display controller another). An error
     /// when there is none, or another program (a window system) has the say.
     pub fn open() -> io::Result<Card> {
+        Card::open_as(true)
+    }
+
+    /// The same card without the say over its displays, which another program may have: for a
+    /// check that decodes pictures and shows nothing (`examples/chip_hevc`). A decoder's
+    /// pictures are given numbers on it as on any card, but no framebuffer is made of them,
+    /// and no [`Screen`] can be opened on it.
+    pub fn open_beside() -> io::Result<Card> {
+        Card::open_as(false)
+    }
+
+    fn open_as(with_say: bool) -> io::Result<Card> {
         let mut why = other("no graphics card with a display connector was found in /dev/dri".to_owned());
         for n in 0..8 {
             let path = format!("/dev/dri/card{n}");
@@ -146,7 +161,7 @@ impl Card {
                 .and_then(|()| node.resource_handles());
             match ready {
                 Ok(resources) if resources.connectors().is_empty() => {}
-                Ok(_) => match node.acquire_master_lock() {
+                Ok(_) => match if with_say { node.acquire_master_lock() } else { Ok(()) } {
                     Ok(()) => {
                         let (taken, stages, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
                         let formats = Mutex::default();
@@ -155,7 +170,17 @@ impl Card {
                         // (The same open device, to wait on without keeping the card.)
                         let waited_on = node.0.try_clone()?;
                         let (ends, _ends_hearing) = io::pipe()?;
-                        let shared = Shared { node, taken, stages, clock, formats, chip, chip_shown, _ends_hearing };
+                        let shared = Shared {
+                            node,
+                            taken,
+                            stages,
+                            clock,
+                            formats,
+                            chip,
+                            chip_shown,
+                            beside: !with_say,
+                            _ends_hearing,
+                        };
                         let card = Card(Arc::new(shared));
                         let weak = Arc::downgrade(&card.0);
                         std::thread::Builder::new()
@@ -782,6 +807,8 @@ struct Flips {
     /// The commits that reached the display, counted, and when the last of them did.
     flips: u64,
     flipped_at: Option<Instant>,
+    /// The last commit made reached the display (not given up as never answered).
+    reached_last: bool,
     /// When the last picture of the video whose pictures wait here was put out by its player,
     /// which of the video's it was (the first is 1), and how long after the one before it
     /// came (`plan::look_waits`). Not of the second: the first goes out before the video's
@@ -795,6 +822,8 @@ struct Flips {
     posted: u64,
     taken: u64,
     refused: Option<io::Error>,
+    /// When the display showed each of the last looks asked for (`Screen::asked_shown`).
+    asked_flips: plan::AskedFlips,
     /// The video's picture the lower plane shows (or will), and the one it stops showing when
     /// the commit in flight reaches the display.
     on_plane: Option<Pic>,
@@ -915,8 +944,10 @@ impl Flips {
         }
         self.on_glass = None;
         let fresh = std::mem::take(&mut self.fresh);
+        self.reached_last = at.is_some();
         if at.is_none() {
             self.held_up[3] += 1;
+            self.asked_flips.given_up(self.flips + 1);
         }
         if let Some(at) = at {
             if let Some(before) = self.flipped_at
@@ -930,6 +961,7 @@ impl Flips {
             }
             self.flips += 1;
             self.flipped_at = Some(at);
+            self.asked_flips.flipped(self.flips, at);
             if let (true, Some(picture)) = (fresh, &self.on_plane) {
                 self.video_reached += 1;
                 if let Some(due) = picture.due {
@@ -1028,6 +1060,10 @@ impl Flips {
         }
         let done = self.commit(card, look, picture);
         if asked {
+            // (The first commit sets the mode and waits for it: no flip says when it was shown.)
+            if let (Ok(()), Some(made)) = (&done, self.in_flight) {
+                self.asked_flips.committed(self.posted, self.flips + 1, made);
+            }
             self.taken = self.posted;
             self.refused = done.err();
         } else if let Err(e) = done {
@@ -1924,11 +1960,13 @@ impl Screen {
                 in_flight: None,
                 flips: 0,
                 flipped_at: None,
+                reached_last: false,
                 came: None,
                 wanted: None,
                 posted: 0,
                 taken: 0,
                 refused: None,
+                asked_flips: plan::AskedFlips::default(),
                 on_plane: None,
                 leaving: None,
                 kept: plan::Between::default(),
@@ -2025,6 +2063,21 @@ impl Screen {
         (state.flips, state.flipped_at)
     }
 
+    /// How many looks this screen has been asked for ([`Screen::show`] and the others): the
+    /// number of the last one, by which [`Screen::asked_shown`] knows it.
+    pub fn asked(&self) -> u64 {
+        self.stage.lock().posted
+    }
+
+    /// When the commit of the look asked for as number `asked` ([`Screen::asked`]) was made,
+    /// and when the look was on the display, by the display's own stamp of the refresh that
+    /// showed it. `None` until it is, and for a look no commit took (the first, which sets the
+    /// mode, too), one the display never answered, or one of more than the last few asked for
+    /// (`plan::ASKED_KEPT`).
+    pub fn asked_shown(&self, asked: u64) -> Option<(Instant, Instant)> {
+        self.stage.lock().asked_flips.shown(asked)
+    }
+
     /// When each of a video's pictures reached the display, since this was last asked (the
     /// last few hundred at most): for the sound to be timed by.
     pub fn take_reached(&self) -> Vec<Reached> {
@@ -2086,6 +2139,21 @@ impl Screen {
             if own && on_plane && state.wanted.is_none() && state.shown == Some(look) {
                 return Ok(());
             }
+        }
+        // The very whole picture the display shows, or is about to: asked for again (a whole
+        // drawing of the screens draws each of them, changed or not), its commit took the
+        // display's next refresh, and a new picture asked for within that refresh waited for
+        // it and was shown a refresh later.
+        let whole = matches!(look.bottom.0, Below::Whole(_)) && look.middle.is_none() && picture.is_none();
+        let reached = state.reached_last;
+        if plan::shown_already(
+            state.shown == Some(look),
+            whole,
+            state.wanted.is_some(),
+            state.in_flight.is_some(),
+            reached,
+        ) {
+            return Ok(());
         }
         state.posted += 1;
         let mine = state.posted;
@@ -2316,15 +2384,16 @@ impl Screen {
         let pitch = scanout.buffer.pitch() as usize;
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
-        // The key's mirror of the mix, from the mix itself.
+        drop(map);
+        // The key's mirror of the mix, from the two slides (`plan::mirror_mix_rows` says why
+        // not from the mix itself).
         if !self.key_solid
             && let Some(mirror) = self.mirrors.get_mut(at)
         {
             let mirror_pitch = mirror.buffer.pitch() as usize;
             let mut into = self.card.0.node.map_dumb_buffer(&mut mirror.buffer)?;
-            plan::mirror_rows(&map, pitch, &mut into, w, h, mirror_pitch);
+            plan::mirror_mix_rows(from.bytes, to.bytes, &mut into, w, h, mirror_pitch, mix);
         }
-        drop(map);
         Ok(at)
     }
 

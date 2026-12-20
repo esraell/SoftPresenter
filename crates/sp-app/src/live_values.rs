@@ -1586,6 +1586,34 @@ pub mod tests {
         assert!(store.step("needs", 1, 0).unwrap_err().contains("no items"));
     }
 
+    /// What pages are sent of a value, as docs/remote-api.md says: a list never set has no
+    /// `count` or `current`, an empty one `count: 0` and `current: null`, and a path in a value's
+    /// words reaches a page cut to its file name.
+    #[test]
+    fn what_pages_are_sent_of_a_list_never_set_an_empty_one_and_a_path() {
+        let mut store = scenes();
+        let page = |store: &LiveValues, name: &str| {
+            let entry = store.entries.iter().find(|entry| entry.definition.name == name).expect("defined");
+            let mut status = entry.status(0, Language::English, false);
+            crate::remote::json_without_paths(&mut status);
+            status
+        };
+        let never = page(&store, "needs");
+        assert_eq!((&never["value"], &never["set_at"]), (&Value::Null, &Value::Null));
+        assert!(never.get("count").is_none() && never.get("current").is_none(), "{never}");
+
+        store.set_many(&batch(&[("needs", json!([]))]), 20_000).unwrap();
+        let empty = page(&store, "needs");
+        assert_eq!((&empty["count"], &empty["current"], &empty["value"]), (&json!(0), &Value::Null, &Value::Null));
+
+        let photo = "/Users/sam/Pictures/goal.png";
+        let words = "C:\\Users\\sam\\goal.png";
+        store.set_many(&batch(&[("speaker", json!(photo)), ("fundraiser", json!({"note": words}))]), 20_000).unwrap();
+        assert_eq!(page(&store, "speaker")["value"], json!("goal.png"));
+        assert_eq!(page(&store, "speaker")["shown"], json!("goal.png"));
+        assert_eq!(page(&store, "fundraiser")["value"]["note"], json!("goal.png"));
+    }
+
     #[test]
     fn fields_take_formats_and_leave_anything_else_as_typed() {
         let mut store = defined(&[("total", &["kind=number", "decimals=1", "suffix= raised"]), ("note", &[])]);

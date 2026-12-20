@@ -1041,10 +1041,13 @@ pub struct Slide {
     /// laid out as ever. Set on the copy the audience screens draw, never saved.
     #[serde(skip)]
     pub end_mark: Option<f32>,
-    /// What the theme layout's linked text (its clocks, a box showing the song's title…) shows
-    /// for this drawing, by object id. Set on the copy the screens draw, never saved.
+    /// The theme layout's objects that follow something, as this drawing shows them, drawn in
+    /// place of the layout's own of the same id: its linked text (its clocks, a box showing the
+    /// song's title, a box's live value fields) filled in, and each object that follows live
+    /// values (`value_links`: a picture, how full a bar is, whether it shows) as they say. Set
+    /// on the copy the screens draw, never saved.
     #[serde(skip)]
-    pub layout_link_text: Vec<(Uuid, String)>,
+    pub layout_filled: Vec<Object>,
 }
 
 impl Slide {
@@ -1139,7 +1142,7 @@ impl Slide {
             check: None,
             words_hidden: false,
             end_mark: None,
-            layout_link_text: Vec::new(),
+            layout_filled: Vec::new(),
         }
     }
 

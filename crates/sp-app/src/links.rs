@@ -236,34 +236,38 @@ fn follow_values(object: &mut sp_model::Object, links: &ValueLinks, live: Option
     }
 }
 
-/// What a linked box on the theme's layout shows for `slide`.
-fn layout_value(object: &sp_model::Object, slide: &Slide, values: &Values) -> Option<String> {
-    match object.link? {
-        TextLink::Fields => Some(crate::live_values::fill_words(object.as_text()?, values.live_values)),
-        link => Some(value(link, slide, values)),
-    }
+/// Whether an object of a theme's layout follows something the drawing fills in: linked text
+/// (a clock, the song's title, a box's live value fields), or live values (`value_links`).
+fn layout_follows(object: &sp_model::Object) -> bool {
+    !object.hidden && (object.is_linked_text() || object.value_links.is_some())
 }
 
-/// Fills in the linked text of the slide's theme layout (a clock, the song's title, a timer…)
-/// for this slide, as the slide's own is, leaving it in the layout's drawing order: the screens
-/// draw the layout's objects with those words (`Slide::layout_link_text`).
+/// Fills in the slide's theme layout for this slide, as the slide's own objects are
+/// ([`fill_object`]): its linked text (a clock, the song's title, a timer, a box's live value
+/// fields) and its objects that follow live values (a picture, a bar, show when), leaving them
+/// in the layout's drawing order: the screens draw those objects as they are here
+/// (`Slide::layout_filled`).
 pub fn fill_layout(slide: &mut Slide, theme: &Theme, values: &Values) {
     if !theme.all_templates().any(layout_has_links) {
-        slide.layout_link_text.clear();
+        slide.layout_filled.clear();
         return;
     }
-    let filled: Vec<(Uuid, String)> = theme
+    let filled: Vec<sp_model::Object> = theme
         .template_for(slide)
         .into_iter()
         .flat_map(|template| &template.objects)
-        .filter(|object| !object.hidden && object.is_linked_text())
-        .filter_map(|object| Some((object.id, layout_value(object, slide, values)?)))
+        .filter(|object| layout_follows(object))
+        .map(|object| {
+            let mut filled = object.clone();
+            fill_object(&mut filled, slide, values);
+            filled
+        })
         .collect();
-    slide.layout_link_text = filled;
+    slide.layout_filled = filled;
 }
 
 fn layout_has_links(template: &ThemeTemplate) -> bool {
-    template.objects.iter().any(|object| !object.hidden && object.is_linked_text())
+    template.objects.iter().any(layout_follows)
 }
 
 /// True when the slide's theme layout has linked text to fill in.
@@ -839,5 +843,55 @@ mod tests {
         let mut slide = Slide::new(Vec::new());
         slide.template = Some(theme.templates[0].id);
         assert!(!layout_ticks(&slide, &theme, None, None));
+    }
+
+    /// A theme layout's own objects follow live values as a slide's do (`theme link`): a bar
+    /// drawn to its share, text with fields, and an object shown only while a value holds
+    /// something; the slide's own words are left as they are.
+    #[test]
+    fn a_theme_layouts_objects_follow_live_values() {
+        let mut store = crate::live_values::LiveValues::default();
+        for (name, settings) in [("fundraiser", &["kind=record", "prefix=$"][..]), ("banner", &[])] {
+            let mut entry = crate::live_values::Entry::new(name.to_owned());
+            let settings: Vec<String> = settings.iter().map(|s| (*s).to_owned()).collect();
+            crate::live_values::options(&mut entry, &settings, false).unwrap();
+            store.entries.push(entry);
+        }
+        store.set_document(r#"{"fundraiser": {"raised": 15200, "goal": 50000}}"#, 1).unwrap();
+        let shown = store.refresh(Instant::now(), 1, crate::i18n::Language::English).shown.unwrap();
+        let mut theme = Theme::builtin();
+        let mut layout = theme.templates[0].as_slide("Words");
+        let mut bar = Object::shape(sp_model::Shape::Rectangle);
+        bar.value_links = Some(Box::new(ValueLinks {
+            fill: sp_model::FillLink::parse("fundraiser.raised / fundraiser.goal"),
+            ..ValueLinks::default()
+        }));
+        let mut total = Object::text(Role::primary(), "{fundraiser.raised:money} raised");
+        total.role = None;
+        total.link = Some(TextLink::Fields);
+        let mut banner = Object::text(Role::primary(), "Breaking news");
+        banner.role = None;
+        banner.value_links =
+            Some(Box::new(ValueLinks { show_when: Some("banner".to_owned()), ..ValueLinks::default() }));
+        layout.objects.extend([bar.clone(), total.clone(), banner.clone()]);
+        theme.templates[0] = theme.templates[0].with_slide(&layout);
+        let theme = Theme::from_json(&theme.to_json()).unwrap();
+        let mut slide = Slide::new(vec![Object::text(Role::primary(), "Amazing grace")]);
+        slide.template = Some(theme.templates[0].id);
+        assert!(layout_links(&slide, &theme), "the layout follows values");
+        fill_layout(&mut slide, &theme, &Values { live_values: Some(&shown), ..Values::default() });
+        let layer = sp_render::layout_objects(&slide, &theme).expect("the layout's objects");
+        let drawn = |id: Uuid| layer.objects.iter().find(|object| object.id == id);
+        let kept = theme.templates[0].objects.iter().find(|object| object.id == bar.id).expect("the bar is kept");
+        let (whole, filled) = (kept.frame.unwrap(), drawn(bar.id).expect("the bar is drawn").frame.unwrap());
+        assert!((filled.w - whole.w * 0.304).abs() < 0.01 && filled.x == whole.x, "{filled:?} of {whole:?}");
+        assert_eq!(drawn(total.id).and_then(Object::as_text), Some("$15,200 raised"));
+        assert!(drawn(banner.id).is_none(), "the banner value holds nothing, so it isn't drawn");
+        assert_eq!(slide.objects[0].as_text(), Some("Amazing grace"), "the slide's own words are its own");
+        // Nothing set: the bar isn't drawn either; the theme itself is left as it was.
+        fill_layout(&mut slide, &theme, &Values { live_values: Some(&Default::default()), ..Values::default() });
+        let layer = sp_render::layout_objects(&slide, &theme).expect("the layout's objects");
+        assert!(!layer.objects.iter().any(|object| object.id == bar.id));
+        assert_eq!(theme.templates[0].objects.iter().find(|object| object.id == bar.id).unwrap().frame, Some(whole));
     }
 }

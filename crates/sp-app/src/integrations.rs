@@ -247,8 +247,10 @@ fn list(
             key: open,
             soon: false,
         },
-        // A studio's gear: the video switcher, the sound mixer, and the keys on the desk. No
-        // maker's logo is drawn for them: initials, as for any service without one.
+        // A studio's gear: the video switcher, the sound mixer, and the keys on the desk. The
+        // switcher and the mixer show initials, as any service without a logo does: Blackmagic
+        // Design offers no logo to use, and Allen & Heath's terms forbid it. The Stream Deck card
+        // shows Stream Deck's logo from Elgato's own icon set (docs/licences/logos.md).
         Service {
             mark: Mark::Initials("A"),
             name: studio_pages::ATEM,
@@ -266,7 +268,7 @@ fn list(
             soon: false,
         },
         Service {
-            mark: Mark::Initials("SD"),
+            mark: Mark::Logo(Logo::StreamDeck),
             name: studio_pages::DECK,
             about: studio_pages::deck_about(),
             state: studio_pages::deck_state(gear),
@@ -3329,6 +3331,8 @@ mod tests {
     }
 
     /// The page says what a command refused, and the made-up problems are said in amber's words.
+    /// Who holds the mixer is said once, by its status (a line of its own said it again until
+    /// 19 Dec).
     #[test]
     fn a_page_says_what_was_refused_and_what_is_wrong() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
@@ -3345,7 +3349,9 @@ mod tests {
             }
             let mut taken = studio_gear("mixer-taken");
             let shown = drawn(&ctx, &mut taken, 740.0, vec![]);
-            assert!(has(&shown, "Another program, such as Companion"), "{shown:?}");
+            let status = "Another program holds the mixer's only control connection, such as Companion. Turn its connection off; trying again.";
+            assert!(has(&shown, status), "{shown:?}");
+            assert!(!shown.iter().any(|(said, _)| said.starts_with("Who holds")), "said once: {shown:?}");
             assert!(has(&shown, "Let Go"), "the connection is still being tried: {shown:?}");
         });
     }

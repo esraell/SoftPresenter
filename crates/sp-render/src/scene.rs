@@ -161,13 +161,15 @@ impl UnderOf {
     /// which are drawn on the slide only, and the Backdrop's colour too where the slide is the
     /// whole screen; media fitted inside the slide is alone only on black, with no picture.
     /// (The theme's own picture and an NDI picture that is the media now are not asked about:
-    /// the media takes their place.)
+    /// the media takes their place.) A see-through screen's backdrop is clear: nothing is drawn
+    /// there, and the media is alone on it as on black (beside it a display plane shows
+    /// nothing, which is clear to whoever keys the screen).
     pub fn alone_under(&self, fit: ImageFit) -> bool {
         let hides = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
         let (x, y, w, h) = fit_rect(self.size.0, self.size.1);
         let whole = x < 0.5 && y < 0.5 && w > f64::from(self.size.0) - 0.5 && h > f64::from(self.size.1) - 0.5;
-        (plain_black(self.backdrop) || (hides && whole))
-            && (hides || (self.backdrop_picture.is_none() && plain_black(self.colour)))
+        let bare = plain_black(self.backdrop) || self.backdrop.is_some_and(|colour| colour.a == 0);
+        (bare || (hides && whole)) && (hides || (self.backdrop_picture.is_none() && plain_black(self.colour)))
     }
 }
 
@@ -426,18 +428,15 @@ fn layout_layer(slide: &Slide, theme: &Theme, in_front: bool) -> Option<Slide> {
 
 fn layout_slide(slide: &Slide, theme: &Theme, in_front: Option<bool>) -> Option<Slide> {
     let template = theme.template_for(slide)?;
+    // An object that follows something is drawn as this drawing has it (`Slide::layout_filled`):
+    // its words filled in, or hidden by a live value, which is why hidden ones are left out after.
     let objects: Vec<Object> = template
         .objects
         .iter()
         .filter(|object| in_front.is_none_or(|front| template.in_front.contains(&object.id) == front))
         .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
-        .map(|object| {
-            let mut object = object.clone();
-            if let Some((_, text)) = slide.layout_link_text.iter().find(|(id, _)| *id == object.id) {
-                object.set_text(text);
-            }
-            object
-        })
+        .map(|object| slide.layout_filled.iter().find(|filled| filled.id == object.id).unwrap_or(object).clone())
+        .filter(|object| !object.hidden)
         .collect();
     if objects.is_empty() {
         return None;
@@ -2674,6 +2673,10 @@ mod tests {
             let camera = UnderOf { ndi: Some("camera".to_owned()), ..plain.clone() };
             assert_eq!(camera.media_alone(), None);
             assert!(camera.alone_under(fit));
+            // A see-through screen's clear backdrop is nothing drawn, wider than the slide or not.
+            let clear = Rgba { r: 0, g: 0, b: 0, a: 0 };
+            let see_through = UnderOf { backdrop: Some(clear), size: (2560, 1080), ..plain.clone() };
+            assert_eq!(see_through.media_alone(), Some(fit));
         }
     }
     use sp_model::Role;

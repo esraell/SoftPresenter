@@ -6,11 +6,11 @@
 //! phone page and the assistants must not reach `connect`, `disconnect`, `allow`, `forbid` or
 //! `keyer`.
 
-use super::state::{AtemState, RecordState, StreamState};
+use super::state::{AtemState, AudioChannel, MixOption, Mixer, RecordState, StreamState};
 use super::{Atem, FormatMatch, KeyerWanted, Status, Switch};
 use crate::control::Reply;
 
-const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem on|off | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop";
+const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem on|off | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop | atem audio | atem audio INPUT on|off|afv";
 
 fn status_words(status: Status) -> &'static str {
     match status {
@@ -117,12 +117,70 @@ fn state_lines(atem: &Atem, state: &AtemState) -> Vec<String> {
             }
         ));
     }
+    if let Some(audio) = &state.audio {
+        lines.push(format!(
+            "Sound mixer: {}, {} inputs (sp atem audio lists them). {}",
+            mixer_words(audio.mixer),
+            audio.inputs.len(),
+            super::checks::fill_sound(state, wanted.fill).said(state, wanted.fill)
+        ));
+    }
     let running = state.macro_run;
     if let Some(index) = running.index.filter(|_| running.running) {
         let name = state.macros.get(&index).map_or_else(String::new, |named| format!(" ({})", named.name));
         lines.push(format!("Macro {}{name} is running.", u32::from(index) + 1));
     }
     lines
+}
+
+fn mixer_words(mixer: Mixer) -> &'static str {
+    match mixer {
+        Mixer::Classic => "classic",
+        Mixer::Fairlight => "Fairlight",
+    }
+}
+
+/// A channel's option and fader, as a few words: off is how the switcher mutes an input.
+fn channel_words(channel: &AudioChannel) -> String {
+    let mix = match channel.mix {
+        Some(MixOption::Off) => "off (muted)",
+        Some(MixOption::On) => "on",
+        Some(MixOption::Afv) => "AFV (on while on program)",
+        None => "set in a way this version doesn't know",
+    };
+    let level = if channel.level <= -10_000 {
+        "silent".to_owned()
+    } else {
+        format!("{:.1} dB", f64::from(channel.level) / 100.0)
+    };
+    let side = match channel.source {
+        -256 => "left ",
+        -255 => "right ",
+        _ => "",
+    };
+    format!("{side}{mix}, fader {level}")
+}
+
+/// `atem audio`: each input's sound as the switcher's mixer has it.
+fn audio(atem: &Atem) -> Result<Reply, String> {
+    let state = atem.state()?;
+    let Some(audio) = &state.audio else {
+        return Err("The ATEM hasn't said how its sound mixer is set.".to_owned());
+    };
+    let mut lines = vec![format!("Sound mixer: {}.", mixer_words(audio.mixer))];
+    let mut inputs = Vec::new();
+    for (&input, channels) in &audio.inputs {
+        let name = state.input_name(input);
+        let named = if name == input.to_string() { String::new() } else { format!(" ({name})") };
+        let said: Vec<String> = channels.iter().map(channel_words).collect();
+        lines.push(format!("Input {input}{named}: {}.", said.join("; ")));
+        inputs.push(serde_json::json!({ "input": input, "name": name, "channels": channels }));
+    }
+    let fill = atem.config().fill;
+    let fill_sound = super::checks::fill_sound(&state, fill);
+    lines.push(fill_sound.said(&state, fill));
+    let data = serde_json::json!({ "mixer": audio.mixer, "inputs": inputs, "fill_sound": fill_sound });
+    Ok(Reply::with(lines.join("\n"), data))
 }
 
 fn status(atem: &Atem) -> Reply {
@@ -168,6 +226,7 @@ fn check(atem: &Atem) -> Result<Reply, String> {
     let problems = atem.keyer_problems()?;
     let on_air = atem.on_air()?;
     let state = atem.known().map(|known| known.state).unwrap_or_default();
+    let fill_sound = atem.fill_sound()?;
     let mut lines = vec![format.said()];
     lines.extend(format.warning());
     if problems.is_empty() {
@@ -175,7 +234,9 @@ fn check(atem: &Atem) -> Result<Reply, String> {
     }
     lines.extend(problems.iter().map(|problem| problem.said(&state, atem.config().keyer)));
     lines.push(format!("Our graphics are {}.", if on_air.is_on() { "on air" } else { "off air" }));
-    let data = serde_json::json!({ "format": format, "keyer_problems": problems, "on_air": on_air });
+    lines.push(fill_sound.said(&state, atem.config().fill));
+    let data =
+        serde_json::json!({ "format": format, "keyer_problems": problems, "on_air": on_air, "fill_sound": fill_sound });
     Ok(Reply::with(lines.join("\n"), data))
 }
 
@@ -245,6 +306,7 @@ pub fn command(atem: &mut Atem, args: &[String]) -> Result<Reply, String> {
             }))
         }
         Some("check") => check(atem),
+        Some("audio") if rest.is_empty() => audio(atem),
         Some("allow") => switches(atem, rest, true),
         Some("forbid") => switches(atem, rest, false),
         Some("keyer") => keyer(atem, rest),

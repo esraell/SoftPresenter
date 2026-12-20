@@ -1,7 +1,9 @@
-//! A memory-to-memory video decoder of Linux's (V4L2), as far as a stateful H.264 decoder needs
-//! one: a Raspberry Pi 4's `bcm2835-codec-decode` (`/dev/video10`). The decoder's buffers are
-//! the kernel's, mapped into this process; the rest of the crate drives it through [`Device`]
-//! (`chip.rs`), with no `unsafe` code of its own.
+//! A memory-to-memory video decoder of Linux's (V4L2), as far as two kinds need one: a
+//! stateful H.264 decoder (a Raspberry Pi 4's `bcm2835-codec-decode`, `/dev/video10`), and a
+//! stateless HEVC decoder that is told everything about each picture with a request of the
+//! media device's (a Raspberry Pi 5's and 4's `rpi-hevc-dec`, `/dev/video19`). The decoder's
+//! buffers are the kernel's, mapped into this process; the rest of the crate drives it through
+//! [`Device`] (`chip.rs`, `hevc_chip.rs`), with no `unsafe` code of its own.
 //!
 //! This is the only module of the crate with `unsafe` code: the ioctls (each passes a structure
 //! of the kernel's layout, checked below for its size, which is also in each ioctl's number) and
@@ -12,7 +14,13 @@
 //!   reach until [`Device::dequeue`] (or [`Device::stream`] off) gives it back. So no slice of
 //!   a buffer's memory can be held while the decoder may write it.
 //! - A buffer given back is the caller's. The display may read it at the same time (a picture
-//!   on a plane), which only reads.
+//!   on a plane), which only reads; so may a stateless decoder, for the pictures predicted
+//!   from the one in it.
+//! - What a control is set to is read by the kernel during the call that sets it, from bytes
+//!   that are borrowed for that call ([`Device::set_controls`]).
+//! - A request that was queued is never closed before the decoder is done with it
+//!   ([`Request`]): not a matter of this process's memory, but of the kernel's, which faults
+//!   on a Raspberry Pi otherwise.
 //! - A mapping lasts as long as its [`Buffer`]: the kernel keeps the memory while it is mapped,
 //!   whatever else lets it go (the device closed, or the buffer freed).
 //!
@@ -38,6 +46,26 @@ pub(crate) const fn fourcc(code: &[u8; 4]) -> u32 {
 
 pub(crate) const H264: u32 = fourcc(b"H264");
 pub(crate) const NV12: u32 = fourcc(b"NV12");
+/// HEVC as a stateless decoder takes it: each picture's slices, parsed by whoever hands them.
+pub(crate) const HEVC_SLICES: u32 = fourcc(b"S265");
+/// NV12, and the same with ten bits a value (three values in four bytes), in columns 128 bytes
+/// wide, each column's lines of brightness followed by its lines of colour pairs: what a
+/// Raspberry Pi's HEVC decoder writes, and its display shows (`V4L2_PIX_FMT_NV12_COL128`,
+/// `…_NV12_10_COL128`).
+pub(crate) const NV12_COLUMNS: u32 = fourcc(b"NC12");
+pub(crate) const NV12_10_COLUMNS: u32 = fourcc(b"NC30");
+
+/// `V4L2_CID_STATELESS_HEVC_SPS` and those after it.
+pub(crate) const HEVC_SEQUENCE: u32 = 0x00a4_0a90;
+pub(crate) const HEVC_PICTURE_SET: u32 = HEVC_SEQUENCE + 1;
+pub(crate) const HEVC_SLICE_ARRAY: u32 = HEVC_SEQUENCE + 2;
+pub(crate) const HEVC_SCALING: u32 = HEVC_SEQUENCE + 3;
+pub(crate) const HEVC_DECODE: u32 = HEVC_SEQUENCE + 4;
+pub(crate) const HEVC_DECODE_MODE: u32 = HEVC_SEQUENCE + 5;
+pub(crate) const HEVC_START_CODE: u32 = HEVC_SEQUENCE + 6;
+/// `V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED`, `V4L2_STATELESS_HEVC_START_CODE_NONE`.
+pub(crate) const HEVC_BY_FRAME: i32 = 1;
+pub(crate) const HEVC_NO_START_CODE: i32 = 0;
 
 /// `V4L2_EVENT_EOS`, `V4L2_EVENT_SOURCE_CHANGE`.
 pub(crate) const EVENT_END: u32 = 2;
@@ -63,6 +91,10 @@ const SELECTION_COMPOSE: u32 = 0x0100;
 /// `V4L2_DEC_CMD_START`, `V4L2_DEC_CMD_STOP`.
 const DECODER_START: u32 = 0;
 const DECODER_STOP: u32 = 1;
+/// `V4L2_BUF_FLAG_REQUEST_FD`.
+const FLAG_REQUEST: u32 = 0x0080_0000;
+/// `V4L2_CTRL_WHICH_REQUEST_VAL`.
+const WHICH_REQUEST: u32 = 0x0f01_0000;
 /// `V4L2_CAP_VIDEO_M2M_MPLANE`, `V4L2_CAP_STREAMING`, `V4L2_CAP_DEVICE_CAPS`.
 const CAP_M2M_MPLANE: u32 = 0x0000_4000;
 const CAP_STREAMING: u32 = 0x0400_0000;
@@ -200,6 +232,27 @@ struct Control {
     value: i32,
 }
 
+/// `struct v4l2_ext_control` (packed in the kernel): a control's id, the size of what it
+/// points at (0 for a plain number), then a union of eight bytes, a number or a pointer.
+#[repr(C, packed)]
+struct ExtControl {
+    id: u32,
+    size: u32,
+    reserved2: u32,
+    value: u64,
+}
+
+/// `struct v4l2_ext_controls`.
+#[repr(C)]
+struct ExtControls {
+    which: u32,
+    count: u32,
+    error_idx: u32,
+    request_fd: i32,
+    reserved: u32,
+    controls: *mut ExtControl,
+}
+
 #[repr(C)]
 struct EventSubscription {
     kind: u32,
@@ -248,6 +301,9 @@ const _: () = {
     assert!(size_of::<RawBuffer>() == 88);
     assert!(size_of::<ExportBuffer>() == 64);
     assert!(size_of::<Control>() == 8);
+    assert!(size_of::<ExtControl>() == 20);
+    assert!(size_of::<ExtControls>() == 32 && std::mem::offset_of!(ExtControls, controls) == 24);
+    assert!(std::mem::offset_of!(RawBuffer, request_fd) == 80 && std::mem::offset_of!(RawBuffer, flags) == 12);
     assert!(size_of::<EventSubscription>() == 32);
     assert!(size_of::<RawEvent>() == 136);
     assert!(size_of::<Selection>() == 64);
@@ -265,10 +321,134 @@ nix::ioctl_readwrite!(vidioc_dqbuf, b'V', 17, RawBuffer);
 nix::ioctl_write_ptr!(vidioc_streamon, b'V', 18, libc::c_int);
 nix::ioctl_write_ptr!(vidioc_streamoff, b'V', 19, libc::c_int);
 nix::ioctl_readwrite!(vidioc_g_ctrl, b'V', 27, Control);
+nix::ioctl_readwrite!(vidioc_s_ext_ctrls, b'V', 72, ExtControls);
 nix::ioctl_read!(vidioc_dqevent, b'V', 89, RawEvent);
 nix::ioctl_write_ptr!(vidioc_subscribe_event, b'V', 90, EventSubscription);
 nix::ioctl_readwrite!(vidioc_g_selection, b'V', 94, Selection);
 nix::ioctl_readwrite!(vidioc_decoder_cmd, b'V', 96, DecoderCommand);
+// The media device's (include/uapi/linux/media.h): a request is made, as a file of its own,
+// and then queued.
+nix::ioctl_read!(media_ioc_request_alloc, b'|', 0x05, libc::c_int);
+nix::ioctl_none!(media_request_ioc_queue, b'|', 0x80);
+nix::ioctl_none!(media_request_ioc_reinit, b'|', 0x81);
+
+/// What a control is set to ([`Device::set_controls`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Setting<'a> {
+    Number(i32),
+    /// One of the kernel's structures, or an array of them, as its bytes.
+    Bytes(&'a [u8]),
+}
+
+/// The media device a stateless decoder's requests are made on (`/dev/mediaN`).
+pub(crate) struct Media(File);
+
+/// What a decoder is told about one picture, gathered before it is queued: the controls set
+/// with it, and the buffer queued with it, are the picture's alone. A file of the kernel's.
+///
+/// **It must stay open until the decoder is done with it** ([`Request::done`]): a Raspberry
+/// Pi's driver lets a request go inside its interrupt handler when the request's file is
+/// closed by then, and the kernel faults there (seen on a Pi 5, kernel 6.12.109, on
+/// 19 Dec 2026: only a restart brought its decoder back). So a request that was queued is
+/// never closed by being dropped: it is used again once done ([`Request::again`]), or closed
+/// with [`Request::close_done`], which refuses one that is not done; one dropped before that
+/// stays open for the rest of the program's life. Its number is also above its decoder's
+/// ([`Media::request`]), so that when the program ends, however it ends, the kernel closes
+/// the decoder first, which waits for every picture it was handed.
+pub(crate) struct Request {
+    fd: Option<OwnedFd>,
+    queued: bool,
+}
+
+impl Media {
+    pub(crate) fn open(path: &Path) -> io::Result<Media> {
+        Ok(Media(File::options().read(true).write(true).custom_flags(libc::O_CLOEXEC).open(path)?))
+    }
+
+    /// A new request, for a picture handed to `device`.
+    pub(crate) fn request(&self, device: &Device) -> io::Result<Request> {
+        let mut fd: libc::c_int = -1;
+        // SAFETY: the file is open, and `fd` is the `int` the kernel writes the new file to.
+        unsafe { media_ioc_request_alloc(self.0.as_raw_fd(), &mut fd) }.map_err(said)?;
+        if fd < 0 {
+            return Err(io::Error::other("the media device gave no request"));
+        }
+        // SAFETY: the kernel made this descriptor for this call, and nothing else owns it.
+        let mut made = unsafe { OwnedFd::from_raw_fd(fd) };
+        if made.as_raw_fd() <= device.fd() {
+            // (A lower number came free meanwhile: the request is given one above the device's.)
+            // SAFETY: duplicates an open descriptor into a new one this call owns alone.
+            let above = unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, device.fd() + 1) };
+            if above < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: as above; the first one, of a request never queued, closes here.
+            made = unsafe { OwnedFd::from_raw_fd(above) };
+        }
+        Ok(Request { fd: Some(made), queued: false })
+    }
+}
+
+impl Request {
+    fn raw(&self) -> libc::c_int {
+        self.fd.as_ref().map_or(-1, AsRawFd::as_raw_fd)
+    }
+
+    /// Hands the request to the decoder: the picture is decoded with what was set in it.
+    pub(crate) fn queue(&mut self) -> io::Result<()> {
+        // (Counted as queued whatever the kernel answers: one it took in part is the
+        // decoder's too.)
+        self.queued = true;
+        // SAFETY: the request's file is open; the call takes no argument.
+        unsafe { media_request_ioc_queue(self.raw()) }.map_err(said)?;
+        Ok(())
+    }
+
+    /// Whether the decoder is done with the request (true for one never queued). Waits up to
+    /// `most` for it.
+    pub(crate) fn done(&self, most: Duration) -> bool {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        let Some(fd) = self.fd.as_ref().filter(|_| self.queued) else { return true };
+        let mut waiting = [PollFd::new(fd.as_fd(), PollFlags::POLLPRI)];
+        let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
+        let _ = poll(&mut waiting, timeout);
+        // (An error is the kernel's word for a request that is not queued: one it refused.)
+        waiting[0].revents().is_some_and(|events| events.intersects(PollFlags::POLLPRI | PollFlags::POLLERR))
+    }
+
+    /// Makes a request that is done ready for another picture. An error leaves it as it was.
+    pub(crate) fn again(&mut self) -> io::Result<()> {
+        if !self.done(Duration::ZERO) {
+            return Err(io::Error::other("a request used again before the decoder was done with it"));
+        }
+        // SAFETY: the request's file is open; the call takes no argument.
+        unsafe { media_request_ioc_reinit(self.raw()) }.map_err(said)?;
+        self.queued = false;
+        Ok(())
+    }
+
+    /// Closes a request the decoder is done with. One it is not done with comes back.
+    pub(crate) fn close_done(mut self) -> Result<(), Request> {
+        if !self.done(Duration::ZERO) {
+            return Err(self);
+        }
+        self.queued = false;
+        drop(self.fd.take());
+        Ok(())
+    }
+}
+
+impl Drop for Request {
+    /// One never queued, or closed already, goes as any file does. One that was queued is
+    /// left open (see the type's notes): whoever holds requests closes them once done.
+    fn drop(&mut self) {
+        if self.queued
+            && let Some(fd) = self.fd.take()
+        {
+            std::mem::forget(fd);
+        }
+    }
+}
 
 /// A queue's format, as the device says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,6 +629,55 @@ impl Device {
         Ok(control.value)
     }
 
+    /// Sets controls, all or none: for the picture of `request`, or with none for the device
+    /// as it stands (what holds for a whole stream).
+    pub(crate) fn set_controls(&self, request: Option<&Request>, settings: &[(u32, Setting<'_>)]) -> io::Result<()> {
+        // (Copies of the bytes, the kernel's to write: it puts each structure back as it took
+        // it, with what it does not allow cleared.)
+        let mut copies: Vec<Vec<u8>> = settings
+            .iter()
+            .map(|(_, setting)| match setting {
+                Setting::Number(_) => Vec::new(),
+                Setting::Bytes(bytes) => bytes.to_vec(),
+            })
+            .collect();
+        let mut controls: Vec<ExtControl> = settings
+            .iter()
+            .zip(&mut copies)
+            .map(|((id, setting), copy)| match setting {
+                Setting::Number(value) => {
+                    ExtControl { id: *id, size: 0, reserved2: 0, value: u64::from(*value as u32) }
+                }
+                Setting::Bytes(_) => {
+                    ExtControl { id: *id, size: copy.len() as u32, reserved2: 0, value: copy.as_mut_ptr() as u64 }
+                }
+            })
+            .collect();
+        if settings
+            .iter()
+            .any(|(_, setting)| matches!(setting, Setting::Bytes(bytes) if bytes.len() > u32::MAX as usize))
+        {
+            return Err(io::Error::other("a control of too many bytes"));
+        }
+        let mut set = ExtControls {
+            which: if request.is_some() { WHICH_REQUEST } else { 0 },
+            count: controls.len() as u32,
+            error_idx: 0,
+            request_fd: request.map_or(0, Request::raw),
+            reserved: 0,
+            controls: controls.as_mut_ptr(),
+        };
+        // SAFETY: `set` is a `v4l2_ext_controls` whose `controls` points at `count` of the
+        // kernel's `v4l2_ext_control`, alive for the call. Each of those is a number, or
+        // points at `size` bytes of `copies`, which are this call's own, alive past it and
+        // not otherwise touched during it; the kernel reads them (a 64-bit pointer fills the
+        // union) and may write them back, within `size`.
+        let set_so = unsafe { vidioc_s_ext_ctrls(self.fd(), &mut set) };
+        drop(copies);
+        set_so.map_err(said)?;
+        Ok(())
+    }
+
     /// Asks the device for `count` buffers on a queue (it may give more), and maps each.
     pub(crate) fn request(&mut self, queue: Queue, count: u32) -> io::Result<Vec<Buffer>> {
         let mut request = RequestBuffers {
@@ -519,6 +748,17 @@ impl Device {
     /// the picture decoded from it comes back with. The device holds it until it is given
     /// back; refused, it comes back with the error.
     pub(crate) fn queue(&mut self, buffer: Buffer, used: u32, micros: i64) -> Result<(), (io::Error, Buffer)> {
+        self.queue_with(buffer, used, micros, None)
+    }
+
+    /// [`Device::queue`], for an OUTPUT buffer that is one picture's, as part of `request`.
+    pub(crate) fn queue_with(
+        &mut self,
+        buffer: Buffer,
+        used: u32,
+        micros: i64,
+        request: Option<&Request>,
+    ) -> Result<(), (io::Error, Buffer)> {
         let fd = self.fd();
         let held = match buffer.queue {
             Queue::Output => &mut self.output,
@@ -534,6 +774,10 @@ impl Device {
         let mut raw = raw_buffer(buffer.queue, buffer.index, &mut planes);
         raw.timestamp = [micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000)];
         raw.field = FIELD_NONE;
+        if let Some(request) = request {
+            raw.flags |= FLAG_REQUEST;
+            raw.request_fd = request.raw();
+        }
         // SAFETY: `raw` is a `v4l2_buffer` for this device's buffer, with one plane that
         // outlives the call. From here the device may read or write the buffer's memory, so
         // the `Buffer` is kept where nothing can reach it until the device gives it back.
@@ -736,5 +980,10 @@ mod tests {
         );
         assert_eq!(&format.raw[8..12], b"NV12");
         assert_eq!(fourcc(b"H264"), 0x3436_3248);
+        assert_eq!(HEVC_SLICES, 0x3536_3253);
+        // The numbers the kernel's headers give these calls on a 64-bit system.
+        assert_eq!(nix::request_code_readwrite!(b'V', 72, size_of::<ExtControls>()), 0xc020_5648);
+        assert_eq!(nix::request_code_read!(b'|', 0x05, size_of::<libc::c_int>()), 0x8004_7c05);
+        assert_eq!(nix::request_code_none!(b'|', 0x80), 0x7c80);
     }
 }

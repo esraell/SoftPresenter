@@ -497,32 +497,9 @@ impl crate::App {
     /// value; `fill`: a shape is drawn to a share of its width (a progress bar); `show-when`:
     /// the object shows only while a value holds something. `off` takes one off, or all.
     fn ctl_slide_link(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]";
-        let [song, number, object, what, rest @ ..] = args else { return Err(usage.to_owned()) };
-        let what = what.to_ascii_lowercase();
-        let path = rest.join(" ");
-        let link = match what.as_str() {
-            "fields" | "words" if rest.is_empty() => Link::Fields,
-            "picture" | "show-when" => {
-                sp_model::values::parse_path(&path)
-                    .map_err(|_| format!("{path:?} isn't a value's name or part (fundraiser.raised)."))?;
-                if what == "picture" { Link::Picture(path) } else { Link::ShowWhen(path) }
-            }
-            "fill" => Link::Fill(sp_model::FillLink::parse(&path).ok_or_else(|| {
-                format!("{path:?} isn't a value's part, or one out of another (fundraiser.raised / fundraiser.goal).")
-            })?),
-            "off" => match rest {
-                [] => Link::Off(None),
-                [one]
-                    if ["fields", "words", "picture", "fill", "show-when"]
-                        .contains(&one.to_ascii_lowercase().as_str()) =>
-                {
-                    Link::Off(Some(one.to_ascii_lowercase()))
-                }
-                _ => return Err(usage.to_owned()),
-            },
-            _ => return Err(usage.to_owned()),
-        };
+        let usage = format!("slide link SONG N|all OBJECT {LINK_WORDS}");
+        let [song, number, object, what, rest @ ..] = args else { return Err(usage) };
+        let link = Link::parse(what, rest, &usage)?;
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let every = number.eq_ignore_ascii_case("all");
@@ -552,8 +529,7 @@ impl crate::App {
         let Some((name, words, index)) = last else { return Err("No slide has that object.".to_owned()) };
         self.change_song(at, changed_song);
         let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        let links = if words.is_empty() { "no live values".to_owned() } else { words.join(", ") };
-        Ok(Reply::done(format!("{}, {place}: {name} follows {links}.", presentation.title)))
+        Ok(Reply::done(format!("{}, {place}: {}", presentation.title, follows(&name, &words))))
     }
 
     /// `song text SONG [FILE]`: the song as song text, or its words replaced from a file. Its
@@ -676,8 +652,14 @@ pub(crate) fn object_name(object: &Object) -> String {
     }
 }
 
-/// A live value link `slide link` puts on an object, or takes off.
-enum Link {
+/// The words after the object in `slide link`, `prop link` and `theme link`: what live values
+/// change on it.
+pub(crate) const LINK_WORDS: &str =
+    "fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]";
+
+/// A live value link `slide link`, `prop link` or `theme link` puts on an object, or takes off:
+/// the one way all three do it.
+pub(crate) enum Link {
     Fields,
     Picture(String),
     Fill(sp_model::FillLink),
@@ -687,8 +669,36 @@ enum Link {
 }
 
 impl Link {
+    /// The link the words after the object name (`what` and the rest), or `usage`.
+    pub(crate) fn parse(what: &str, rest: &[String], usage: &str) -> Result<Link, String> {
+        let what = what.to_ascii_lowercase();
+        let path = rest.join(" ");
+        Ok(match what.as_str() {
+            "fields" | "words" if rest.is_empty() => Link::Fields,
+            "picture" | "show-when" => {
+                sp_model::values::parse_path(&path)
+                    .map_err(|_| format!("{path:?} isn't a value's name or part (fundraiser.raised)."))?;
+                if what == "picture" { Link::Picture(path) } else { Link::ShowWhen(path) }
+            }
+            "fill" => Link::Fill(sp_model::FillLink::parse(&path).ok_or_else(|| {
+                format!("{path:?} isn't a value's part, or one out of another (fundraiser.raised / fundraiser.goal).")
+            })?),
+            "off" => match rest {
+                [] => Link::Off(None),
+                [one]
+                    if ["fields", "words", "picture", "fill", "show-when"]
+                        .contains(&one.to_ascii_lowercase().as_str()) =>
+                {
+                    Link::Off(Some(one.to_ascii_lowercase()))
+                }
+                _ => return Err(usage.to_owned()),
+            },
+            _ => return Err(usage.to_owned()),
+        })
+    }
+
     /// Puts it on the object; an object of the wrong kind says so.
-    fn put_on(&self, object: &mut Object) -> Result<(), String> {
+    pub(crate) fn put_on(&self, object: &mut Object) -> Result<(), String> {
         let mut links = object.value_links.take().map(|links| *links).unwrap_or_default();
         let result = match self {
             Link::Fields if matches!(object.kind, ObjectKind::Text { .. }) => {
@@ -733,8 +743,15 @@ impl Link {
     }
 }
 
+/// What a link command says of the object it changed: "Raised follows fields, fill …." (or "no
+/// live values").
+pub(crate) fn follows(name: &str, words: &[String]) -> String {
+    let links = if words.is_empty() { "no live values".to_owned() } else { words.join(", ") };
+    format!("{name} follows {links}.")
+}
+
 /// What live values an object follows, in words (`fields`, `picture testimonial.photo`…).
-fn link_words(object: &Object) -> Vec<String> {
+pub(crate) fn link_words(object: &Object) -> Vec<String> {
     let mut words = Vec::new();
     if object.link == Some(sp_model::TextLink::Fields) {
         words.push("fields".to_owned());
