@@ -3241,6 +3241,7 @@ pub const CATALOG: &[Spec] = &[
     // its number, name, role or id (`commands::objects`).
     row("object.list", Slides, &["object", "list"], Read, Everyone)
         .room()
+        .read()
         .params(&[TARGET])
         .since(UNRELEASED)
         .says("The objects of a slide, a prop, a template or a stage layout, with their ids.")
@@ -3252,12 +3253,14 @@ pub const CATALOG: &[Spec] = &[
         ]),
     row("object.info", Slides, &["object", "info"], Read, Everyone)
         .room()
+        .read()
         .params(&[TARGET, OBJECT])
         .since(UNRELEASED)
         .says("One object and every setting it keeps.")
         .ex(&["object info prop Welcome Title", "object info slide \"Amazing Grace\" 2 \"#3f2a9c1d\""]),
     row("object.keys", Slides, &["object", "keys"], Read, Everyone)
         .room()
+        .read()
         .since(UNRELEASED)
         .says("The settings object set and object add take.")
         .ex(&["object keys"]),
@@ -3336,6 +3339,7 @@ pub const CATALOG: &[Spec] = &[
     // layout's objects have no builds): its Click order, read, and its two rows.
     row("object.builds", Slides, &["object", "builds"], Read, Everyone)
         .room()
+        .read()
         .params(&[TARGET])
         .since(UNRELEASED)
         .says("How each object of a slide or a prop comes on and goes off, and the order clicks set them going.")

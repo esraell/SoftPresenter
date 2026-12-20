@@ -107,6 +107,12 @@ fn template_words(verb: &str, words: &[String]) -> Result<TemplateWords, String>
     Ok(read)
 }
 
+/// Whether `theme template duplicate …` (`words` after `duplicate`) copies the template into one
+/// of the theme's versions (`to VERSION`), read as the command reads it.
+pub fn duplicates_to_a_version(words: &[String]) -> bool {
+    template_words("duplicate", words).is_ok_and(|read| read.to_version.is_some())
+}
+
 fn on_off(value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
         "on" | "yes" | "true" => Ok(true),

@@ -124,9 +124,9 @@ its number but not its name, say, or a transition with no direction.
 | `slide add` | `slide add "Amazing Grace" "New words"` | A new slide, at the end unless after another. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide add` | `slide add "Amazing Grace" after 2 --blank` | A new empty slide, laid out like the one before it. | Computer, Control | Something kept; undo takes it back |
 | `slide add` | `slide add Announcements --media "Welcome.png"` | A new slide that shows a picture or video from the media bin. | Computer, Control | Something kept; undo takes it back |
-| `slide delete` | `slide delete "Amazing Grace" 2` | Delete a slide. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
-| `slide duplicate` | `slide duplicate "Amazing Grace" 2` | Make a copy of a slide. | Computer, Control, Room | Something kept; undo takes it back |
-| `slide move` | `slide move "Amazing Grace" 2 to 1` | Move a slide to another place. | Computer, Control, Room | Something kept; undo takes it back |
+| `slide delete` | `slide delete "Amazing Grace" 2` | Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
+| `slide duplicate` | `slide duplicate "Amazing Grace" 2` | Make a copy of slides: one, or several, the copies after the last of them. | Computer, Control, Room | Something kept; undo takes it back |
+| `slide move` | `slide move "Amazing Grace" 2 to 1` | Move slides to another place: one, or several together in their order. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide group` | `slide group "Amazing Grace" 2 Chorus` | A slide starts a group of that name, or renames its group. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide label` | `slide label "Amazing Grace" 2 Ending` | A slide's label, or none. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide notes` | `slide notes "Amazing Grace" 2 "Slow down"` | A slide's notes, or none. | Computer, Control, Room | Something kept; undo takes it back |
@@ -142,6 +142,21 @@ its number but not its name, say, or a transition with no direction.
 | `slide timer` | `slide timer "Amazing Grace" 2 Countdown` | A timer a slide starts when it goes on screen, or none. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide web` | `slide web "Amazing Grace" 2 example.org` | A live web page on a slide. | Computer | Something kept; undo takes it back |
 | `slide web` | `slide web "Amazing Grace" 2 off` | Take a slide's web page off. | Computer, Control, Room | Something kept; undo takes it back |
+| `object list` | `object list slide "Amazing Grace" 2` | The objects of a slide, a prop, a template or a stage layout, with their ids. | Computer, Control, Buttons, Room, Read | Nothing |
+| `object info` | `object info prop Welcome Title` | One object and every setting it keeps. | Computer, Control, Buttons, Room, Read | Nothing |
+| `object keys` | `object keys` | The settings object set and object add take. | Computer, Control, Buttons, Room, Read | Nothing |
+| `object add` | `object add slide "Amazing Grace" 2 text "Welcome" size=80` | An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text. | Computer, Control | Something kept; undo takes it back |
+| `object add` | `object add prop Welcome web example.org` | A live web page box. | Computer | Something kept; undo takes it back |
+| `object set` | `object set prop Welcome Bar fill=#c00000 corners=20 x=100` | An object's settings, as the inspector's tabs have them. | Computer, Control | Something kept; undo takes it back |
+| `object set` | `object set prop Welcome "Web page" url=example.org` | A web page box's address. | Computer | Something kept; undo takes it back |
+| `object delete` | `object delete prop Welcome Bar` | Delete an object. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
+| `object duplicate` | `object duplicate template Evening Lyrics Logo` | Make a copy of an object beside it. | Computer, Control | Something kept; undo takes it back |
+| `object order` | `object order prop Welcome Bar front` | Move an object up or down the stack, or to a place in it. | Computer, Control | Something kept; undo takes it back |
+| `object rename` | `object rename stage Band 3 "Big clock"` | Rename an object. | Computer, Control | Something kept; undo takes it back |
+| `object hide` | `object hide prop Welcome Bar` | Hide an object, or show it again. | Computer, Control | Something kept; undo takes it back |
+| `object lock` | `object lock template Evening Lyrics Logo` | Lock an object so a click on the slide leaves it, or unlock it. | Computer, Control | Something kept; undo takes it back |
+| `object builds` | `object builds slide "Amazing Grace" 2` | How each object of a slide or a prop comes on and goes off, and the order clicks set them going. | Computer, Control, Buttons, Room, Read | Nothing |
+| `object build` | `object build prop Welcome Sun in fly side=left seconds=1 start=click` | How an object of a slide or a prop comes on or goes off, as the Animation tab sets it. | Computer, Control | Something kept; undo takes it back |
 | `view words` | `view words` | Edit Words: a song's words as text to change. | Computer, Control, Room | What is on screen or playing |
 
 ## Playlists
@@ -151,12 +166,12 @@ its number but not its name, say, or a transition with no direction.
 | `playlists` | `playlists` | The playlists; with --rev, each one's revision and the order's. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `playlist` | `playlist` | A playlist's items: the one in front, or the one named. | Computer, Control, Buttons (some shapes), Room, Read, Assistants | Nothing |
 | `playlist open` | `playlist open Sunday` | Show a playlist in the window. | Computer, Control, Buttons, Room | What is on screen or playing |
-| `playlist add` | `playlist add "Amazing Grace"` | Add a song to a playlist. | Computer, Control, Room, Assistants | Adds something new |
+| `playlist add` | `playlist add "Amazing Grace"` | Add a song to a playlist: at its end, or at a place. | Computer, Control, Room, Assistants | Adds something new |
 | `playlist new` | `playlist new Sunday` | A new playlist. | Computer, Control, Room, Assistants | Adds something new |
 | `playlist rename` | `playlist rename Sunday to Easter` | Rename a playlist. | Computer, Control, Room | Something kept |
 | `playlist delete` | `playlist delete Sunday` | Delete a playlist. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
-| `playlist remove` | `playlist remove 2` | Take an item out of a playlist. | Computer, Control, Room, Assistants | Deletes, or takes out of a list; undo takes it back |
-| `playlist move` | `playlist move 2 to 1` | Move an item of a playlist to another place. | Computer, Control, Room | Something kept |
+| `playlist remove` | `playlist remove 2` | Take items out of a playlist: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control, Room, Assistants | Deletes, or takes out of a list; undo takes it back |
+| `playlist move` | `playlist move 2 to 1` | Move items of a playlist to another place: one, or several together in their order. | Computer, Control, Room | Something kept |
 | `playlist move` | `playlist move Sunday up` | Move a playlist up or down the list of playlists. | Computer, Control, Room | Something kept |
 | `playlist header` | `playlist header Worship` | A header in a playlist. | Computer, Control, Room, Assistants | Adds something new |
 | `playlist media` | `playlist media 2` | A picture or video from the media bin in a playlist. | Computer, Control, Room, Assistants | Adds something new |
@@ -171,7 +186,7 @@ its number but not its name, say, or a transition with no direction.
 
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
-| `media` | `media` | The pictures and videos of the media bin. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
+| `media` | `media` | The pictures and videos of the media bin; with --ids, each one's id and kind. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `audio` | `audio` | What the audio player is playing. | Computer, Control, Buttons, Room, Read | Nothing |
 | `video status` | `video status` | The video playing: where it is, how long it is, its sound. | Computer, Control, Room (some shapes), Assistants | Nothing |
 | `video play` | `video play` | Play the video. | Computer, Control, Buttons, Room (some shapes), Assistants | What is on screen or playing |
@@ -191,7 +206,7 @@ its number but not its name, say, or a transition with no direction.
 | `media show` | `media show 2` | A picture or video of the media bin behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media add` | `media add sunrise.jpg` | Add pictures and videos to the media bin. | Computer | Adds something new |
 | `media samples` | `media samples` | Add the sample backgrounds to the media bin. | Computer | Adds something new |
-| `media delete` | `media delete 2 --yes` | Delete a picture or video from the media bin. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
+| `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
 | `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons | Nothing |
@@ -202,7 +217,7 @@ its number but not its name, say, or a transition with no direction.
 | `backdrop` | `backdrop` | The picture the screens show where they would be black. | Computer | Nothing |
 | `backdrop set` | `backdrop set sunrise.jpg --fill` | The backdrop: a picture file or a media bin item. | Computer | A setting |
 | `backdrop clear` | `backdrop clear` | Take the backdrop off. | Computer | A setting |
-| `media-playlist` | `media-playlist` | The media playlists. | Computer, Control, Buttons, Room, Read | Nothing |
+| `media-playlist` | `media-playlist` | The media playlists; with --ids, each one's id. | Computer, Control, Buttons, Room, Read | Nothing |
 | `media-playlist play` | `media-playlist play Loop` | Play a media playlist behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media-playlist stop` | `media-playlist stop` | Stop the media playlist playing. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio play` | `audio play Prelude` | Play a track. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -243,7 +258,7 @@ its number but not its name, say, or a transition with no direction.
 
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
-| `themes` | `themes` | The themes; with --rev, each one's id and revision. | Computer, Control, Buttons, Room, Read | Nothing |
+| `themes` | `themes` | The themes; with --ids or --rev, each one's number, id and revision. | Computer, Control, Buttons, Room, Read | Nothing |
 | `theme templates` | `theme templates Classic` | A theme's templates. | Computer, Control, Buttons, Room | Nothing |
 | `theme main` | `theme main Classic` | The main theme. | Computer, Control | A setting |
 | `theme duplicate` | `theme duplicate Classic` | Make a copy of a theme. | Computer, Control, Room | Adds something new |
@@ -251,6 +266,12 @@ its number but not its name, say, or a transition with no direction.
 | `theme delete` | `theme delete Easter --yes` | Delete a theme. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
 | `theme box` | `theme box Classic Lyrics 1 size=80 x=0` | A template box's look and place. | Computer, Control, Room | Something kept |
 | `theme template` | `theme template Classic Lyrics for=songs` | Whether a template is used for songs, for the Bible, both, or neither. | Computer, Control, Room | Something kept |
+| `theme template add` | `theme template add Classic` | A template, as the Theme Editor's Add makes it: with the main box of the one it follows. | Computer, Control | Something kept |
+| `theme template duplicate` | `theme template duplicate Classic Lyrics` | A copy of a template, after it. | Computer, Control | Something kept |
+| `theme template duplicate` | `theme template duplicate Classic Lyrics to Offering` | A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of. | Computer, Control | Something kept |
+| `theme template delete` | `theme template delete Classic "Lyrics copy"` | Delete a template at once, as the Theme Editor does; undo puts it back. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
+| `theme template rename` | `theme template rename Classic Lyrics to Words` | Rename a template. | Computer, Control | Something kept |
+| `theme template move` | `theme template move Classic Lyrics up` | Move a template up or down the list, or to a place in it. | Computer, Control | Something kept |
 | `version list` | `version list` | The theme versions, the themes that have each, and the one on. | Computer, Control, Buttons, Room, Read | Nothing |
 | `version add` | `version add Offering to Classic` | Give a theme a version, starting from copies of its templates. | Computer, Control, Room | Adds something new |
 | `version rename` | `version rename Offering Giving` | Rename a theme version. | Computer, Control, Room | Something kept |
@@ -296,7 +317,7 @@ its number but not its name, say, or a transition with no direction.
 | `message show` | `message show Welcome` | Show a message. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `message hide` | `message hide` | Take the message that is up off, or that message only. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `message new` | `message new Welcome "Welcome, friends"` | A new message. | Computer, Control, Room | Adds something new |
-| `message set` | `message set Welcome text=Hello leaves=10` | A message's words, how long it stays, or its name. | Computer, Control, Room | Something kept |
+| `message set` | `message set Welcome text=Hello leaves=10` | A message's words, how long it stays, its name, or its look. | Computer, Control, Room (some shapes) | Something kept |
 | `message delete` | `message delete Welcome` | Delete a message. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `message show` | `message show --text "Parking lot full"` | Show words once, as Quick message. | Computer, Control, Room, Assistants | What is on screen or playing |
 
@@ -310,6 +331,11 @@ its number but not its name, say, or a transition with no direction.
 | `prop new` | `prop new Logo` | A new prop. | Computer, Control, Room | Adds something new |
 | `prop new` | `prop new Logo logo.png` | A new prop showing a picture file. | Computer | Adds something new |
 | `prop delete` | `prop delete Logo` | Delete a prop. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
+| `prop rename` | `prop rename Logo to Welcome` | Rename a prop. | Computer, Control | Something kept |
+| `prop duplicate` | `prop duplicate Logo` | A copy of a prop, after it. | Computer, Control | Adds something new |
+| `prop move` | `prop move Logo up` | Move a prop up or down the list, or to a place in it. | Computer, Control | Something kept |
+| `prop set` | `prop set Logo clears=10` | A prop's name, and whether it clears itself after a number of seconds. | Computer, Control | Something kept |
+| `prop set` | `prop set Logo picture="Welcome.png"` | A picture from the media bin, which becomes all the prop shows. | Computer, Control | Something kept; undo takes it back |
 
 ## Macros
 
@@ -450,6 +476,7 @@ its number but not its name, say, or a transition with no direction.
 | `mcp status` | `mcp status` | The assistants' switches, and which assistant apps here have SoftPresenter. | Computer | Nothing |
 | `mcp connect` | `mcp connect code` | Add SoftPresenter to an assistant app. | Computer | The app or the computer |
 | `mcp disconnect` | `mcp disconnect code` | Take SoftPresenter out of an assistant app. | Computer | The app or the computer |
+| `agents log` | `agents log` | What AI assistants changed, and what they were refused, from the data folder's log. | Computer | Nothing |
 
 ## Stage
 
@@ -462,6 +489,11 @@ its number but not its name, say, or a transition with no direction.
 | `stage objects` | `stage objects Lyrics` | A stage layout's objects, what each shows and where. | Computer, Control, Buttons, Room | Nothing |
 | `stage picture` | `stage picture Lyrics main` | A picture of what an audience screen shows, live, on a stage layout. | Computer, Control, Room | Something kept |
 | `stage frame` | `stage frame Lyrics 1 x=0 y=0 w=960 h=540` | Where one of a stage layout's objects sits. | Computer, Control, Room | Something kept |
+| `stage layout new` | `stage layout new` | A stage layout, as the Stage editor's New makes it. | Computer, Control | Something kept |
+| `stage layout duplicate` | `stage layout duplicate Lyrics` | A copy of a stage layout, after it. | Computer, Control | Something kept |
+| `stage layout delete` | `stage layout delete Band` | Delete a stage layout at once, as the Stage editor does; undo puts it back. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
+| `stage layout rename` | `stage layout rename Lyrics to Words` | Rename a stage layout. | Computer, Control | Something kept |
+| `stage layout move` | `stage layout move Band up` | Move a stage layout up or down the list, or to a place in it. | Computer, Control | Something kept |
 
 ## Values
 

@@ -351,6 +351,35 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         "remote" => either(on_off(0) && rest.len() == 1, "remote.switch", "remote"),
         "mirror" => either(on_off(0) && rest.len() == 1, "mirror.switch", "mirror"),
         "remote overlays" => either(on_off(0) && rest.len() == 1, "remote.overlays-switch", "remote.overlays"),
+        // A web page box, read as the command reads it: put up at the computer only.
+        "object add" | "object set" => {
+            let whole: Vec<String> =
+                group[0].words.iter().map(|word| (*word).to_owned()).chain(typed.iter().cloned()).collect();
+            let web = crate::commands::objects::asks_for_a_web_page(&whole);
+            pick(match (group[0].words[1], web) {
+                ("add", true) => "object.add-web",
+                ("add", false) => "object.add",
+                (_, true) => "object.set-url",
+                _ => "object.set",
+            })
+        }
+        // A prop's settings start at the first `key=value`, after its name; `picture=` among them
+        // gives it a picture of the media bin.
+        "prop set" => {
+            let settings = typed.iter().position(|w| crate::commands::objects::is_setting(w)).filter(|at| *at > 0);
+            let picture = settings.is_some_and(|at| {
+                typed[at..]
+                    .iter()
+                    .any(|w| w.split_once('=').is_some_and(|(key, _)| key.eq_ignore_ascii_case("picture")))
+            });
+            either(picture, "prop.set-picture", "prop.set")
+        }
+        // `to VERSION` copies the template into one of the theme's versions.
+        "theme template duplicate" => either(
+            crate::theme_cli::duplicates_to_a_version(typed),
+            "theme.template-copy-to",
+            "theme.template-duplicate",
+        ),
         "remote pair" => pick(if has("--read") {
             "remote.pair-read"
         } else if has("--main") {

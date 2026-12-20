@@ -1965,14 +1965,19 @@ fn send_request(
 }
 
 /// Whether `word` starts a command, so `softpresenter next` can be typed without `ctl`: a row's
-/// first word, or a word its handler takes in its place (`prev`, `back`). Not `mcp`, which `sp`
-/// answers itself.
+/// first word, or a word its handler takes in its place (`prev`, `back`). Not `mcp` or `agents`,
+/// which `sp` answers itself.
 pub fn is_command(word: &str) -> bool {
     let word = word.to_lowercase();
-    (word != "mcp" && crate::commands::catalog::CATALOG.iter().any(|spec| spec.words[0] == word))
+    (!ANSWERED_BY_SP.contains(&word.as_str())
+        && crate::commands::catalog::CATALOG.iter().any(|spec| spec.words[0] == word))
         || crate::commands::resolve::is_alias(&word)
         || GENERAL_NAMES.iter().any(|(general, _)| *general == word)
 }
+
+/// The catalog's commands `sp` answers itself, without the app (`sp mcp …`, `sp agents log`):
+/// the app takes none of them.
+const ANSWERED_BY_SP: &[&str] = &["mcp", "agents"];
 
 /// The commands' general names and the words the app knows them by: a song is one kind of
 /// presentation, so `sp presentation new` is `sp song new` and `sp presentations` is
@@ -7114,6 +7119,8 @@ mod tests {
             if !pattern.trim_start().starts_with('"') {
                 continue;
             }
+            // An arm's guard (`"delete" | "duplicate" if …`) is no word of its own.
+            let pattern = pattern.split(" if ").next().unwrap_or(pattern);
             words.extend(pattern.split('|').map(|w| w.trim().trim_matches('"').to_owned()).filter(|w| !w.is_empty()));
         }
         words

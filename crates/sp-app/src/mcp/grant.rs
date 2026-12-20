@@ -1342,10 +1342,13 @@ mod tests {
     #[test]
     fn an_audit_line_keeps_words_short() {
         let long = "La ".repeat(400);
-        let mut args = vec!["song".to_owned(), "new".to_owned(), "Hymn".to_owned(), "--words".to_owned(), long];
+        let args = vec!["song".to_owned(), "new".to_owned(), "Hymn".to_owned(), "--words".to_owned(), long];
         let params = AuditRecord::params_of(&args);
         assert_eq!(params[4].chars().count(), WORD_MOST + 1);
         assert!(params[4].ends_with('…'));
+        // A song's title of many words could end in a file, which keeps only two words; a quick
+        // message's words are kept, up to the most.
+        let mut args = words("message show --text");
         args.extend((0..50).map(|n| n.to_string()));
         let params = AuditRecord::params_of(&args);
         assert_eq!(params.len(), WORDS_MOST + 1);
