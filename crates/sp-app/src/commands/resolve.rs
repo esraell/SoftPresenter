@@ -10,7 +10,7 @@
 //! tell apart. No row means refused to every page and assistant, logged, and the window drawn
 //! again: nothing unknown is ever let by.
 
-use super::catalog::{CATALOG, Spec};
+use super::catalog::{CATALOG, Param, Spec};
 
 /// A command matched to its row: the row, and the words as its handler reads them.
 #[derive(Clone, Debug)]
@@ -18,6 +18,8 @@ pub struct Parsed {
     pub spec: &'static Spec,
     /// The words as carried out (`carried_out`), as typed (case and all).
     pub words: Vec<String>,
+    /// The words as they were sent, before anything was carried out.
+    pub typed: Vec<String>,
 }
 
 impl Parsed {
@@ -38,6 +40,10 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("media", "back", "previous"),
     ("source", "delete", "remove"),
     ("output", "delete", "remove"),
+    // `view reflow` is Edit Words' old name, kept for scripts.
+    ("view", "reflow", "words"),
+    // `version usual` is `version off`, as its handler reads it.
+    ("version", "usual", "off"),
 ];
 
 /// Shorter forms a handler takes for a row's words, which the help doesn't show: each command
@@ -74,10 +80,10 @@ pub fn resolve(args: &[String]) -> Option<Parsed> {
     // The short way to switch a screen's captions is its own row, weighed as the `screen set` it
     // is carried out as.
     if crate::screen_cli::short_form(args).is_some() {
-        return by_id("screen.voxlive").map(|spec| Parsed { spec, words: carried_out(args) });
+        return by_id("screen.voxlive").map(|spec| Parsed { spec, words: carried_out(args), typed: args.to_vec() });
     }
     let words = carried_out(args);
-    row_of(&words).map(|spec| Parsed { spec, words })
+    row_of(&words).map(|spec| Parsed { spec, words, typed: args.to_vec() })
 }
 
 /// The row of this id.
@@ -128,21 +134,42 @@ fn row_of(words: &[String]) -> Option<&'static Spec> {
         [one] => *one,
         _ => tell_apart(&group, rest, typed)?,
     };
+    // `slide SONG N` is weighed above, as its handler reads it first; any other `slide WORD …` is
+    // a change, of a row of its own, or no row: never a read whatever its verb.
+    if spec.id == "slide" {
+        return None;
+    }
     fits(spec, rest).then_some(spec)
 }
 
-/// Whether the words after a row's own fit it: any do a row that takes something (its handler
-/// says what doesn't), and none, or those of one of its examples (`canva status`, `deck list`),
-/// one that takes nothing. `status` reads no words after it but a wait (its own row).
+/// Whether the words after a row's own fit it. A row that takes nothing takes none, or those of
+/// one of its examples (`canva status`, `deck list`); `status` reads no words after it but a wait
+/// (its own row). A row whose first word after its own is a choice takes one of its choices
+/// there, so a word its handler might read as something else (a sub-command added later) is no
+/// row. Any other words fit a row that takes something: its handler says what doesn't.
 fn fits(spec: &Spec, rest: &[String]) -> bool {
-    if !spec.params.is_empty() || rest.is_empty() || spec.id == "status" {
-        // The short way to switch a screen's captions is reached only through `resolve`.
-        return spec.id != "screen.voxlive";
+    // The short way to switch a screen's captions is reached only through `resolve`.
+    if spec.id == "screen.voxlive" {
+        return false;
     }
-    spec.examples.iter().any(|example| {
-        let words: Vec<String> = example.split_whitespace().skip(spec.words.len()).map(str::to_lowercase).collect();
-        words == rest
-    })
+    if spec.params.is_empty() && !rest.is_empty() && spec.id != "status" {
+        return spec.examples.iter().any(|example| {
+            let words: Vec<String> = example.split_whitespace().skip(spec.words.len()).map(str::to_lowercase).collect();
+            words == rest
+        });
+    }
+    let choices = match spec.params.first() {
+        Some(&Param::Choice { key, values } | &Param::Optional(&Param::Choice { key, values }))
+            if !key.starts_with('-') =>
+        {
+            Some(values)
+        }
+        _ => None,
+    };
+    match (choices, rest.first()) {
+        (Some(values), Some(word)) => values.contains(&word.as_str()),
+        _ => true,
+    }
 }
 
 /// Which of the rows that share their words these are, read as the handler reads them; `None`
@@ -282,7 +309,12 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
             "slide.web-off",
             "slide.web",
         ),
-        "screen add" => either(sends_over_ndi(rest), "screen.add-ndi", "screen.add"),
+        // Where a screen added goes follows its first `on` (`on ndi NAME`).
+        "screen add" => {
+            let on_ndi =
+                rest.iter().position(|w| w == "on").is_some_and(|at| rest.get(at + 1).is_some_and(|w| w == "ndi"));
+            either(on_ndi || sends_over_ndi(rest), "screen.add-ndi", "screen.add")
+        }
         "screen set" => either(sends_over_ndi(rest), "screen.set-ndi", "screen.set"),
         "settings set" => {
             either(rest.iter().any(|w| w.starts_with("language=")), "settings.set-language", "settings.set")
@@ -315,18 +347,17 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
     }
 }
 
-/// Whether a screen added or set sends over NDI: a word `ndi` (`on ndi NAME`), or an output set
-/// to it, anywhere in its words.
+/// Whether a screen's settings send it over NDI: an output set to it, anywhere in its words (a
+/// screen called NDI is just its name).
 fn sends_over_ndi(rest: &[String]) -> bool {
-    rest.iter().any(|word| word == "ndi" || word.starts_with("output=ndi"))
+    rest.iter().any(|word| word.starts_with("output=ndi"))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::commands::catalog::Param;
 
     /// An example's words as the app receives them (as the catalog's tests split them).
     pub(crate) fn received(spec: &Spec, example: &str) -> Vec<String> {
@@ -473,6 +504,8 @@ mod tests {
             ("screen Stream voxlive off", "screen.voxlive"),
             ("screen set Front OUTPUT=NDI:Church", "screen.set-ndi"),
             ("screen add audience Stream on ndi Church", "screen.add-ndi"),
+            ("screen set NDI name=Band", "screen.set"),
+            ("screen add audience NDI on window", "screen.add"),
             ("song reload --now ALL", "song.reload-all"),
             ("song reload all the", "song.reload"),
             ("bible install ASV --name x", "bible.install-file"),
@@ -493,8 +526,56 @@ mod tests {
             ("slide macro 2 --json", "slide"),
             ("slide timer Timer 1 Sermon", "slide.timer"),
             ("source add --json {}", "source.add"),
+            // As the handler reads it: `version usual` is `version off`.
+            ("version usual", "version.off"),
+            ("view reflow", "view.words"),
         ] {
             assert_eq!(id_of(line), Some(id), "{line}");
+        }
+        // A word a row doesn't take is still no row: a switch's words are on and off, and a
+        // command that takes none takes no other word, `--json` among them (the reply's data is
+        // there either way).
+        // `slide` reads a slide only as `slide SONG N`.
+        for line in [
+            "audience yes",
+            "audience maybe",
+            "playlists zzz",
+            "playlists --json",
+            "screens --json",
+            "next foo",
+            "slide zzz text Hymn 2 x",
+            "slide Hymn",
+            "slide Amazing Grace 2",
+        ] {
+            assert_eq!(id_of(line), None, "{line}");
+        }
+    }
+
+    /// A command is decided by the row with the most of its words: a row's words and more that
+    /// are a longer row's are that longer row's, never the shorter one's (`stage message clear`
+    /// is never `stage message`'s, nor `playlist add …` the `playlist` that reads one).
+    #[test]
+    fn the_row_with_the_most_of_the_words_decides() {
+        let mut weighed = 0;
+        for short in CATALOG {
+            let longer = CATALOG.iter().filter(|long| long.words.len() > short.words.len());
+            for long in longer.filter(|long| long.words.starts_with(short.words)) {
+                for example in long.examples {
+                    let found = resolve(&received(long, example)).unwrap_or_else(|| panic!("{example} is no row"));
+                    assert_eq!(
+                        found.spec.words, long.words,
+                        "{example}: {} decided it, not {}",
+                        found.spec.id, long.id
+                    );
+                    weighed += 1;
+                }
+            }
+        }
+        assert!(weighed > 250, "{weighed}");
+        // And with a shorter row's words before more that are no row's, as a change the handler
+        // doesn't take: no row, not the shorter one, for a shorter row that takes no such word.
+        for line in ["stage message clear now", "stage zzz", "stage layouts zzz", "playlists zzz", "slide zzz Hymn 2"] {
+            assert_eq!(id_of(line), None, "{line}");
         }
     }
 }

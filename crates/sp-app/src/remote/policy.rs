@@ -4,34 +4,22 @@
 //! So the page runs the show, and nothing that reaches the computer's files, the services'
 //! keys, the menu bar or Remote Control itself.
 //!
-//! Default deny: a command whose first word isn't listed here is refused, so a new command
-//! stays closed to the page until it is looked at and listed (a test reads `control.rs` for
-//! every command it knows and fails while one isn't). Within the commands listed, the shapes
-//! that name a file or folder, take a key, or wait on the main thread are refused by their
-//! words alone: never by looking at the disk, which would tell the page what is there.
-//!
-//! A device paired only to run the show (a button panel: the Buttons role) may send less
-//! still: of what Control may send, only what reads, or changes only what is on the screens,
-//! what plays or whether something is shown. Nothing it sends makes, deletes, renames, moves,
-//! edits or sets anything kept. Control's refusal is asked first, so Buttons can never be let
-//! do more than Control.
-//!
-//! A room phone (the Room role, let in by scanning the room's one-time code) may send everything
-//! Control may for the presentation: songs, the Bible, media, the sound, messages, props, timers,
-//! stage messages, looks, layers, screens switched on and off, playlists, and making and editing
-//! what is shown. What stays with the admin (signed in with the password) is refused it by a
-//! short list of its own (`room_refuses`): settings of any kind (the screens' setup among them),
-//! deleting what is kept on the box, and quitting, restarting or updating the app (which no page
-//! may). Control's refusal is asked first, so Room can never be let do more than Control. It is
-//! not built on Buttons: Room is wider (it edits).
+//! Who may send what is decided in one place, from each command's row of the catalog
+//! (`commands::policy::allowed`): its `reach`, and what it opens beside it to room phones, to
+//! programs paired to read and to the admin alone. Words that are no row are refused, so a new
+//! command, or a new shape of one, stays closed to every page until its row says otherwise. The
+//! shapes that name a file or folder, take a key, or wait on the main thread are rows of their
+//! own, told apart by their words alone: never by looking at the disk, which would tell the page
+//! what is there. This module keeps the roles, the parts of the state each is sent, and the
+//! functions the server calls, each asking that decision.
 //!
 //! A refusal is said in the window's language, as everything the app says to the page is.
 
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::{quoted, t, tf};
+use crate::i18n::t;
 
-/// What a signed-in page, or a paired device, may do: each role is an arm of `refusal`.
+/// What a signed-in page, or a paired device, may do (`commands::policy::row_open`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -39,10 +27,10 @@ pub enum Role {
     #[default]
     Control,
     /// Runs the show and keeps nothing: what Control may do, less every shape that makes,
-    /// deletes, renames, moves, edits or sets something kept ([`BUTTONS_OPEN`]).
+    /// deletes, renames, moves, edits or sets something kept: the rows that reach everyone.
     Buttons,
     /// A room phone: runs the presentation as Control does, less settings, deleting what is kept
-    /// on the box, and quitting, restarting or updating the app (`room_refuses`).
+    /// on the box, and quitting, restarting or updating the app: the rows open to room phones.
     Room,
     /// A main desk attached to this box (`sp remote pair --main`): it drives the screens over its
     /// own link, `/api/room`, and nothing else. Refused every command, and let in nowhere else
@@ -50,7 +38,7 @@ pub enum Role {
     Main,
     /// A program that only reads (`sp remote pair --read`): an overlay, a dashboard, a
     /// confidence screen. It reads the state, the events and the pictures, and sends only the
-    /// commands that read, of those Control may send ([`READ_OPEN`]).
+    /// commands that read, of those Control may send: the rows open to it.
     Read,
 }
 
@@ -83,400 +71,6 @@ impl Role {
     }
 }
 
-/// The first words of the commands a program paired to read may send, each only in the shapes
-/// that change nothing (`control::only_reads`), and only those Control may send: what is on
-/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values, the
-/// outputs (`outputs`, `output list`: each one's id, kind and state, never where it sends) and
-/// `help`. Nothing here asks the internet, starts a job or reads the computer's folders.
-pub const READ_OPEN: &[&str] = &[
-    "help",
-    "status",
-    "songs",
-    "slides",
-    "slide",
-    "playlists",
-    "playlist",
-    "libraries",
-    "library",
-    "media",
-    "media-playlist",
-    "themes",
-    "screens",
-    "timers",
-    "values",
-    "value",
-    "sources",
-    "source",
-    "outputs",
-    "output",
-    "messages",
-    "props",
-    "macros",
-    "groups",
-    "bibles",
-    "bible",
-    "version",
-    "audio",
-    "notices",
-];
-
-/// The first words of the commands open to Control. Every command `control.rs` knows is either
-/// here or in [`CLOSED`].
-pub const OPEN: &[&str] = &[
-    "mixer",
-    "deck",
-    "help",
-    "status",
-    "songs",
-    "slides",
-    "slide",
-    "playlists",
-    "libraries",
-    "library",
-    "playlist",
-    "media",
-    "media-playlist",
-    "voxlive",
-    "canva",
-    "themes",
-    "screens",
-    "timers",
-    "values",
-    "sources",
-    "outputs",
-    "messages",
-    "props",
-    "macros",
-    "audio",
-    "next",
-    "previous",
-    "prev",
-    "back",
-    "first",
-    "last",
-    "go",
-    "select",
-    "clear",
-    "words",
-    "pick",
-    "show-picked",
-    "audience",
-    "stage",
-    "identify",
-    "view",
-    "message",
-    "prop",
-    "timer",
-    "value",
-    "source",
-    "output",
-    "macro",
-    "announce",
-    "bible",
-    "song",
-    "job",
-    "search",
-    "group",
-    "hotkey",
-    "continuous",
-    "video",
-    "test",
-    "bibles",
-    "screen",
-    "settings",
-    "keys",
-    "inputs",
-    "groups",
-    "displays",
-    "decklink",
-    "theme",
-    "version",
-    "undo",
-    "redo",
-    "menu",
-    "notices",
-    "catalog",
-    "songbooks",
-    "songbook",
-];
-
-/// Commands never open to a page: Remote Control's own (switching it, its password),
-/// TimelyChurch's (its connection is made and kept at the computer), the switch that lets
-/// devices on the network show their screens, `mcp` (adding SoftPresenter to assistant apps
-/// changes their settings on this computer; `sp` answers it itself, so the app never sees it,
-/// and it is closed here too), `update` (checking for a newer version asks the internet from
-/// the computer, and is the operator's to ask for), `reports` (whether this computer sends
-/// anonymous reports is its owner's choice, made at the computer), `front` (bringing the
-/// operator's window to the front would take the keyboard from whatever the operator is doing),
-/// `backdrop` (what the screens show where they would be black is set at the computer, and
-/// can name a file on it), and `atem` (the video switcher is connected, and told what it may be
-/// sent, at the computer; pages are sent what it is doing in the `atem` part).
-pub const CLOSED: &[&str] =
-    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop", "atem", "ndi"];
-
-/// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
-/// command alone); any other is closed, so a sub-command added later, or one taking a key, a
-/// link or a file, stays closed until it is looked at and listed. (`bible` is not here: a word
-/// after it that isn't one of its sub-commands is a reference to look up.)
-pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
-    // The sound desk: how it stands, and a channel's mute on or off. Connecting to it, what may
-    // be sent to it, its rules, levels, scenes and soft keys are set at the computer; a toggle
-    // is too, since a page can't know the mute it would turn round.
-    ("mixer", &["", "status", "mute", "unmute"]),
-    // The window's Hide the Words and Show Again.
-    ("words", &["hide", "show"]),
-    // What values hold, and which item of a list shows; making, changing and removing a value
-    // is done at the computer.
-    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
-    // How the sources are doing; adding, changing, pausing and trying one (which reads any
-    // address or file it is given) is done at the computer.
-    ("sources", &[""]),
-    ("source", &["", "list"]),
-    // Where what is on screen is sent as it changes. A page signed in with the password (the
-    // admin) sets up OSC and webhooks; a files output names a folder on the computer, and is
-    // refused by its words below (the kind is the word after `add`, and an id names its kind).
-    ("outputs", &[""]),
-    ("output", &["", "list", "add", "set", "remove", "delete", "pause", "resume", "test"]),
-    // A Stream Deck plugged into the computer: its pages and keys, and how bright they are. A
-    // key's picture names a file on the computer (refused by its words below), and which decks
-    // SoftPresenter uses or leaves to another program is chosen at the computer.
-    ("deck", &["", "list", "page", "set", "clear", "brightness"]),
-    ("voxlive", &["", "screens", "show", "look", "refresh"]),
-    // Stop, while a sign-in or sync is under way (as the window shows it); the sync itself is open.
-    ("canva", &["", "status", "sync", "stop", "pages", "divider"]),
-    ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
-    // Listing the free songbooks is open; installing one (a download from the internet) and
-    // removing one are done at the computer.
-    ("songbook", &[""]),
-    // Listing the library's songs is open; looking through the computer's folders for songs,
-    // and bringing them in, are done at the computer.
-    ("songs", &["", "report"]),
-    ("settings", &["", "set"]),
-    // Settings › Keys: what each key that runs the show does, read and set as the settings are.
-    ("keys", &["", "set", "add", "remove", "reset", "layout", "click"]),
-    ("screen", &["add", "set", "delete"]),
-    (
-        "song",
-        &[
-            "new",
-            "delete",
-            "rename",
-            "duplicate",
-            "theme",
-            "transition",
-            "info",
-            "loop",
-            "words",
-            "arrangements",
-            "arrangement",
-            "text",
-            "reload",
-            "keep",
-        ],
-    ),
-    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set", "input"]),
-    // The video inputs the window's Add a video input offers.
-    ("inputs", &[""]),
-    // The page's status button mirrors the app's: the list, seen, Clear All, and a question's
-    // own answers (which the app checks against the question).
-    ("notices", &["", "seen", "clear", "answer"]),
-];
-
-/// The sub-commands of those that are closed on purpose, with why (for the test that checks
-/// every sub-command `sp help` shows is one or the other).
-#[cfg(test)]
-pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
-    (
-        "mixer",
-        &[
-            "connect",
-            "disconnect",
-            "toggle",
-            "level",
-            "pan",
-            "softkey",
-            "scene",
-            "allow",
-            "ceiling",
-            "automation",
-            "follow",
-            "name",
-            "link",
-        ],
-    ),
-    ("value", &["add", "edit", "remove"]),
-    ("source", &["add", "edit", "remove", "delete", "pause", "resume", "test"]),
-    ("deck", &["on", "off"]),
-    // `retry` reads a key or sign-in kept on this computer again, which may have the computer
-    // ask the person at it first.
-    ("voxlive", &["connect", "disconnect", "retry"]),
-    ("canva", &["connect", "import", "disconnect", "presentation", "retry"]),
-    ("catalog", &["download", "check", "remove", "sizes"]),
-    ("songbook", &["install", "remove"]),
-    ("songs", &["find"]),
-    ("song", &["import", "export"]),
-    ("media", &["add", "samples"]),
-];
-
-/// The commands open to a device paired to run the show (Buttons), by first word, each with the
-/// second words open to it: `""` for the command alone, `"#"` for a number (`playlist 2`),
-/// `"REFERENCE"` for a word that isn't one of `bible`'s own (a passage to look up), and `"*"`
-/// for any. A shape that only reads, or changes only what is on the screens, what plays or
-/// whether something is shown, is open; one that makes, deletes, renames, moves, edits or sets
-/// anything kept is not.
-///
-/// Default deny at both words: a first word not here, or a second word not listed, is refused.
-/// `"*"` is only for a command whose second word is a free name or words (a song, a group,
-/// words to look for) or an option, and none of whose shapes keeps anything; a test lists
-/// them. Every command with a set of words of its own lists them, so a sub-command added later
-/// stays closed to Buttons until it is looked at. A few shapes of the sub-commands listed keep
-/// something, and are refused by their words in `buttons_refusal`. Every word in [`OPEN`] is
-/// here or in [`BUTTONS_CLOSED`].
-pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
-    // The sound desk as it stands (the command alone, or `status`), and its mutes, on or off (a
-    // Stream Deck's or Companion's keys): nothing is kept.
-    ("mixer", &["", "mute", "unmute", "status"]),
-    // A Stream Deck's keys as they stand, and its page turned: nothing is kept. Setting a key,
-    // emptying one and the brightness are kept, and need editing allowed.
-    ("deck", &["", "list", "page"]),
-    // What is going on.
-    ("help", &["*"]),
-    ("status", &["*"]),
-    ("songs", &[""]),
-    ("slides", &["*"]),
-    // A slide's objects, of a playlist's item or of a song by its number: a song named could be
-    // one of the words that change a slide.
-    ("slide", &["item", "#"]),
-    ("playlists", &["", "--rev"]),
-    ("libraries", &[""]),
-    // A library's songs by its number, or shown in the window.
-    ("library", &["open", "list", "#"]),
-    // The playlist in front's items, or a playlist's by its number; an item opened, or a
-    // playlist shown in the window.
-    ("playlist", &["", "go", "open", "list", "#"]),
-    ("media", &["", "show", "next", "previous", "prev", "back"]),
-    ("media-playlist", &["", "play", "stop"]),
-    ("voxlive", &["", "screens", "show", "look", "refresh"]),
-    // A sync makes a new announcements video, and the divider page is kept.
-    ("canva", &["", "status", "pages"]),
-    ("catalog", &["", "status", "languages", "search", "list", "newer"]),
-    ("songbooks", &[""]),
-    ("songbook", &[""]),
-    ("themes", &[""]),
-    ("screens", &[""]),
-    ("timers", &[""]),
-    ("messages", &[""]),
-    ("props", &[""]),
-    ("macros", &[""]),
-    // How the tracks follow on (shuffle, through, loop, crossfade) is remembered, but it is one
-    // of the window's own show-running switches, as Continuous and a stage screen's layout are:
-    // flipped during a service, no content changed, and flipped back the same way. Tracks are
-    // added at the computer, audio playlists made and deleted with editing allowed.
-    (
-        "audio",
-        &[
-            "",
-            "play",
-            "pause",
-            "stop",
-            "seek",
-            "volume",
-            "mute",
-            "next",
-            "previous",
-            "prev",
-            "back",
-            "shuffle",
-            "through",
-            "loop",
-            "crossfade",
-            "playlists",
-        ],
-    ),
-    // Running the show.
-    // A step takes only the options naming the item a page has open.
-    ("next", &["", "--aim", "--rev"]),
-    ("previous", &["", "--aim", "--rev"]),
-    ("prev", &["", "--aim", "--rev"]),
-    ("back", &["", "--aim", "--rev"]),
-    ("first", &[""]),
-    ("last", &[""]),
-    ("go", &["*"]),
-    ("select", &["*"]),
-    // The window's own show moves, nothing kept.
-    ("words", &["hide", "show"]),
-    ("pick", &["", "#", "next", "previous", "prev"]),
-    ("show-picked", &[""]),
-    (
-        "clear",
-        &[
-            "",
-            "all",
-            "slide",
-            "slides",
-            "media",
-            "props",
-            "messages",
-            "message",
-            "audio",
-            "announcements",
-            "announcement",
-        ],
-    ),
-    ("audience", &["on", "off"]),
-    // Which layout a stage screen shows is what is on the screens; where a layout's objects
-    // sit, and what its picture shows, are kept in the layout.
-    ("stage", &["on", "off", "message", "layouts", "layout", "objects"]),
-    ("identify", &["on", "off"]),
-    // Which view the operator's window shows; a view switched to keeps what is typed in Edit
-    // Words. Not Edit Words itself (`view words`, `view reflow`): opened again, it puts the
-    // song's words in place of what the operator has typed there and not finished with Done.
-    ("view", &["service", "show", "edit", "bible", "themes"]),
-    ("message", &["show", "hide"]),
-    ("prop", &["show", "hide"]),
-    ("timer", &["start", "stop", "reset"]),
-    // What values hold, and which item of a list shows; making, changing and removing a value
-    // is done at the computer.
-    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
-    ("values", &[""]),
-    ("sources", &[""]),
-    ("source", &["", "list"]),
-    // The outputs, listed; setting one up is the admin's or the computer's.
-    ("outputs", &[""]),
-    ("output", &["", "list"]),
-    ("macro", &["run"]),
-    ("announce", &["*"]),
-    ("bible", &["REFERENCE", "text", "search", "history"]),
-    ("song", &["info", "arrangements", "text"]),
-    ("job", &["#"]),
-    ("search", &["*"]),
-    ("group", &["*"]),
-    ("hotkey", &["*"]),
-    ("continuous", &["on", "off"]),
-    // `video loop` sets the end kept with the item, as `video end` and `media set … loop=` do;
-    // a video's sound is its own while it plays and kept nowhere (an NDI item's is kept with the
-    // item: `refusal_on_screen`). Every video's level is a show-running switch, as the audio's
-    // volume is, though remembered.
-    ("video", &["play", "pause", "restart", "seek", "mute", "level"]),
-    ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
-    ("bibles", &[""]),
-    ("settings", &[""]),
-    // The show keys, read: what a key does is kept with the settings.
-    ("keys", &[""]),
-    // The video inputs there are, read (asking looks for them a while, as the window does). A
-    // tile made for one, or changed, is kept in the media bin: that needs Control.
-    ("inputs", &[""]),
-    ("groups", &[""]),
-    ("displays", &[""]),
-    ("decklink", &[""]),
-    ("theme", &["templates"]),
-    // A version switched on or off, now or kept on, is what the screens show; versions are
-    // made, renamed and taken off themes with editing allowed.
-    ("version", &["", "list", "use", "off", "usual", "keep"]),
-    ("menu", &[""]),
-    ("notices", &[""]),
-];
-
 /// The parts of the state a room phone is never sent. How each screen goes out (the displays',
 /// NDI's and DeckLink's names, and what is wrong with them) and the services the computer
 /// connects to are for the people who set the computer up, not a phone that scanned the room's
@@ -492,49 +86,47 @@ pub fn part_open(role: Role, name: &str) -> bool {
     !(role == Role::Room && ROOM_WITHHELD_PARTS.contains(&name))
 }
 
-/// The commands open to Control of which no shape is open to Buttons: screens are added, set
-/// and deleted, and undo and redo change songs back and again.
-pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
+/// The part of the state called `name` as a page or program in this role is sent it. A room
+/// phone is sent each screen's name, kind and whether it is shown, and whether the audience and
+/// stage screens are on and identifying: never what a screen is doing, how it goes out or what
+/// is wrong with it, which are for the people who set the computer up ([`ROOM_WITHHELD_PARTS`]).
+/// Every other part, and every other role, as it is.
+pub fn part_for(role: Role, name: &str, value: std::sync::Arc<str>) -> std::sync::Arc<str> {
+    if role != Role::Room || name != "screens" {
+        return value;
+    }
+    let Ok(full) = serde_json::from_str::<serde_json::Value>(&value) else { return std::sync::Arc::from("{}") };
+    let keep = |from: &serde_json::Value, keys: &[&str]| -> serde_json::Value {
+        keys.iter().filter_map(|key| from.get(key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    };
+    let screens: Vec<serde_json::Value> = full
+        .get("screens")
+        .and_then(serde_json::Value::as_array)
+        .map(|list| list.iter().map(|screen| keep(screen, &["name", "kind", "shown", "on"])).collect())
+        .unwrap_or_default();
+    let mut narrow = keep(&full, &["audience_on", "stage_on", "identify"]);
+    narrow["screens"] = serde_json::Value::Array(screens);
+    std::sync::Arc::from(narrow.to_string())
+}
 
-/// `bible`'s own sub-commands (`ctl_bible_more`, which a test reads): any other word after
-/// `bible` begins a passage to look up.
-const BIBLE_SUBCOMMANDS: &[&str] =
-    &["text", "search", "rows", "options", "history", "install", "remove", "view", "books", "language"];
+/// Whether a page or program in this role is sent the event called `name`. A screen's health (how
+/// its output is doing, and what is wrong with it) is how each screen goes out, which a room
+/// phone is never sent ([`ROOM_WITHHELD_PARTS`]).
+pub fn event_open(role: Role, name: &str) -> bool {
+    !(role == Role::Room && name == "screen.health")
+}
 
 /// Why a page in this role may not send this command, in words to show it; `None` when it may.
+/// (Whether it came in signed in with the password is [`admin_refusal`]'s.)
 pub fn refusal(role: Role, args: &[String]) -> Option<String> {
-    let args = as_carried_out(args);
-    match role {
-        Role::Control => control_refusal(&args),
-        // Never more than Control: its refusal first, then what would keep anything.
-        Role::Buttons => control_refusal(&args).or_else(|| buttons_refusal(&args)),
-        // Never more than Control: its refusal first, in its own words (they say why no page
-        // may), then what stays with the admin, in Room's words.
-        Role::Room => control_refusal(&args)
-            .or_else(|| room_refuses(&args).map(|words| room_refused(&args[..words.min(args.len())].join(" ")))),
-        // Never more than Control, and then only what reads.
-        Role::Read => control_refusal(&args).or_else(|| read_refusal(&args)),
-        // A main desk sends states on its own link, never a command.
-        Role::Main => Some(
-            t(
-                "remote.refused.main",
-                "The main computer attached to this room drives its screens over its own link; it sends no commands.",
-            )
-            .to_owned(),
-        ),
-    }
+    decision(role, Via::Password, args).err().map(|refused| refused.words())
 }
 
 /// The kind of refusal `refusal` gives these words, for its reply's code: `refused_here` when no
 /// page may send them (done at the computer only), else `refused_role` (this device's role
 /// can't). Asked only once `refusal` has refused.
 pub fn refusal_code(role: Role, args: &[String]) -> crate::commands::codes::Code {
-    use crate::commands::codes::Code;
-    match role {
-        Role::Main => Code::RefusedRole,
-        _ if control_refusal(&as_carried_out(args)).is_some() => Code::RefusedHere,
-        _ => Code::RefusedRole,
-    }
+    decision(role, Via::Password, args).err().map_or(crate::commands::codes::Code::RefusedRole, |refused| refused.code)
 }
 
 /// Why a command may not be sent by one who came in `via` this way, though its role may send it:
@@ -542,18 +134,13 @@ pub fn refusal_code(role: Role, args: &[String]) -> crate::commands::codes::Code
 /// webhooks send song words and notices off the computer, and a files output is the computer's
 /// alone already), are a password sign-in's only. `None` when it may.
 pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
-    if via == Via::Password {
-        return None;
-    }
-    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let admin = word(0) == "output"
-        && matches!(word(1).as_str(), "add" | "set" | "remove" | "delete" | "pause" | "resume" | "test");
-    admin.then(|| {
-        tf(
-            "remote.refused.admin",
-            "A paired device or a Stream Deck key can't use {command}: outputs are set up at the computer, or from a page signed in with the password.",
-            &[("command", &quoted(&args[..2].join(" ")))],
-        )
+    let parsed = crate::commands::resolve::resolve(args)?;
+    (parsed.spec.opens.password && via != Via::Password).then(|| {
+        crate::commands::policy::Refusal {
+            code: crate::commands::codes::Code::RefusedRole,
+            why: crate::commands::policy::Why::Admin(parsed.words[..2.min(parsed.words.len())].join(" ")),
+        }
+        .words()
     })
 }
 
@@ -562,9 +149,15 @@ pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
 /// refusal, `refused_role` for an admin's command from a paired device or a deck key. `None`
 /// when it may.
 pub fn refusal_by_coded(role: Role, via: Via, args: &[String]) -> Option<(crate::commands::codes::Code, String)> {
-    refusal(role, args).map(|refused| (refusal_code(role, args), refused)).or_else(|| {
-        admin_refusal(via, &as_carried_out(args)).map(|refused| (crate::commands::codes::Code::RefusedRole, refused))
-    })
+    if let Some(why) = refusal(role, args) {
+        return Some((refusal_code(role, args), why));
+    }
+    admin_refusal(via, args).map(|why| (crate::commands::codes::Code::RefusedRole, why))
+}
+
+/// The one decision (`commands::policy::decide`), for a page in this role come in this way.
+fn decision(role: Role, via: Via, args: &[String]) -> Result<(), crate::commands::policy::Refusal> {
+    crate::commands::policy::decide(crate::commands::policy::Principal::Page { role, via }, args).map(|_| ())
 }
 
 /// What `refusal` can't tell by the words alone, asked where the command is carried out: with an
@@ -577,167 +170,18 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
         .windows(2)
         .any(|pair| pair[0].eq_ignore_ascii_case("--layer") && pair[1].to_lowercase().starts_with("announcement"));
     let mutes = word(0) == "video" && word(1) == "mute" && !announcements;
-    (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
-}
-
-/// Of what Control lets by, what a program paired to read may not send: anything but a command
-/// on [`READ_OPEN`] in a shape that only reads. Named by its first word.
-fn read_refusal(args: &[String]) -> Option<String> {
-    let first = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
-    // `songs` lists them; its `report` and `find` are for the people who prepare.
-    let narrower = first != "songs" || args.len() == 1;
-    let reads = READ_OPEN.contains(&first.as_str()) && narrower && crate::control::only_reads(args);
-    (!reads).then(|| {
-        tf(
-            "remote.refused.read",
-            "A device paired to read can't use {command}: it only reads.",
-            &[("command", &quoted(args.first().map_or("", String::as_str)))],
-        )
-    })
-}
-
-/// What a room phone is told when a command is refused it, named by its words.
-fn room_refused(command: &str) -> String {
-    tf(
-        "remote.refused.room",
-        "A phone joined to the room can't use {command}; sign in with the password for that.",
-        &[("command", &quoted(command))],
-    )
-}
-
-/// Of what Control lets by, what stays with the admin (signed in with the password), so a room
-/// phone may not send it: how many of its words name the refused command, or `None` when it may.
-/// Everything else Control may send, Room may: this is the whole list. Quitting, restarting and
-/// updating the app aren't on it, as Control refuses them already (the menu bar's items, `update`),
-/// and so are Remote Control itself (`remote`, the room's code among it) and connecting or
-/// disconnecting a service.
-fn room_refuses(args: &[String]) -> Option<usize> {
-    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    match (word(0).as_str(), word(1).as_str()) {
-        // Settings: the choices kept between runs; the language the operator reads the Bible page
-        // in; the theme every song takes unless it names one; a macro run as the app opens (how it
-        // starts, as the settings' start_audience and start_with are). Switching Continuous, a
-        // version or a stage screen's layout runs the show, and stays open.
-        ("settings", "set") | ("bible", "language") | ("theme", "main") | ("macro", "startup") => Some(2),
-        // A service's settings: the looks saved to VoxLive (the screen alone reads them), and Canva
-        // Sync's divider page.
-        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).map(|at| at + 3),
-        ("canva", "divider") => Some(2),
-        // The screens' setup: adding one, its display, NDI or DeckLink, format, layers and look
-        // (the short `screen SCREEN voxlive on|off` among them), deleting one. Switching them on and
-        // off (`audience`, `stage`) and clearing a layer run the show, and stay open.
-        ("screen", _) => Some(1),
-        // The sound desk: its mutes go to a device paired to run the show and to the admin. The
-        // room's code is on its screen for anyone to scan, so a room phone gets none of the desk.
-        ("mixer", _) => Some(1),
-        // Live values: what a lower third, a fundraiser's total or a prayer list shows goes on air.
-        // The room's code is on its screen for anyone to scan, so a room phone gets no shape of
-        // `value`, not even `value list` (the owner's decision): it reads the values and the
-        // sources through `values` and `sources` alone. A device paired to run the show and the
-        // admin may set them.
-        ("value", _) => Some(1),
-        // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
-        ("deck", _) => Some(1),
-        // The window's own show moves, made commands after room phones were given what they have.
-        // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
-        // so they get none of these.
-        ("words" | "pick" | "show-picked", _) => Some(1),
-        // The show keys are the operator's, kept with the settings: made a command after room
-        // phones were given what they have, and none of it for them, not even the list.
-        ("keys", _) => Some(1),
-        // The video inputs and the bin's input tiles: made commands after room phones were given
-        // what they have, and none of it for them. Showing a tile (`media show`) stays open.
-        ("inputs", _) => Some(1),
-        ("media", "input") => Some(2),
-        // Made commands after room phones were given what they have, and none of it for them: a
-        // song's words and its loop, the Audio tab's tracks and its playlist chosen or renamed,
-        // and stopping Canva Sync's sign-in or sync. Making a song, a slide or an audio playlist
-        // stays open, with the options that do in one step what a room phone could in two.
-        ("song", "words" | "loop") | ("audio", "track") | ("canva", "stop") => Some(2),
-        ("audio", "playlist") if matches!(word(2).as_str(), "use" | "rename") => Some(3),
-        ("video", "level") => Some(2),
-        ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
-        // The outputs send song words and notices off the box: set up by the admin, listed by all.
-        ("output", "add" | "set" | "remove" | "delete" | "pause" | "resume" | "test") => Some(2),
-        // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
-        // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
-        ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
-        | ("bible", "remove") => Some(2),
-        _ => None,
-    }
-}
-
-/// Whether a command's second word is one of the words a role's list opens for it (`"*"` any,
-/// `"#"` a number, `"REFERENCE"` a passage to look up, `""` none).
-fn listed(open: &[&str], second: &str) -> bool {
-    let number = !second.is_empty() && second.chars().all(|c| c.is_ascii_digit());
-    open.iter().any(|allowed| match *allowed {
-        "*" => true,
-        "#" => number,
-        "REFERENCE" => !BIBLE_SUBCOMMANDS.contains(&second),
-        word => word == second,
-    })
-}
-
-/// What a device paired to run the show is told when a command is refused it, named by its words
-/// up to the one that makes it keep something.
-fn buttons_refused(command: &str) -> String {
-    tf(
-        "remote.refused.buttons",
-        "A device paired to run the show can't use {command}; pair it again with editing allowed.",
-        &[("command", &quoted(command))],
-    )
-}
-
-/// Of what Control lets by, what a device paired to run the show may not send: `None` when it
-/// may. The refusal names the command by its words, up to the one that makes it keep something.
-fn buttons_refusal(args: &[String]) -> Option<String> {
-    buttons_refuses(args).map(|words| buttons_refused(&args[..words.min(args.len())].join(" ")))
-}
-
-/// What `buttons_refusal` refuses, as how many of the command's words name it (up to the one
-/// that makes it keep something); `None` when Buttons may send it.
-fn buttons_refuses(args: &[String]) -> Option<usize> {
-    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let (first, second) = (word(0), word(1));
-    if BUTTONS_CLOSED.contains(&first.as_str()) {
-        return Some(1);
-    }
-    let Some((_, open)) = BUTTONS_OPEN.iter().find(|(word, _)| *word == first) else { return Some(1) };
-    if !listed(open, &second) {
-        return Some(2);
-    }
-    match (first.as_str(), second.as_str()) {
-        // `--add [to PLAYLIST]` keeps the passage in a playlist: of the options, only `--show`.
-        ("bible", _) => args.iter().skip(1).position(|w| w.starts_with("--") && w != "--show").map(|at| at + 2),
-        // `message show --text WORDS` keeps the words, as the message "Quick message".
-        ("message", "show") => args.iter().skip(2).position(|w| w.starts_with("--")).map(|at| at + 3),
-        // `song info SONG key=value…` sets the song's details; the song alone reads them.
-        ("song", "info") if args.len() > 3 => Some(4),
-        // `voxlive look N setting=value…` saves the settings to VoxLive; the screen alone reads them.
-        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).map(|at| at + 3),
-        _ => None,
-    }
-}
-
-/// A command's words as its handler goes on to read them, where a handler takes words out
-/// before it looks at the rest: `song … --library NAME …` is carried out as `song …` without
-/// that pair (as many times as it is there), so `song --library X import FILE` is an import.
-/// And where it reads them another way: `screen SCREEN voxlive on|off` is carried out as `screen
-/// set SCREEN voxlive=on|off`, through the very function the handler uses
-/// (`screen_cli::short_form`), so it is weighed as that `screen set`.
-pub(super) fn as_carried_out(args: &[String]) -> Vec<String> {
-    if let Some(set) = crate::screen_cli::short_form(args) {
-        return set;
-    }
-    let mut args = args.to_vec();
-    if args.first().is_some_and(|w| w.eq_ignore_ascii_case("song")) {
-        while let Some(at) = args.iter().position(|w| w == "--library") {
-            let end = (at + 2).min(args.len());
-            args.drain(at..end);
+    (role == Role::Buttons && ndi_on_screen && mutes).then(|| {
+        crate::commands::policy::Refusal {
+            code: crate::commands::codes::Code::RefusedRole,
+            why: crate::commands::policy::Why::Buttons(args[..2].join(" ")),
         }
-    }
-    args
+        .words()
+    })
+}
+
+/// A command's words as its handler goes on to read them (`commands::resolve::carried_out`).
+pub(super) fn as_carried_out(args: &[String]) -> Vec<String> {
+    crate::commands::resolve::carried_out(args)
 }
 
 /// What is done at the computer only, never from a remote page: refused by the policy's words,
@@ -867,187 +311,6 @@ impl AtComputer {
     }
 }
 
-fn control_refusal(args: &[String]) -> Option<String> {
-    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let first = word(0);
-    let second = word(1);
-    let after = |at: usize| args.len().saturating_sub(at);
-    let at_computer = |what: AtComputer| Some(what.words().to_owned());
-    if first.is_empty() {
-        return Some(t("remote.refused.which", "Which command?").to_owned());
-    }
-    if first == "backdrop" {
-        return at_computer(AtComputer::Backdrop);
-    }
-    if CLOSED.contains(&first.as_str()) || !OPEN.contains(&first.as_str()) {
-        return Some(tf(
-            "remote.refused.command",
-            "The remote page can't use the command {command}.",
-            &[("command", &quoted(&args[0]))],
-        ));
-    }
-    // Sub-commands: only those listed as open.
-    if let Some((_, open)) = OPEN_SUBCOMMANDS.iter().find(|(word, _)| *word == first)
-        && !open.contains(&second.as_str())
-    {
-        return match (first.as_str(), second.as_str()) {
-            ("value", "add" | "edit" | "remove") => at_computer(AtComputer::LiveValues),
-            ("source", _) => at_computer(AtComputer::Sources),
-            ("voxlive", _) => at_computer(AtComputer::VoxLive),
-            ("canva", _) => at_computer(AtComputer::Canva),
-            ("catalog", _) => at_computer(AtComputer::Catalog),
-            ("songbook", "remove") => at_computer(AtComputer::RemoveSongs),
-            ("songbook", _) => at_computer(AtComputer::DownloadSongs),
-            ("songs", "find") => at_computer(AtComputer::FindSongs),
-            ("song", "import") => at_computer(AtComputer::ImportSongs),
-            ("song", "export") => at_computer(AtComputer::ExportPack),
-            ("media", "add") => at_computer(AtComputer::AddMedia),
-            ("media", "samples") => at_computer(AtComputer::Samples),
-            _ => Some(tf(
-                "remote.refused.command",
-                "The remote page can't use the command {command}.",
-                &[("command", &quoted(&format!("{} {}", args[0], args.get(1).map_or("", String::as_str))))],
-            )),
-        };
-    }
-    match (first.as_str(), second.as_str()) {
-        // The page is sent every change as it happens; a wait would hold a place on the app's
-        // main thread for nothing.
-        ("status", _) if args.iter().any(|w| w == "--wait") => Some(
-            t("remote.refused.wait", "The remote page is sent each change as it happens; it doesn't wait for one.")
-                .to_owned(),
-        ),
-        // The menu bar's items include Quit and the ones that open the computer's own windows.
-        ("menu", _) if args.len() > 1 => at_computer(AtComputer::MenuBar),
-        // Files and folders on the computer: reading them in, following them.
-        ("audio", "add") => at_computer(AtComputer::AudioTracks),
-        // A files output names a folder on the computer: added, changed, tried, paused and removed
-        // at the computer only. The kind is always the word after `add` (only `osc` and `webhook`
-        // are open), and an id always names its kind (`files-1`), as the handler reads them. A
-        // refusal quotes two words: the third may be an address with a key in it.
-        ("output", "add") => match crate::outputs::Kind::from_word(&word(2)) {
-            Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
-            Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
-            None => Some(tf(
-                "remote.refused.command",
-                "The remote page can't use the command {command}.",
-                &[("command", &quoted(&args[..2].join(" ")))],
-            )),
-        },
-        ("output", "set" | "remove" | "delete" | "pause" | "resume" | "test") => {
-            match crate::outputs::kind_of_id(&word(2)) {
-                Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
-                Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
-                None => Some(tf(
-                    "remote.refused.command",
-                    "The remote page can't use the command {command}.",
-                    &[("command", &quoted(&args[..2].join(" ")))],
-                )),
-            }
-        }
-        // A key's picture is a file on the computer, wherever in the words it is named.
-        ("deck", "set") if args.iter().any(|w| w.eq_ignore_ascii_case("--picture")) => {
-            at_computer(AtComputer::DeckPicture)
-        }
-        ("media-playlist", "follow") if !(args.len() == 4 && word(3) == "off") => at_computer(AtComputer::FollowFolder),
-        ("bible", "install") if !(args.len() == 3 && offered_bible(&args[2])) => at_computer(AtComputer::BibleFile),
-        // Tidying rewrites every song's file (after keeping a copy), and can read the folder the
-        // songs were imported from: at the computer only, even to look at what it would do.
-        ("library", "tidy") => at_computer(AtComputer::TidyLibrary),
-        // A title, name or song given as one word (spaces and all) is never read as a file; more
-        // words than that could end in one (`song new TITLE FILE.txt`, `prop new NAME PICTURE`,
-        // `song text SONG FILE`).
-        ("song", "text") if after(2) > 1 => Some(
-            t(
-                "remote.refused.one_word_song",
-                "From the remote page, give the song as one word (quoted, spaces and all): song text “…”",
-            )
-            .to_owned(),
-        ),
-        // `song new`'s options (its words, theme, template, playlist) are read as the command
-        // reads them, and only the title is left to be one word.
-        ("song", "new") if !crate::one_step_cli::song_new_title_is_one_word(&args[2..]) => Some(tf(
-            "remote.refused.one_word_name",
-            "From the remote page, give the name as one word (quoted, spaces and all): {command} “…”",
-            &[("command", &format!("{first} {second}"))],
-        )),
-        ("prop", "new") if after(2) > 1 => Some(tf(
-            "remote.refused.one_word_name",
-            "From the remote page, give the name as one word (quoted, spaces and all): {command} “…”",
-            &[("command", &format!("{first} {second}"))],
-        )),
-        // A web page on a slide runs its own scripts in the computer's web view, on the
-        // screens: put up at the computer only. Taking one off is open.
-        ("slide", "web")
-            if !args
-                .last()
-                .is_some_and(|word| word.eq_ignore_ascii_case("off") || word.eq_ignore_ascii_case("none")) =>
-        {
-            at_computer(AtComputer::WebPage)
-        }
-        // NDI sends a screen to anyone on the network who asks, with no password: turned on at
-        // the computer only.
-        ("screen", "add" | "set")
-            if args.iter().skip(2).any(|word| {
-                let word = word.to_lowercase();
-                word == "ndi" || word.starts_with("output=ndi")
-            }) =>
-        {
-            at_computer(AtComputer::Ndi)
-        }
-        // Letting a device on the network show its screen is decided at the computer: a page
-        // can't answer that question.
-        ("notices", "answer") if args.iter().skip(3).any(|word| word.to_lowercase().starts_with("mirror:")) => Some(
-            t(
-                "remote.at_computer.mirror",
-                "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.",
-            )
-            .to_owned(),
-        ),
-        // Reading the saved sign-ins again may have macOS ask the person at the computer.
-        ("notices", "answer") if args.iter().skip(3).any(|word| word.to_lowercase().starts_with("keychain:")) => Some(
-            t(
-                "remote.at_computer.keychain",
-                "Reading the saved sign-ins again is done at the computer, where macOS may ask, not from the remote page.",
-            )
-            .to_owned(),
-        ),
-        // Whether this computer sends anonymous reports is decided at the computer too.
-        ("notices", "answer") if args.iter().skip(3).any(|word| word.to_lowercase().starts_with("reports:")) => Some(
-            t(
-                "remote.at_computer.reports",
-                "Anonymous reports are turned on or off at the computer, not from the remote page.",
-            )
-            .to_owned(),
-        ),
-        // The window's language is the operator's: a phone never changes it.
-        ("settings", "set") if args.iter().skip(2).any(|word| word.to_lowercase().starts_with("language=")) => Some(
-            t("remote.at_computer.language", "The app's language is chosen at the computer, not from the remote page.")
-                .to_owned(),
-        ),
-        // Reading every song again from its file: one song at a time from a page. The command
-        // reads what is left of the words, less `--now`, as the song's name: nothing, or "all",
-        // reads them all (so `--now` alone, a blank word and "ALL" are refused too).
-        ("song", "reload")
-            if {
-                let typed = args.iter().skip(2).filter(|w| *w != "--now").cloned().collect::<Vec<_>>().join(" ");
-                typed.trim().is_empty() || typed.trim().eq_ignore_ascii_case("all")
-            } =>
-        {
-            Some(
-                t("remote.refused.reload_all", "From the remote page, name the song to read again: song reload SONG")
-                    .to_owned(),
-            )
-        }
-        _ => None,
-    }
-}
-
-/// Whether a Bible's name is one SoftPresenter offers to download (`bibles` lists them).
-fn offered_bible(typed: &str) -> bool {
-    crate::bible::offered_named(typed).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1075,8 +338,112 @@ mod tests {
         }
     }
 
+    /// A room phone is sent each screen's name, kind and whether it is shown and on, and whether
+    /// the audience and stage screens are on and identifying: never what a screen is doing, how
+    /// it goes out or what is wrong with it. Every other role, and every other part, as it is.
+    #[test]
+    fn a_room_phone_is_sent_the_screens_without_how_each_goes_out() {
+        let full = serde_json::json!({
+            "screens": [{"name": "Main", "kind": "audience", "shown": true, "on": true, "doing": "On NDI · Stream",
+                "output": {"type": "ndi", "name": "Stream"}, "tone": "trouble", "key_trouble": "no fill", "display": "LG"}],
+            "audience_on": true, "stage_on": false, "identify": false, "outputs": ["ndi"],
+        })
+        .to_string();
+        let narrow: serde_json::Value =
+            serde_json::from_str(&part_for(Role::Room, "screens", std::sync::Arc::from(full.as_str()))).unwrap();
+        assert_eq!(
+            narrow,
+            serde_json::json!({
+                "screens": [{"name": "Main", "kind": "audience", "shown": true, "on": true}],
+                "audience_on": true, "stage_on": false, "identify": false,
+            })
+        );
+        for role in [Role::Control, Role::Buttons, Role::Read, Role::Main] {
+            assert_eq!(&*part_for(role, "screens", std::sync::Arc::from(full.as_str())), full, "{role:?}");
+        }
+        assert_eq!(&*part_for(Role::Room, "now", std::sync::Arc::from(full.as_str())), full, "other parts");
+        // A part that isn't what it should be gives a room phone nothing of it.
+        assert_eq!(&*part_for(Role::Room, "screens", std::sync::Arc::from("not json")), "{}");
+    }
+
+    /// A screen's health is never sent to a room phone; every other event is, and every role
+    /// but a room phone's is sent a screen's health.
+    #[test]
+    fn a_room_phone_alone_is_never_sent_a_screens_health() {
+        assert!(!event_open(Role::Room, "screen.health"));
+        for name in ["slide.changed", "timer.done", "screen.added", "video.ended"] {
+            assert!(event_open(Role::Room, name), "{name}");
+        }
+        for role in [Role::Control, Role::Buttons, Role::Read, Role::Main] {
+            assert!(event_open(role, "screen.health"), "{role:?}");
+        }
+    }
+
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// What the remote page sends (`remoteSend` in page/app.js), each a row a signed-in page may
+    /// send, and those that run the room's screens a room phone's too: words that are no row are
+    /// refused, so the page's own words must stay rows.
+    #[test]
+    fn the_remote_pages_own_commands_are_rows() {
+        let room_too = [
+            &["next"][..],
+            &["previous"],
+            &["go", "1", "2"],
+            &["clear", "all"],
+            &["clear", "media"],
+            &["clear", "slide"],
+            &["clear", "messages"],
+            &["audio", "pause"],
+            &["audio", "play", "Prelude"],
+            &["audio", "next"],
+            &["audio", "previous"],
+            &["message", "hide"],
+            &["message", "show", "--text", "Welcome all"],
+            &["stage", "message", "Two minutes"],
+            &["stage", "message", "clear"],
+            &["timer", "start", "Countdown"],
+            &["timer", "reset", "Countdown"],
+            &["video", "seek", "30"],
+            &["playlist", "open", "Sunday"],
+            &["audience", "off"],
+            &["stage", "on"],
+            &["identify", "on"],
+            &["test", "off"],
+            &["songs"],
+        ];
+        let control_only = [
+            &["audio"][..],
+            &["audio", "crossfade", "3"],
+            &["audio", "mute", "on"],
+            &["audio", "seek", "+15"],
+            &["audio", "volume", "80"],
+            &["continuous", "on"],
+            &["groups"],
+            &["library", "Hymns"],
+            &["macro", "run", "Start"],
+            &["media-playlist", "play", "Loop"],
+            &["media", "show", "2"],
+            &["notices", "answer", "3", "outside:reload"],
+            &["notices", "clear"],
+            &["notices", "seen"],
+            &["prop", "show", "Logo"],
+            &["video", "end", "loop"],
+            &["video", "ends-at", "here"],
+            &["video", "ends-at", "reset"],
+            &["video", "starts-at", "here"],
+            &["video", "starts-at", "reset"],
+            &["video", "mute", "on"],
+        ];
+        let owned = |line: &[&str]| line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        for line in room_too.iter().chain(control_only.iter()) {
+            assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
+        }
+        for line in room_too {
+            assert_eq!(refusal(Role::Room, &owned(line)), None, "{line:?} for a room phone");
+        }
     }
 
     fn refused(line: &str) -> bool {
@@ -1175,7 +542,6 @@ mod tests {
         "catalog use-newer Amazing",
         "catalog keep-mine Amazing",
         "songbooks",
-        "songbook",
         "undo",
         "audio loop on",
         "audio seek 1:23",
@@ -1341,15 +707,13 @@ mod tests {
         known
     }
 
-    /// Every command `control.rs` dispatches is either open or closed to the page, so a new
-    /// one is refused until it is looked at here.
+    /// Every command `control.rs` dispatches has a row (or is another word for one), so who may
+    /// send it is its row's to say.
     #[test]
-    fn every_command_the_app_knows_is_open_or_closed() {
+    fn every_command_the_app_knows_has_a_row() {
         for word in commands_the_app_knows() {
-            assert!(
-                OPEN.contains(&word.as_str()) || CLOSED.contains(&word.as_str()),
-                "{word} is neither open nor closed to the remote page"
-            );
+            let row = crate::commands::catalog::CATALOG.iter().any(|spec| spec.words[0] == word);
+            assert!(row || crate::commands::resolve::is_alias(&word), "{word} has no row");
         }
     }
 
@@ -1512,36 +876,28 @@ mod tests {
         }
     }
 
-    /// Every sub-command `sp help` shows for the commands made of them is listed as open or
-    /// closed, so a new one is looked at before a page can use it.
+    /// A command, or a shape of one, that is no row of the catalog, so a new one is looked at before a page can use it: refused to
+    /// every page, as done at the computer only.
     #[test]
-    fn every_sub_command_the_help_shows_is_open_or_closed() {
-        let mut seen = 0;
-        for line in crate::control::HELP.lines() {
-            if !line.starts_with("  ") || line.starts_with("   ") {
-                continue;
+    fn words_that_are_no_row_are_refused_to_every_page() {
+        for line in [
+            "frobnicate",
+            "song frobnicate X",
+            "media frobnicate",
+            "playlists frobnicate X --yes",
+            "next frobnicate",
+            "clear everything",
+            "test frobnicate",
+            "view frobnicate",
+            "audience frobnicate",
+            "timers frobnicate",
+            "outputs frobnicate",
+            "songbook",
+        ] {
+            for role in [Role::Control, Role::Buttons, Role::Room, Role::Read] {
+                let coded = refusal_by_coded(role, Via::Password, &words(line)).map(|(code, _)| code);
+                assert_eq!(coded, Some(Code::RefusedHere), "{line}: {role:?}");
             }
-            let shape = line.trim_start().split("   ").next().unwrap_or("");
-            for one in shape.split(" | ") {
-                let mut parts = one.split_whitespace();
-                let (Some(first), second) = (parts.next(), parts.next()) else { continue };
-                let Some((_, open)) = OPEN_SUBCOMMANDS.iter().find(|(word, _)| *word == first) else { continue };
-                let sub = second.unwrap_or("");
-                // A placeholder (SONG, N…) or an option isn't a sub-command.
-                if sub.chars().any(|c| c.is_ascii_uppercase()) || sub.starts_with('[') || sub.starts_with('-') {
-                    continue;
-                }
-                let sub = sub.split('|').next().unwrap_or("");
-                let closed = CLOSED_SUBCOMMANDS.iter().find(|(word, _)| *word == first).map_or(&[][..], |(_, c)| *c);
-                assert!(open.contains(&sub) || closed.contains(&sub), "{first} {sub} is neither open nor closed");
-                seen += 1;
-            }
-        }
-        assert!(seen >= 20, "only {seen} sub-commands seen");
-        // Closed and open never overlap.
-        for (word, closed) in CLOSED_SUBCOMMANDS {
-            let open = OPEN_SUBCOMMANDS.iter().find(|(have, _)| have == word).map_or(&[][..], |(_, o)| *o);
-            assert!(closed.iter().all(|sub| !open.contains(sub)), "{word}");
         }
     }
 
@@ -1937,7 +1293,7 @@ mod tests {
         "prop new P",
         "timer new T countdown 5",
         "timer delete T",
-        "theme new Christmas",
+        "theme duplicate Christmas",
         "screen set S output=window",
         "settings set continuous=on",
         "media delete 2 --yes",
@@ -2080,7 +1436,7 @@ mod tests {
     /// change or delete one, so Buttons gives them by number.
     #[test]
     fn buttons_give_a_playlist_a_slide_or_a_library_by_number() {
-        for line in ["playlist Sunday", "slide Amazing 1", "library Hymns", "playlist 2a", "version Offering"] {
+        for line in ["playlist Sunday", "slide Amazing 1", "library Hymns", "playlist 2a"] {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
             assert!(buttons(line).is_some(), "{line} should be refused to Buttons");
         }
@@ -2102,14 +1458,9 @@ mod tests {
             "next frobnicate",
             "first frobnicate",
             "timers frobnicate",
-            "job frobnicate",
         ] {
-            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should reach the handler from Control");
             assert!(buttons(line).is_some(), "{line} should be refused to Buttons");
         }
-        let any: Vec<&str> =
-            BUTTONS_OPEN.iter().filter(|(_, open)| open.contains(&"*")).map(|(word, _)| *word).collect();
-        assert_eq!(any, ["help", "status", "slides", "go", "select", "announce", "search", "group", "hotkey"]);
     }
 
     #[test]
@@ -2125,28 +1476,11 @@ mod tests {
         assert!(seen > 70, "only {seen} lines refused to Control");
     }
 
-    /// Every command open to Control is open or closed to Buttons, as every command the app knows
-    /// is to Control, so a new one is looked at for Buttons too.
+    /// `bible`'s own words are read from its handler: each is a row's (a word after `bible` that
+    /// is none of them is a passage to look up, open to Buttons), so a new one is looked at
+    /// before then.
     #[test]
-    fn every_open_command_is_open_or_closed_to_buttons() {
-        for word in OPEN {
-            let open = BUTTONS_OPEN.iter().any(|(have, _)| have == word);
-            let closed = BUTTONS_CLOSED.contains(word);
-            assert!(open || closed, "{word} is neither open nor closed to Buttons");
-            assert!(!(open && closed), "{word} is both open and closed to Buttons");
-        }
-        for (word, _) in BUTTONS_OPEN {
-            assert!(OPEN.contains(word), "{word} is open to Buttons but not to Control");
-        }
-        for word in BUTTONS_CLOSED {
-            assert!(OPEN.contains(word), "{word} is closed to Buttons but isn't open to Control");
-        }
-    }
-
-    /// `bible`'s own words are read from its handler: a word after `bible` that isn't one of
-    /// them is a passage to look up, open to Buttons, so a new one is looked at before then.
-    #[test]
-    fn bibles_own_words_are_the_ones_the_policy_knows() {
+    fn bibles_own_words_are_rows() {
         let source = include_str!("../theme_cli.rs");
         let from = source.find("fn ctl_bible_more(").expect("ctl_bible_more");
         let to = from + source[from..].find("_ => return None").expect("the end of its match");
@@ -2159,10 +1493,13 @@ mod tests {
             let arm = line.split("=>").next().unwrap_or("");
             known.extend(arm.split('|').map(|part| part.trim().trim_matches('"')));
         }
-        known.sort_unstable();
-        let mut listed = BIBLE_SUBCOMMANDS.to_vec();
-        listed.sort_unstable();
-        assert_eq!(known, listed);
+        assert!(known.len() > 5, "{known:?}");
+        for word in known {
+            let row = crate::commands::catalog::CATALOG
+                .iter()
+                .any(|spec| spec.words.len() > 1 && spec.words[0] == "bible" && spec.words[1] == word);
+            assert!(row, "bible {word} has no row");
+        }
     }
 
     /// The words a function of the app's source tells apart, read from its source: each string
@@ -2230,7 +1567,7 @@ mod tests {
         arms
     }
 
-    /// The commands open to Buttons with any words after them (`"*"`) have what their handlers
+    /// The commands open to Buttons whose rows take any words after them have what their handlers
     /// tell apart pinned here from the source: the one arm of `control` that takes each, and
     /// the words compared by that arm and by each function it hands the words to. A shape added
     /// to one of them later (a word after it that makes, changes or deletes something, a guard
@@ -2259,9 +1596,12 @@ mod tests {
             ("group", r#""group" => self.ctl_group(args),"#),
             ("hotkey", r#""hotkey" => self.ctl_hotkey(args),"#),
         ];
-        let any: Vec<&str> =
-            BUTTONS_OPEN.iter().filter(|(_, open)| open.contains(&"*")).map(|(word, _)| *word).collect();
-        assert_eq!(any, arms.map(|(word, _)| word), "a command open to any words is pinned here");
+        for (word, _) in arms {
+            let open = crate::commands::catalog::CATALOG
+                .iter()
+                .any(|spec| spec.words[0] == word && crate::commands::policy::row_open(Role::Buttons, spec));
+            assert!(open, "{word} is pinned here, but no row of it is open to Buttons");
+        }
         let mut unpinned = Vec::new();
         for (word, pinned) in arms {
             let found = control_arms(control, word);
@@ -2338,9 +1678,6 @@ mod tests {
         "libraries",
         "library 2",
         "library open all",
-        "screens",
-        "displays",
-        "decklink",
         "settings",
         "groups",
         "help",
@@ -2462,9 +1799,6 @@ mod tests {
         "media-playlist delete Loop --yes",
         "audio playlist new Walk-in",
         "audio playlist delete Walk-in",
-        "slide add Amazing --blank",
-        "slide add Amazing after 1 --media Welcome",
-        "song new Hymn --playlist Sunday at 1",
         "stage frame L 1 x=1",
         "catalog add ru:song~1a2b",
         "catalog use-newer Amazing",
@@ -2561,99 +1895,91 @@ mod tests {
         "update check",
     ];
 
-    /// For every command open to Control, the second words Room's own list refuses (`"*"`: the
-    /// command whatever follows it); none, open to Room as to Control. Every word in [`OPEN`] is
-    /// here once, so a new command is looked at for Room too.
-    const ROOM_DECISIONS: &[(&str, &[&str])] = &[
-        ("help", &[]),
-        ("status", &[]),
-        ("songs", &[]),
-        ("slides", &[]),
-        ("slide", &[]),
-        ("playlists", &[]),
-        ("libraries", &[]),
-        ("library", &["delete"]),
-        ("playlist", &[]),
-        ("media", &["delete", "input"]),
-        ("inputs", &["*"]),
-        ("media-playlist", &[]),
-        ("voxlive", &["look"]),
-        ("canva", &["divider", "stop"]),
-        // The room's code is on its screen: a room phone gets none of the sound desk.
-        ("mixer", &["*"]),
-        // Nor of a Stream Deck plugged into the box, which the admin sets up.
-        ("deck", &["*"]),
-        ("themes", &[]),
-        ("screens", &[]),
-        ("timers", &[]),
-        ("messages", &[]),
-        ("props", &[]),
-        ("macros", &[]),
-        // The Audio tab's tracks; its playlist chosen or renamed is in [`ROOM_THIRD_WORDS`].
-        ("audio", &["track"]),
-        ("next", &[]),
-        ("previous", &[]),
-        ("prev", &[]),
-        ("back", &[]),
-        ("first", &[]),
-        ("last", &[]),
-        ("go", &[]),
-        ("select", &[]),
-        ("clear", &[]),
-        // The window's own show moves: none for a room phone.
-        ("words", &["*"]),
-        ("pick", &["*"]),
-        ("show-picked", &["*"]),
-        ("audience", &[]),
-        ("stage", &[]),
-        ("identify", &[]),
-        ("view", &[]),
-        ("message", &["delete"]),
-        ("prop", &["delete"]),
-        ("timer", &["delete"]),
-        ("macro", &["startup", "delete"]),
-        ("announce", &[]),
-        ("bible", &["language", "remove"]),
-        ("song", &["delete", "words", "loop"]),
-        ("job", &[]),
-        ("search", &[]),
-        ("group", &[]),
-        ("hotkey", &[]),
-        ("continuous", &[]),
-        // Every video's level, and (by `--layer`, in its own test) the Announcements layer's video.
-        ("video", &["level"]),
-        ("test", &[]),
-        ("bibles", &[]),
-        ("screen", &["*"]),
-        ("settings", &["set"]),
-        // The show keys: none for a room phone.
-        ("keys", &["*"]),
-        ("groups", &[]),
-        ("displays", &[]),
-        ("decklink", &[]),
-        ("theme", &["main", "delete"]),
-        ("version", &[]),
-        ("undo", &[]),
-        ("redo", &[]),
-        ("menu", &[]),
-        ("notices", &[]),
-        ("catalog", &[]),
-        ("songbooks", &[]),
-        ("songbook", &[]),
-        // Live values: listed only; setting, clearing and turning them goes to a paired device
-        // and the admin (every source command but the list is refused to every page).
-        ("values", &[]),
-        ("value", &["*"]),
-        ("sources", &[]),
-        ("source", &[]),
-        // The outputs: listed only; set up by the admin.
-        ("outputs", &[]),
-        ("output", &["add", "set", "remove", "delete", "pause", "resume", "test"]),
+    /// The rows open to Control that a room phone may not send, by id: settings, deleting what
+    /// is kept on the box, the window's own show moves, the sound desk, a Stream Deck, the show
+    /// keys, live values, how each screen goes out, and the editing a room phone's page never
+    /// does. Pinned, so a row closed or opened to room phones is a decision made here.
+    const ROOM_CLOSED: &[&str] = &[
+        "screens",
+        "words.hide",
+        "words.show",
+        "pick",
+        "pick.slide",
+        "pick.step",
+        "show-picked",
+        "video.level",
+        "video.level-set",
+        "media.delete",
+        "inputs",
+        "media.input.add",
+        "media.input.set",
+        "media.input.rename",
+        "media.input.mute",
+        "timer.delete",
+        "value.list",
+        "value.set",
+        "value.set-many",
+        "value.clear",
+        "value.next",
+        "value.prev",
+        "value.current",
+        "output.add-osc",
+        "output.add-webhook",
+        "output.set",
+        "output.remove",
+        "output.pause",
+        "output.resume",
+        "output.test",
+        "message.delete",
+        "prop.delete",
+        "macro.delete",
+        "macro.startup",
+        "audio.pause-set",
+        "audio.playlist.use",
+        "audio.playlist.rename",
+        "audio.track.move",
+        "audio.track.rename",
+        "audio.track.remove",
+        "voxlive.look-set",
+        "canva.stop",
+        "canva.divider",
+        "mixer",
+        "mixer.mute",
+        "mixer.unmute",
+        "deck",
+        "deck.page",
+        "deck.set",
+        "deck.clear",
+        "deck.clear-all",
+        "deck.brightness",
+        "bible.language",
+        "bible.language-set",
+        "bible.remove",
+        "song.new-blank",
+        "song.new-into",
+        "song.delete",
+        "library.delete",
+        "song.words",
+        "song.loop",
+        "theme.main",
+        "theme.delete",
+        "slide.add-blank",
+        "slide.add-media",
+        "displays",
+        "decklink",
+        "screen.add",
+        "screen.set",
+        "screen.voxlive",
+        "screen.delete",
+        "settings.set",
+        "keys",
+        "keys.set",
+        "keys.add",
+        "keys.remove",
+        "keys.reset",
+        "keys.layout",
+        "keys.click",
     ];
-
-    /// Shapes Room's own list refuses by their third word, which [`ROOM_DECISIONS`] can't say by
-    /// the second: the Audio tab's playlist chosen or renamed (making and deleting one stay open).
-    const ROOM_THIRD_WORDS: &[(&str, &str, &[&str])] = &[("audio", "playlist", &["use", "rename"])];
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
     /// pages are set at the computer: `refused_here` to every page and Stream Deck key, in every
@@ -2738,11 +2064,21 @@ mod tests {
         assert_eq!(english_of(&spanish), english("song delete X --yes").unwrap());
     }
 
+    /// The rows open to a device paired to run the show that a room phone lost when room phones
+    /// were kept narrow: how each screen goes out (the screens, the displays, the DeckLink
+    /// outputs), and `audio pause on|off`.
+    const BUTTONS_NOT_ROOM: &[&str] = &["screens", "audio.pause-set", "displays", "decklink"];
+
     /// Room is never let do more than Control (what Control refuses, Room refuses in Control's
-    /// own words), and it is wider than Buttons: what a device paired to run the show may send, a
-    /// room phone may too.
+    /// own words), and of every line here, it is wider than Buttons: what a device paired to run
+    /// the show may send, a room phone may too, but [`BUTTONS_NOT_ROOM`].
     #[test]
     fn room_is_never_more_than_control_and_wider_than_buttons() {
+        for id in BUTTONS_NOT_ROOM {
+            let spec = crate::commands::resolve::by_id(id).unwrap();
+            assert!(crate::commands::policy::row_open(Role::Buttons, spec), "{id}");
+            assert!(!crate::commands::policy::row_open(Role::Room, spec), "{id}");
+        }
         let lists = [
             RUNNING_THE_SHOW,
             FILES_KEYS_THE_MENU_AND_WAITS,
@@ -2758,7 +2094,10 @@ mod tests {
                 assert_eq!(room(line), Some(control), "{line} is refused to Control, so to Room in its words");
                 by_control += 1;
             }
-            if buttons(line).is_none() {
+            // How each screen goes out, and `audio pause on|off`, are a device paired to run the
+            // show's and not a room phone's ([`BUTTONS_NOT_ROOM`]).
+            let row = crate::commands::resolve::resolve(&words(line)).map(|parsed| parsed.spec.id);
+            if buttons(line).is_none() && !row.is_some_and(|id| BUTTONS_NOT_ROOM.contains(&id)) {
                 assert_eq!(room(line), None, "{line} is open to Buttons, so to Room");
                 by_buttons += 1;
             }
@@ -2886,9 +2225,6 @@ mod tests {
         for line in READ_REFUSED {
             assert!(read(line).is_some(), "{line} is refused to Read");
         }
-        for word in READ_OPEN {
-            assert!(OPEN.contains(word), "{word} is open to Read but not to Control");
-        }
     }
 
     /// The admin's commands (setting up OSC and webhooks) are a password sign-in's alone: never a
@@ -2996,70 +2332,40 @@ mod tests {
         assert!(unlisted.is_empty(), "open to Read but not in READ_READS: {unlisted:?}");
     }
 
-    /// Every command open to Control has a decision for Room in [`ROOM_DECISIONS`], and Room's own
-    /// list refuses what that says and nothing else: a new command, or a shape of one, is looked at
-    /// for Room before a room phone can use it, or loses it.
+    /// The rows closed to room phones are those [`ROOM_CLOSED`] names, and Room refuses each of
+    /// their examples (and the shapes its rows decide by their words: the Announcements layer's
+    /// video, a transition's direction) as a room phone's.
     #[test]
-    fn every_command_has_a_room_decision() {
-        for word in OPEN {
-            let found = ROOM_DECISIONS.iter().filter(|(have, _)| have == word).count();
-            assert_eq!(found, 1, "{word} has {found} decisions for Room");
-        }
-        for (word, _) in ROOM_DECISIONS {
-            assert!(OPEN.contains(word), "{word} has a decision for Room but isn't open to Control");
-        }
-        // Every command the app knows: open to Control and decided for Room, or refused to every page.
-        for word in commands_the_app_knows() {
-            assert!(
-                ROOM_DECISIONS.iter().any(|(have, _)| *have == word) || room(&word).is_some(),
-                "{word} is neither decided for Room nor refused it"
-            );
-        }
-        let refuses = |line: &str| room_refuses(&words(line));
-        for (first, second, thirds) in ROOM_THIRD_WORDS {
-            assert_eq!(refuses(&format!("{first} {second} frobnicate X")), None, "{first} {second}");
-            for third in *thirds {
-                assert!(refuses(&format!("{first} {second} {third} X")).is_some(), "{first} {second} {third}");
+    fn the_rows_closed_to_room_phones_are_pinned() {
+        use crate::commands::catalog::CATALOG;
+        use crate::commands::policy::row_open;
+        let closed: Vec<&str> = CATALOG
+            .iter()
+            .filter(|spec| row_open(Role::Control, spec) && !row_open(Role::Room, spec))
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(closed, ROOM_CLOSED, "the rows closed to room phones");
+        for spec in CATALOG.iter().filter(|spec| ROOM_CLOSED.contains(&spec.id)) {
+            for example in spec.examples {
+                let refused = refusal_code(Role::Room, &crate::commands::resolve::tests::received(spec, example));
+                assert_eq!(refused, Code::RefusedRole, "{}: “{example}”", spec.id);
+                assert!(room(example).is_some(), "{}: “{example}”", spec.id);
             }
         }
-        for (word, refused) in ROOM_DECISIONS {
-            if refused.contains(&"*") {
-                assert_eq!(refuses(word), Some(1), "{word}");
-                assert_eq!(refuses(&format!("{word} frobnicate X")), Some(1), "{word}");
-                continue;
-            }
-            assert_eq!(refuses(word), None, "{word} alone");
-            assert_eq!(refuses(&format!("{word} frobnicate X")), None, "{word} frobnicate");
-            for second in *refused {
-                assert!(refuses(&format!("{word} {second} X key=value --yes")).is_some(), "{word} {second}");
-                let upper = format!("{} {} X key=value --yes", word.to_uppercase(), second.to_uppercase());
-                assert!(refuses(&upper).is_some(), "{upper}");
-            }
+        for line in [
+            "video play --layer announcements",
+            "song transition Hymn push from-left 0.6",
+            "slide transition Hymn 2 push left 1",
+            "audio pause on",
+            "song new Hymn --theme Classic",
+            "slide add Amazing Grace --blank",
+        ] {
+            assert!(room(line).is_some(), "{line}");
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
         }
-        // And nothing else: of every line here, Room's own list refuses only a shape decided so.
-        let lists = [
-            RUNNING_THE_SHOW,
-            FILES_KEYS_THE_MENU_AND_WAITS,
-            BUTTONS_RUN,
-            BUTTONS_KEEP,
-            ROOM_RUN,
-            ROOM_ADMIN,
-            ROOM_ADMIN_NO_PAGE_MAY,
-        ];
-        for line in lists.into_iter().flatten() {
-            let carried = as_carried_out(&words(line));
-            if room_refuses(&carried).is_none() {
-                continue;
-            }
-            let word = |at: usize| carried.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-            let decided = ROOM_DECISIONS
-                .iter()
-                .find(|(have, _)| *have == word(0))
-                .is_some_and(|(_, refused)| refused.contains(&"*") || refused.contains(&word(1).as_str()))
-                || ROOM_THIRD_WORDS.iter().any(|(first, second, thirds)| {
-                    word(0) == *first && word(1) == *second && thirds.contains(&word(2).as_str())
-                });
-            assert!(decided, "{line} is refused by Room's list, but no decision says so");
+        // What a room phone had stays: a transition with no direction, a song with its words.
+        for line in ["song transition Hymn fade 1", "slide transition Hymn 2 none", "audio pause", "song new Hymn"] {
+            assert_eq!(room(line), None, "{line}");
         }
     }
 

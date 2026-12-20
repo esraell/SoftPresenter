@@ -69,7 +69,7 @@ fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, 
 
 /// A direction typed among a transition's words: `from-left` (`from_left`, `fromleft`), `from
 /// left` or `left`, and the same for right, top and bottom. The words left, and the direction.
-fn direction_typed(words: &[String]) -> Result<(Vec<String>, Option<sp_model::Direction>), String> {
+pub(crate) fn direction_typed(words: &[String]) -> Result<(Vec<String>, Option<sp_model::Direction>), String> {
     use sp_model::Direction;
     let side = |word: &str| match word {
         "left" => Some(Direction::FromLeft),

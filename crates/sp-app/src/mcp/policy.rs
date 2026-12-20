@@ -11,7 +11,7 @@
 //!
 //! Default deny, by exact shape: only the commands, with the number of words and the flags the
 //! server sends, are open; any other (a command added to `sp` later among them) is refused until
-//! it is looked at and listed here. Each shape is read as its handler goes on to read it, so a
+//! it is given a shape in `commands::policy`. Each shape is read as its handler goes on to read it, so a
 //! name or a reference (one word, whatever it holds) can never become a flag, a sub-command or a
 //! file: a word in a place for names that starts with `--` is refused, and the files a handler
 //! would look for are closed while the command runs (`App::outside_call`).
@@ -89,132 +89,21 @@ pub fn refusal_word(why: &str) -> &'static str {
     }
 }
 
-/// The sub-commands of `bible` (a word after it that is none of these is a reference).
-const BIBLE_WORDS: &[&str] =
-    &["search", "rows", "options", "history", "install", "remove", "view", "books", "language", "text"];
-
 /// The layers `clear` takes.
 pub const LAYERS: &[&str] = &["all", "slide", "media", "props", "messages", "audio", "announcements"];
 
 /// What a command is, by its exact shape; a refusal, in words for the assistant, for any shape
 /// not open to assistants.
 pub fn kind_of(args: &[String]) -> Result<Kind, String> {
-    let (args, rev) = crate::control::playlist_order_words(args);
-    if rev.is_some_and(|rev| rev.len() != 16 || !rev.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err(refusal(args));
-    }
-    let word = |at: usize| args.get(at).map(|w| w.as_str()).unwrap_or_default();
-    // A name, title, reference or words: one word, which is never empty and never a flag.
-    let name = |at: usize| args.get(at).is_some_and(|w| !w.trim().is_empty() && !w.trim_start().starts_with("--"));
-    let number = |at: usize| args.get(at).is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()));
-    let count = args.len();
-    let shape = match (word(0), count) {
-        // Reading.
-        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles" | "values" | "sources", 1) => {
-            Some(Kind::Reads)
-        }
-        ("value", 2) if word(1) == "list" => Some(Kind::Reads),
-        // How the sources are doing; setting one up is the computer's alone.
-        ("source", 2) if word(1) == "list" => Some(Kind::Reads),
-        // How the outputs are doing (never where they send); setting one up, changing, trying,
-        // pausing or removing one is the computer's or the admin's, never an assistant's.
-        ("output" | "outputs", 1) => Some(Kind::Reads),
-        ("output", 2) if word(1) == "list" => Some(Kind::Reads),
-        ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
-        ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
-        ("job", 2) if number(1) => Some(Kind::Reads),
-        ("search", 2) if name(1) => Some(Kind::Reads),
-        ("song", 3) if matches!(word(1), "text" | "info") && name(2) => Some(Kind::Reads),
-        ("bible", 3) if matches!(word(1), "text" | "search") && name(2) => Some(Kind::Reads),
-        // A song's slides, or a playlist item's (whatever the words, `slides` only reads).
-        ("slides", 2) if name(1) && !word(1).trim().eq_ignore_ascii_case("item") => Some(Kind::Reads),
-        ("slides", 5) if word(1) == "item" && number(2) && word(3) == "in" && name(4) => Some(Kind::Reads),
-        ("playlist", 1) => Some(Kind::Reads),
-        // The sound desk as it stands.
-        ("mixer", 1) => Some(Kind::Reads),
-        ("mixer", 2) if word(1) == "status" => Some(Kind::Reads),
-        // The slide picked to go on screen next by Enter.
-        ("pick", 1) => Some(Kind::Reads),
-        // `playlist NAME`, read only when the name isn't one of the words that change one.
-        ("playlist", 2) if name(1) && !changes_a_playlist(word(1)) => Some(Kind::Reads),
-        // Making songs and playlists.
-        ("song", 5) if word(1) == "new" && name(2) && word(3) == "--words" && name(4) => Some(Kind::Prepares),
-        ("playlist", 3) if word(1) == "new" && name(2) => Some(Kind::Prepares),
-        ("playlist", 5) if word(1) == "add" && name(2) && word(3) == "to" && name(4) => Some(Kind::Prepares),
-        ("playlist", 5)
-            if matches!(word(1), "header" | "media" | "placeholder" | "passage")
-                && name(2)
-                && word(3) == "in"
-                && name(4) =>
-        {
-            Some(Kind::Prepares)
-        }
-        // A Bible SoftPresenter offers, by its name alone: never a file.
-        ("bible", 3) if word(1) == "install" && offered_bible(word(2)) => Some(Kind::Prepares),
-        // Taking an item out of a playlist.
-        ("playlist", 5) if word(1) == "remove" && name(2) && word(3) == "from" && name(4) => Some(Kind::Removes),
-        // The screens.
-        ("screen", _) if word(1) == "set" => {
+    use crate::commands::policy::{Principal, assistant_kind, decide};
+    match decide(Principal::Assistant, args) {
+        Ok(Some(parsed)) => assistant_kind(parsed.spec.access).ok_or_else(|| refusal(args)),
+        // A screen's settings an assistant may not propose are said as the settings' own.
+        _ if args.len() > 1 && args[0] == "screen" && args[1] == "set" => {
             screen_setup(args)?;
-            Some(Kind::SetsUp)
+            Err(refusal(args))
         }
-        ("next" | "previous", 1) => Some(Kind::Live),
-        // A channel's mute, on or off: what the room and the stream hear, so it is asked first
-        // as the screens are. Nothing else of the desk is an assistant's.
-        ("mixer", 3..) if matches!(word(1), "mute" | "unmute") && (2..count).all(name) => Some(Kind::Live),
-        ("clear", 2) if LAYERS.contains(&word(1)) => Some(Kind::Live),
-        // The window's own show moves, each asked first as every change to the screens is.
-        ("words", 2) if matches!(word(1), "hide" | "show") => Some(Kind::Live),
-        ("pick", 2) if number(1) || matches!(word(1), "next" | "previous") => Some(Kind::Live),
-        ("show-picked", 1) => Some(Kind::Live),
-        // The video playing, on either layer, and every video's level (`video_shape`).
-        ("video", _) => video_shape(args),
-        ("go", 2) if name(1) => Some(Kind::Live),
-        ("go", 3) if name(1) && number(2) => Some(Kind::Live),
-        ("playlist", 5) if word(1) == "go" && name(2) && word(3) == "in" && name(4) => Some(Kind::Live),
-        ("playlist", 6) if word(1) == "go" && name(2) && number(3) && word(4) == "in" && name(5) => Some(Kind::Live),
-        // `bible REFERENCE --show`: the reference is never one of `bible`'s own words.
-        ("bible", 3)
-            if name(1) && !BIBLE_WORDS.contains(&word(1).trim().to_lowercase().as_str()) && word(2) == "--show" =>
-        {
-            Some(Kind::Live)
-        }
-        // What a value, or a part of one, holds (`fundraiser.raised`): what the screens show.
-        ("value", 3) if word(1) == "clear" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
-        ("value", 4..) if word(1) == "set" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
-        ("message", 3) if word(1) == "show" && name(2) => Some(Kind::Live),
-        ("message", 4) if word(1) == "show" && word(2) == "--text" && name(3) => Some(Kind::Live),
-        _ => None,
-    };
-    shape.ok_or_else(|| refusal(args))
-}
-
-/// A `video` command an assistant may send, by its exact shape, and what it is: what the video
-/// is doing read, played, paused, started again, moved to a time or muted, as the preview
-/// block's row does, on the media layer or with `--layer media|announcements` at the end; or
-/// every video's level read, or set from 0 to 100. Nothing kept with a video's item (its end, its
-/// loop, its start and end points) is an assistant's.
-fn video_shape(args: &[String]) -> Option<Kind> {
-    let (words, layer) = match args {
-        [rest @ .., flag, layer] if flag == "--layer" => (rest, Some(layer.as_str())),
-        all => (all, None),
-    };
-    if layer.is_some_and(|layer| !matches!(layer, "media" | "announcements")) {
-        return None;
-    }
-    let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
-    let seconds =
-        |w: &str| !w.is_empty() && w.parse::<f64>().is_ok_and(|seconds| seconds.is_finite() && seconds >= 0.0);
-    let level =
-        |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && w.parse::<u8>().is_ok_and(|l| l <= 100);
-    match (word(1), words.len(), layer) {
-        ("status", 2, _) => Some(Kind::Reads),
-        ("play" | "pause" | "restart", 2, _) => Some(Kind::Live),
-        ("seek", 3, _) if seconds(word(2)) => Some(Kind::Live),
-        ("mute", 3, _) if matches!(word(2), "on" | "off") => Some(Kind::Live),
-        ("level", 2, None) => Some(Kind::Reads),
-        ("level", 3, None) if level(word(2)) => Some(Kind::Live),
-        _ => None,
+        _ => Err(refusal(args)),
     }
 }
 
@@ -280,18 +169,6 @@ pub(crate) fn screen_setup(args: &[String]) -> Result<(&str, Vec<ScreenSetting<'
         })
         .collect::<Result<_, _>>()?;
     Ok((screen, settings))
-}
-
-/// Whether a playlist's name, typed after `playlist`, would be read as one of the words that
-/// change a playlist (`playlist new`, `playlist go`…).
-fn changes_a_playlist(typed: &str) -> bool {
-    let typed = typed.trim().to_lowercase();
-    crate::control::PLAYLIST_CHANGES.contains(&typed.as_str())
-}
-
-/// Whether a Bible's name is one SoftPresenter offers to download (`bibles` lists them).
-fn offered_bible(typed: &str) -> bool {
-    crate::bible::offered_named(typed).is_some()
 }
 
 /// Why a command an assistant may not send is refused, in words for it.
@@ -473,7 +350,6 @@ mod tests {
         let prepare = Switches { allowed: true, screens: false };
         for settings in [
             &["name=Livestream"][..],
-            &["output=ndi:Stream"],
             &["output=off"],
             &["rate=29.97"],
             &["rate=30"],
@@ -482,7 +358,7 @@ mod tests {
             &["rate=25"],
             &["rate=50"],
             &["mode=1080i59.94"],
-            &["name=Stream", "output=ndi:Livestream", "rate=50"],
+            &["name=Stream", "rate=50"],
         ] {
             let mut args = words(&["screen", "set", "Stage Screen"]);
             args.extend(words(settings));
@@ -492,6 +368,13 @@ mod tests {
             assert_eq!(decide(Switches::default(), &args, &yes()), Err(SWITCHED_OFF.to_owned()), "{args:?}");
         }
         assert_eq!(decide(prepare, &words(&["status"]), &not_asked()), Ok(Kind::Reads));
+        // Sending a screen over NDI, or renaming its NDI output, is the computer's (the catalog
+        // keeps every NDI output at it), whatever the switches.
+        for settings in [&["output=ndi:Stream"][..], &["name=Stream", "output=ndi:Livestream", "rate=50"]] {
+            let mut args = words(&["screen", "set", "Stage Screen"]);
+            args.extend(words(settings));
+            assert!(decide(on(), &args, &yes()).is_err(), "{args:?}");
+        }
     }
 
     #[test]

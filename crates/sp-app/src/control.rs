@@ -6715,6 +6715,26 @@ mod tests {
         words
     }
 
+    /// Every change a handler takes after `playlist`, `library` or `slide` is a row of its own,
+    /// so no word it takes falls to the shorter row that reads (`playlist NAME`, `library NAME`,
+    /// `slide SONG N`) and is given that row's reach.
+    #[test]
+    fn every_change_after_a_command_that_reads_is_a_row_of_its_own() {
+        let service = include_str!("service_cli.rs");
+        for (command, start, more) in [
+            ("playlist", "fn ctl_playlist_change", &["open", "add", "list"][..]),
+            ("library", "fn ctl_library_change", &["open", "tidy", "list"]),
+            ("slide", "fn ctl_slide_change", &["text", "style", "frame", "link", "item"]),
+        ] {
+            let taken = arms(service, start, "            _ => return None");
+            assert!(taken.len() > 4, "{command}: {taken:?}");
+            for word in taken.iter().map(String::as_str).chain(more.iter().copied()) {
+                let row = crate::commands::catalog::CATALOG.iter().any(|spec| spec.words == [command, word]);
+                assert!(row, "{command} {word} has no row of its own");
+            }
+        }
+    }
+
     #[test]
     fn an_aim_names_an_item_and_the_playlists_rev_and_leaves_the_other_words() {
         let aim = |item: &str, rev: Option<&str>| Aim { item: item.to_owned(), rev: rev.map(str::to_owned) };
