@@ -1,4 +1,5 @@
 {
+  "control.audio.waiting_for_output": "{name} espera a que arranque la salida de sonido (¿una pantalla o un televisor en reposo?). Sonará en cuanto arranque.",
   "control.undo.slide_count": ", sus diapositivas (ahora son {n})",
   "control.undo.one_slide": ", diapositiva {n}",
   "control.undo.several_slides": ", diapositivas {first} y {last}",

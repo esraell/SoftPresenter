@@ -258,7 +258,7 @@ process, and nextest gives each test a process of its own). One test alone:
   the displays changing, its `drag` part that reads the system's drag pasteboard as file URLs,
   for a file dragged out of another program's own folder, and its `output` part that plays
   silence on the sound output for a moment (Core Audio) to see that it runs before a video with
-  sound is made; `mac` also puts the stall watch's block on the main queue (`dispatch_async_f`),
+  sound is made, or an audio track first opens the output; `mac` also puts the stall watch's block on the main queue (`dispatch_async_f`),
   `web_mac` for web pages), `sp-video`'s
   `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), its Linux
   `web_linux` module (destroying a web page's GTK offscreen window), `sp-ndi`'s

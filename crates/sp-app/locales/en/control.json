@@ -2,6 +2,7 @@
   "control.audio.put_aside": "{name} was put aside before it started. Another track or Stop came first.",
   "control.audio.replaced": "{name} didn't start because a new request to play {next} came while it was opening.",
   "control.audio.stopped": "{name} didn't start because Stop was asked for while it was opening.",
+  "control.audio.waiting_for_output": "{name} is waiting for the sound output, which hasn't started (a display or TV asleep?). It plays once the output starts.",
   "control.audio.without_wait": "Started opening {name}. With {limit} audio replies already waiting, this reply comes before the outcome.",
   "control.undo.slide_count": ", its slides (now {n})",
   "control.undo.one_slide": ", slide {n}",

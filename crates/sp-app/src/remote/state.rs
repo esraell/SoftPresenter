@@ -607,7 +607,9 @@ impl crate::App {
         let (shuffle, through, crossfade) = (state.audio.shuffle, state.audio.through, state.audio.crossfade);
         let looping = state.audio.looping;
         let volume = (state.audio_volume * 100.0).round() as u32;
-        let going = playing.track.is_some() && !playing.paused;
+        // A track waiting for the sound output to start (a Mac's display asleep) isn't going yet:
+        // its clock doesn't run on the page.
+        let going = playing.track.is_some() && !playing.paused && !self.player.waiting_for_output();
         let started_at = going.then(|| self.remote.looks.anchor(AUDIO, now, playing.position));
         json!({
             "track": track,

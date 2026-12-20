@@ -162,8 +162,11 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// A deck playing at `rate`; one whose controls say paused begins paused, silent from its
+    /// first block (with no fade out of what it hasn't played).
     pub fn new(rate: u32, orders: Receiver<Order>, returned: SyncSender<Arc<Shared>>, controls: Arc<Controls>) -> Deck {
         let level = controls.volume();
+        let unpaused = if controls.paused() { 0.0 } else { 1.0 };
         Deck {
             orders,
             returned,
@@ -174,7 +177,7 @@ impl Deck {
             then: None,
             fading: std::array::from_fn(|_| None),
             level,
-            unpaused: 1.0,
+            unpaused,
             block: [[0.0; 2]; BLOCK],
             at: BLOCK * 2,
             scratch: [[0.0; 2]; BLOCK],
@@ -567,6 +570,28 @@ mod tests {
         assert_eq!(long.played.load(Ordering::Relaxed), at, "the place is held");
         rig.controls.set_paused(false);
         let out = take(&mut rig.deck, 4800);
+        assert!(out[declick + BLOCK..].iter().all(|frame| (frame[0] - 0.5).abs() < 1e-6));
+    }
+
+    /// A deck made paused (a track asked for while the sound output was waited for, and paused
+    /// meanwhile) plays nothing of a track, not even a fade out, until it is played on.
+    #[test]
+    fn a_deck_made_paused_plays_nothing_of_a_track_until_played_on() {
+        let (orders, orders_in) = sync_channel(16);
+        let (returned, _returned) = sync_channel(32);
+        let controls = Arc::new(Controls::default());
+        controls.set_paused(true);
+        let mut deck = Deck::new(RATE, orders_in, returned, controls.clone());
+        let long = track(48_000, 0.5);
+        orders.send(Order::Play { stream: long.clone(), fade: Duration::ZERO }).unwrap();
+        let out = take(&mut deck, 4800);
+        assert!(out.iter().all(|frame| frame[0] == 0.0), "nothing heard while paused");
+        assert!(!long.began.load(Ordering::Relaxed));
+        assert_eq!(long.played.load(Ordering::Relaxed), 0);
+        controls.set_paused(false);
+        let out = take(&mut deck, 4800);
+        assert!(long.began.load(Ordering::Relaxed));
+        let declick = (RATE / 100) as usize;
         assert!(out[declick + BLOCK..].iter().all(|frame| (frame[0] - 0.5).abs() < 1e-6));
     }
 

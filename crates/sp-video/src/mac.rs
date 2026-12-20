@@ -373,26 +373,36 @@ fn place(clock: f64, seeking: Option<Seeking>, now: Instant) -> f64 {
     if reached || since >= SEEK_LANDS_WITHIN { clock } else { to }
 }
 
-/// A video with sound that has waited this long for its output says so in the log.
+/// A video with sound (or an audio track) that has waited this long for its output says so in
+/// the log.
 const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);
 
 /// A video with sound waiting for the sound's output to be seen running before its player is
 /// made, or told to play (see [`output`]): the system's player, asked to play sound that the
 /// output can't take (a display asleep, a TV switched off), holds its locks for 25 s while it
-/// waits for the output, and the window's thread with them.
+/// waits for the output, and the window's thread with them. An audio track waits the same way
+/// before the output is opened for it (`crate::sound::OutputWait`).
 pub struct OutputWait {
     wait: output::Wait,
     said: bool,
+    /// What waits has pictures (a video), or is sound alone (an audio track): for the log.
+    pictures: bool,
 }
 
 impl OutputWait {
     pub fn begin() -> OutputWait {
-        OutputWait { wait: output::Wait::begin(), said: false }
+        OutputWait { wait: output::Wait::begin(), said: false, pictures: true }
     }
 
-    /// Whether the video named `name` may be made or played now: `None` once the output has
-    /// been seen running (or that can't be found out), otherwise how soon to look again. And
-    /// what to put in the log, once each: that it waits, after a moment, and when it stops.
+    /// Begins to wait for an audio track: sound with no pictures.
+    pub fn begin_sound() -> OutputWait {
+        OutputWait { pictures: false, ..OutputWait::begin() }
+    }
+
+    /// Whether the video (or track) named `name` may be made or played now: `None` once the
+    /// output has been seen running (or that can't be found out), otherwise how soon to look
+    /// again. And what to put in the log, once each: that it waits, after a moment, and when it
+    /// stops.
     pub fn look(&mut self, name: &str) -> (Option<Duration>, Option<String>) {
         match self.wait.answer() {
             output::Answer::Waiting(waited) => {
@@ -400,9 +410,14 @@ impl OutputWait {
                     self.said = true;
                     let output = output::Wait::output_name()
                         .map_or_else(|| "the sound's output".to_owned(), |name| format!("the sound's output ({name})"));
+                    let then = if self.pictures {
+                        "its pictures and its sound start together once it does"
+                    } else {
+                        "it plays once it does"
+                    };
                     format!(
                         "{name} waits for {output}, which hasn't started after {:.0} s (a display asleep, or a TV \
-                         switched off?): its pictures and its sound start together once it does",
+                         switched off?): {then}",
                         waited.as_secs_f64()
                     )
                 });
@@ -412,18 +427,21 @@ impl OutputWait {
             }
             output::Answer::Running => (
                 None,
-                self.said
-                    .then(|| format!("the sound's output has started: {name} plays now, its pictures with its sound")),
+                self.said.then(|| {
+                    let with = if self.pictures { ", its pictures with its sound" } else { "" };
+                    format!("the sound's output has started: {name} plays now{with}")
+                }),
             ),
             output::Answer::CantTell(why) => {
-                static SAID: AtomicBool = AtomicBool::new(false);
-                let first = !SAID.swap(true, Ordering::Relaxed);
+                static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+                let first = !SAID[usize::from(self.pictures)].swap(true, Ordering::Relaxed);
+                let what = if self.pictures { "videos with sound" } else { "audio tracks" };
                 (
                     None,
                     first.then(|| {
                         format!(
-                            "whether the sound's output runs couldn't be found out ({why}): videos with sound play \
-                             at once, as before"
+                            "whether the sound's output runs couldn't be found out ({why}): {what} play at once, as \
+                             before"
                         )
                     }),
                 )

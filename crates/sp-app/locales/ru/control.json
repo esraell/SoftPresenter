@@ -1,4 +1,5 @@
 {
+  "control.audio.waiting_for_output": "{name} ждёт, пока запустится звуковой выход (дисплей или телевизор в спящем режиме?). Трек заиграет, как только выход запустится.",
   "control.undo.slide_count": ", слайды (теперь {n})",
   "control.undo.one_slide": ", слайд {n}",
   "control.undo.several_slides": ", слайды {first} и {last}",

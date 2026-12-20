@@ -7116,9 +7116,11 @@ impl App {
             running.home_window.request_redraw();
         }
         state.audio_playing = playing;
-        // While a track plays, or one is on its way, look again soon.
-        ((playing.track.is_some() && !playing.paused) || self.player.busy())
-            .then(|| Instant::now() + Duration::from_millis(100))
+        // While a track plays, or one is on its way, look again soon (as soon as the wait for the
+        // sound output says, while it is waited for).
+        let soon =
+            self.player.look_again().map_or(Duration::from_millis(100), |again| again.min(Duration::from_millis(100)));
+        ((playing.track.is_some() && !playing.paused) || self.player.busy()).then(|| Instant::now() + soon)
     }
 
     /// Whether a track asked for can be played, when that is known at once (no sound output, say):

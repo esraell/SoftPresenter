@@ -1,4 +1,5 @@
 {
+  "control.audio.waiting_for_output": "{name} wartet, bis die Tonausgabe startet (ein Bildschirm oder Fernseher im Ruhezustand?). Der Titel spielt, sobald sie startet.",
   "control.undo.slide_count": ", Folien (jetzt {n})",
   "control.undo.one_slide": ", Folie {n}",
   "control.undo.several_slides": ", Folien {first} und {last}",

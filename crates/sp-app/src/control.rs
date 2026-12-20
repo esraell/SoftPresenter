@@ -654,6 +654,10 @@ impl AudioReply {
         let replacement = match audio_answer(&self.name, outcome, opening, self.until, now, all) {
             AudioAnswer::Held => return false,
             AudioAnswer::AsMade => None,
+            AudioAnswer::Waiting(words) => {
+                self.reply.text = words;
+                None
+            }
             AudioAnswer::Refused(problem) => Some(Reply::failed(problem)),
             AudioAnswer::PutAside => Some(Reply::failed(crate::i18n::tf(
                 "control.audio.put_aside",
@@ -669,6 +673,9 @@ impl AudioReply {
 #[derive(Clone, Copy)]
 pub(crate) enum AudioOpening<'a> {
     Pending,
+    /// Still on its way, waiting for the sound output to start (a Mac's display asleep), for
+    /// longer than an output that runs takes ([`crate::audio::REPLY_WAITING_AFTER`]).
+    WaitingForOutput,
     Gone,
     ReplacedBy(&'a str),
     Stopped,
@@ -686,6 +693,9 @@ enum AudioAnswer {
     PutAside,
     /// Held on: the track is still opening.
     Held,
+    /// Sent now, saying the track waits for the sound output to start and plays once it does
+    /// (in these words): it may wait much longer than a reply is held.
+    Waiting(String),
 }
 
 /// [`AudioAnswer`] for a track the player says `outcome` of (`audio::Player::outcome`), still
@@ -712,6 +722,12 @@ fn audio_answer(
             AudioOpening::Stopped => AudioAnswer::Refused(tf(
                 "control.audio.stopped",
                 "{name} didn't start because Stop was asked for while it was opening.",
+                &[("name", name)],
+            )),
+            AudioOpening::WaitingForOutput => AudioAnswer::Waiting(tf(
+                "control.audio.waiting_for_output",
+                "{name} is waiting for the sound output, which hasn't started (a display or TV asleep?). It plays \
+                 once the output starts.",
                 &[("name", name)],
             )),
             AudioOpening::Gone if !all => AudioAnswer::PutAside,
@@ -2904,7 +2920,14 @@ impl crate::App {
         let mut answered = Vec::new();
         for mut held in std::mem::take(&mut self.held_audio) {
             let outcome = self.player.outcome(held.track);
-            let opening = if self.player.on_its_way(held.track) { AudioOpening::Pending } else { AudioOpening::Gone };
+            let waited = self.player.waited_for_output(held.track);
+            let opening = if waited.is_some_and(|waited| waited >= crate::audio::REPLY_WAITING_AFTER) {
+                AudioOpening::WaitingForOutput
+            } else if self.player.on_its_way(held.track) {
+                AudioOpening::Pending
+            } else {
+                AudioOpening::Gone
+            };
             if held.ready(outcome, opening, now, all) {
                 answered.push(held);
             } else {
@@ -3026,6 +3049,8 @@ impl crate::App {
             "through": state.audio.through,
             "shuffle": state.audio.shuffle,
             "loop": state.audio.looping,
+            // Asked to play, and waiting for the sound output to start (a Mac's display asleep).
+            "waiting_for_sound_output": self.player.waiting_for_output(),
         })
     }
 
@@ -4419,7 +4444,12 @@ impl crate::App {
                     (state.audio_volume * 100.0).round() as u32,
                 );
                 let names: Vec<String> = tracks.into_iter().map(|(_, name)| name).collect();
-                let text = format!("{now}\n{switches}\n{}", numbered(&names));
+                let waiting = if self.player.waiting_for_output() {
+                    "\nWaiting for the sound's output to start (a display or TV asleep?): the track plays once it does."
+                } else {
+                    ""
+                };
+                let text = format!("{now}{waiting}\n{switches}\n{}", numbered(&names));
                 return Ok(Reply::with(text, serde_json::json!(names)));
             }
         };
@@ -5228,6 +5258,44 @@ mod tests {
         let reply = receive.try_recv().unwrap();
         assert!(!reply.ok);
         assert_eq!(reply.text, "Tone was put aside before it started. Another track or Stop came first.");
+    }
+
+    /// A track waiting for the sound output (a Mac's display asleep) may wait far longer than a
+    /// reply is held: the reply is sent at once, saying so, and still says the request was taken
+    /// (`audio next` while it waits answers at once). Quitting says the same.
+    #[test]
+    fn a_held_audio_reply_says_at_once_that_its_track_waits_for_the_sound_output() {
+        use super::{AUDIO_WAIT, AudioAnswer, AudioOpening, AudioReply, Reply, audio_answer};
+        use crate::i18n::{Language, with_language};
+        let now = std::time::Instant::now();
+        let waiting = "Tone is waiting for the sound output, which hasn't started (a display or TV asleep?). It plays \
+                       once the output starts.";
+        with_language(Language::English, || {
+            for all in [false, true] {
+                assert_eq!(
+                    audio_answer("Tone", None, AudioOpening::WaitingForOutput, now + AUDIO_WAIT, now, all),
+                    AudioAnswer::Waiting(waiting.to_owned())
+                );
+            }
+            // Heard or refused meanwhile, that is said instead.
+            let heard =
+                audio_answer("Tone", Some(Ok(())), AudioOpening::WaitingForOutput, now + AUDIO_WAIT, now, false);
+            assert_eq!(heard, AudioAnswer::AsMade);
+            let (send, receive) = std::sync::mpsc::channel();
+            let mut held = AudioReply {
+                track: sp_model::Uuid::new_v4(),
+                name: "Tone".to_owned(),
+                until: now + AUDIO_WAIT,
+                settled: false,
+                reply: Reply::done("Playing Tone."),
+                send: Box::new(move |reply| send.send(reply).unwrap()),
+            };
+            assert!(held.ready(None, AudioOpening::WaitingForOutput, now, false), "sent at once");
+            (held.send)(held.reply);
+            let reply = receive.try_recv().unwrap();
+            assert!(reply.ok);
+            assert_eq!(reply.text, waiting);
+        });
     }
 
     #[test]
