@@ -5,6 +5,7 @@
 
 use sp_model::{Arrangement, Role, Uuid};
 
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, numbered};
 
 /// The Theme Editor's keys over a theme's templates, as `theme template VERB …` names them.
@@ -508,7 +509,8 @@ impl crate::App {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         let words = args.get(2..).unwrap_or_default();
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let theme_at = |typed: &str| find("theme", &names, typed);
+        let ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
+        let theme_at = |typed: &str| find_by_id("theme", &names, &ids, typed);
         match word.as_str() {
             "templates" => {
                 let at = theme_at(&words.join(" "))?;
@@ -643,7 +645,8 @@ impl crate::App {
     /// The template of a theme a name (or number) stands for.
     pub(crate) fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
         let names: Vec<String> = self.themes[theme].templates.iter().map(|t| t.name.clone()).collect();
-        find("template", &names, typed)
+        let ids: Vec<Uuid> = self.themes[theme].templates.iter().map(|t| t.id).collect();
+        find_by_id("template", &names, &ids, typed)
             .map_err(|problem| format!("{problem} {} has: {}.", self.themes[theme].name, names.join(", ")))
     }
 
@@ -657,7 +660,8 @@ impl crate::App {
             return Err(usage.to_owned());
         }
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let at = find("theme", &names, theme)?;
+        let ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
+        let at = find_by_id("theme", &names, &ids, theme)?;
         let t = self.template_of(at, template)?;
         let boxes = &self.themes[at].templates[t].boxes;
         let labels: Vec<String> = boxes.iter().map(|b| b.name.clone().unwrap_or_else(|| b.role.label())).collect();
@@ -700,7 +704,8 @@ impl crate::App {
         let usage = "theme template THEME TEMPLATE for=songs|bible|both|none";
         let [theme, template, setting] = words else { return Err(usage.to_owned()) };
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let at = find("theme", &names, theme)?;
+        let ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
+        let at = find_by_id("theme", &names, &ids, theme)?;
         let t = self.template_of(at, template)?;
         let wanted = setting.strip_prefix("for=").ok_or(usage)?.to_lowercase();
         let (songs, bible) = match wanted.as_str() {
@@ -732,7 +737,8 @@ impl crate::App {
             return Err(format!("{name} has no versions (version add NAME to THEME gives it one)."));
         }
         let names: Vec<String> = versions.iter().map(|version| version.name.clone()).collect();
-        let at = find("version", &names, typed)
+        let ids: Vec<Uuid> = versions.iter().map(|version| version.id).collect();
+        let at = find_by_id("version", &names, &ids, typed)
             .map_err(|problem| format!("{problem} {name}'s versions: {}.", names.join(", ")))?;
         Ok(versions[at].id)
     }
@@ -749,15 +755,17 @@ impl crate::App {
         let words: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
         let read = template_words(verb, &words)?;
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let at = find("theme", &names, &read.theme)?;
+        let ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
+        let at = find_by_id("theme", &names, &ids, &read.theme)?;
         let set = read.version.as_deref().map(|typed| self.version_in(at, typed)).transpose()?;
         let in_version = set
             .and_then(|id| self.themes[at].versions.iter().find(|version| version.id == id))
             .map(|version| format!(" in the version {}", version.name))
             .unwrap_or_default();
         let shown: Vec<String> = self.themes[at].set(set).iter().map(|t| t.name.clone()).collect();
+        let shown_ids: Vec<Uuid> = self.themes[at].set(set).iter().map(|t| t.id).collect();
         let template_at = |typed: &str| {
-            find("template", &shown, typed)
+            find_by_id("template", &shown, &shown_ids, typed)
                 .map_err(|problem| format!("{problem} {}{in_version} has: {}.", names[at], shown.join(", ")))
         };
         let template = read.template.as_deref().map(template_at).transpose()?;
@@ -928,6 +936,7 @@ impl crate::App {
         let presentation = self.show.presentations()[at].clone();
         let mut changed = presentation.as_ref().clone();
         let names: Vec<String> = changed.arrangements.iter().map(|a| a.name.clone()).collect();
+        let ids: Vec<Uuid> = changed.arrangements.iter().map(|a| a.id).collect();
         let said = match verb.to_lowercase().as_str() {
             "use" => {
                 let typed = rest.join(" ");
@@ -935,7 +944,7 @@ impl crate::App {
                     changed.arrangement = None;
                     "plays its groups in order".to_owned()
                 } else {
-                    let which = find("arrangement", &names, &typed)?;
+                    let which = find_by_id("arrangement", &names, &ids, &typed)?;
                     changed.arrangement = Some(changed.arrangements[which].id);
                     format!("uses the arrangement {}", names[which])
                 }
@@ -946,13 +955,14 @@ impl crate::App {
                     return Err(usage.to_owned());
                 }
                 let group_names: Vec<String> = changed.groups.iter().map(|g| g.name.clone()).collect();
+                let group_ids: Vec<Uuid> = changed.groups.iter().map(|g| g.id).collect();
                 let mut order = Vec::new();
                 for typed in groups {
                     // A name several groups have (a song with two Chorus groups) is the first of them.
                     let g = group_names
                         .iter()
                         .position(|name| name.eq_ignore_ascii_case(typed))
-                        .map_or_else(|| find("group", &group_names, typed), Ok)
+                        .map_or_else(|| find_by_id("group", &group_names, &group_ids, typed), Ok)
                         .map_err(|problem| {
                             format!("{problem} {}'s groups: {}.", changed.title, group_names.join(", "))
                         })?;
@@ -973,7 +983,7 @@ impl crate::App {
                 format!("arrangement {name}: {}", groups.join(", "))
             }
             "delete" => {
-                let which = find("arrangement", &names, &rest.join(" "))?;
+                let which = find_by_id("arrangement", &names, &ids, &rest.join(" "))?;
                 let gone = changed.arrangements.remove(which);
                 if changed.arrangement == Some(gone.id) {
                     changed.arrangement = None;

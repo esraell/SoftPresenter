@@ -4,6 +4,7 @@
 
 use sp_model::Uuid;
 
+use crate::commands::ids::find as find_by_id;
 use crate::control::find;
 
 /// What `song new` was given besides its title: its words, or one blank slide (and that slide's
@@ -125,7 +126,8 @@ impl crate::App {
             Some(typed) if typed.eq_ignore_ascii_case("main") => None,
             Some(typed) => {
                 let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                Some(find("theme", &names, typed)?)
+                let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
+                Some(find_by_id("theme", &names, &ids, typed)?)
             }
         };
         let template = match options.template.as_deref() {
@@ -134,7 +136,8 @@ impl crate::App {
                 let look = theme.and_then(|at| self.themes.get(at)).unwrap_or(&self.theme);
                 let templates: Vec<_> = look.slide_templates().collect();
                 let names: Vec<String> = templates.iter().map(|template| template.name.clone()).collect();
-                let at = find("template", &names, typed)
+                let ids: Vec<Uuid> = templates.iter().map(|template| template.id).collect();
+                let at = find_by_id("template", &names, &ids, typed)
                     .map_err(|problem| format!("{problem} The theme {} has: {}.", look.name, names.join(", ")))?;
                 Some(templates[at].id)
             }
@@ -255,7 +258,8 @@ impl crate::App {
             Some(typed) if typed.eq_ignore_ascii_case("main") => None,
             Some(typed) => {
                 let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                Some(self.themes[find("theme", &names, typed)?].id)
+                let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
+                Some(self.themes[find_by_id("theme", &names, &ids, typed)?].id)
             }
         };
         let spot = self.new_song_spot(&NewOptions {
@@ -321,8 +325,9 @@ impl crate::App {
     fn audio_playlist_use_or_rename(&mut self, word: &str, words: &[String]) -> Result<crate::control::Reply, String> {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.audio.playlists.iter().map(|playlist| playlist.name.clone()).collect();
+        let ids: Vec<Uuid> = state.audio.playlists.iter().map(|playlist| playlist.id).collect();
         if word == "use" {
-            let at = find("audio playlist", &names, &words.join(" "))?;
+            let at = find_by_id("audio playlist", &names, &ids, &words.join(" "))?;
             state.audio.current = at;
             state.audio_changed = true;
             return Ok(crate::control::Reply::done(format!(
@@ -331,7 +336,7 @@ impl crate::App {
             )));
         }
         let (typed, new) = split_at_to(words).ok_or("audio playlist rename NAME to NEW")?;
-        let at = find("audio playlist", &names, &typed)?;
+        let at = find_by_id("audio playlist", &names, &ids, &typed)?;
         let new = new.trim().to_owned();
         if names.iter().enumerate().any(|(other, name)| other != at && name.eq_ignore_ascii_case(&new)) {
             return Err(format!("There is an audio playlist called {new} already."));
@@ -351,8 +356,9 @@ impl crate::App {
         let shown = state.audio.shown();
         let (list, names): (String, Vec<String>) =
             (shown.name.clone(), shown.tracks.iter().map(|track| track.name.clone()).collect());
+        let ids: Vec<Uuid> = shown.tracks.iter().map(|track| track.id).collect();
         let found = |typed: &str| {
-            find("track", &names, typed).map_err(|problem| format!("{problem} The Audio tab shows {list}."))
+            find_by_id("track", &names, &ids, typed).map_err(|problem| format!("{problem} The Audio tab shows {list}."))
         };
         match word.as_str() {
             "move" => {

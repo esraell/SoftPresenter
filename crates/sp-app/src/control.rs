@@ -26,6 +26,7 @@ use sp_engine::{Command, Layer, SlideRef};
 use uds_windows::{UnixListener, UnixStream};
 
 use crate::commands::codes::{Code, Warning};
+use crate::commands::ids::find as find_by_id;
 use crate::host::Host;
 use crate::private_folder;
 
@@ -2682,14 +2683,17 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
 /// number changes whenever the bin is put in another order, and the page's list can be a moment
 /// behind), else by its number or name as [`find`] takes them.
 pub(crate) fn find_media(bin: &[sp_model::MediaItem], typed: &str) -> Result<usize, String> {
-    if let Ok(id) = sp_model::Uuid::parse_str(typed.trim()) {
-        return bin
-            .iter()
-            .position(|item| item.id == id)
-            .ok_or_else(|| "That picture or video is no longer in the media bin.".to_owned());
+    let ids: Vec<sp_model::Uuid> = bin.iter().map(|item| item.id).collect();
+    // A whole id is one of these, or of one deleted since it was read.
+    if let Some(crate::commands::ids::IdTyped::Whole(id)) = crate::commands::ids::id_typed(typed)
+        && !ids.contains(&id)
+    {
+        let gone = "That picture or video is no longer in the media bin.".to_owned();
+        note_refusal(&gone, Code::NotFound, serde_json::json!({"param": "media_item"}));
+        return Err(gone);
     }
     let names: Vec<String> = bin.iter().map(|item| item.name.clone()).collect();
-    find("media item", &names, typed)
+    find_by_id("media item", &names, &ids, typed)
 }
 
 /// What `playlist add` and `bible … --add` say once the song or passage (`title`) went into the
@@ -3199,15 +3203,8 @@ impl crate::App {
         }
         let songs = self.listed_songs();
         let names: Vec<String> = songs.iter().map(|(_, title)| title.clone()).collect();
-        let found = find("song", &names, typed).map(|at| songs[at].0);
-        if found.is_err() {
-            let songs_of = self.show.presentations();
-            note_candidate_ids(|number| {
-                let at = songs.get(number.checked_sub(1)?)?.0;
-                songs_of.get(at).map(|song| song.id.to_string())
-            });
-        }
-        found
+        let ids: Vec<sp_model::Uuid> = songs.iter().map(|(at, _)| self.show.presentations()[*at].id).collect();
+        find_by_id("song", &names, &ids, typed).map(|at| songs[at].0)
     }
 
     /// `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]`.
@@ -4062,10 +4059,14 @@ impl crate::App {
     }
 
     fn ctl_go(&mut self, args: &[String]) -> Result<Reply, String> {
-        // The last word is the slide's number, when it is a number and there is a song before it.
-        let (song_words, slide) = match args.last().and_then(|w| w.parse::<usize>().ok()) {
-            Some(number) if args.len() > 2 => (rest(&args[..args.len() - 1], 1), Some(number)),
-            _ => (rest(args, 1), None),
+        // The last word is the slide's number (or its id, `#3f2a`), when it is one and there is a
+        // song before it.
+        let last = args.last().filter(|word| {
+            args.len() > 2 && (word.parse::<usize>().is_ok() || crate::commands::ids::id_typed(word).is_some())
+        });
+        let (song_words, slide) = match last {
+            Some(word) => (rest(&args[..args.len() - 1], 1), Some(word.clone())),
+            None => (rest(args, 1), None),
         };
         let at = self.find_song(&song_words)?;
         let song = self.show.presentations().get(at).ok_or("That song is gone.")?.clone();
@@ -4073,8 +4074,11 @@ impl crate::App {
             return Err(format!("{} has no slides.", song.title));
         }
         let slide = match slide {
-            Some(number) if (1..=song.slide_count()).contains(&number) => number - 1,
-            Some(number) => return Err(no_such_slide(&song.title, song.slide_count(), &number.to_string())),
+            Some(word) => match (crate::slide_cli::slide_by_id(&song, &word)?, word.parse::<usize>()) {
+                (Some(index), _) => index,
+                (None, Ok(number)) if (1..=song.slide_count()).contains(&number) => number - 1,
+                (None, _) => return Err(no_such_slide(&song.title, song.slide_count(), &word)),
+            },
             None => song.order().into_iter().find(|s| song.slide(*s).is_some_and(|(_, sl)| sl.enabled)).unwrap_or(0),
         };
         self.with_state(|state| state.show_from_item(None));
@@ -4105,6 +4109,11 @@ impl crate::App {
             ));
         }
         let titles: Vec<String> = list.items.iter().map(|item| item.title().to_owned()).collect();
+        // The start of its `uid` (`#3f2a`) names it as exactly.
+        if crate::commands::ids::id_typed(&aim.item).is_some() {
+            return find_by_id("item", &titles, &list.uids(), &aim.item)
+                .map_err(|problem| format!("{problem} {} has {} items.", list.name, titles.len()));
+        }
         find_in_order("item", &titles, &aim.item, aim.rev.is_some())
             .map_err(|problem| format!("{problem} {} has {} items.", list.name, titles.len()))
     }
@@ -4429,10 +4438,10 @@ impl crate::App {
         if let Some(result) = self.ctl_library_change(args) {
             return result;
         }
-        let names: Vec<String> = self
+        let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) = self
             .running
             .as_ref()
-            .map(|r| r.home_state.libraries.iter().map(|l| l.name.clone()).collect())
+            .map(|r| r.home_state.libraries.iter().map(|l| (l.name.clone(), l.id)).unzip())
             .unwrap_or_default();
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("open") if rest(args, 2).eq_ignore_ascii_case("all") => {
@@ -4443,7 +4452,7 @@ impl crate::App {
                 Ok(Reply::done("Showing all songs."))
             }
             Some("open") => {
-                let at = find("library", &names, &rest(args, 2))?;
+                let at = find_by_id("library", &names, &ids, &rest(args, 2))?;
                 self.with_state(|state| {
                     state.library_shown = state.libraries.get(at).map(|l| l.id);
                     state.playlist_open = false;
@@ -4452,7 +4461,7 @@ impl crate::App {
             }
             Some(_) => {
                 // `library NAME`: its songs, one that can't be found marked as missing.
-                let at = find("library", &names, &rest(args, 1))?;
+                let at = find_by_id("library", &names, &ids, &rest(args, 1))?;
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let library = state.libraries.get(at).ok_or("No such library.")?;
                 // As data, each song has its place in the library, its title and its stable id
@@ -5105,8 +5114,8 @@ impl crate::App {
             .unwrap_or_default();
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("play") => {
-                let names: Vec<String> = lists.iter().map(|(_, name)| name.clone()).collect();
-                let at = find("media playlist", &names, &rest(args, 2))?;
+                let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = lists.iter().cloned().unzip();
+                let at = find_by_id("media playlist", &names, &ids, &rest(args, 2))?;
                 // Nothing in it, or nothing that is on and can be shown.
                 if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
@@ -5134,7 +5143,7 @@ impl crate::App {
         let ids: Vec<sp_model::Uuid> = state.messages.iter().map(|m| m.id).collect();
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("show") => {
-                let at = find("message", &names, &rest(args, 2))?;
+                let at = find_by_id("message", &names, &ids, &rest(args, 2))?;
                 self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true });
                 Ok(Reply::done(format!("Showing the message {}.", names[at])))
             }
@@ -5158,7 +5167,7 @@ impl crate::App {
             Some("hide") => false,
             _ => return Err("prop show NAME, or prop hide NAME".to_owned()),
         };
-        let at = find("prop", &names, &rest(args, 2))?;
+        let at = find_by_id("prop", &names, &ids, &rest(args, 2))?;
         self.run_action(sp_model::ShowAction::Prop { id: ids[at], show });
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
     }
@@ -5302,7 +5311,7 @@ impl crate::App {
             Some("reset") => sp_model::TimerDo::Reset,
             _ => return Err("timer start|stop|reset NAME".to_owned()),
         };
-        let at = find("timer", &names, &rest(args, 2))?;
+        let at = find_by_id("timer", &names, &ids, &rest(args, 2))?;
         self.run_action(sp_model::ShowAction::Timer { id: ids[at], act });
         let done = match act {
             sp_model::TimerDo::Start => "Started",
@@ -5321,7 +5330,8 @@ impl crate::App {
         }
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.macros.iter().map(|m| m.name.clone()).collect();
-        let at = find("macro", &names, &rest(args, 2))?;
+        let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|m| m.id).collect();
+        let at = find_by_id("macro", &names, &ids, &rest(args, 2))?;
         let actions = state.macros[at].actions.clone();
         // A "go to song" step whose song can't be found is said, not passed over in silence.
         let lost = actions
@@ -5374,8 +5384,8 @@ impl crate::App {
                     .as_ref()
                     .map(|r| r.home_state.media_playlists.iter().map(|p| (p.id, p.name.clone())).collect())
                     .unwrap_or_default();
-                let names: Vec<String> = lists.iter().map(|(_, name)| name.clone()).collect();
-                let at = find("media playlist", &names, &rest(args, 2))?;
+                let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = lists.iter().cloned().unzip();
+                let at = find_by_id("media playlist", &names, &ids, &rest(args, 2))?;
                 if self.announcement_playlist_media(lists[at].0, false).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
@@ -5412,8 +5422,8 @@ impl crate::App {
             .collect();
         let (request, done) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("play") => {
-                let names: Vec<String> = tracks.iter().map(|(_, name)| name.clone()).collect();
-                let at = find("track", &names, &rest(args, 2))?;
+                let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = tracks.iter().cloned().unzip();
+                let at = find_by_id("track", &names, &ids, &rest(args, 2))?;
                 (AudioRequest::Play(tracks[at].0), format!("Playing {}.", names[at]))
             }
             // Bare, the window's play/pause button; `on` and `off` say which, as a switch
@@ -5628,7 +5638,8 @@ impl crate::App {
                 None
             } else {
                 let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
-                Some(state.libraries[find("library", &names, &name)?].id)
+                let ids: Vec<sp_model::Uuid> = state.libraries.iter().map(|l| l.id).collect();
+                Some(state.libraries[find_by_id("library", &names, &ids, &name)?].id)
             };
             let shown = std::mem::replace(&mut state.library_shown, wanted);
             // A folder imported then goes into that library (or none), not one named after it.

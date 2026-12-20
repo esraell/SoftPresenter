@@ -226,7 +226,8 @@ impl crate::App {
             return Err("No theme has a version yet: sp version add NAME to THEME".to_owned());
         }
         let names: Vec<String> = versions.iter().map(|version| version.name.clone()).collect();
-        let at = crate::control::find("version", &names, typed)?;
+        let ids: Vec<Uuid> = versions.iter().map(|version| version.id).collect();
+        let at = crate::commands::ids::find("version", &names, &ids, typed)?;
         Ok(versions[at].clone())
     }
 
@@ -448,13 +449,15 @@ impl crate::App {
     /// `version list | add NAME to THEME [from TEMPLATE…] | rename OLD NEW | remove NAME from
     /// THEME | use NAME [--keep] | off | keep on|off`.
     pub(crate) fn ctl_version(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
-        use crate::control::{Reply, find};
+        use crate::commands::ids::find;
+        use crate::control::Reply;
         let usage = "version list | version add NAME to THEME [from TEMPLATE…] | version rename OLD NEW | \
                      version remove NAME from THEME | version use NAME [--keep] | version off | version keep on|off";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_else(|| "list".to_owned());
         let words: Vec<String> = args.iter().skip(2).filter(|w| *w != "--yes" && *w != "--keep").cloned().collect();
         let flag = |name: &str| args.iter().any(|w| w == name);
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let theme_ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
         match word.as_str() {
             "list" => {
                 let on = self.running.as_ref().and_then(|r| r.home_state.version_switch.on);
@@ -500,14 +503,15 @@ impl crate::App {
                     _ => return Err(usage.to_owned()),
                 };
                 let (theme_words, from) = split_at(rest, "from");
-                let theme = find("theme", &theme_names, &theme_words.join(" "))?;
+                let theme = find("theme", &theme_names, &theme_ids, &theme_words.join(" "))?;
                 let usual = &self.themes[theme].templates;
                 let template_names: Vec<String> = usual.iter().map(|t| t.name.clone()).collect();
+                let template_ids: Vec<Uuid> = usual.iter().map(|t| t.id).collect();
                 let from: Vec<usize> = match from {
                     Some(typed) if !typed.is_empty() => typed
                         .iter()
                         .map(|one| {
-                            find("template", &template_names, one).map_err(|problem| {
+                            find("template", &template_names, &template_ids, one).map_err(|problem| {
                                 format!("{problem} {}'s templates: {}.", theme_names[theme], template_names.join(", "))
                             })
                         })
@@ -534,7 +538,7 @@ impl crate::App {
                     _ => return Err("version remove NAME from THEME".to_owned()),
                 };
                 let version = self.version_named(&name)?;
-                let theme = find("theme", &theme_names, &theme_words)?;
+                let theme = find("theme", &theme_names, &theme_ids, &theme_words)?;
                 // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
                 self.version_ask(Ask::Remove { theme, version: version.id }).map(Reply::done)
             }
@@ -566,8 +570,7 @@ impl crate::App {
         let list = self.playlist_at_for_cli(list.map(|words| words.join(" ")).as_deref())?;
         let at = {
             let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-            let titles: Vec<String> = state.services.list[list].items.iter().map(|i| i.title().to_owned()).collect();
-            crate::control::find("item", &titles, &item)?
+            crate::service_cli::item_in(&state.services.list[list], &item)?
         };
         let version = if wanted.eq_ignore_ascii_case("usual") { None } else { Some(self.version_named(&wanted)?) };
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;

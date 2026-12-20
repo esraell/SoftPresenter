@@ -5,6 +5,7 @@
 use sp_model::{ObjectKind, Presentation, ShowAction, Transition, TransitionKind};
 
 use crate::commands::codes::Code;
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, numbered};
 use crate::i18n::tf;
 use crate::service::Item;
@@ -36,13 +37,10 @@ pub(crate) fn item_in(playlist: &crate::service::Service, typed: &str) -> Result
         });
     }
     let items: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
-    let found = find("item", &items, typed);
-    if found.is_err() {
-        // Several that fit: each named by its uid, which names it exactly.
-        let uids = playlist.uids();
-        crate::control::note_candidate_ids(|number| uids.get(number.checked_sub(1)?).map(ToString::to_string));
-    }
-    found.map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
+    // By its title, its number, or the start of its uid (`#3f2a`); several that fit are each
+    // named by its uid, which names it exactly.
+    find_by_id("item", &items, &playlist.uids(), typed)
+        .map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
 }
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD: the words before it and after.
@@ -482,7 +480,8 @@ impl crate::App {
             "media-playlist" => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.media_playlists.iter().map(|playlist| playlist.name.clone()).collect();
-                let playlist = &state.media_playlists[find("media playlist", &names, text)?];
+                let ids: Vec<sp_model::Uuid> = state.media_playlists.iter().map(|playlist| playlist.id).collect();
+                let playlist = &state.media_playlists[find_by_id("media playlist", &names, &ids, text)?];
                 (Item::MediaPlaylist { id: playlist.id, name: playlist.name.clone() }, "media playlist")
             }
             "placeholder" => (Item::Placeholder { name: text.to_owned() }, "placeholder"),
@@ -548,7 +547,7 @@ impl crate::App {
             let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
             let items: Vec<String> =
                 state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect();
-            find("placeholder", &items, place)?
+            find_by_id("placeholder", &items, &state.services.list[list].uids(), place)?
         };
         let item = match with.trim().strip_prefix("media ") {
             Some(media) => {
@@ -617,7 +616,8 @@ impl crate::App {
     fn library_index(&self, typed: &str) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
-        find("library", &names, typed)
+        let ids: Vec<sp_model::Uuid> = state.libraries.iter().map(|l| l.id).collect();
+        find_by_id("library", &names, &ids, typed)
     }
 
     fn chooser_move(&mut self, words: &[String], playlist: bool) -> Result<Reply, String> {
@@ -808,7 +808,8 @@ impl crate::App {
             (None, "the main theme".to_owned())
         } else {
             let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-            let index = find("theme", &names, theme)?;
+            let ids: Vec<sp_model::Uuid> = self.themes.iter().map(|t| t.id).collect();
+            let index = find_by_id("theme", &names, &ids, theme)?;
             (Some(self.themes[index].id), format!("the theme {}", names[index]))
         };
         let title = self.show.presentations()[at].title.clone();
@@ -1037,12 +1038,17 @@ impl crate::App {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let count = presentation.slide_count();
-        let index = number
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=count).contains(n))
-            .ok_or_else(|| crate::control::no_such_slide(&presentation.title, count, number))?
-            - 1;
+        let index = match crate::slide_cli::slide_by_id(&presentation, number)? {
+            Some(index) => index,
+            None => {
+                number
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=count).contains(n))
+                    .ok_or_else(|| crate::control::no_such_slide(&presentation.title, count, number))?
+                    - 1
+            }
+        };
         let (song, said) = change(&presentation, index, &rest.join(" ")).ok_or("That can't be done to that slide.")?;
         self.change_song(at, song);
         Ok(Reply::done(format!("{}: {said}.", presentation.title)))
@@ -1189,7 +1195,8 @@ impl crate::App {
             None
         } else {
             let names: Vec<String> = theme.templates.iter().map(|t| t.name.clone()).collect();
-            let at = find("template", &names, &wanted)
+            let ids: Vec<sp_model::Uuid> = theme.templates.iter().map(|t| t.id).collect();
+            let at = find_by_id("template", &names, &ids, &wanted)
                 .map_err(|problem| format!("{problem} The theme {} has: {}, or auto.", theme.name, names.join(", ")))?;
             Some(theme.templates[at].clone())
         };
@@ -1257,11 +1264,13 @@ impl crate::App {
             None
         } else if a_macro {
             let names: Vec<String> = state.macros.iter().map(|made| made.name.clone()).collect();
-            let at = crate::control::find("macro", &names, &wanted)?;
+            let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|made| made.id).collect();
+            let at = find_by_id("macro", &names, &ids, &wanted)?;
             Some((state.macros[at].id, names[at].clone()))
         } else {
             let names: Vec<String> = state.timers.iter().map(|timer| timer.name.clone()).collect();
-            let at = crate::control::find("timer", &names, &wanted)?;
+            let ids: Vec<sp_model::Uuid> = state.timers.iter().map(|timer| timer.id).collect();
+            let at = find_by_id("timer", &names, &ids, &wanted)?;
             Some((state.timers[at].id, names[at].clone()))
         };
         self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {

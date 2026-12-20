@@ -119,23 +119,13 @@ fn one_or_several(found: Vec<usize>) -> Found {
     }
 }
 
-/// The shortest start of an id that a command takes for it.
-const ID_START: usize = 4;
-
 fn look(objects: &[Object], typed: &str) -> Found {
     let typed = typed.trim();
-    // An id: `#` and the id or its start, or the whole id alone.
-    if let Some(start) = typed.strip_prefix('#') {
-        let start = start.trim().to_lowercase();
-        if start.len() >= ID_START {
-            return one_or_several(
-                (0..objects.len()).filter(|at| objects[*at].id.to_string().starts_with(&start)).collect(),
-            );
-        }
-        return Found::Nothing;
-    }
-    if let Ok(id) = sp_model::Uuid::parse_str(typed) {
-        return objects.iter().position(|object| object.id == id).map_or(Found::Nothing, Found::One);
+    // An id: `#` and the id or its start, or the whole id alone (`commands::ids`, as every
+    // command takes one). One no object has is looked for as a name.
+    let ids: Vec<sp_model::Uuid> = objects.iter().map(|object| object.id).collect();
+    if let Some(fits) = crate::commands::ids::matching(&ids, typed).filter(|fits| !fits.is_empty()) {
+        return one_or_several(fits);
     }
     if let Ok(number) = typed.parse::<usize>() {
         return if (1..=objects.len()).contains(&number) { Found::One(number - 1) } else { Found::OutOfRange };
@@ -186,7 +176,7 @@ pub fn find_if_there(objects: &[Object], typed: &str, noun: &str) -> Result<Opti
 }
 
 fn short_id(object: &Object) -> String {
-    object.id.to_string().chars().take(8).collect()
+    crate::commands::ids::short(&object.id)
 }
 
 fn several(objects: &[Object], many: &[usize], typed: &str, noun: &str) -> String {

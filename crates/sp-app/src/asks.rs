@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::App;
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, find_media};
 use crate::home::cant_undo;
 use crate::i18n::{quoted, t, tf};
@@ -146,7 +147,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("media-playlist", "delete") => {
             let lists = state.map_or(&[][..], |state| state.media_playlists.as_slice());
             let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
-            let at = find("media playlist", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
+            let at = find_by_id("media playlist", &names, &ids, &typed).ok();
             target = at.map(|at| lists[at].id.to_string());
             let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
             let note = t("media.delete_playlist.hint", "The media stays in All Media");
@@ -159,7 +161,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("screen", "delete") => {
             let screens = state.map_or(&[][..], |state| state.screens.as_slice());
             let names: Vec<String> = screens.iter().map(|screen| screen.name.clone()).collect();
-            let at = find("screen", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = screens.iter().map(|screen| screen.id).collect();
+            let at = find_by_id("screen", &names, &ids, &typed).ok();
             target = at.map(|at| screens[at].id.to_string());
             let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
             (
@@ -171,7 +174,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("theme", "delete") => {
             let themes = app.map_or(&[][..], |app| app.themes.as_slice());
             let names: Vec<String> = themes.iter().map(|theme| theme.name.clone()).collect();
-            let at = find("theme", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = themes.iter().map(|theme| theme.id).collect();
+            let at = find_by_id("theme", &names, &ids, &typed).ok();
             target = at.map(|at| themes[at].id.to_string());
             let name = at.map_or_else(|| typed.as_str().into(), |at| crate::theme_store::shown_theme_name(&themes[at]));
             let note = if app.is_some_and(|app| Some(app.songs_theme) == at) {

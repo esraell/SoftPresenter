@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use sp_model::{ClearWhat, ShowAction, TimerDo};
 
 use crate::clock::TimeForm;
-use crate::control::{Reply, find};
+use crate::commands::ids::find as find_by_id;
+use crate::control::Reply;
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD.
 fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
@@ -212,7 +213,16 @@ impl crate::App {
         names: impl FnOnce(&crate::home::HomeState) -> Vec<String>,
     ) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        find(kind, &names(state), typed)
+        // Each kind's ids, in the order of its names, so `#ID` names one too.
+        let ids: Vec<sp_model::Uuid> = match kind {
+            "timer" => state.timers.iter().map(|timer| timer.id).collect(),
+            "message" => state.messages.iter().map(|message| message.id).collect(),
+            "prop" => state.props.iter().map(|prop| prop.id).collect(),
+            "macro" => state.macros.iter().map(|made| made.id).collect(),
+            "media playlist" => state.media_playlists.iter().map(|playlist| playlist.id).collect(),
+            _ => Vec::new(),
+        };
+        find_by_id(kind, &names(state), &ids, typed)
     }
 
     fn timer_new(&mut self, name: &str, kind: crate::timers::Kind) -> Result<Reply, String> {
@@ -728,7 +738,7 @@ impl crate::App {
                      announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual";
         let names = self.macro_names();
         let at = steps_start(words, &names, false).ok_or(usage)?;
-        let index = find("macro", &names, &words[..at].join(" "))?;
+        let index = self.with_named("macro", &words[..at].join(" "), |_| names.clone())?;
         let actions =
             step_texts(&words[at..]).iter().map(|step| self.parse_step(step)).collect::<Result<Vec<_>, _>>()?;
         if actions.is_empty() {
@@ -748,7 +758,7 @@ impl crate::App {
         let names = self.macro_names();
         let at = steps_start(words, &names, true).ok_or(usage)?;
         let number = words[at - 1].parse::<usize>().map_err(|_| usage.to_owned())?;
-        let index = find("macro", &names, &words[..at - 1].join(" "))?;
+        let index = self.with_named("macro", &words[..at - 1].join(" "), |_| names.clone())?;
         let place = {
             let made = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.macros[index];
             step_place(&made.name, made.actions.len(), number)?
@@ -769,7 +779,7 @@ impl crate::App {
 
     /// `macro move NAME N to M`: step N of the macro becomes step M, the steps between closing up.
     fn macro_move(&mut self, name: &str, from: usize, to: usize) -> Result<Reply, String> {
-        let index = find("macro", &self.macro_names(), name)?;
+        let index = self.with_named("macro", name, |_| self.macro_names())?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let made = &mut state.macros[index];
         let (count, name) = (made.actions.len(), made.name.clone());
@@ -787,21 +797,24 @@ impl crate::App {
         let words: Vec<&str> = step.split_whitespace().collect();
         let rest = |from: usize| words.get(from..).map(|w| w.join(" ")).unwrap_or_default();
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let named = |kind: &str, names: Vec<String>, typed: String| find(kind, &names, &typed);
+        // By its id (`#ID`) too: each is given its things' names and ids.
+        let named = |kind: &str, (names, ids): (Vec<String>, Vec<sp_model::Uuid>), typed: String| {
+            find_by_id(kind, &names, &ids, &typed)
+        };
         let first = words.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let second = words.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         match (first.as_str(), second.as_str()) {
             ("clear", what) => Ok(ShowAction::Clear { what: clear_word(what)? }),
             ("show" | "hide", "message") => {
-                let at = named("message", state.messages.iter().map(|m| m.name.clone()).collect(), rest(2))?;
+                let at = named("message", state.messages.iter().map(|m| (m.name.clone(), m.id)).unzip(), rest(2))?;
                 Ok(ShowAction::Message { id: state.messages[at].id, show: first == "show" })
             }
             ("show" | "hide", "prop") => {
-                let at = named("prop", state.props.iter().map(|p| p.name.clone()).collect(), rest(2))?;
+                let at = named("prop", state.props.iter().map(|p| (p.name.clone(), p.id)).unzip(), rest(2))?;
                 Ok(ShowAction::Prop { id: state.props[at].id, show: first == "show" })
             }
             ("start" | "stop" | "reset", "timer") => {
-                let at = named("timer", state.timers.iter().map(|t| t.name.clone()).collect(), rest(2))?;
+                let at = named("timer", state.timers.iter().map(|t| (t.name.clone(), t.id)).unzip(), rest(2))?;
                 let act = match first.as_str() {
                     "start" => TimerDo::Start,
                     "stop" => TimerDo::Stop,
@@ -826,8 +839,11 @@ impl crate::App {
                 Ok(ShowAction::Announce { what: sp_model::Announced::Media { id: self.show.media()[at].id } })
             }
             ("announce", "media-playlist") => {
-                let at =
-                    named("media playlist", state.media_playlists.iter().map(|p| p.name.clone()).collect(), rest(2))?;
+                let at = named(
+                    "media playlist",
+                    state.media_playlists.iter().map(|p| (p.name.clone(), p.id)).unzip(),
+                    rest(2),
+                )?;
                 Ok(ShowAction::Announce {
                     what: sp_model::Announced::MediaPlaylist { id: state.media_playlists[at].id },
                 })
@@ -838,8 +854,7 @@ impl crate::App {
             ("version", _) => {
                 let keep = words.last().is_some_and(|w| w.eq_ignore_ascii_case("keep"));
                 let name = words.get(1..words.len() - usize::from(keep)).map(|w| w.join(" ")).unwrap_or_default();
-                let names: Vec<String> = state.versions.iter().map(|v| v.name.clone()).collect();
-                let at = named("version", names, name)?;
+                let at = named("version", state.versions.iter().map(|v| (v.name.clone(), v.id)).unzip(), name)?;
                 Ok(ShowAction::Version { id: Some(state.versions[at].id), keep })
             }
             ("announce", _) => {
@@ -969,7 +984,8 @@ impl crate::App {
         let at = match playlist {
             Some(typed) => {
                 let names: Vec<String> = state.audio.playlists.iter().map(|p| p.name.clone()).collect();
-                find("audio playlist", &names, &typed)?
+                let ids: Vec<sp_model::Uuid> = state.audio.playlists.iter().map(|p| p.id).collect();
+                find_by_id("audio playlist", &names, &ids, &typed)?
             }
             None => state.audio.current.min(state.audio.playlists.len() - 1),
         };
@@ -1041,7 +1057,8 @@ impl crate::App {
             Some("delete") => {
                 let (_, name) = wants_yes(&words[1..]);
                 let names: Vec<String> = state.audio.playlists.iter().map(|p| p.name.clone()).collect();
-                let at = find("audio playlist", &names, &name.join(" "))?;
+                let ids: Vec<sp_model::Uuid> = state.audio.playlists.iter().map(|p| p.id).collect();
+                let at = find_by_id("audio playlist", &names, &ids, &name.join(" "))?;
                 if !state.delete_audio_playlist(at) {
                     return Err(format!("{} is the only audio playlist; there is always one.", names[at]));
                 }

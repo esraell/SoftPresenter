@@ -5,7 +5,8 @@
 
 use sp_engine::{Command, SlideRef};
 
-use crate::control::{Reply, find};
+use crate::commands::ids::find as find_by_id;
+use crate::control::Reply;
 use crate::home::VideoRequest;
 use crate::key_table::KeyAction;
 use crate::studio::RowVideo;
@@ -745,9 +746,11 @@ impl crate::App {
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let screens: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-        let at = find("screen", &screens, screen)?;
+        let screen_ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
+        let at = find_by_id("screen", &screens, &screen_ids, screen)?;
         let layouts: Vec<String> = state.stage_layouts.iter().map(|l| l.name.clone()).collect();
-        let which = find("stage layout", &layouts, &layout.join(" "))
+        let layout_ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|l| l.id).collect();
+        let which = find_by_id("stage layout", &layouts, &layout_ids, &layout.join(" "))
             .map_err(|problem| format!("{problem} The stage layouts: {}.", layouts.join(", ")))?;
         state.screens[at].stage_layout = Some(state.stage_layouts[which].id);
         state.screens_changed = true;
@@ -862,7 +865,8 @@ impl crate::App {
     pub(crate) fn stage_layout_at(&self, typed: &str) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let layouts: Vec<String> = state.stage_layouts.iter().map(|l| l.name.clone()).collect();
-        find("stage layout", &layouts, typed)
+        let ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|l| l.id).collect();
+        find_by_id("stage layout", &layouts, &ids, typed)
             .map_err(|problem| format!("{problem} The stage layouts: {}.", layouts.join(", ")))
     }
 
@@ -966,6 +970,7 @@ impl crate::App {
             None
         } else {
             let names: Vec<String> = audience.iter().map(|s| s.name.clone()).collect();
+            let ids: Vec<sp_model::Uuid> = audience.iter().map(|s| s.id).collect();
             if let Some(stage) =
                 state.screens.iter().find(|s| s.kind == crate::screens::Kind::Stage && same_name(&s.name, &source))
             {
@@ -975,7 +980,7 @@ impl crate::App {
                     names.join(", ")
                 ));
             }
-            let found = find("audience screen", &names, &source)
+            let found = find_by_id("audience screen", &names, &ids, &source)
                 .map_err(|problem| format!("{problem} The audience screens: main, {}.", names.join(", ")))?;
             Some(audience[found].id)
         };
@@ -1031,7 +1036,8 @@ impl crate::App {
         let current = &state.stage_layouts[at];
         let objects = crate::stage::objects(current);
         let names: Vec<String> = objects.iter().map(|o| o.name.clone()).collect();
-        let index = find("object", &names, object)
+        let ids: Vec<sp_model::Uuid> = objects.iter().map(|o| o.id).collect();
+        let index = find_by_id("object", &names, &ids, object)
             .map_err(|problem| format!("{problem} {}'s objects: {}.", current.name, names.join(", ")))?;
         let was = objects[index].frame.unwrap_or(sp_model::SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
         let frame = crate::slide_cli::set_frame(was, settings)?;
