@@ -575,6 +575,33 @@ fn typed_words_stay_on_screen_until_taken_off_as_the_window_shows_them() {
     copy.quit();
 }
 
+/// §1.21: `message hide NAME` takes off that message only, as its card in the Messages tab does;
+/// `message hide` whatever message is up, as the typed field's Take off does.
+#[test]
+fn message_hide_takes_off_the_message_named_only_as_the_window_does() {
+    let Some(run) = Run::new("message_hide_takes_off_the_message_named_only") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    copy.ok(&["message", "new", "Nursery", "Parents to the nursery, please"]);
+    let showing = |name: &str| {
+        let messages = copy.ok(&["messages"]);
+        let found = messages.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned();
+        found.unwrap_or_else(|| panic!("no message {name} in {}", messages.reply))["showing"] == true
+    };
+    copy.ok(&["message", "show", "Parking"]);
+    let other = copy.ok(&["message", "hide", "Nursery"]);
+    assert!(other.text().contains("isn't on the screens"), "{other:?}");
+    assert!(showing("Parking"), "another message's hide leaves Parking up");
+    copy.ok(&["message", "hide", "Parking"]);
+    assert!(!showing("Parking"), "Parking is off");
+    copy.ok(&["message", "show", "Nursery"]);
+    copy.ok(&["message", "hide"]);
+    assert!(!showing("Nursery"), "message hide takes off whatever is up");
+    let nothing = copy.ok(&["message", "hide"]);
+    assert!(nothing.text().contains("No message is on the screens"), "{nothing:?}");
+    copy.quit();
+}
+
 /// The window lets the main theme be deleted; the command refuses.
 #[test]
 fn today_the_command_refuses_to_delete_the_main_theme() {

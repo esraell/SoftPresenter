@@ -2226,7 +2226,7 @@ Layers and controls
   backdrop                     the picture the screens show where they would be black
   backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
-  message show NAME | message hide
+  message show NAME | message hide [NAME]
   prop show NAME | prop hide NAME
   timer start|stop|reset NAME
   timer new NAME countdown M:SS | to HH:MM | up [to M:SS]     (30 alone is 30 minutes)
@@ -5218,11 +5218,28 @@ impl crate::App {
                 self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true });
                 Ok(Reply::done(format!("Showing the message {}.", names[at])))
             }
+            // As the window takes a message off: a saved message's card takes off that message
+            // only, and the typed field's Take off whatever message is up. Nothing up is no
+            // change, said in words.
             Some("hide") => {
-                self.apply(vec![Command::Clear(Layer::Messages)]);
-                Ok(Reply::done("The message is off the screens."))
+                let up = state.message_live.as_ref().map(|(message, _)| (message.id, message.name.clone()));
+                let typed = rest(args, 2);
+                let (id, name) = if typed.trim().is_empty() {
+                    match up {
+                        Some(up) => up,
+                        None => return Ok(Reply::done("No message is on the screens.")),
+                    }
+                } else {
+                    let at = find("message", &names, &typed)?;
+                    if up.as_ref().map(|(id, _)| *id) != Some(ids[at]) {
+                        return Ok(Reply::done(format!("The message {} isn't on the screens.", names[at])));
+                    }
+                    (ids[at], names[at].clone())
+                };
+                self.run_action(sp_model::ShowAction::Message { id, show: false });
+                Ok(Reply::done(format!("Took the message {name} off the screens.")))
             }
-            _ => Err("message show NAME, or message hide".to_owned()),
+            _ => Err("message show NAME, or message hide [NAME]".to_owned()),
         }
     }
 

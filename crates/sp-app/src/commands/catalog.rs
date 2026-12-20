@@ -1045,8 +1045,9 @@ pub const CATALOG: &[Spec] = &[
         .says("Show a message.")
         .ex(&["message show Welcome"]),
     row("message.hide", Messages, &["message", "hide"], Live, Everyone)
-        .says("Take the messages off.")
-        .ex(&["message hide"]),
+        .params(&[Param::Optional(&MESSAGE)])
+        .says("Take the message that is up off, or that message only.")
+        .ex(&["message hide", "message hide Welcome"]),
     row("prop.show", Props, &["prop", "show"], Live, Everyone)
         .params(&[PROP])
         .says("Show a prop.")

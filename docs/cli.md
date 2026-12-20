@@ -543,7 +543,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 
 | Command | Does |
 |---|---|
-| `message show NAME`, `message hide` | Shows a message over the slides, or takes it off |
+| `message show NAME`, `message hide [NAME]` | Shows a message over the slides, or takes it off: `message hide` takes off whatever message is up, as the typing field's Take off does, and `message hide NAME` that message only, as its card does (one that isn't up stays as it is, and the reply says so) |
 | `message show --text WORDS` | Shows words at once, using the same message as the typing field at the top of the Messages tab ("Quick message" when first made with the window in English). As the field shows them, the words go in a band at the foot of the screens and stay until taken off, whatever look or leave time that message was given. It keeps its name if renamed and is kept outside the tab’s Saved list. |
 | `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=…`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back) |
 | `prop show NAME`, `prop hide NAME` | A prop (a logo, a lower third) over the show |

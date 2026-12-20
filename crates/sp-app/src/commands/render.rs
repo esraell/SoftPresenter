@@ -324,7 +324,7 @@ pub const SECTIONS: &[Section] = &[
                 &["media-playlist.play", "media-playlist.stop"],
                 &[],
             ),
-            line("message show NAME | message hide", &["message.show", "message.hide"], &[]),
+            line("message show NAME | message hide [NAME]", &["message.show", "message.hide"], &[]),
             line("prop show NAME | prop hide NAME", &["prop.show", "prop.hide"], &[]),
             line("timer start|stop|reset NAME", &["timer.start", "timer.stop", "timer.reset"], &[]),
             line(
