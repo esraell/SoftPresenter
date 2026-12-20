@@ -431,6 +431,8 @@ pub struct HomeState {
     pub song_request: Option<(usize, SongRequest)>,
     /// Songs waiting for a yes before they are deleted, and songs to delete now.
     pub confirm_delete_songs: Vec<usize>,
+    /// What that question says of the playlists the songs come out of, and of which songs.
+    pub delete_songs_note: Option<(Vec<usize>, Option<String>)>,
     pub songs_to_delete: Vec<usize>,
     /// Media bin items waiting for a yes before they are taken out of the bin.
     pub confirm_delete_media: Vec<usize>,
@@ -2465,6 +2467,7 @@ impl Default for HomeState {
             arrangement_request: None,
             theme_ids: Vec::new(),
             confirm_delete_songs: Vec::new(),
+            delete_songs_note: None,
             songs_to_delete: Vec::new(),
             confirm_delete_media: Vec::new(),
             picked_slides: Vec::new(),
@@ -3369,22 +3372,31 @@ impl HomeState {
         said
     }
 
+    /// The change asked for to a song's slides, taken to be carried out; one to a song deleted
+    /// since is dropped.
+    pub fn take_slide_request(&mut self) -> Option<(SlideRef, SlideRequest)> {
+        self.slide_request.take().filter(|(at, _)| !self.removed_songs.contains(&at.presentation))
+    }
+
     /// Songs go from the song list (`gone`, by their places: deleted, a songbook removed, an import
     /// undone), as `take` takes them away. The playlist or library listed stays listed (nothing
     /// the operator didn't ask to move moves them out of it), so when the song chosen is one of
-    /// them, what is chosen is its neighbour there: the next song down the list, else the one
-    /// above, else nothing. An open item of another kind stays open. Returns what chooses the
-    /// neighbour, for the app to carry out.
+    /// them and nothing is on screen, what is chosen is its neighbour there: the next song down
+    /// the list, else the one above, else nothing. With a slide on the audience's screens
+    /// (`on_screen`: it was as the songs were deleted, even one of theirs), nothing is chosen in
+    /// its place: Next and Enter would put on screen a song nobody opened. An open item of
+    /// another kind stays open. Returns what chooses the neighbour, for the app to carry out.
     pub fn take_songs_away(
         &mut self,
         show: &mut Show,
         gone: &[usize],
+        on_screen: bool,
         take: impl FnOnce(&Show, &mut HomeState),
     ) -> Option<Command> {
         let chosen_goes = gone.contains(&show.selected());
-        let neighbour = if chosen_goes { self.neighbour_of_chosen(show, gone) } else { None };
+        let neighbour = if chosen_goes && !on_screen { self.neighbour_of_chosen(show, gone) } else { None };
         take(show, self);
-        self.picked_songs.retain(|song| !gone.contains(song));
+        self.let_go_of_songs(gone, chosen_goes);
         gone.iter().for_each(|song| show.let_go_of(*song));
         // Seen already: no song was chosen elsewhere for the list to follow (`slides::keep_in_step`).
         if chosen_goes && self.playlist_open {
@@ -3392,6 +3404,36 @@ impl HomeState {
             self.open_seen = Some((self.services.current, self.services.chosen, selected));
         }
         neighbour.map(Command::Select)
+    }
+
+    /// What is picked out, open in an editor or waiting to be carried out of songs going from the
+    /// song list is let go, so no key, editor or quit acts on their slides after: one opened from
+    /// elsewhere keeps its file, which would be written again.
+    fn let_go_of_songs(&mut self, gone: &[usize], chosen_goes: bool) {
+        let goes = |at: SlideRef| gone.contains(&at.presentation);
+        self.picked_songs.retain(|song| !gone.contains(song));
+        self.song_anchor = self.song_anchor.filter(|song| !gone.contains(song));
+        self.picked_slides.retain(|at| !goes(*at));
+        self.selected_slide = self.selected_slide.filter(|at| !goes(*at));
+        self.picked = self.picked.take().filter(|picked| !goes(picked.at));
+        self.spotlight = self.spotlight.filter(|(at, _)| !goes(*at));
+        self.pending_edit = self.pending_edit.take().filter(|(at, _)| !goes(*at));
+        self.slide_request = self.slide_request.take().filter(|(at, _)| !goes(*at));
+        if self.editing.as_ref().is_some_and(|draft| goes(draft.at)) {
+            self.editing = None;
+            self.renaming_group = None;
+            self.edit_steps.clear();
+            self.edit_redo.clear();
+        }
+        // The words typed in Edit Words, open or left there, go with their song.
+        if self.reflow.as_ref().is_some_and(|(song, _)| gone.contains(song)) {
+            self.reflow = None;
+            self.reflow_from = None;
+        }
+        self.words_left.retain(|left| !gone.contains(&left.song));
+        if chosen_goes {
+            self.renaming_song = None;
+        }
     }
 
     /// The song beside the one chosen in the list in front that isn't one of `gone`: the next
@@ -9092,6 +9134,7 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
 /// Asks before taking a song out of the library.
 fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     if state.confirm_delete_songs.is_empty() {
+        state.delete_songs_note = None;
         return;
     }
     let songs = state.confirm_delete_songs.clone();
@@ -9119,7 +9162,12 @@ fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         )
     }
     .to_owned();
-    if let Some(playlists) = crate::removed::out_of_playlists(show, state, &songs) {
+    // Worked out once as the question opens: it goes through the library and every playlist.
+    if state.delete_songs_note.as_ref().is_none_or(|(of, _)| *of != songs) {
+        let playlists = crate::removed::out_of_playlists(show, state, &songs);
+        state.delete_songs_note = Some((songs.clone(), playlists));
+    }
+    if let Some((_, Some(playlists))) = &state.delete_songs_note {
         note = format!("{playlists} {note}");
     }
     // A song on the screens comes off them when it is deleted: say so first.
@@ -25495,6 +25543,12 @@ mod tests {
                 live.starts_with("It\u{2019}s on the screens now; it comes off. It comes out of the playlist "),
                 "{live}"
             );
+            // Worked out as the question opens, not on every frame it is open.
+            state.services.list.iter_mut().for_each(|list| list.items.clear());
+            assert_eq!(note(&show, &mut state, vec![1]), live, "the same question, still open");
+            state.confirm_delete_songs.clear();
+            frame_texts(&ctx, &show, &mut state, vec![], 0.2);
+            assert!(!note(&show, &mut state, vec![1]).contains("playlist"), "asked again");
         });
     }
 

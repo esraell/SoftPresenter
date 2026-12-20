@@ -317,8 +317,10 @@ impl crate::App {
         self.keep_removed();
         if let Some(running) = self.running.as_ref() {
             let songs = crate::removed::GoneSongs::new(&self.show, &running.home_state, &taken);
-            let none = vec![Vec::new(); running.home_state.services.list.len()];
-            self.history.forget_songs(&songs, &none);
+            // Their items stay in the playlists.
+            let mut places = songs.places_in(&running.home_state.services);
+            places.iter_mut().for_each(|list| list.at.clear());
+            self.history.forget_songs(&songs, &places);
         }
         for &at in &kept {
             if let Some(song) = self.show.presentations().get(at) {
@@ -329,7 +331,8 @@ impl crate::App {
         }
         let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
         let state = &mut running.home_state;
-        let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
+        let on_screen = self.show.live().is_some();
+        let opens = state.take_songs_away(&mut self.show, &taken, on_screen, |_, state| {
             let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
             state.removed_songs.extend(taken.iter().copied());
             for library in &mut state.libraries {

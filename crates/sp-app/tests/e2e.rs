@@ -7570,10 +7570,10 @@ fn a_song_deleted_leaves_the_playlist_listed_without_it() {
         items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
     };
     let copy = run.start(&[]);
-    for title in ["Alpha", "Beta", "Gamma"] {
+    for title in ["Alpha", "Beta", "Gamma", "Delta"] {
         copy.ok(&["song", "new", title, "--words", "Some words"]);
     }
-    for (list, songs) in [("Evening", &["Beta", "Alpha"][..]), ("Sunday", &["Beta", "Gamma", "Beta"])] {
+    for (list, songs) in [("Evening", &["Beta", "Alpha"][..]), ("Sunday", &["Beta", "Gamma", "Delta", "Beta"])] {
         copy.ok(&["playlist", "new", list]);
         for song in songs {
             copy.ok(&["playlist", "add", song, "to", list]);
@@ -7588,28 +7588,133 @@ fn a_song_deleted_leaves_the_playlist_listed_without_it() {
     };
     assert_eq!(now(&copy).as_deref(), Some("Beta"));
     // On screen from its item, which another item just taken out stands beside.
-    copy.ok(&["playlist", "remove", "3", "from", "Sunday"]);
+    copy.ok(&["playlist", "remove", "4", "from", "Sunday"]);
+    // Before it is deleted, `sp` says what the window's question says of the playlists.
+    let refused = copy.refused(&["song", "delete", "Beta"], "It comes out of 2 playlists too.");
+    assert!(refused.text.contains("Add --yes to do it."), "{}", refused.text);
+    copy.refused(&["song", "delete", "Gamma"], "It comes out of the playlist “Sunday” too.");
     copy.ok(&["song", "delete", "Beta", "--yes"]);
-    assert_eq!(now(&copy).as_deref(), Some("Gamma"), "the next is open");
     assert_eq!(
         (titles(&copy, "Sunday"), titles(&copy, "Evening")),
-        (vec!["Gamma".to_owned()], vec!["Alpha".to_owned()])
+        (vec!["Gamma".to_owned(), "Delta".to_owned()], vec!["Alpha".to_owned()])
     );
     run.sp(&["undo"]);
-    assert_eq!(titles(&copy, "Sunday"), ["Gamma"], "nothing of the song comes back");
+    assert_eq!(titles(&copy, "Sunday"), ["Gamma", "Delta"], "nothing of the song comes back");
+    // The song on screen came off with it, and nothing is lined up in its place: no show key puts
+    // a song nobody chose on screen. The list stays.
+    let nothing_comes = |copy: &Copy<'_>| {
+        for key in ["next", "previous", "first", "last"] {
+            run.sp(&[key]);
+            let status = copy.status();
+            assert!(status["live"].is_null(), "{key} put nothing on screen: {status}");
+            assert!(status["selected_song"].is_null(), "{key}: {status}");
+            assert_eq!(now(copy), None, "{key}");
+        }
+    };
+    nothing_comes(&copy);
+    // With nothing on screen the next song down is opened, else the one above.
+    copy.ok(&["playlist", "go", "Gamma"]);
+    assert_eq!(now(&copy).as_deref(), Some("Gamma"));
     copy.ok(&["song", "delete", "Gamma", "--yes"]);
-    assert_eq!(now(&copy), None, "the playlist is empty, and nothing is open");
+    assert_eq!(now(&copy).as_deref(), Some("Delta"), "the next is open");
+    copy.ok(&["song", "delete", "Delta", "--yes"]);
     assert!(titles(&copy, "Sunday").is_empty());
-    // With no song open, the show keys put nothing on screen, and the list stays.
-    for key in ["next", "previous", "first", "last"] {
-        run.sp(&[key]);
-        let status = copy.status();
-        assert!(status["live"].is_null(), "{key} put nothing on screen: {status}");
-        assert_eq!(now(&copy), None, "{key}");
-    }
+    nothing_comes(&copy);
     // A song the operator opens that the playlist doesn't have is shown from a library, as ever.
     copy.ok(&["select", "Alpha"]);
     wait_until(&run, "the library listed", Duration::from_secs(10), || copy.status()["playlist"]["listed"] == false);
+    copy.quit().assert_clean(&run);
+}
+
+/// What `sp status` says, line by line, but when the computer was last asked to stay awake.
+fn status_lines(copy: &Copy<'_>) -> Vec<String> {
+    let text = copy.ok(&["status"]).text;
+    text.lines().filter(|line| !line.starts_with("Display kept awake:")).map(str::to_owned).collect()
+}
+
+/// What is on screen is gone on in, whatever song is deleted beside it: the song open deleted
+/// lines up nothing in its place, so Next, Previous and what `sp status` says of them are as
+/// after Remove from Playlist, with the slide on screen from the playlist, from a library or
+/// from the Bible page. In a library too, no show key starts a song nobody chose.
+#[test]
+fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
+    let Some(run) = Run::new("a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next") else { return };
+    let files = ["Alpha", "Delta"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        let words = song_text(&[("Verse 1", &format!("{title} one")), ("Verse 2", &format!("{title} two"))]);
+        std::fs::write(&file, words).expect("the song's file");
+        file.to_string_lossy().into_owned()
+    });
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &files[0], &files[1]]);
+    copy.ok(&["song", "new", "Gamma", "--words", "Gamma words"]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    let (page, mut socket, ..) = page_for_confirmation_test(&copy);
+    let mut asked = 0;
+    // All `sp status` says but the song shown in the window, which one only taken out of the
+    // playlist still is.
+    let said = |copy: &Copy<'_>| -> Vec<String> {
+        status_lines(copy).into_iter().filter(|line| !line.starts_with("Song shown in the window:")).collect()
+    };
+    let places = [("the playlist", "Alpha"), ("a library", "Delta"), ("the Bible page", "Psalm")];
+    for (place, title) in places {
+        let mut after = Vec::new();
+        for delete in [false, true] {
+            copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+            copy.ok(&["playlist", "new", "Sunday"]);
+            for song in ["Alpha", "Beta", "Gamma"] {
+                copy.ok(&["playlist", "add", song, "to", "Sunday"]);
+            }
+            match place {
+                "the playlist" => copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]),
+                "a library" => copy.ok(&["go", "Delta", "1"]),
+                // Two verses, the whole chapter's slides.
+                _ => copy.ok(&["bible", "Psalm 117:1", "--show"]),
+            };
+            copy.ok(&["view", "service"]);
+            copy.ok(&["playlist", "open", "Sunday"]);
+            copy.ok(&["playlist", "go", "Beta"]);
+            let status = copy.status();
+            assert_eq!(status["playlist"]["item_last_opened"], "Beta", "{place}: {status}");
+            if delete {
+                copy.ok(&["song", "delete", "Beta", "--yes"]);
+            } else {
+                copy.ok(&["playlist", "remove", "2", "from", "Sunday"]);
+            }
+            let status = copy.status();
+            assert_eq!(status["playlist"]["listed"], true, "{place}: {status}");
+            let mut all = vec![said(&copy)];
+            for key in ["next", "next", "previous", "previous"] {
+                // From a phone, as from the keys.
+                asked += 1;
+                let reply = page.command(&mut socket, asked, &[key]);
+                all.push(vec![key.to_owned(), reply["text"].to_string()]);
+                all.push(said(&copy));
+            }
+            after.push((all, copy.live()));
+            copy.ok(&["clear"]);
+            copy.ok(&["playlist", "delete", "Sunday"]);
+            if !delete {
+                copy.ok(&["song", "delete", "Beta", "--yes"]);
+            }
+        }
+        let (removed, deleted) = (&after[0], &after[1]);
+        assert!(removed.1.as_ref().is_some_and(|(live, slide)| live.contains(title) && *slide == 1), "{removed:?}");
+        assert!(removed.0[0].iter().any(|line| line.starts_with("Next: ")), "{removed:?}");
+        assert_eq!(deleted, removed, "from {place}");
+    }
+    // A library listed, its song open deleted: none is opened in its place.
+    copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+    copy.ok(&["go", "Delta", "1"]);
+    copy.ok(&["select", "Beta"]);
+    wait_until(&run, "the library listed", Duration::from_secs(10), || copy.status()["playlist"]["listed"] == false);
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    let status = copy.status();
+    assert!(status["selected_song"].is_null(), "{status}");
+    for (key, slide) in [("first", 1), ("next", 2), ("last", 2), ("previous", 1)] {
+        copy.ok(&[key]);
+        copy.assert_live("Delta", slide);
+    }
     copy.quit().assert_clean(&run);
 }
 

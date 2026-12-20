@@ -4726,11 +4726,19 @@ impl crate::App {
                 let at = self.find_song(&words.join(" "))?;
                 let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
                 if !yes {
-                    return Err(crate::i18n::tf(
+                    let mut refusal = crate::i18n::tf(
                         "remote.presentation.delete_confirm",
                         "Deleting {title} can't be undone (a presentation made in SoftPresenter goes to the Trash). Add --yes to do it.",
                         &[("title", &title)],
-                    ));
+                    );
+                    // As the window's question says it.
+                    let playlists = self.running.as_ref().and_then(|running| {
+                        crate::removed::out_of_playlists(&self.show, &running.home_state, &[at])
+                    });
+                    if let Some(playlists) = playlists {
+                        refusal = format!("{refusal} {playlists}");
+                    }
+                    return Err(refusal);
                 }
                 self.with_state(|state| state.songs_to_delete = vec![at]);
                 self.handle_song_request();

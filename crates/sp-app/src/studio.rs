@@ -4754,8 +4754,13 @@ impl<'a> SongFinder<'a> {
         SongFinder { by_key, by_id, by_title, listed }
     }
 
+    /// Whether the song at this place is in the song list.
+    pub fn lists(&self, index: usize) -> bool {
+        self.listed.get(index).copied().unwrap_or(false)
+    }
+
     pub fn find(&self, key: &str) -> Option<usize> {
-        let listed = |index: usize| self.listed.get(index).copied().unwrap_or(false);
+        let listed = |index: usize| self.lists(index);
         self.by_key
             .get(key)
             .copied()
