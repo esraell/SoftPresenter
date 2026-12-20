@@ -260,6 +260,15 @@ fn begin(request: &mut Request) -> Result<(Option<serde_json::Value>, Option<Key
     }
 }
 
+/// Whether a request's line gives `args` (a request read already, so it is JSON).
+fn gives_args(line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Given {
+        args: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Given>(line).is_ok_and(|given| given.args.is_some())
+}
+
 /// A request's command in the structured form (`cmd`, `params`) as its words, in `args`, made as
 /// the row's handler reads them (`commands::structured`); an assistant's through `sp mcp` as an
 /// assistant gives it, so a file or a secret is refused before it is put in any words. Refused:
@@ -861,6 +870,13 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
         }
         serde_json::from_str::<Request>(line.trim())
             .map_err(|e| format!("Not a request SoftPresenter understands: {e}"))
+            .and_then(|request| {
+                // `args` may be left out only for `cmd`, which stands in for it.
+                if request.cmd.is_none() && !gives_args(line.trim()) {
+                    return Err("Not a request SoftPresenter understands: it gives no args.".to_owned());
+                }
+                Ok(request)
+            })
     }) {
         Err(problem) => (Reply::refused(Code::BadRequest, problem), None, None),
         // An older command line (version 1) can't carry an assistant's mark, so its requests are
@@ -1375,12 +1391,10 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // command, `--wait` waits here for the job it started.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
     let wait = !status && args.iter().any(|a| a == "--wait");
-    let mut args: Vec<String> = args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect();
-    // `sp --dry-run COMMAND`: only told what would happen (`dry`), nothing carried out.
-    let dry_run = args.first().is_some_and(|word| word == "--dry-run");
-    if dry_run {
-        args.remove(0);
-    }
+    // `--dry-run`, wherever it is: only told what would happen (`dry`), nothing carried out.
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let args: Vec<String> =
+        args.into_iter().filter(|a| a != "--json" && a != "--dry-run" && (status || a != "--wait")).collect();
     // `--if-rev KIND:ID=REV`: what the change depends on, sent beside the words (`revs`).
     let (args, if_rev) = match revs::if_rev_words(args) {
         Ok(taken) => taken,

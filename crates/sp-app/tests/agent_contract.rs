@@ -1041,6 +1041,17 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
         tried.reply
     );
     assert!(!song_titles(&copy).iter().any(|title| title == "River"), "§4.5: nothing was made");
+    // `--dry-run` anywhere among the words, as `--json` is: never sent as one of the command's.
+    let after = copy.sp(&["song", "new", "Brook", "--words", "Still waters", "--dry-run"]);
+    assert_eq!((after.ok(), &after.data()["dry_run"]), (true, &json!("policy")), "{after:?}");
+    assert!(!song_titles(&copy).iter().any(|title| title == "Brook"), "§4.5: nothing was made");
+    // What asks first is said (from sp, the real call needs --yes), and nothing is deleted.
+    copy.ok(&["song", "new", "Delta", "--words", "Wide and slow"]);
+    let asks = copy.sp(&["--dry-run", "song", "delete", "Delta"]);
+    assert_eq!((asks.ok(), &asks.data()["asks_first"]), (true, &json!(true)), "{asks:?}");
+    let given = copy.sp(&["--dry-run", "song", "delete", "Delta", "--yes"]);
+    assert_eq!((given.ok(), &given.data()["asks_first"]), (true, &json!(false)), "{given:?}");
+    assert!(song_titles(&copy).iter().any(|title| title == "Delta"), "§4.5: nothing was deleted");
     let refused = copy.sp(&["--dry-run", "go", "No Such Song"]);
     let real = copy.sp(&["go", "No Such Song"]);
     assert_eq!(refused.reply["code"], "not_found", "§4.5: the refusal has its code: {}", refused.reply);
@@ -1074,6 +1085,8 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     }
     let unknown = copy.raw(&json!({"v": 3, "cmd": "playlist.make", "params": {"title": "Noon"}}));
     assert_eq!(unknown["code"], "unknown_command", "{unknown}");
+    let neither = copy.raw(&json!({"v": 3, "id": 9}));
+    assert_eq!(neither["code"], "bad_request", "neither args nor cmd: {neither}");
     let not_there = copy.raw(&json!({"v": 3, "cmd": "go", "params": {"song": "No Such Song"}, "dry_run": true}));
     assert_eq!((&not_there["code"], &not_there["data"]["dry_run"]), (&json!("not_found"), &json!("policy")));
     let lists = copy.ok(&["playlists"]);

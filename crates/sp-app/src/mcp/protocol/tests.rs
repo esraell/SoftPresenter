@@ -140,6 +140,18 @@ impl tools::App for FakeApp {
             return Ok(Reply::done("Hello."));
         }
         self.sent.borrow_mut().push((args.to_vec(), call.clone()));
+        // A dry run, decided as the app decides one (`mcp_control`): allowed, allowed only with a
+        // yes (said, never asked), or refused; nothing carried out.
+        if call.dry_run {
+            let asked = McpCall { asked: true, ..call.clone() };
+            return Ok(match policy::decide(self.switches, args, call) {
+                Ok(_) => Reply::with("Allowed.", json!({"dry_run": "policy", "asks_first": false})),
+                Err(_) if policy::decide(self.switches, args, &asked).is_ok() => {
+                    Reply::with("Allowed with a yes.", json!({"dry_run": "policy", "asks_first": true}))
+                }
+                Err(why) => Reply::failed(why),
+            });
+        }
         match policy::decide(self.switches, args, call) {
             Err(why) => return Ok(Reply::failed(why)),
             Ok(policy::Kind::SetsUp) => return Ok(screen_setup_reply(args, call).unwrap_or_else(Reply::failed)),
@@ -1370,6 +1382,58 @@ fn run_command_asks_as_the_tool_that_does_it() {
     assert_eq!(written[0]["result"]["isError"], true);
     assert!(text_of(&written[0]).contains("can't ask"), "{}", text_of(&written[0]));
     assert!(!app.sent_any("next"));
+}
+
+/// A dry run is sent once, as a check marked a dry run, never as answered yes: no question is
+/// asked, no tool's own command is sent, and the reply says what kind of dry run it was.
+#[test]
+fn a_dry_run_is_sent_once_as_a_check_and_asks_nothing() {
+    for arguments in [
+        json!({"words": ["next"], "dry_run": true}),
+        json!({"command": "go \"River Song\"", "dry_run": true}),
+        json!({"cmd": "go", "params": {"song": "River Song", "slide": 2}, "dry_run": true}),
+    ] {
+        let (written, app) = talk(on(), &[run_command(1, arguments.clone())]);
+        assert_eq!(written.len(), 1, "{arguments}: one answer, no question");
+        assert!(written.iter().all(|message| message["method"] != "elicitation/create"), "{arguments}");
+        let result = &written[0]["result"];
+        assert_eq!(result["isError"], false, "{arguments}: {result}");
+        assert!(result.get("resultType").is_none_or(|kind| kind != "input_required"), "{arguments}");
+        assert_eq!(result["structuredContent"]["dry_run"], "policy", "{arguments}");
+        assert_eq!(result["structuredContent"]["data"]["asks_first"], true, "{arguments}: a change to the screens");
+        let sent = app.sent.borrow();
+        assert_eq!(sent.len(), 1, "{arguments}: {sent:?}");
+        let (args, call) = &sent[0];
+        assert!(call.check && call.dry_run && !call.asked, "{arguments}: {call:?}");
+        assert_eq!(call.tool, "run_command", "{arguments}: not a curated tool's");
+        assert_eq!(args[0], arguments["words"][0].as_str().unwrap_or("go"), "{arguments}");
+        assert!(app.carried_out().is_empty(), "{arguments}");
+    }
+    // Refused as the command is, and dry_run must be true or false.
+    let (written, app) = talk(reading_only(), &[run_command(1, json!({"words": ["next"], "dry_run": true}))]);
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(app.carried_out().is_empty());
+    let (written, app) = talk(on(), &[run_command(1, json!({"words": ["next"], "dry_run": "yes"}))]);
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(app.sent.borrow().is_empty());
+}
+
+/// A structured run_command refused is said in English, whatever language the computer speaks.
+#[test]
+fn a_structured_refusal_is_said_in_english() {
+    let form = json!({"song": "River Song", "colour": "red"});
+    let (written, _) = crate::i18n::with_language(crate::i18n::Language::German, || {
+        talk(on(), &[run_command(1, json!({"cmd": "go", "params": form}))])
+    });
+    assert_eq!(written[0]["result"]["isError"], true);
+    let text = text_of(&written[0]);
+    assert!(text.contains("colour"), "{text}");
+    let english = crate::i18n::with_language(crate::i18n::Language::English, || {
+        crate::commands::structured::words_of("go", Some(&form), crate::commands::structured::Giver::Assistant)
+            .expect_err("refused")
+            .text
+    });
+    assert!(text.contains(&english), "{text} / {english}");
 }
 
 /// What the level refuses, run_command is refused too, and what reads is sent as it is.

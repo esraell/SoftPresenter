@@ -155,7 +155,8 @@ fn looked_for(spec: &Spec, param: &Param) -> Option<(&'static str, Kind)> {
     }
     let first = spec.words[0];
     let looked = match of {
-        Kind::Song => !matches!(first, "catalog" | "timelychurch"),
+        // `playlist add VoxLive …` names VoxLive's item, which isn't among the songs.
+        Kind::Song => !matches!(first, "catalog" | "timelychurch") && spec.id != "playlist.add",
         Kind::Playlist => matches!(key, "playlist" | "in" | "from"),
         Kind::Theme => first == "theme",
         Kind::Screen => first == "screen",
@@ -198,7 +199,7 @@ mod tests {
         };
         assert_eq!(looked("go"), ["song"]);
         assert_eq!(looked("playlist.go"), ["in"]);
-        assert_eq!(looked("playlist.add"), ["song"], "the playlist it goes to may be made");
+        assert!(looked("playlist.add").is_empty(), "VoxLive's item, or a playlist that may be made");
         assert!(looked("song.new-into").is_empty(), "a new song names what it makes");
         assert!(looked("timer.new").is_empty());
         assert_eq!(looked("timer.start"), ["timer"]);

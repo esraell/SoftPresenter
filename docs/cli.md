@@ -155,8 +155,10 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
   (`checked`): whether it may be sent, `--if-rev`, and that the songs, playlists, themes,
   screens, messages, props, timers and macros it acts on are there. A refusal is the one the
   command itself would get, with the same code and exit (`not_found` for a song that isn't
-  there). `data.dry_run` is `"policy"` in every such reply: what exactly a change would make is
-  known only once it is made.
+  there). A command that asks first (`--yes`) and is checked without it is allowed with
+  `asks_first: true`. `data.dry_run` is `"policy"` in every such reply: what exactly a change
+  would make is known only once it is made. `--dry-run` may come anywhere among the words, as
+  `--json` may.
 - **Files** can be given by full path or relative to the current folder.
 - **Exit codes** come from the reply's `code` ([below](#codes-and-exit-codes)): 0 when the
   command was done (a change made but not saved over a song file changed outside the app too:
@@ -2712,7 +2714,8 @@ These need the window for now; some can be reached with `sp menu`.
   command's id as `sp help --json` gives it, with `params`, an object of its params by the key
   `sp help --json` gives each one. A name or words is a string (words may be a list of strings),
   a number a number, a choice one of its values, a flag by its word (`"--show": true`), and
-  settings one object under `settings`. The app turns it into the command's words, which then go
+  settings one object under `settings` (an object has no order: they are typed `shows` first,
+  then by key). The app turns it into the command's words, which then go
   on exactly as typed words do: the same decision, the same handler, the same reply.
 
       {"v": 3, "id": 4, "cmd": "playlist.go", "params": {"item": 2, "slide": 3, "in": "Sunday"}}

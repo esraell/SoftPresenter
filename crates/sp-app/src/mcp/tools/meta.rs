@@ -101,7 +101,11 @@ pub fn command_words(args: &Args) -> Result<Vec<String>, String> {
         [key @ ("cmd" | "id")] => {
             let id =
                 args[*key].as_str().ok_or_else(|| bad(format!("{key} is a command's id, such as playlist.go.")))?;
-            match structured::words_of(id, args.get("params"), Giver::Assistant) {
+            // In English, as everything `sp mcp` says, whatever language the computer speaks.
+            let made = crate::i18n::with_language(crate::i18n::Language::English, || {
+                structured::words_of(id, args.get("params"), Giver::Assistant)
+            });
+            match made {
                 Ok((_, words)) => words,
                 Err(refused) => {
                     note(&refused.text, refused.code, refused.data());
@@ -115,7 +119,8 @@ pub fn command_words(args: &Args) -> Result<Vec<String>, String> {
     if words.first().is_none_or(|first| first.trim().is_empty()) {
         return Err(bad("Which command? Give its words.".to_owned()));
     }
-    if let Err(refused) = structured::within_limits(&words) {
+    let limits = crate::i18n::with_language(crate::i18n::Language::English, || structured::within_limits(&words));
+    if let Err(refused) = limits {
         return Err(bad(refused.text));
     }
     Ok(words)

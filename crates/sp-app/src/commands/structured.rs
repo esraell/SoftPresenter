@@ -470,7 +470,13 @@ fn settings_words(
         )
     };
     if keys.is_empty() {
-        for (key, value) in settings.iter().filter(|(_, value)| !value.is_null()) {
+        // An object has no order, so the words get one the handler reads: a text box's Shows
+        // row first, as its link's own rows (`timer_format`, … in `objects::LINK_KEYS`) are for
+        // what it shows; then by key, so a key comes before its longer forms (`build_in` before
+        // `build_in_seconds`, which needs its effect chosen first).
+        let mut given: Vec<(&String, &Value)> = settings.iter().filter(|(_, value)| !value.is_null()).collect();
+        given.sort_by(|(one, _), (two, _)| (one.as_str() != "shows", one).cmp(&(two.as_str() != "shows", two)));
+        for (key, value) in given {
             if !plausible_setting(key) {
                 return Err(unknown(key));
             }
@@ -785,6 +791,14 @@ mod tests {
                             .cloned()
                             .collect();
                         let mut two: Vec<String> = again.iter().skip(spec.words.len()).cloned().collect();
+                        // Only settings (an object has no order) and options with their values
+                        // (read wherever they are) may come in another order than typed.
+                        if fixed_order(spec, &one) != fixed_order(spec, &two) {
+                            wrong.push(format!(
+                                "{} \u{201c}{example}\u{201d}: made in another order: {again:?}",
+                                spec.id
+                            ));
+                        }
                         one.sort();
                         two.sort();
                         if row.id != spec.id || one != two {
@@ -806,6 +820,43 @@ mod tests {
         for (typed, _) in TYPED_ONLY {
             assert!(CATALOG.iter().any(|spec| spec.examples.contains(typed)), "{typed}");
         }
+    }
+
+    /// A row's words less its settings and its options with their values, which its handler
+    /// reads wherever they are: what must come in the order typed.
+    fn fixed_order(spec: &Spec, words: &[String]) -> Vec<String> {
+        let option = |word: &str| {
+            spec.params.iter().any(|param| {
+                !matches!(unwrapped(param).0, Param::Flag { .. } | Param::Settings { .. })
+                    && key_of(param).starts_with("--")
+                    && key_of(param) == word
+            })
+        };
+        let settings = spec.params.iter().any(|param| matches!(unwrapped(param).0, Param::Settings { .. }));
+        let mut kept = Vec::new();
+        let mut words = words.iter();
+        while let Some(word) = words.next() {
+            if option(word) {
+                words.next();
+            } else if !(settings && word.split_once('=').is_some_and(|(key, _)| plausible_setting(key))) {
+                kept.push(word.clone());
+            }
+        }
+        kept
+    }
+
+    /// Settings come in an order their handler reads: a text box's Shows row before its link's
+    /// own rows, and a build's effect before its seconds.
+    #[test]
+    fn settings_come_in_an_order_their_handler_reads() {
+        let form = json!({
+            "target": ["prop", "Welcome Bar"], "object": "Title",
+            "settings": {"timer_format": "ms", "build_in_seconds": 2, "shows": "Countdown", "build_in": "dissolve"}
+        });
+        let (_, words) = words_of("object.set", Some(&form), Giver::Computer).expect("made");
+        let at = |setting: &str| words.iter().position(|word| word.starts_with(setting)).expect(setting);
+        assert!(at("shows=") < at("timer_format="), "{words:?}");
+        assert!(at("build_in=") < at("build_in_seconds="), "{words:?}");
     }
 
     /// `sp help --json` (and so `describe_command`) gives each param the key the structured form
