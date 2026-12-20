@@ -461,6 +461,21 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("notices", &[""]),
 ];
 
+/// The parts of the state a room phone is never sent. How each screen goes out (the displays',
+/// NDI's and DeckLink's names, and what is wrong with them) and the services the computer
+/// connects to are for the people who set the computer up, not a phone that scanned the room's
+/// code. For a room phone they don't exist: left out of every snapshot, change and resume (asked
+/// for by name too), `/api/v1/state/{part}` answers that there is no such part, and an `expect`
+/// naming one is refused as one naming a part the app doesn't have. Every other role, Read
+/// among them, is sent them.
+pub const ROOM_WITHHELD_PARTS: &[&str] = &["outputs", "integrations"];
+
+/// Whether a page or program in this role is sent the part of the state called `name`
+/// ([`ROOM_WITHHELD_PARTS`]).
+pub fn part_open(role: Role, name: &str) -> bool {
+    !(role == Role::Room && ROOM_WITHHELD_PARTS.contains(&name))
+}
+
 /// The commands open to Control of which no shape is open to Buttons: screens are added, set
 /// and deleted, and undo and redo change songs back and again.
 pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
@@ -997,6 +1012,23 @@ mod tests {
     /// [`refusal_by_coded`]'s words alone.
     fn refusal_by(role: Role, via: Via, args: &[String]) -> Option<String> {
         refusal_by_coded(role, via, args).map(|(_, why)| why)
+    }
+
+    /// A room phone is kept narrow: the outputs and integrations parts are never sent to it, and
+    /// every other role, Read among them, is sent every part.
+    #[test]
+    fn a_room_phone_alone_is_never_sent_the_outputs_or_integrations_parts() {
+        for part in ROOM_WITHHELD_PARTS {
+            assert!(!part_open(Role::Room, part), "{part}");
+        }
+        for role in [Role::Control, Role::Buttons, Role::Read, Role::Main] {
+            for part in ["outputs", "integrations", "live", "now", "screens"] {
+                assert!(part_open(role, part), "{role:?} {part}");
+            }
+        }
+        for part in ["live", "now", "screens", "playlist", "timers"] {
+            assert!(part_open(Role::Room, part), "{part}");
+        }
     }
 
     fn words(line: &str) -> Vec<String> {

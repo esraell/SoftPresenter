@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 
 use super::{
     BEAT_EVERY, Bucket, CONNECTS_A_MINUTE, Caller, Kick, SEEN_EVERY, Shared, WRITE_WITHIN, auth, change_message, close,
-    finish, full, gate, hub, now_ms, only_wanted, origin_allowed, plain, register, snapshot_message,
+    finish, full, gate, hub, now_ms, only_wanted, origin_allowed, plain, policy, register, snapshot_message,
 };
 use crate::showstate::{API, Patterns};
 
@@ -197,9 +197,12 @@ async fn snapshot(shared: &Shared, request: Request, part: Option<&str>) -> Resp
             hub.version(),
             now_ms()
         );
+        // Only the parts the reader's role is sent (`policy::part_open`): for a room phone the
+        // others don't exist, and asking for one by name finds no such part.
+        let role = reader.caller.role;
         let body = match part {
-            None => Some(format!("{head},\"parts\":{}}}", hub::parts_object(&hub.all()))),
-            Some(name) => hub.part(name).map(|value| {
+            None => Some(format!("{head},\"parts\":{}}}", hub::parts_object(&only_wanted(hub.all(), None, role)))),
+            Some(name) => hub.part(name).filter(|_| policy::part_open(role, name)).map(|value| {
                 format!("{head},\"part\":{},\"value\":{value}}}", serde_json::to_string(name).unwrap_or_default())
             }),
         };
@@ -509,7 +512,7 @@ impl Stream {
         match resumed {
             Some((parts, had)) => {
                 self.sent.seq = had;
-                let parts = only_wanted(parts, self.asked.parts.as_deref());
+                let parts = only_wanted(parts, self.asked.parts.as_deref(), self.caller.role);
                 frame("change", &self.sent.id(), &change_message(hub.version(), &parts))
             }
             None => {
@@ -533,7 +536,7 @@ impl Stream {
         match hub.since(&self.sent.epoch, self.sent.version) {
             Some(parts) => {
                 self.sent.version = hub.version();
-                let parts = only_wanted(parts, self.asked.parts.as_deref());
+                let parts = only_wanted(parts, self.asked.parts.as_deref(), self.caller.role);
                 if parts.is_empty() {
                     return Vec::new();
                 }

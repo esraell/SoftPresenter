@@ -2753,7 +2753,7 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
 }
 
 /// The whole state as the page asked for it (`wanted`: the parts it subscribed to, all with
-/// none), with `seq`: the last event before it.
+/// none, of those its role is sent), with `seq`: the last event before it.
 fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[String]>, seq: u64) -> String {
     // `room`: the room's name as its TV shows it, for a room phone's page to say whose screens
     // it runs.
@@ -2766,7 +2766,7 @@ fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[Str
         hub.version(),
         now_ms(),
         you,
-        hub::parts_object(&only_wanted(hub.all(), wanted))
+        hub::parts_object(&only_wanted(hub.all(), wanted, caller.role))
     )
 }
 
@@ -2774,12 +2774,15 @@ fn change_message(version: u64, parts: &[(String, Arc<str>)]) -> String {
     format!("{{\"type\":\"change\",\"version\":{version},\"now\":{},\"parts\":{}}}", now_ms(), hub::parts_object(parts))
 }
 
-/// The parts a page subscribed to, of these (all of them when it didn't say).
-fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>) -> Vec<(String, Arc<str>)> {
-    match wanted {
-        None => parts,
-        Some(wanted) => parts.into_iter().filter(|(name, _)| wanted.iter().any(|want| want == name)).collect(),
-    }
+/// The parts a page subscribed to, of these (all of them when it didn't say), less those its
+/// role is never sent (`policy::part_open`): every snapshot, change and resume, over the WebSocket
+/// and `/api/v1/events`, comes through here.
+fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>, role: Role) -> Vec<(String, Arc<str>)> {
+    parts
+        .into_iter()
+        .filter(|(name, _)| policy::part_open(role, name))
+        .filter(|(name, _)| wanted.is_none_or(|wanted| wanted.iter().any(|want| want == name)))
+        .collect()
 }
 
 /// An error the page's message gets, with its code (`commands::codes`), and the message's own
@@ -2960,7 +2963,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 let out = {
                     let hub = shared.engine.hub();
                     let had = state.version.unwrap_or(0);
-                    let out = match hub.since(&state.epoch, had).map(|parts| only_wanted(parts, state.parts.as_deref())) {
+                    let out = match hub.since(&state.epoch, had).map(|parts| only_wanted(parts, state.parts.as_deref(), caller.role)) {
                         Some(parts) if parts.is_empty() => None,
                         Some(parts) => Some(change_message(hub.version(), &parts)),
                         None => {
@@ -3160,7 +3163,7 @@ async fn take_message(
                 Some((parts, had)) => {
                     state.seq = had;
                     state.events_due = had < seq;
-                    change_message(hub.version(), &only_wanted(parts, state.parts.as_deref()))
+                    change_message(hub.version(), &only_wanted(parts, state.parts.as_deref(), caller.role))
                 }
                 None => {
                     state.seq = seq;
@@ -3258,6 +3261,18 @@ async fn take_message(
                             )
                         })));
                     };
+                    // A part its role is never sent is one the app doesn't have, for this page: no
+                    // refusal tells it when that part last changed.
+                    if let Some(part) = expect.parts.iter().find(|part| !policy::part_open(caller.role, part)) {
+                        let words = shared.said(|| {
+                            tf(
+                                "remote.refused.unknown_part",
+                                "This page asked about a part SoftPresenter doesn't have: {part}.",
+                                &[("part", part)],
+                            )
+                        });
+                        return Some(reply_message(&id, &Reply::refused(Code::BadRequest, words)));
+                    }
                     Some(expect)
                 }
             };

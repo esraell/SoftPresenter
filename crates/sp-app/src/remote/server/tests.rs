@@ -3192,3 +3192,117 @@ fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
         drop(never_taken);
     });
 }
+
+/// How the screens go out and which services are connected (the `outputs` and `integrations`
+/// parts) go to every role but a room phone. For a phone that scanned the room's code they don't
+/// exist: not in a snapshot, a change or a resume, not when asked for by name, not over HTTP or
+/// the event stream, and an expect naming one is refused as one naming a part the app doesn't
+/// have.
+#[test]
+fn a_room_phone_is_never_sent_the_outputs_or_integrations_parts_and_every_other_role_is() {
+    let test = start_test("parts-roles");
+    let engine = test.shared.engine.clone();
+    let (step, slide) = (std::cell::Cell::new(0u64), std::cell::Cell::new(1u64));
+    // Each call changes the outputs part, and the live part too when `live` is set.
+    let publish = |live: bool| {
+        step.set(step.get() + 1);
+        slide.set(slide.get() + u64::from(live));
+        let n = step.get();
+        engine.publish([
+            ("live", format!("{{\"slide\":{}}}", slide.get())),
+            ("outputs", format!("{{\"outputs\":[{{\"id\":\"a\",\"health\":{{\"state\":\"s{n}\"}}}}]}}")),
+            ("integrations", r#"{"integrations":{"voxlive":{"connected":true,"syncing":false}}}"#.to_owned()),
+        ])
+    };
+    publish(false);
+    let control = test.token();
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let read = test.paired_token(&code, "Overlay");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let buttons = test.paired_token(&code, "Companion");
+    let code = test.shared.open_room().expect("drawn");
+    let room = test.joined_token(&code);
+    let keys = |message: &serde_json::Value| -> Vec<String> {
+        let mut keys: Vec<String> =
+            message["parts"].as_object().map(|parts| parts.keys().cloned().collect()).unwrap_or_default();
+        keys.sort();
+        keys
+    };
+    let words = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    for (token, role) in [(&control, "control"), (&read, "read"), (&buttons, "buttons"), (&room, "room")] {
+        let withheld = role == "room";
+        let every = if withheld { words(&["live"]) } else { words(&["integrations", "live", "outputs"]) };
+        let (epoch, had) = test.runtime.block_on(async {
+            let mut page = test.socket(token, Some(&test.origin())).await.expect("connected");
+            page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+            let snapshot = next_json(&mut page).await;
+            assert_eq!(snapshot["you"]["role"], role);
+            assert_eq!(keys(&snapshot), every, "{role}: the parts it is sent");
+            // Asked for by name: the same.
+            let subscribe = serde_json::json!({"type": "subscribe", "parts": ["outputs", "integrations", "live"]});
+            page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+            let asked = next_json(&mut page).await;
+            assert_eq!(asked["type"], "snapshot");
+            assert_eq!(keys(&asked), every, "{role}: asked for by name");
+            let had = (asked["epoch"].as_str().expect("an epoch").to_owned(), asked["version"].as_u64().unwrap());
+            // Only the outputs change: a room phone is sent nothing; then the slide too: only that.
+            publish(false);
+            if withheld {
+                assert!(tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err());
+            } else {
+                assert_eq!(keys(&next_json(&mut page).await), words(&["outputs"]), "{role}");
+            }
+            publish(true);
+            let change = next_json(&mut page).await;
+            let changed = if withheld { words(&["live"]) } else { words(&["live", "outputs"]) };
+            assert_eq!(keys(&change), changed, "{role}");
+            if withheld {
+                // An expect naming a part it isn't sent: refused as one the app doesn't have,
+                // before the app; one naming a part it is sent goes through.
+                let expect = |id: u64, part: &str| {
+                    serde_json::json!({"type": "command", "id": id, "args": ["next"],
+                        "expect": {"epoch": had.0, "version": had.1, "parts": [part]}})
+                };
+                page.send(tungstenite::Message::text(expect(7, "outputs").to_string())).await.expect("sent");
+                let refused = next_json(&mut page).await;
+                let reply = &refused["reply"];
+                assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("bad_request")));
+                assert!(refused["reply"]["text"].as_str().is_some_and(|text| text.contains("outputs")), "{refused}");
+                page.send(tungstenite::Message::text(expect(8, "live").to_string())).await.expect("sent");
+                assert_eq!(next_json(&mut page).await["reply"]["ok"], true);
+            }
+            had
+        });
+        // Back after the outputs changed: what it is sent of what it missed.
+        test.runtime.block_on(async {
+            let mut page = test.socket(token, Some(&test.origin())).await.expect("connected");
+            let hello = serde_json::json!({"type": "hello", "resume": {"epoch": epoch, "version": had}});
+            page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+            let caught_up = next_json(&mut page).await;
+            assert_eq!(caught_up["type"], "change");
+            let missed = if withheld { words(&["live"]) } else { words(&["live", "outputs"]) };
+            assert_eq!(keys(&caught_up), missed, "{role}: resumed");
+        });
+        // Over HTTP, with its cookie: the whole state, and each part by name.
+        let cookie = format!("{COOKIE}={token}");
+        let get = |path: &str| test.runtime.block_on(test.http("GET", path, &[("Cookie", &cookie)], b""));
+        let state = get("/api/v1/state");
+        assert_eq!(state.status, 200, "{role}: {}", state.text());
+        assert_eq!(keys(&said(&state)), every, "{role}: /api/v1/state");
+        for part in ["outputs", "integrations"] {
+            let answer = get(&format!("/api/v1/state/{part}"));
+            assert_eq!(answer.status, if withheld { 404 } else { 200 }, "{role}: {part}");
+        }
+        assert_eq!(get("/api/v1/state/live").status, 200, "{role}");
+        // The event stream, asked for them by name.
+        test.runtime.block_on(async {
+            let asked = "/api/v1/events?parts=outputs,integrations,live";
+            let mut events = Events::open(&test, asked, &[("Cookie", &cookie)]).await;
+            let head = events.head().await.to_lowercase();
+            assert!(head.starts_with("http/1.1 200"), "{role}: {head}");
+            let (kind, _, snapshot) = events.next().await.expect("a snapshot");
+            assert_eq!(kind, "snapshot");
+            assert_eq!(keys(&snapshot), every, "{role}: the event stream");
+        });
+    }
+}
