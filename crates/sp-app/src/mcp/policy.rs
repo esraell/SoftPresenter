@@ -548,9 +548,6 @@ mod tests {
                 }
                 if decided.is_ok() && !tools {
                     opened += 1;
-                    if std::env::var_os("SP_PRINT_OPENED").is_some() {
-                        eprintln!("OPENED {:?} {}: {example}", row.reach, row.id);
-                    }
                 }
             }
         }

@@ -67,6 +67,7 @@
   "mcp.full.can.screens": "Cambiar lo que hay en las pantallas sin preguntarte",
   "mcp.full.can.edit": "Editar canciones, diapositivas, temas, listas, temporizadores y mensajes",
   "mcp.full.can.settings": "Cambiar los ajustes y cómo están configuradas las pantallas",
+  "mcp.full.can.studio": "Cambiar de cámara, iniciar o parar la emisión y la grabación, y cambiar el sonido",
   "mcp.full.never.secrets": "Ver o cambiar claves, contraseñas e inicios de sesión",
   "mcp.full.never.connect": "Decidir quién puede conectarse, ni darse más permisos",
   "mcp.full.never.outside": "Instalar programas, cambiar otras apps o enviar datos a sitios nuevos",

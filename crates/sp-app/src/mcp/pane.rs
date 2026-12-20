@@ -494,12 +494,13 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
 
 /// What Full control allows, and what it never does, as this build has it (`policy::decide_full`,
 /// `grant::never_kind`): the question says them before it is chosen, and the card after.
-fn full_lists() -> ([&'static str; 3], [&'static str; 4]) {
+fn full_lists() -> ([&'static str; 4], [&'static str; 4]) {
     (
         [
             t("mcp.full.can.screens", "Change what is on the screens without asking you"),
             t("mcp.full.can.edit", "Edit songs, slides, themes, playlists, timers and messages"),
             t("mcp.full.can.settings", "Change settings and how the screens are set up"),
+            t("mcp.full.can.studio", "Switch cameras, start or stop the stream and recording, and change the sound"),
         ],
         [
             t("mcp.full.never.secrets", "See or change keys, passwords and sign-ins"),
@@ -1271,6 +1272,12 @@ mod tests {
         assert!(!view.take_withdrawn().is_empty(), "the notices that said who had it are taken out");
         assert_eq!(decided(&view), Err(crate::commands::codes::Code::RefusedAssistant));
         assert!(!view.full_control() && !view.stop(), "off, and nothing more to end");
+        // Given again, the assistant that was there all along is named again with its next
+        // request: it says hello only once.
+        assert_eq!(view.heard_from(None), None, "nothing while it is off");
+        view.give_full_control();
+        let said = view.heard_from(None).expect("named again");
+        assert!(said.full && said.words.contains("\u{201c}claude-code\u{201d}"), "{}", said.words);
         // With nobody named, it still says an assistant has it.
         let mut view = View::default();
         view.give_full_control();
