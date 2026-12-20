@@ -829,6 +829,9 @@ impl crate::App {
     /// `settings`, and `settings set key=value…`: the choices kept between runs.
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
+                     end_look_mark=star|dash|degree|bullet|dot|small-square|square end_look_size=40-160 \
+                     end_look_colour=words|#RRGGBB end_look_place=under|bottom end_look_under=each|last \
+                     church_languages=CODE,… \
                      ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
                      keys_on_buttons=on|off";
@@ -836,7 +839,7 @@ impl crate::App {
         if args.get(1).is_none() {
             let prefs = state.prefs();
             let transition = |t: Option<sp_model::Transition>| {
-                t.map_or("Dissolve".to_owned(), |t| format!("{} {:.1}s", t.kind.name(), t.seconds))
+                t.map_or("Dissolve".to_owned(), |t| crate::service_cli::transition_words(Some(&t)))
             };
             let lines = [
                 format!("transition: {}", transition(prefs.transition)),
@@ -853,6 +856,15 @@ impl crate::App {
                 ),
                 format!("continuous: {}", if prefs.continuous { "on" } else { "off" }),
                 format!("end mark: {}", if prefs.end_mark { "on" } else { "off" }),
+                crate::settings_cli::end_look_words(&self.end_look_now()),
+                format!(
+                    "church languages: {}",
+                    if state.church_languages.is_empty() {
+                        "(not chosen: the computer's)".to_owned()
+                    } else {
+                        state.church_languages.join(", ")
+                    }
+                ),
                 format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
@@ -862,7 +874,8 @@ impl crate::App {
                 ),
                 format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
             ];
-            let data = serde_json::to_value(&prefs).unwrap_or_default();
+            let mut data = serde_json::to_value(&prefs).unwrap_or_default();
+            data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
         }
         if !args[1].eq_ignore_ascii_case("set") || args.len() < 3 {
@@ -870,19 +883,23 @@ impl crate::App {
         }
         let mut said = Vec::new();
         let mut changes: Vec<Change> = Vec::new();
+        // The main theme's end of song look, and the church's languages: not the window's own
+        // choices but a theme's and the setup's, given once all the settings are read.
+        let (mut end_look, mut end_look_changed, mut church) = (self.end_look_now(), false, None);
         for setting in args.get(2..).unwrap_or_default() {
             let (key, value) = setting.split_once('=').ok_or_else(|| format!("{setting} isn't key=value. {usage}"))?;
             match key.to_lowercase().as_str() {
                 "transition" | "media_transition" => {
                     let words: Vec<String> =
                         value.split([':', ' ']).filter(|w| !w.is_empty()).map(str::to_owned).collect();
-                    let transition = crate::service_cli::parse_transition(&words)?.unwrap_or_default();
                     let media = key.eq_ignore_ascii_case("media_transition");
+                    // The direction not typed is the one it has, as Settings › Slides keeps it.
+                    let was = if media { state.media_transition } else { state.transition };
+                    let transition = crate::service_cli::parse_transition(&words, Some(was))?.unwrap_or_default();
                     said.push(format!(
-                        "{} {} {:.1}s",
+                        "{} {}",
                         if media { "media transition" } else { "transition" },
-                        transition.kind.name(),
-                        transition.seconds
+                        crate::service_cli::transition_words(Some(&transition))
                     ));
                     changes.push(Box::new(move |state| {
                         if media {
@@ -991,6 +1008,19 @@ impl crate::App {
                     });
                     changes.push(Box::new(move |state| state.room_name = name));
                 }
+                // As Settings › Slides › Change how it looks…: the main theme's look.
+                look if look.starts_with("end_look_") => {
+                    let set = crate::settings_cli::end_look_set(end_look, look, value);
+                    let (changed, words) = set.unwrap_or_else(|| Err(format!("{look} isn't a setting. {usage}")))?;
+                    (end_look, end_look_changed) = (changed, true);
+                    said.push(words);
+                }
+                // As the setup's Languages step: the church's languages, top first.
+                "church_languages" => {
+                    let languages = crate::settings_cli::church_languages_typed(value)?;
+                    said.push(format!("church languages {}", languages.join(", ")));
+                    church = Some(languages);
+                }
                 other => return Err(format!("{other} isn't a setting. {usage}")),
             }
         }
@@ -999,6 +1029,12 @@ impl crate::App {
                 change(&mut running.home_state);
             }
             running.home_window.request_redraw();
+        }
+        if end_look_changed {
+            self.give_end_look(end_look);
+        }
+        if let Some(languages) = church {
+            self.keep_church_languages(languages);
         }
         Ok(Reply::done(format!("Settings: {}.", said.join(", "))))
     }

@@ -930,11 +930,16 @@ pub const SECTIONS: &[Section] = &[
             .at(67),
             line("song rename SONG to TITLE | song duplicate SONG [as TITLE]", &["song.rename", "song.duplicate"], &[]),
             line(
-                "song theme SONG THEME|main | song transition SONG KIND [SECONDS] | none",
+                "song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none",
                 &["song.theme", "song.transition"],
                 &[],
             ),
             line("song info SONG [artist=… author=… publisher=… year=… ccli=…]", &["song.info", "song.info-set"], &[]),
+            line(
+                "song loop SONG on|off",
+                &["song.loop"],
+                &["Loop to First Slide: Next on its last slide goes back to the first"],
+            ),
             line("search WORDS", &["search"], &["songs with those words in their title or slides"]),
             line(
                 "song arrangements SONG | song arrangement SONG use NAME|none",
@@ -1193,7 +1198,7 @@ pub const SECTIONS: &[Section] = &[
                 &["take the tag off a slide that came in from a presentation needing a look"],
             ),
             line(
-                "slide hotkey SONG N KEY|none | slide transition SONG N KIND [SECONDS] | none",
+                "slide hotkey SONG N KEY|none | slide transition SONG N KIND [DIRECTION] [SECONDS] | none",
                 &["slide.hotkey", "slide.transition"],
                 &[],
             ),
@@ -1275,6 +1280,12 @@ pub const SECTIONS: &[Section] = &[
                     "transition=KIND[:SECONDS] media_transition=… copyright=never|first|",
                     "last|every ccli_licence=N start_audience=on|off continuous=on|off",
                     "end_mark=on|off (a mark under a song's last slide as sung)",
+                    "end_look_mark=star|dash|degree|bullet|dot|small-square|square",
+                    "end_look_size=40-160 end_look_colour=words|#RRGGBB",
+                    "end_look_place=under|bottom end_look_under=each|last (the main",
+                    "theme's end mark look) church_languages=ru,en (top first)",
+                    "a transition that moves takes a DIRECTION: from-left, from-right,",
+                    "from-top or from-bottom (transition=push:0.6:from-left)",
                     "start_with=nothing|media-playlist:NAME|announcements:SONG",
                     "view=grid|words|table columns=1-12",
                     "language=auto|en|es|ru|uk|de (the app's own words)",
@@ -1743,10 +1754,10 @@ mod tests {
         }
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
-        // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state and 8 for
-        // upkeep (updates, retries, a new certificate), less the one that gives the general names
-        // (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 301, "the help's command lines");
+        // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
+        // upkeep (updates, retries, a new certificate) and 1 for a song's loop, less the one that
+        // gives the general names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 302, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

@@ -2310,8 +2310,9 @@ Presentations (songs among them), libraries and playlists
                                copy of each file; FOLDER: where they were imported from, to name
                                them after their files)
   song rename SONG to TITLE | song duplicate SONG [as TITLE]
-  song theme SONG THEME|main | song transition SONG KIND [SECONDS] | none
+  song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none
   song info SONG [artist=… author=… publisher=… year=… ccli=…]
+  song loop SONG on|off        Loop to First Slide: Next on its last slide goes back to the first
   search WORDS                 songs with those words in their title or slides
   song arrangements SONG | song arrangement SONG use NAME|none
   song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME
@@ -2397,7 +2398,7 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
   slide label SONG N LABEL|none | slide notes SONG N TEXT|none
   slide enable SONG N | slide disable SONG N     (a disabled slide is passed over)
   slide checked SONG N         take the tag off a slide that came in from a presentation needing a look
-  slide hotkey SONG N KEY|none | slide transition SONG N KIND [SECONDS] | none
+  slide hotkey SONG N KEY|none | slide transition SONG N KIND [DIRECTION] [SECONDS] | none
   slide go-next SONG N SECONDS|none   on to the next slide by itself after so long (on the
                                Announcements layer, how long the slide is shown)
   slide template SONG N TEMPLATE|auto | slide media SONG N MEDIA-ITEM|none
@@ -2436,6 +2437,12 @@ Screens and settings
   settings set key=value…      transition=KIND[:SECONDS] media_transition=… copyright=never|first|
                                last|every ccli_licence=N start_audience=on|off continuous=on|off
                                end_mark=on|off (a mark under a song's last slide as sung)
+                               end_look_mark=star|dash|degree|bullet|dot|small-square|square
+                               end_look_size=40-160 end_look_colour=words|#RRGGBB
+                               end_look_place=under|bottom end_look_under=each|last (the main
+                               theme's end mark look) church_languages=ru,en (top first)
+                               a transition that moves takes a DIRECTION: from-left, from-right,
+                               from-top or from-bottom (transition=push:0.6:from-left)
                                start_with=nothing|media-playlist:NAME|announcements:SONG
                                view=grid|words|table columns=1-12
                                language=auto|en|es|ru|uk|de (the app's own words)

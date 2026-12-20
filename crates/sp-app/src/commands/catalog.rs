@@ -440,7 +440,8 @@ const WAIT_SECONDS: Param = Param::Number { key: "--wait", min: 0.0, max: 30.0, 
 const PERCENT: Param = Param::Number { key: "volume", min: 0.0, max: 100.0, unit: Unit::Percent };
 const PORT: Param = Param::Number { key: "port", min: 1024.0, max: 65535.0, unit: Unit::Port };
 const TEXT: Param = Param::Words { key: "text", most: usize::MAX };
-const TRANSITION: Param = Param::Words { key: "transition", most: 2 };
+// A kind (its name may be two words), a direction (`from-left`, or `from left`) and seconds.
+const TRANSITION: Param = Param::Words { key: "transition", most: 5 };
 const ANY_SETTINGS: Param = Param::Settings { keys: &[] };
 const STYLE: Param = Param::Settings { keys: STYLE_KEYS };
 const FRAME: Param = Param::Settings { keys: FRAME_KEYS };
@@ -644,6 +645,23 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "start_audience", value: ON_OFF_VALUE },
     Key { key: "continuous", value: ON_OFF_VALUE },
     Key { key: "end_mark", value: ON_OFF_VALUE },
+    // The main theme's end of song look, as Settings › Slides › Change how it looks… sets it.
+    Key {
+        key: "end_look_mark",
+        value: Param::Choice {
+            key: "end_look_mark",
+            values: &["star", "dash", "degree", "bullet", "dot", "small-square", "square"],
+        },
+    },
+    Key {
+        key: "end_look_size",
+        value: Param::Number { key: "end_look_size", min: 40.0, max: 160.0, unit: Unit::Percent },
+    },
+    Key { key: "end_look_colour", value: ANY_WORD },
+    Key { key: "end_look_place", value: Param::Choice { key: "end_look_place", values: &["under", "bottom"] } },
+    Key { key: "end_look_under", value: Param::Choice { key: "end_look_under", values: &["each", "last"] } },
+    // The church's languages, top first, as the setup's Languages step keeps them.
+    Key { key: "church_languages", value: ANY_WORD },
     Key { key: "start_with", value: ANY_WORD },
     Key { key: "view", value: Param::Choice { key: "view", values: &["grid", "words", "table"] } },
     Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
@@ -2156,7 +2174,11 @@ pub const CATALOG: &[Spec] = &[
         .params(&[SONG, TRANSITION])
         .undo(Undoable)
         .says("How a song's slides change, or none.")
-        .ex(&["song transition \"Amazing Grace\" fade 1", "song transition \"Amazing Grace\" none"]),
+        .ex(&[
+            "song transition \"Amazing Grace\" fade 1",
+            "song transition \"Amazing Grace\" push from-left 0.6",
+            "song transition \"Amazing Grace\" none",
+        ]),
     row("song.info", Songs, &["song", "info"], Read, Everyone)
         .params(&[SONG])
         .says("A song's details: artist, author, publisher, year, CCLI number.")
@@ -2166,6 +2188,12 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Set a song's details.")
         .ex(&["song info \"Amazing Grace\" author=Newton year=1779"]),
+    row("song.loop", Songs, &["song", "loop"], Edit, NotButtons)
+        .params(&[SONG, ON_OFF])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Loop to First Slide: Next on the song's last slide goes back to the first.")
+        .ex(&["song loop Announcements on", "song loop Announcements off"]),
     row("search", Songs, &["search"], Read, Everyone)
         .params(&[TEXT])
         .says("Songs with those words in their title or slides.")
@@ -2580,7 +2608,13 @@ pub const CATALOG: &[Spec] = &[
     row("settings.set", Settings, &["settings", "set"], Configure, NotButtons)
         .params(&[Param::Settings { keys: SETTINGS_KEYS }])
         .says("Set choices kept between runs: transitions, the copyright line, the end mark, the view.")
-        .ex(&["settings set transition=fade:1", "settings set copyright=first"]),
+        .ex(&[
+            "settings set transition=fade:1",
+            "settings set copyright=first",
+            "settings set transition=push:0.6:from-left",
+            "settings set end_look_mark=bullet end_look_size=120",
+            "settings set church_languages=ru,en",
+        ]),
     // The window's language is the operator's: a page never changes it.
     row("settings.set-language", Settings, &["settings", "set"], Configure, Admin)
         .params(&[Param::Settings {

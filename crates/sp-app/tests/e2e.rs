@@ -4471,6 +4471,62 @@ fn the_upkeep_keys_run_from_the_command_line_only_while_the_window_offers_them()
     copy.quit().assert_clean(&run);
 }
 
+/// The settings the window keeps beyond its own page, as commands: a moving transition's
+/// direction (kept when another kind is chosen), the main theme's end of song look, the church's
+/// languages and a song's Loop to First Slide, each said by `sp settings` or `sp song info`, and
+/// the look and the languages kept for the next run.
+#[test]
+fn directions_the_end_look_church_languages_and_a_songs_loop_are_set_from_the_command_line() {
+    let Some(run) = Run::new("directions_the_end_look_church_languages_and_loop") else { return };
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+
+    // A direction for the kinds that move, kept when another kind is chosen.
+    let set = copy.ok(&["settings", "set", "transition=push:0.6:from-left"]);
+    assert!(set.text.contains("Push 0.6s, from left"), "{}", set.text);
+    copy.ok(&["settings", "set", "transition=wipe:1"]);
+    assert!(copy.ok(&["settings"]).text.contains("transition: Wipe 1.0s, from left"));
+    copy.refused(&["settings", "set", "transition=dissolve:1:from-top"], "doesn't move");
+    let song = copy.ok(&["song", "transition", "Hill Road", "reveal", "from", "bottom", "0.8"]);
+    assert!(song.text.contains("Reveal 0.8s, from bottom"), "{}", song.text);
+    let slide = copy.ok(&["slide", "transition", "Hill Road", "1", "swap"]);
+    assert!(slide.text.contains("Swap 0.4s, from bottom"), "the song's direction is kept: {}", slide.text);
+
+    // The end look: only the window's own steps and colours.
+    let look = copy.ok(&["settings", "set", "end_look_mark=bullet", "end_look_size=120", "end_look_colour=#ffc400"]);
+    assert!(look.text.contains("end mark bullet"), "{}", look.text);
+    copy.refused(&["settings", "set", "end_look_size=125"], "steps of 10");
+    copy.refused(&["settings", "set", "end_look_colour=#123456"], "#ffc400");
+    copy.ok(&["settings", "set", "end_look_place=bottom", "end_look_under=last"]);
+    let said = copy.ok(&["settings"]);
+    assert!(said.text.contains("end mark look: bullet, 120%, #ffc400, at the bottom, under the last words only"));
+    assert_eq!(said.data["end_look"]["size"], 120, "{}", said.data);
+
+    // The church's languages, top first.
+    copy.ok(&["settings", "set", "church_languages=ru,en"]);
+    copy.refused(&["settings", "set", "church_languages=fr"], "en, es, ru, uk, de");
+    assert!(copy.ok(&["settings"]).text.contains("church languages: ru, en"));
+
+    // Loop to First Slide, said by song info, and undone.
+    copy.ok(&["song", "loop", "Hill Road", "on"]);
+    assert!(copy.ok(&["song", "info", "Hill Road"]).text.contains("loops to the first slide: yes"));
+    copy.ok(&["song", "loop", "Hill Road", "on"]);
+    assert_eq!(copy.ok(&["song", "info", "Hill Road"]).data["loops"], true, "on twice is on");
+    copy.ok(&["undo"]);
+    assert_eq!(copy.ok(&["song", "info", "Hill Road"]).data["loops"], false);
+    copy.refused(&["song", "loop", "Hill Road"], "song loop SONG on|off");
+    copy.quit().assert_clean(&run);
+
+    // The look and the languages are there at the next start.
+    let copy = run.start(&[]);
+    let said = copy.ok(&["settings"]);
+    assert!(said.text.contains("end mark look: bullet, 120%"), "{}", said.text);
+    assert!(said.text.contains("church languages: ru, en"), "{}", said.text);
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp settings set end_mark=on|off` switches the end of a song's mark as Settings › Slides
 /// does: off until asked for, said by `sp settings`, kept between runs; and with a song's last
 /// slide up, switching it off and on again leaves the slide up and the copy quits cleanly.

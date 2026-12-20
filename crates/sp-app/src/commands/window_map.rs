@@ -461,8 +461,9 @@ routes! {
         // part: refuses the main theme, which the window deletes (T8).
         ThemeRequest::Delete(_) => Themes, Command("theme.delete");
         ThemeRequest::Move(..) => Themes, Missing("`theme move THEME to N` (T3)");
-        ThemeRequest::EndLook(..) => Themes,
-            Missing("`theme end-look THEME …`: mark, size, colour, place, under (T11)");
+        // part: the main theme's, as Settings' door sets it (`settings set end_look_…=`); a theme
+        // open in the Theme Editor has no command (T11).
+        ThemeRequest::EndLook(..) => Themes, Command("settings.set");
     }
 }
 

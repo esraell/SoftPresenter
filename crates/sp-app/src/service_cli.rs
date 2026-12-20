@@ -67,13 +67,50 @@ fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, 
     }
 }
 
-/// A transition as typed: a kind's name ("dissolve", "fade black", "push") and seconds, or
-/// "none" for the theme's (or the show's) own.
-pub fn parse_transition(words: &[String]) -> Result<Option<Transition>, String> {
+/// A direction typed among a transition's words: `from-left` (`from_left`, `fromleft`), `from
+/// left` or `left`, and the same for right, top and bottom. The words left, and the direction.
+fn direction_typed(words: &[String]) -> Result<(Vec<String>, Option<sp_model::Direction>), String> {
+    use sp_model::Direction;
+    let side = |word: &str| match word {
+        "left" => Some(Direction::FromLeft),
+        "right" => Some(Direction::FromRight),
+        "top" => Some(Direction::FromTop),
+        "bottom" => Some(Direction::FromBottom),
+        _ => None,
+    };
+    let (mut rest, mut found) = (Vec::new(), None);
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].to_lowercase().replace(['_', '-'], "");
+        let next = words.get(at + 1).map(|word| word.to_lowercase());
+        let (direction, took) = match (word.as_str(), next.as_deref().and_then(side)) {
+            ("from", Some(direction)) => (Some(direction), 2),
+            _ => (word.strip_prefix("from").and_then(side).or_else(|| side(&word)), 1),
+        };
+        match direction {
+            Some(_) if found.is_some() => return Err("Give a transition one direction.".to_owned()),
+            Some(direction) => found = Some(direction),
+            None => rest.push(words[at].clone()),
+        }
+        at += if direction.is_some() { took } else { 1 };
+    }
+    Ok((rest, found))
+}
+
+/// A transition as typed: a kind's name ("dissolve", "fade black", "push"), a direction for the
+/// kinds that move, and seconds, or "none" for the theme's (or the show's) own. Set in place of
+/// `was`, a direction not typed is the one `was` has, as the window's picker keeps it when
+/// another kind is chosen. A direction typed for a kind that doesn't move is refused.
+pub fn parse_transition(words: &[String], was: Option<Transition>) -> Result<Option<Transition>, String> {
+    let (words, direction) = direction_typed(words)?;
+    let words = words.as_slice();
     let seconds = words.last().and_then(|w| w.trim_end_matches('s').parse::<f32>().ok());
     let name_words = if seconds.is_some() { &words[..words.len() - 1] } else { words };
     let typed: String = name_words.join("").to_lowercase().replace(['_', '-', ' '], "");
     if typed == "none" || typed == "off" {
+        if direction.is_some() {
+            return Err("No transition takes no direction.".to_owned());
+        }
         return Ok(None);
     }
     let kinds = TransitionKind::ALL;
@@ -89,11 +126,27 @@ pub fn parse_transition(words: &[String]) -> Result<Option<Transition>, String> 
     if !(0.0..=5.0).contains(&seconds) {
         return Err(format!("A transition takes 0 to 5 seconds, not {seconds}."));
     }
-    Ok(Some(Transition { kind, seconds, ..Transition::default() }))
+    if direction.is_some() && !kind.has_direction() {
+        let moving: Vec<_> =
+            TransitionKind::ALL.iter().filter(|kind| kind.has_direction()).map(|kind| kind.name()).collect();
+        return Err(format!("{} doesn't move in a direction; these do: {}.", kind.name(), moving.join(", ")));
+    }
+    let direction = direction.or(was.map(|was| was.direction)).unwrap_or_default();
+    Ok(Some(Transition { kind, seconds, direction }))
 }
 
-fn transition_words(transition: Option<&Transition>) -> String {
-    transition.map_or_else(|| "none (the theme's)".to_owned(), |t| format!("{} {:.1}s", t.kind.name(), t.seconds))
+/// A transition in words: "Push 0.6s, from left", "Dissolve 0.4s", or none.
+pub(crate) fn transition_words(transition: Option<&Transition>) -> String {
+    transition.map_or_else(
+        || "none (the theme's)".to_owned(),
+        |t| {
+            let mut words = format!("{} {:.1}s", t.kind.name(), t.seconds);
+            if t.kind.has_direction() {
+                words.push_str(&format!(", {}", t.direction.name().to_lowercase()));
+            }
+            words
+        },
+    )
 }
 
 /// What a playlist item was found to be in the library, the media bin or the media playlists.
@@ -701,6 +754,7 @@ impl crate::App {
                 [song, kind @ ..] if !kind.is_empty() => self.song_transition(song, kind),
                 _ => Err("song transition SONG KIND [SECONDS] | none".to_owned()),
             },
+            "loop" => self.song_loop(words),
             "info" => match words {
                 [song, settings @ ..] => self.song_info(song, settings),
                 [] => Err("song info SONG [artist=… author=… publisher=… year=… ccli=…]".to_owned()),
@@ -764,7 +818,9 @@ impl crate::App {
 
     fn song_transition(&mut self, song: &str, kind: &[String]) -> Result<Reply, String> {
         let at = self.find_song(song)?;
-        let transition = parse_transition(kind)?;
+        let under = self.running.as_ref().map(|running| running.home_state.transition);
+        let was = self.show.presentations()[at].transition.or(under);
+        let transition = parse_transition(kind, was)?;
         let title = self.show.presentations()[at].title.clone();
         self.with_state(|state| state.song_transition_request = Some((at, transition)));
         self.handle_song_transition();
@@ -933,20 +989,26 @@ impl crate::App {
                 })
             }),
             "transition" => match words {
-                [song, number, kind @ ..] if !kind.is_empty() => match parse_transition(kind) {
-                    Ok(transition) => self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-                        let (_, slide) = song.slide(index)?;
-                        let mut changed = slide.clone();
-                        changed.transition = transition;
-                        song.with_slide(index, changed).map(|song| {
-                            (
-                                song,
-                                format!("slide {}'s transition: {}", index + 1, transition_words(transition.as_ref())),
-                            )
-                        })
-                    }),
-                    Err(problem) => Err(problem),
-                },
+                [song, number, kind @ ..] if !kind.is_empty() => {
+                    match parse_transition(kind, self.slide_transition_was(song, number)) {
+                        Ok(transition) => self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
+                            let (_, slide) = song.slide(index)?;
+                            let mut changed = slide.clone();
+                            changed.transition = transition;
+                            song.with_slide(index, changed).map(|song| {
+                                (
+                                    song,
+                                    format!(
+                                        "slide {}'s transition: {}",
+                                        index + 1,
+                                        transition_words(transition.as_ref())
+                                    ),
+                                )
+                            })
+                        }),
+                        Err(problem) => Err(problem),
+                    }
+                }
                 _ => Err("slide transition SONG N KIND [SECONDS] | none".to_owned()),
             },
             "template" => self.slide_template(words),
@@ -1398,13 +1460,30 @@ mod tests {
     #[test]
     fn transitions_are_read_by_name_and_seconds() {
         let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let fade = parse_transition(&words("fade black 1.5")).unwrap().unwrap();
+        let parse = |words: &[String]| parse_transition(words, None);
+        let fade = parse(&words("fade black 1.5")).unwrap().unwrap();
         assert_eq!((fade.kind, fade.seconds), (TransitionKind::FadeBlack, 1.5));
-        assert_eq!(parse_transition(&words("Dissolve")).unwrap().unwrap().kind, TransitionKind::Dissolve);
-        assert_eq!(parse_transition(&words("cut")).unwrap().unwrap().seconds, 0.0);
-        assert_eq!(parse_transition(&words("none")).unwrap(), None);
-        assert!(parse_transition(&words("sparkle")).unwrap_err().contains("Dissolve"));
-        assert!(parse_transition(&words("push 9")).is_err());
+        assert_eq!(parse(&words("Dissolve")).unwrap().unwrap().kind, TransitionKind::Dissolve);
+        assert_eq!(parse(&words("cut")).unwrap().unwrap().seconds, 0.0);
+        assert_eq!(parse(&words("none")).unwrap(), None);
+        assert!(parse(&words("sparkle")).unwrap_err().contains("Dissolve"));
+        assert!(parse(&words("push 9")).is_err());
+        // A direction, typed three ways, for the kinds that move; else the one it had.
+        use sp_model::Direction;
+        let push = |typed: &str, was| parse_transition(&words(typed), was).unwrap().unwrap();
+        assert_eq!(push("push from-left 0.6", None).direction, Direction::FromLeft);
+        assert_eq!(push("push 0.6 from right", None).direction, Direction::FromRight);
+        assert_eq!(push("push bottom", None).direction, Direction::FromBottom);
+        assert_eq!(push("push 0.6 from_top", None).seconds, 0.6);
+        assert_eq!(push("push", None).direction, Direction::default());
+        let was = Some(Transition { direction: Direction::FromRight, ..Transition::default() });
+        assert_eq!(push("wipe 1", was).direction, Direction::FromRight, "the direction is kept");
+        assert_eq!(push("wipe left 1", was).direction, Direction::FromLeft);
+        assert!(parse(&words("dissolve from-left")).unwrap_err().contains("doesn't move"));
+        assert!(parse(&words("push left right")).unwrap_err().contains("one direction"));
+        assert!(parse(&words("none left")).is_err());
+        assert_eq!(transition_words(Some(&push("push left 0.6", None))), "Push 0.6s, from left");
+        assert_eq!(transition_words(Some(&Transition::default())), "Dissolve 0.4s");
     }
 
     #[test]

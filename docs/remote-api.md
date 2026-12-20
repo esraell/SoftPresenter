@@ -411,7 +411,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
-  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `view words` and
+  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `song loop`, `view words` and
   `view reflow` (Edit Words opened again puts the song's words in place of what the operator has
   typed there and not finished with Done), and everything Control is refused. A first word or
   second word not listed is refused, so a command or sub-command added later stays closed to
@@ -524,7 +524,9 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   library.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
-  - **settings:** `settings set` (`settings reset` and the language are refused to every page),
+  - **settings:** `settings set` (`settings reset` and the language are refused to every page;
+    the main theme's end of song look, `end_look_…=`, and the church's languages,
+    `church_languages=`, are settings keys too, so they are the admin's alike),
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
     VoxLive), `canva divider`; and the screens' setup, every `screen` command (adding, setting a
     display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,

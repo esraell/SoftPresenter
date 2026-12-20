@@ -122,6 +122,7 @@ mod screens_only;
 mod secrets;
 mod service;
 mod service_cli;
+mod settings_cli;
 mod setup;
 mod show_cli;
 mod showstate;

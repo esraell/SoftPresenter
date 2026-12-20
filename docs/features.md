@@ -1428,7 +1428,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   stays: the copy of the item on screen goes in after it unopened, the item staying open, so
   Next goes on in it. One press makes one copy, however long the key is held. Not while a field
   is being typed in.
-  A song's menu has Loop to First Slide, for a loop of announcements. Undo and Redo (Command-Z, Shift-Command-Z) step back through
+  A song's menu has Loop to First Slide, for a loop of announcements (`sp song loop SONG on|off`). Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
   what was deleted takes its turn in the same order.
 - **Greyed, not refused:** a control that can't do anything now is greyed, and its hover says why, so
@@ -2735,7 +2735,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   scroll, its keys in the same places on every step (Back, Skip, and the way on). **1
   Languages:** which languages the church shows (English, Español, Русский, Українська, Deutsch,
   the computer's own chosen to start with) and which is on top, beside a slide that shows the
-  order; the answer is kept (`church_languages`) and chooses what the next two steps recommend.
+  order; the answer is kept (`church_languages`, which `sp settings set church_languages=ru,en` sets
+  too) and chooses what the next two steps recommend.
   **2 Songs:** Already on this computer (the search Settings › Song files › Find songs on this
   computer makes, with Look on This Computer and Choose Song Files…; what it finds is listed,
   ticked to bring in) beside Free songbooks (those shared by churches, and in a development
@@ -3625,7 +3626,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     its own; otherwise one mark, in the main words' look. A mark with no room for its size at
     the foot of the small slide is drawn smaller too. The words stay where they are whichever
     is chosen. It opens from Settings › Slides' **Change how it looks…** (the main
-    theme's) and from **Song end** › Change… among a theme's own rows in Edit › Themes (a song
+    theme's, which `sp settings set end_look_mark=… end_look_size=…` sets too) and from **Song end** › Change… among a theme's own rows in Edit › Themes (a song
     template open, nothing picked). Nothing in it moves as choices change. Each mark's chip
     shows three of it, in chips of one width; the window writes the marks in SoftPresenter
     Sans, which has all seven, so it shows the same marks on every computer. A theme's look
