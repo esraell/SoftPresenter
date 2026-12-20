@@ -48,6 +48,54 @@ impl Kind {
     pub(crate) fn of_word(word: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.word().eq_ignore_ascii_case(word))
     }
+
+    /// The list that gives each thing of the kind with its name and revision.
+    fn listed_by(self) -> &'static [&'static str] {
+        match self {
+            Kind::Song => &["songs"],
+            Kind::Playlist => &["playlists", "--rev"],
+            Kind::Theme => &["themes", "--rev"],
+            Kind::Screen => &["screens"],
+            Kind::Layout => &["stage", "layouts"],
+        }
+    }
+}
+
+/// Who sent a request with `if_rev`, for what its refusal may say: a thing's name and revision go
+/// only to one that may read things of its kind, by the list that gives them ([`Kind::listed_by`])
+/// put to the same decision as when that list is sent. A request that names a kind its sender
+/// can't read is refused whatever the revision, and whether or not the thing is there, so a
+/// dry run can't be used to find either.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Reader {
+    /// The computer's own user: `sp`, the window.
+    Computer,
+    /// A remote page or a paired device, in its role, come in this way.
+    Page { role: crate::remote::policy::Role, via: crate::remote::policy::Via },
+    /// An AI assistant, at the level chosen in Settings › AI assistants.
+    Assistant { switches: crate::mcp::Switches, full: bool },
+}
+
+impl Reader {
+    /// Whether it may read the things of a kind, each with its name and revision.
+    pub(crate) fn reads(self, kind: Kind) -> bool {
+        let words: Vec<String> = kind.listed_by().iter().map(|word| (*word).to_owned()).collect();
+        match self {
+            Reader::Computer => true,
+            Reader::Page { role, via } => crate::remote::policy::refusal_by_coded(role, via, &words).is_none(),
+            Reader::Assistant { switches, full } => {
+                crate::mcp::policy::decide_at(switches, full, &words, &crate::control::McpCall::default()).is_ok()
+            }
+        }
+    }
+
+    /// The code of a refusal of what it may not name.
+    fn refused(self) -> Code {
+        match self {
+            Reader::Assistant { .. } => Code::RefusedAssistant,
+            Reader::Computer | Reader::Page { .. } => Code::RefusedRole,
+        }
+    }
 }
 
 /// The revision of something kept, from its saved form.
@@ -307,23 +355,24 @@ impl crate::App {
         }
     }
 
-    /// The refusal of a request whose `if_rev` is of the wrong shape, or names a thing that has
-    /// changed since it was read ([`App::check_if_rev`]); `None` to carry it out. Checked on the
-    /// main thread just before the command is, on every way in.
-    pub(crate) fn refused_by_if_rev(&self, asked: Option<&Value>) -> Option<Reply> {
+    /// The refusal of a request whose `if_rev` is of the wrong shape, names a kind of thing its
+    /// sender can't read, or names a thing that has changed since it was read
+    /// ([`App::check_if_rev`]); `None` to carry it out. Checked on the main thread just before the
+    /// command is, on every way in.
+    pub(crate) fn refused_by_if_rev(&self, asked: Option<&Value>, reader: Reader) -> Option<Reply> {
         match if_rev_of(asked?) {
             Err(shape) => Some(Reply::refused(Code::BadRequest, shape)),
-            Ok(asked) => self.check_if_rev(&asked).err(),
+            Ok(asked) => self.check_if_rev(&asked, reader).err(),
         }
     }
 
     /// Refuses a request whose `if_rev` names a thing that has changed (or gone) since it was
     /// read: `changed`, with `data.moved` (the things, as `KIND:ID`) and `data.current` (each
-    /// one's revision now, null when it is gone). Nothing is done then.
-    pub(crate) fn check_if_rev(&self, asked: &IfRev) -> Result<(), Reply> {
-        let mut moved = Vec::new();
-        let mut current = serde_json::Map::new();
-        let mut names = Vec::new();
+    /// one's revision now, null when it is gone). Nothing is done then. One that names a kind
+    /// `reader` can't read is refused before anything is looked up, with nothing of the thing in
+    /// its reply ([`Reader`]).
+    pub(crate) fn check_if_rev(&self, asked: &IfRev, reader: Reader) -> Result<(), Reply> {
+        let mut named = Vec::with_capacity(asked.len());
         for (key, rev) in asked {
             let Some((kind, id)) = key.split_once(':').and_then(|(kind, id)| Some((Kind::of_word(kind)?, id))) else {
                 return Err(Reply::refused(
@@ -333,6 +382,22 @@ impl crate::App {
                     ),
                 ));
             };
+            if !reader.reads(kind) {
+                return Err(Reply::refused(
+                    reader.refused(),
+                    crate::i18n::tf(
+                        "control.if_rev.unread",
+                        "Nothing was done: what sent this can't read things of the kind {kind}, so its if_rev can't name them.",
+                        &[("kind", kind.word())],
+                    ),
+                ));
+            }
+            named.push((key, kind, id, rev));
+        }
+        let mut moved = Vec::new();
+        let mut current = serde_json::Map::new();
+        let mut names = Vec::new();
+        for (key, kind, id, rev) in named {
             let now = self.rev_now(kind, id);
             if now.as_ref().is_some_and(|(_, have)| have == rev) {
                 continue;
@@ -470,5 +535,37 @@ mod tests {
         assert!(words(&["go", "--if-rev", "song:abc="]).is_err());
         let (left, asked) = words(&["songs"]).unwrap();
         assert_eq!((left.len(), asked.len()), (1, 0));
+    }
+
+    /// Who may be told a thing's name and revision in an `if_rev` refusal: whoever may read the
+    /// list that gives them, by the same decision as when that list is sent. A device paired to
+    /// run the show reads every kind; a room phone reads no screens, a program paired to read no
+    /// stage layouts; an assistant below Full control reads songs, playlists and screens.
+    #[test]
+    fn if_rev_names_only_what_its_sender_may_read() {
+        use crate::remote::policy::{Role, Via};
+        let page = |role| Reader::Page { role, via: Via::Paired };
+        for kind in Kind::ALL {
+            assert!(Reader::Computer.reads(kind), "{kind:?}");
+            assert!(page(Role::Control).reads(kind), "{kind:?}");
+            assert!(page(Role::Buttons).reads(kind), "{kind:?}");
+            assert!(!page(Role::Main).reads(kind), "{kind:?}");
+            let full = Reader::Assistant { switches: crate::mcp::Switches::default(), full: true };
+            assert!(full.reads(kind), "{kind:?}");
+            let off = Reader::Assistant { switches: crate::mcp::Switches::default(), full: false };
+            assert!(!off.reads(kind), "{kind:?}");
+        }
+        let room = page(Role::Room);
+        assert!(!room.reads(Kind::Screen));
+        assert!([Kind::Song, Kind::Playlist, Kind::Theme, Kind::Layout].into_iter().all(|kind| room.reads(kind)));
+        let read = page(Role::Read);
+        assert!(!read.reads(Kind::Layout));
+        assert!([Kind::Song, Kind::Playlist, Kind::Theme, Kind::Screen].into_iter().all(|kind| read.reads(kind)));
+        let prepare =
+            Reader::Assistant { switches: crate::mcp::Switches { allowed: true, screens: false }, full: false };
+        let read_by_prepare: Vec<Kind> = Kind::ALL.into_iter().filter(|kind| prepare.reads(*kind)).collect();
+        assert_eq!(read_by_prepare, [Kind::Song, Kind::Playlist, Kind::Screen]);
+        assert_eq!(page(Role::Room).refused(), Code::RefusedRole);
+        assert_eq!(prepare.refused(), Code::RefusedAssistant);
     }
 }

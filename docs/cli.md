@@ -427,7 +427,8 @@ revision now, null for one that is gone):
 
 A playlist is named by its name (`playlist:Sunday=REV`). `--if-rev` is sent with version 3 of
 the socket's protocol, which an app from before it refuses, rather than make the change
-unchecked.
+unchecked. `sp` may name any kind; a remote page or an AI assistant only the kinds it may read
+(`refused_role` or `refused_assistant` otherwise, with nothing of the thing in the reply).
 
 ## Running the show
 

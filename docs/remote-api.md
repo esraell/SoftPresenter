@@ -1061,7 +1061,10 @@ If one has moved on, nothing is done: `ok: false`, `code` `changed`, and `data` 
 (the keys that moved) and `current` (each one's revision now, null for one that is gone). An
 `if_rev` that isn't such an object, or a revision that isn't 1 to 64 characters of text, is
 refused as `bad_request` before the app sees it. The app checks it after the role's policy and
-`expect`.
+`expect`. A page may name only the kinds of thing its role may read, by the list that gives their
+revisions: a room phone can't name a `screen`, nor a program paired to read a `layout`. A
+command or dry run that names one is refused as `refused_role` whatever the revision, and
+whether or not the thing is there, with nothing of the thing in its reply.
 
 ### The live preview
 

@@ -25,6 +25,7 @@
   "control.undo.deleted_again": "Se volvió a eliminar {name} ({kind}).",
   "control.menu.nothing_done": "Se eligió {id} en el menú, pero no había nada sobre lo que actuar: no cambió nada.",
   "control.if_rev.moved": "{what} cambió desde que se leyó, así que no se hizo nada. Vuelve a leerlo e inténtalo de nuevo.",
+  "control.if_rev.unread": "No se hizo nada: lo que envió esto no puede leer las cosas de tipo {kind}, así que su if_rev no puede nombrarlas.",
   "control.until.met": "{condition}: sí, tras {seconds} s.",
   "control.until.timeout": "{condition}: no en {seconds} s.",
   "control.structured.unknown": "SoftPresenter no tiene el comando {cmd}: sp help --json da el id de cada comando.",

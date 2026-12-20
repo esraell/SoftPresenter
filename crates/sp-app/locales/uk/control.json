@@ -25,6 +25,7 @@
   "control.undo.deleted_again": "Знову видалено «{name}» ({kind}).",
   "control.menu.nothing_done": "У меню вибрано {id}, але застосувати це не було до чого: нічого не змінилося.",
   "control.if_rev.moved": "«{what}» змінилося відтоді, як було прочитано, тож нічого не зроблено. Прочитайте ще раз і спробуйте знову.",
+  "control.if_rev.unread": "Нічого не зроблено: відправник не може читати об’єкти виду {kind}, тож його if_rev не може їх називати.",
   "control.until.met": "{condition}: так, через {seconds} с.",
   "control.until.timeout": "{condition}: не за {seconds} с.",
   "control.structured.unknown": "У SoftPresenter немає команди {cmd}: sp help --json перелічує id усіх команд.",

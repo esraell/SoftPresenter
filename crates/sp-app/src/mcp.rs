@@ -31,6 +31,7 @@ pub use protocol::serve;
 pub(crate) use tools::{plain_line, quoted_name};
 
 use crate::commands::codes::Code;
+use crate::control::revs::Reader;
 use crate::control::{Incoming, McpCall, Reply};
 
 /// Where the switches are kept: `ai-assistants.json` in the data folder.
@@ -189,10 +190,11 @@ impl crate::App {
                 Some((switches, full)) => {
                     let unasked = McpCall { asked: false, ..call.clone() };
                     let asked = McpCall { asked: true, ..call.clone() };
+                    let reader = Reader::Assistant { switches, full };
                     match policy::decide_at(switches, full, &request.args, &unasked) {
-                        Ok(_) => self.dry_run(&request.args, request.if_rev.as_ref(), false),
+                        Ok(_) => self.dry_run(&request.args, request.if_rev.as_ref(), false, reader),
                         Err(_) if policy::decide_at(switches, full, &request.args, &asked).is_ok() => {
-                            self.dry_run(&request.args, request.if_rev.as_ref(), true)
+                            self.dry_run(&request.args, request.if_rev.as_ref(), true, reader)
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
@@ -226,11 +228,12 @@ impl crate::App {
         {
             self.assistant_heard(who);
         }
-        // Done only if what it names is as the assistant read it (`if_rev`); a check carries
-        // nothing out, so it has nothing to compare.
+        // Done only if what it names is as the assistant read it (`if_rev`), and named only if it
+        // may read it; a check carries nothing out, so it has nothing to compare.
         if decided.is_ok()
             && !call.check
-            && let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref())
+            && let Some((switches, full)) = level
+            && let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref(), Reader::Assistant { switches, full })
         {
             crate::applog::event("mcp", &format!("{tool}: not done (changed since it was read)"));
             let _ = reply.send(refused);

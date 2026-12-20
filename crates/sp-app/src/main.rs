@@ -17792,7 +17792,8 @@ impl App {
                 if incoming.request.dry_run {
                     let control::Incoming { request, reply } = incoming;
                     let asks_first = control::dry::wants_yes(&request.args);
-                    let _ = reply.send(self.dry_run(&request.args, request.if_rev.as_ref(), asks_first));
+                    let reader = control::revs::Reader::Computer;
+                    let _ = reply.send(self.dry_run(&request.args, request.if_rev.as_ref(), asks_first, reader));
                     return;
                 }
                 // A wait for a change, with nothing changed yet, is held and answered later
@@ -17802,7 +17803,7 @@ impl App {
                 let Some(incoming) = self.hold_until(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
                 // A change sent with `if_rev` is done only if what it names is as it was read.
-                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref()) {
+                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref(), control::revs::Reader::Computer) {
                     let _ = reply.send(refused);
                     return;
                 }

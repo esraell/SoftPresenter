@@ -11,6 +11,7 @@
 
 use serde_json::{Value, json};
 
+use super::revs::Reader;
 use super::{Reply, find_by_id, refusal_of};
 use crate::commands::catalog::{CATALOG, Kind, Param, Spec};
 use crate::commands::codes::Code;
@@ -27,15 +28,16 @@ impl crate::App {
     /// found allowed (`asks_first`: allowed only with the person's yes, which a dry run never
     /// asks for). Its reply: the row, what it changes and whether undo takes it back, and what was
     /// looked at; or the refusal the command would get from what was looked at, with the same
-    /// code (`changed`, `not_found`, `ambiguous`, `usage`, `unknown_command`).
-    pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
-        marked(self.dry_run_of(args, if_rev, asks_first))
+    /// code (`changed`, `not_found`, `ambiguous`, `usage`, `unknown_command`). `reader` is who
+    /// sent it, for what an `if_rev` refusal may name (`revs::Reader`).
+    pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool, reader: Reader) -> Reply {
+        marked(self.dry_run_of(args, if_rev, asks_first, reader))
     }
 
-    fn dry_run_of(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
+    fn dry_run_of(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool, reader: Reader) -> Reply {
         let Some(parsed) = resolve(args) else { return no_row(args) };
         let spec = parsed.spec;
-        if let Some(refused) = self.refused_by_if_rev(if_rev) {
+        if let Some(refused) = self.refused_by_if_rev(if_rev, reader) {
             return refused;
         }
         let mut checked: Vec<&str> = vec!["policy"];
