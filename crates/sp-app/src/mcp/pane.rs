@@ -78,8 +78,9 @@ pub struct View {
     /// What the card says of Full control last taken back.
     level_said: Option<(Tone, String)>,
     /// The notice that Full control is on as SoftPresenter starts, kept from before it last
-    /// closed: raised in the window once ([`View::take_start_notice`]).
-    start_notice: Option<String>,
+    /// closed (a warning), or that it was chosen on another computer and is off here: raised in
+    /// the window once ([`View::take_start_notice`]).
+    start_notice: Option<(crate::notices::Kind, String)>,
     /// A capture run's made-up look of the card. It changes what is drawn and nothing else:
     /// [`View::full_control`], which the policy asks, never reads it.
     staged: Option<Staged>,
@@ -177,13 +178,15 @@ enum Click {
 
 impl View {
     /// The switches as last saved, both off when nothing was, and Full control when it was the
-    /// choice as SoftPresenter last closed (with its notice).
+    /// choice as SoftPresenter last closed on this computer (with its notice).
     pub fn load() -> View {
         let mut view = View { switches: Switches::load(), ..View::default() };
-        // Full control chosen before SoftPresenter last closed, and not taken back: on again, and
-        // said so in the notices, as a warning no page or assistant can clear (never on unnoticed).
         // A test never reads this computer's file.
-        if !cfg!(test) && super::full_control_kept() {
+        let kept = if cfg!(test) { None } else { super::full_control_kept() };
+        // Full control chosen before SoftPresenter last closed, on this computer, and not taken
+        // back: on again, and said so in the notices, as a warning no page or assistant can clear
+        // (never on unnoticed).
+        if kept == Some(super::KeptHere::On) {
             view.grants.set_offered(true);
             let words = t(
                 "mcp.notice.full_kept",
@@ -191,17 +194,29 @@ impl View {
             )
             .to_owned();
             view.full_notices.push(words.clone());
-            view.start_notice = Some(words);
+            view.start_notice = Some((crate::notices::Kind::Warning, words));
             crate::applog::event("mcp", "Full control is on, kept from before SoftPresenter last closed");
+        }
+        // Chosen on another computer (the data folder synced or copied here), or on one that
+        // can't be told apart: off here, and said so. The file is left as it is, so the computer
+        // it was chosen on still has it at its next start (a level chosen here ends it there too).
+        if kept == Some(super::KeptHere::Elsewhere) {
+            let words = t(
+                "mcp.notice.full_elsewhere",
+                "Full control for AI assistants was chosen on another computer, or SoftPresenter couldn\u{2019}t tell this one apart, so it is off here. To have it on this computer, choose Full control in Settings \u{203a} AI assistants.",
+            )
+            .to_owned();
+            view.start_notice = Some((crate::notices::Kind::Info, words));
+            crate::applog::event("mcp", "Full control kept from another computer, or this one not told apart: off");
         }
         #[cfg(debug_assertions)]
         let view = view.answered_for_a_test_copy();
         view
     }
 
-    /// The notice that Full control is on as SoftPresenter starts, once: to raise in the window
-    /// as a warning no page or assistant can clear.
-    pub fn take_start_notice(&mut self) -> Option<String> {
+    /// The notice about Full control kept from before, once, as SoftPresenter starts: to raise in
+    /// the window as one no page or assistant can clear.
+    pub fn take_start_notice(&mut self) -> Option<(crate::notices::Kind, String)> {
         self.start_notice.take()
     }
 
@@ -1461,7 +1476,8 @@ mod tests {
         let load = pane.find("fn load()").expect("the card loaded");
         let loading = pane[load..].split("\n    }").next().unwrap_or_default();
         let on = loading.find("set_offered(true)").expect("the kept choice, as the card is loaded");
-        assert!(loading[..on].contains("if !cfg!(test) && super::full_control_kept() {"), "only when it was kept");
+        assert!(loading[..on].contains("if kept == Some(super::KeptHere::On) {"), "only when it was kept here");
+        assert!(loading.contains("let kept = if cfg!(test) { None } else { super::full_control_kept() };"));
         assert!(
             loading[on..].contains("view.full_notices.push(") && loading[on..].contains("view.start_notice = Some(")
         );

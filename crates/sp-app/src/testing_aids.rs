@@ -127,6 +127,9 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_FULL_CONTROL_TEST",
     // How long an AI assistant's question in the window is good for (`mcp::confirm`).
     "SOFTPRESENTER_CONFIRM_SECONDS",
+    // The computer a kept choice of Full control is tied to, in place of the system's id for it
+    // (`mcp::this_computer`): a second computer, in a test.
+    "SOFTPRESENTER_COMPUTER_TEST",
     "SOFTPRESENTER_END_LOOK",
     "SOFTPRESENTER_KEYS_F_ROWS",
     // The screen mirroring helper's (taken out of its environment outside a test copy).

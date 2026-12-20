@@ -2096,11 +2096,16 @@ fn says_full_control_kept(copy: &Copy<'_>) -> bool {
 fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let Some(run) = Run::new("full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts") else { return };
     assistants_let_in(&run);
-    let Some(copy) = with_full_control(&run) else { return };
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
     let (token, _) = hello(&copy, "claude-code");
     copy.quit();
-    // Started again without the test's switch.
-    let copy = run.start();
+    // The choice is kept with this computer, by a hash, never by the system's id or the word.
+    let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
+    let file: Value = serde_json::from_str(&kept).unwrap_or_default();
+    assert_eq!(file["full_control"], true, "{kept}");
+    assert!(file["computer"].as_str().is_some_and(|hash| hash.len() == 32 && !hash.contains(HERE.1)), "{kept}");
+    // Started again on the same computer, without the test's switch for Full control.
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "{}", run.context());
     let began = Instant::now();
     while !says_full_control_kept(&copy) {
@@ -2125,10 +2130,52 @@ fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
     assert!(!kept.contains("full_control"), "{kept}");
     copy.quit();
-    let copy = run.start();
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "the level chosen before it");
     std::thread::sleep(Duration::from_secs(1));
     assert!(!says_full_control_kept(&copy));
+    copy.quit();
+}
+
+/// The test copy's switch that stands in for the system's id for this computer, and another's.
+const HERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "first-computer");
+const ELSEWHERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "second-computer");
+
+/// Whether the copy's notices say Full control kept from another computer is off here.
+fn says_full_control_was_elsewhere(copy: &Copy<'_>) -> bool {
+    let listed = copy.ok(&["notices"]);
+    listed.data().as_array().into_iter().flatten().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Full control for AI assistants was chosen on another computer"))
+    })
+}
+
+/// Full control kept in the data folder is tied to the computer it was chosen on: the library
+/// synced or copied to another computer brings it back off there, and the notices say why; the
+/// file is left as it is, so the computer it was chosen on still has it at its next start.
+#[test]
+fn full_control_kept_on_one_computer_is_off_on_another() {
+    let Some(run) = Run::new("full_control_kept_on_one_computer_is_off_on_another") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
+    copy.quit();
+    let copy = run.start_with(&[ELSEWHERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "off on another computer{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_was_elsewhere(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say why it is off{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!says_full_control_kept(&copy));
+    copy.quit();
+    let copy = run.start_with(&[HERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "still the choice where it was made{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_kept(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say it is on{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
     copy.quit();
 }
 

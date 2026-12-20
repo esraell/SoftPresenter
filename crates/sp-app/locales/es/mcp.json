@@ -87,6 +87,7 @@
   "mcp.full.revoked": "Se ha retirado el control total. Ningún asistente de IA lo tiene ahora.",
   "mcp.notice.full": "{name} está conectado como asistente de IA con control total de SoftPresenter. Para terminarlo, pulsa Parar asistentes.",
   "mcp.notice.full_kept": "El control total de los asistentes de IA está activado, como cuando SoftPresenter se cerró por última vez: cualquier asistente conectado a este ordenador puede manejar y cambiar casi todo sin preguntar. Para terminarlo, pulsa Parar asistentes, o Retirar en Ajustes › Asistentes de IA.",
+  "mcp.notice.full_elsewhere": "El control total de los asistentes de IA se eligió en otro ordenador, o SoftPresenter no pudo distinguir este, así que aquí está desactivado. Para tenerlo en este ordenador, elige Control total en Ajustes › Asistentes de IA.",
   "mcp.confirm.unnamed": "Un asistente de IA",
   "mcp.confirm.asks": "{name} pregunta: {question}",
   "mcp.confirm.live": "{name} pide cambiar lo que hay en las pantallas: {command}",

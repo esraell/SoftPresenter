@@ -44,30 +44,92 @@ fn switches_file() -> Option<std::path::PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join("ai-assistants.json"))
 }
 
-/// What `ai-assistants.json` keeps: the two switches, and whether Full control is the choice.
-/// Full control is written there only by the window's own question (`pane::View`), and taken out
-/// by Revoke, Stop assistants and another level; no command, page or assistant writes the file,
-/// and `settings set` has no key for it. Read again only as the app starts, and then said in the
-/// notices (`pane::View::load`).
+/// What `ai-assistants.json` keeps: the two switches, and whether Full control is the choice,
+/// with the computer it was chosen on ([`this_computer`]). Full control is written there only by
+/// the window's own question (`pane::View`), and taken out by Revoke, Stop assistants and another
+/// level; no command, page or assistant writes the file, and `settings set` has no key for it.
+/// Read again only as the app starts, and then said in the notices (`pane::View::load`): on again
+/// on the computer it was chosen on, and off on any other (the data folder can be synced or
+/// copied to another computer, the choice with it), where the file is left as it is.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 struct Kept {
     #[serde(flatten)]
     switches: Switches,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     full_control: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    computer: Option<String>,
 }
 
 impl Kept {
     /// The file's words: the switches as they are read, and Full control only as
     /// `"full_control": true` (any other value, or none, is not the choice, and leaves the
-    /// switches as they are).
+    /// switches as they are), with the computer it names.
     fn read(text: &str) -> Kept {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Kept::default() };
         Kept {
             switches: serde_json::from_value(value.clone()).unwrap_or_default(),
             full_control: value.get("full_control") == Some(&serde_json::Value::Bool(true)),
+            computer: value.get("computer").and_then(serde_json::Value::as_str).map(str::to_owned),
         }
     }
+}
+
+/// This computer, as a kept choice of Full control is tied to it: a hash of the operating
+/// system's own id for it (the Mac's hardware UUID, Windows's MachineGuid, Linux's machine-id),
+/// never the id itself; `None` when none can be read. In a test copy,
+/// `SOFTPRESENTER_COMPUTER_TEST` stands in for the id (a second computer, in a test).
+fn this_computer() -> Option<String> {
+    use sha2::Digest;
+    static READ: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let id = crate::testing_aids::var("SOFTPRESENTER_COMPUTER_TEST").or_else(|| READ.get_or_init(system_id).clone())?;
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let hash = sha2::Sha256::digest(format!("SoftPresenter: Full control kept on this computer\n{id}"));
+    Some(hash.iter().take(16).map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The operating system's own id for this computer, if it can be read.
+fn system_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        // `"IOPlatformUUID" = "…"`: the hardware's, the same for every user and after a reinstall.
+        let out = std::process::Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().find(|line| line.contains("\"IOPlatformUUID\""))?;
+        line.split('"').nth(3).map(str::to_owned)
+    }
+    #[cfg(windows)]
+    {
+        sp_winapi::machine_text("SOFTWARE\\Microsoft\\Cryptography", "MachineGuid")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+            .iter()
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .map(|id| id.trim().to_owned())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+/// Whether Full control kept for the next start comes back on as SoftPresenter starts: on the
+/// computer it was chosen on, or not (chosen on another computer, or this one can't be told
+/// apart); `None` when it wasn't the choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptHere {
+    On,
+    Elsewhere,
 }
 
 /// What the file keeps; nothing chosen when nothing was saved, or the file can't be read.
@@ -94,15 +156,25 @@ fn keep(kept: &Kept) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Whether Full control was the choice when SoftPresenter last closed: chosen in the window, and
-/// not taken back since.
-pub fn full_control_kept() -> bool {
-    kept().full_control
+/// Whether Full control was the choice when SoftPresenter last closed (chosen in the window, and
+/// not taken back since), and whether on this computer.
+pub fn full_control_kept() -> Option<KeptHere> {
+    let kept = kept();
+    if !kept.full_control {
+        return None;
+    }
+    let here = kept.computer.is_some() && kept.computer == this_computer();
+    Some(if here { KeptHere::On } else { KeptHere::Elsewhere })
 }
 
-/// Keeps whether Full control is the choice, with the switches it goes back to.
+/// Keeps whether Full control is the choice, with the switches it goes back to, and this
+/// computer, the one it comes back on.
 pub fn keep_full_control(switches: Switches, on: bool) -> Result<(), String> {
-    keep(&Kept { switches, full_control: on })
+    // A test draws the page and clicks its keys: it never asks which computer this is.
+    if cfg!(test) {
+        return Ok(());
+    }
+    keep(&Kept { switches, full_control: on, computer: if on { this_computer() } else { None } })
 }
 
 impl Switches {
@@ -114,7 +186,7 @@ impl Switches {
     /// Keeps the switches for the next start, with Full control not the choice (choosing a level
     /// ends it).
     pub fn save(self) -> Result<(), String> {
-        keep(&Kept { switches: self, full_control: false })
+        keep(&Kept { switches: self, full_control: false, computer: None })
     }
 }
 
@@ -525,28 +597,42 @@ mod tests {
     /// of the switches, and words it doesn't know choose nothing.
     #[test]
     fn the_file_keeps_full_control_beside_the_switches() {
-        let read = Kept::read(r#"{"allowed": true, "screens": true, "full_control": true}"#);
-        assert_eq!(read, Kept { switches: Switches { allowed: true, screens: true }, full_control: true });
+        let read = Kept::read(r#"{"allowed": true, "screens": true, "full_control": true, "computer": "0a1b"}"#);
+        let switches = Switches { allowed: true, screens: true };
+        assert_eq!(read, Kept { switches, full_control: true, computer: Some("0a1b".to_owned()) });
         for other in [
             r#"{"allowed": true, "full": true, "level": "full"}"#,
             r#"{"allowed": true, "full_control": "yes"}"#,
             r#"{"allowed": true, "full_control": 1}"#,
         ] {
             let read = Kept::read(other);
-            assert_eq!(
-                read,
-                Kept { switches: Switches { allowed: true, screens: false }, full_control: false },
-                "{other}"
-            );
+            let switches = Switches { allowed: true, screens: false };
+            assert_eq!(read, Kept { switches, full_control: false, computer: None }, "{other}");
         }
         assert_eq!(Kept::read("not json"), Kept::default());
         let switches: Switches = serde_json::from_str(r#"{"allowed": true, "full_control": true}"#).unwrap();
         assert_eq!(switches, Switches { allowed: true, screens: false });
         assert!(!serde_json::to_string(&switches).unwrap().contains("full"));
-        let off = Kept { switches: Switches { allowed: true, screens: false }, full_control: false };
-        assert!(!serde_json::to_string(&off).unwrap().contains("full"), "written only when it is the choice");
+        let off = Kept { switches: Switches { allowed: true, screens: false }, full_control: false, computer: None };
+        let written = serde_json::to_string(&off).unwrap();
+        assert!(!written.contains("full") && !written.contains("computer"), "written only when it is the choice");
         // A view made in a test never reads it.
         assert!(!pane::View::default().full_control());
+    }
+
+    /// The computer a kept choice is tied to: the system's id for it, hashed (never the id
+    /// itself), the same each time it is asked; or none, where the system has none to read.
+    #[test]
+    fn this_computer_is_told_by_a_hash_of_the_systems_id() {
+        // A Mac always has its hardware's id to read.
+        #[cfg(target_os = "macos")]
+        assert!(system_id().is_some_and(|id| !id.trim().is_empty()), "the Mac's hardware UUID read");
+        let Some(here) = this_computer() else { return };
+        assert!(here.len() == 32 && here.bytes().all(|b| b.is_ascii_hexdigit()), "{here}");
+        assert_eq!(this_computer().as_deref(), Some(here.as_str()));
+        if let Some(id) = system_id() {
+            assert!(!here.contains(id.trim()) && !id.trim().is_empty(), "the id itself is never kept");
+        }
     }
 
     #[test]
