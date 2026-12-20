@@ -4456,6 +4456,47 @@ fn builds_templates_stage_layouts_and_props_from_the_command_line() {
     let unlinked = copy.ok(&["object", "info", "stage", "Band", &id]);
     assert!(!unlinked.data.to_string().contains("twenty_four_hour"), "undone: {}", unlinked.text);
 
+    // Props, as the Props tab's Rename, Duplicate and settings and the list's moves change them.
+    copy.ok(&["prop", "new", "Logo"]);
+    let copied = copy.ok(&["prop", "duplicate", "Welcome"]);
+    say(&format!("prop duplicate: {}", copied.text));
+    let names = |reply: &Reply| -> Vec<String> {
+        reply.data["props"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&copied)[1], copied.data["prop"]["name"].as_str().unwrap_or_default(), "{:?}", copied.data);
+    let moved = copy.ok(&["prop", "move", "Logo", "1"]);
+    assert_eq!(names(&moved)[0], "Logo", "{:?}", moved.data);
+    copy.ok(&["prop", "rename", "Logo", "to", "Crest"]);
+    let set = copy.ok(&["prop", "set", "Crest", "clears=12"]);
+    say(&format!("prop set: {}", set.text));
+    let props = copy.ok(&["props"]);
+    let crest = props.data.as_array().and_then(|all| all.iter().find(|p| p["name"] == "Crest")).cloned();
+    assert_eq!(crest.map(|p| p["clears_after"].clone()), Some(serde_json::json!(12)), "{:?}", props.data);
+    copy.refused(&["prop", "set", "Crest", "clears=soon"], "clears is a number");
+    copy.refused(&["prop", "set", "Crest", "picture=Nothing.png"], "Nothing.png");
+    let picture = run.file("Crest.png");
+    std::fs::create_dir_all(picture.parent().expect("a folder")).expect("the files folder");
+    write_png(&picture, [200, 40, 40]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let pictured = copy.ok(&["prop", "set", "Crest", "picture=Crest.png"]);
+    say(&format!("prop set picture=: {}", pictured.text));
+    assert!(copy.ok(&["object", "list", "prop", "Crest"]).text.contains("media"), "the prop shows the picture");
+    copy.ok(&["undo"]);
+    assert!(!copy.ok(&["object", "list", "prop", "Crest"]).text.contains("media"), "one step for undo");
+
+    // A message's look, as the Messages tab's Look sets it.
+    copy.ok(&["message", "new", "Parking", "Car park full"]);
+    copy.ok(&["message", "set", "Parking", "look=lower_third"]);
+    let messages = copy.ok(&["messages"]);
+    let parking = messages.data.as_array().and_then(|all| all.iter().find(|m| m["name"] == "Parking")).cloned();
+    assert_eq!(parking.map(|m| m["look"].clone()), Some(serde_json::json!("lower_third")), "{:?}", messages.data);
+    copy.refused(&["message", "set", "Parking", "look=sideways"], "look is band, box or lower_third");
+
     copy.quit().assert_clean(&run);
 }
 

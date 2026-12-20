@@ -112,6 +112,27 @@ impl Look {
     }
 }
 
+/// A look by the word the command line gives it: the three the Messages tab offers.
+pub fn look_named(word: &str) -> Option<Look> {
+    match word.trim().to_lowercase().replace('-', "_").as_str() {
+        "band" | "bottom_band" => Some(Look::BottomBand),
+        "box" | "centre" | "center" => Some(Look::Centre),
+        "lower_third" => Some(Look::LowerThird),
+        _ => None,
+    }
+}
+
+/// The word the command line gives a look (`look_named` reads the first three back).
+pub fn look_word(look: Look) -> &'static str {
+    match look {
+        Look::BottomBand => "band",
+        Look::Centre => "box",
+        Look::LowerThird => "lower_third",
+        Look::TopBand => "top_band",
+        Look::Caption => "caption",
+    }
+}
+
 /// The token for the time of day.
 pub const CLOCK_TOKEN: &str = "{Clock}";
 

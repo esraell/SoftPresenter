@@ -702,7 +702,12 @@ const MESSAGE_KEYS: &[Key] = &[
     Key { key: "text", value: ANY_WORD },
     Key { key: "leaves", value: ANY_WORD },
     Key { key: "name", value: ANY_WORD },
+    Key { key: "look", value: Param::Choice { key: "look", values: &["band", "box", "lower_third"] } },
 ];
+
+/// A prop's settings in the Props tab (its picture has a row of its own: it can be undone).
+const PROP_KEYS: &[Key] =
+    &[Key { key: "name", value: ANY_WORD }, Key { key: "clears", value: Param::Words { key: "clears", most: 1 } }];
 
 /// A build's settings, after `object build … in|out [EFFECT]`, as the Animation tab has them.
 const BUILD_KEYS: &[Key] = &[
@@ -1314,8 +1319,8 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["message new Welcome \"Welcome, friends\""]),
     row("message.set", Messages, &["message", "set"], Edit, NotButtons)
         .params(&[MESSAGE, Param::Settings { keys: MESSAGE_KEYS }])
-        .says("A message's words, how long it stays, or its name.")
-        .ex(&["message set Welcome text=Hello leaves=10"]),
+        .says("A message's words, how long it stays, its name, or its look.")
+        .ex(&["message set Welcome text=Hello leaves=10", "message set Welcome look=lower_third"]),
     row("message.delete", Messages, &["message", "delete"], Remove, NotButtons)
         .params(&[MESSAGE])
         .undo(Undoable)
@@ -1339,6 +1344,33 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Delete a prop.")
         .ex(&["prop delete Logo"]),
+    // The Props tab's Rename, Duplicate and settings, and the Edit view's list moves.
+    row("prop.rename", Props, &["prop", "rename"], Edit, NotButtons)
+        .params(&[PROP, NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a prop.")
+        .ex(&["prop rename Logo to Welcome"]),
+    row("prop.duplicate", Props, &["prop", "duplicate"], Prepare, NotButtons)
+        .params(&[PROP])
+        .since(UNRELEASED)
+        .says("A copy of a prop, after it.")
+        .ex(&["prop duplicate Logo"]),
+    row("prop.move", Props, &["prop", "move"], Edit, NotButtons)
+        .params(&[PROP, Param::Words { key: "to", most: 1 }])
+        .since(UNRELEASED)
+        .says("Move a prop up or down the list, or to a place in it.")
+        .ex(&["prop move Logo up", "prop move Logo 1"]),
+    row("prop.set", Props, &["prop", "set"], Edit, NotButtons)
+        .params(&[PROP, Param::Settings { keys: PROP_KEYS }])
+        .since(UNRELEASED)
+        .says("A prop's name, and whether it clears itself after a number of seconds.")
+        .ex(&["prop set Logo clears=10", "prop set Logo name=Welcome clears=off"]),
+    row("prop.set-picture", Props, &["prop", "set"], Edit, NotButtons)
+        .params(&[PROP, Param::Settings { keys: &[Key { key: "picture", value: ANY_WORD }] }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A picture from the media bin, which becomes all the prop shows.")
+        .ex(&["prop set Logo picture=\"Welcome.png\""]),
     row("macro.new", Macros, &["macro", "new"], Prepare, NotButtons)
         .params(&[MACRO])
         .says("A new macro.")
@@ -3631,8 +3663,15 @@ mod tests {
     #[test]
     fn room_phones_and_buttons_read_objects_but_change_none() {
         use crate::remote::policy::refusal;
+        // And the editors' keys over their lists made commands with them: a theme's templates,
+        // the stage layouts, the props.
+        let lists = |id: &str| {
+            ["theme.template-", "stage.layout-", "prop.rename", "prop.duplicate", "prop.move", "prop.set"]
+                .iter()
+                .any(|start| id.starts_with(start))
+        };
         let mut checked = 0;
-        for spec in CATALOG.iter().filter(|spec| spec.words[0] == "object") {
+        for spec in CATALOG.iter().filter(|spec| spec.words[0] == "object" || lists(spec.id)) {
             for example in spec.examples {
                 let args = received(spec, example);
                 assert!(refusal(Role::Main, &args).is_some(), "{}: “{example}”", spec.id);
@@ -3650,7 +3689,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked >= 20, "{checked} examples");
+        assert!(checked >= 40, "{checked} examples");
     }
 
     #[test]

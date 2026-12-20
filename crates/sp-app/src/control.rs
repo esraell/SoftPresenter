@@ -2173,8 +2173,13 @@ Layers and controls
   output set ID key=value… | output remove ID | output pause|resume ID
   output test ID               sends one sample now and says what happened
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
+                               look=band|box|lower_third too, as the Messages tab's Look
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
+  prop rename NAME to NEW | prop duplicate NAME | prop move NAME up|down|N
+  prop set NAME name=… clears=SECONDS|on|off picture=ITEM
+                               the Props tab's settings: Clears itself, and a picture from
+                               the media bin (undo takes a picture back)
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
                                steps: clear all|slide|media|props|messages, show|hide message
                                NAME, show|hide prop NAME, start|stop|reset timer NAME,
@@ -3964,6 +3969,7 @@ impl crate::App {
                     "text": m.text,
                     "showing": live == Some(m.id),
                     "leaves_after": m.dismiss_after,
+                    "look": crate::messages::look_word(m.look),
                     "quick": m.quick,
                 })
             })

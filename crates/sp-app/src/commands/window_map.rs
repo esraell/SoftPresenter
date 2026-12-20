@@ -605,13 +605,14 @@ routes! {
     of_prop, prop_arm, PROP_ARMS: PropAsk {
         PropAsk::Show(true) => Props, Command("prop.show");
         PropAsk::Show(false) => Props, Command("prop.hide");
-        PropAsk::Edit => Props, Missing("a prop's objects: the `slide` commands reach song slides only (props 3)");
-        PropAsk::Rename => Props, Missing("`prop rename NAME to NEW` (props 6)");
-        PropAsk::Duplicate => Props, Missing("`prop duplicate NAME` (props 4)");
-        PropAsk::AutoClear(_) => Props, Missing("`prop set NAME clears=N|never`: `props` reads it (props 8)");
+        // part: the editor opened on the prop; its objects are `object … prop PROP`.
+        PropAsk::Edit => Props, Command("object.set");
+        PropAsk::Rename => Props, Command("prop.rename");
+        PropAsk::Duplicate => Props, Command("prop.duplicate");
+        PropAsk::AutoClear(_) => Props, Command("prop.set");
         PropAsk::Delete => Props, Command("prop.delete");
         PropAsk::New => Props, Command("prop.new");
-        PropAsk::Move(_) => Props, Missing("`prop move NAME up|down` (props 9)");
+        PropAsk::Move(_) => Props, Command("prop.move");
     }
 }
 

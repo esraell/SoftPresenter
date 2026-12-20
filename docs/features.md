@@ -4322,8 +4322,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist item it came from. A song can be named by its id wherever a song is named.
 - Making things from the command line: timers (`timer new NAME countdown 5:00 | to 10:30 | up
   [to M:SS]`, `timer set`, `timer rename OLD to NEW`, `timer delete`), messages (`message new`, `message set NAME text=…
-  leaves=…`, `message delete`, and `message show --text WORDS` for words shown once), props
-  (`prop new NAME [PICTURE]`, `prop delete`), macros (`macro new`, `macro add NAME STEP then
+  leaves=… look=…`, `message delete`, and `message show --text WORDS` for words shown once), props
+  (`prop new NAME [PICTURE]`, `prop delete`, `prop rename|duplicate|move`, `prop set NAME
+  name=… clears=… picture=ITEM`), macros (`macro new`, `macro add NAME STEP then
   STEP…` in the slide-action words, `macro step NAME N STEP` to change a step where it is,
   `macro move NAME N to M`, `macro remove`, `macro delete`), audio (`audio add FILE…
   [to PLAYLIST]`, `audio playlist new|delete|use|rename`, `audio track move|rename|remove`, `audio next|previous`, `audio shuffle|through|loop

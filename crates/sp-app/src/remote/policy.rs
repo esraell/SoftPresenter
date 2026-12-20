@@ -699,6 +699,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // And the Stage editor's over its list of layouts. Choosing the layout a stage screen
         // shows (`stage layout SCREEN LAYOUT`) runs the show, and stays open.
         ("stage", "layout") if crate::stage_editor::layout_verb(args).is_some() => Some(3),
+        // And the Props tab's Rename, Duplicate and settings, and the list's moves.
+        ("prop", "rename" | "duplicate" | "move" | "set") => Some(2),
         _ => None,
     }
 }
@@ -1996,6 +1998,8 @@ mod tests {
         "stage layout new Band",
         "stage layout delete Band",
         "stage layout move Band up",
+        "prop rename P to Q",
+        "prop set P clears=10",
         "undo",
         "redo",
         "notices clear",
@@ -2574,6 +2578,11 @@ mod tests {
         "stage layout delete Band",
         "stage layout rename Lyrics to Words",
         "stage layout move Band 1",
+        "prop rename Logo to Welcome",
+        "prop duplicate Logo",
+        "prop move Logo up",
+        "prop set Logo clears=off",
+        "prop set Logo picture=Welcome.png",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -2670,7 +2679,7 @@ mod tests {
         ("identify", &[]),
         ("view", &[]),
         ("message", &["delete"]),
-        ("prop", &["delete"]),
+        ("prop", &["delete", "rename", "duplicate", "move", "set"]),
         ("timer", &["delete"]),
         ("macro", &["startup", "delete"]),
         ("announce", &[]),

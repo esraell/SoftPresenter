@@ -396,7 +396,7 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
                 &["message.new", "message.set"],
-                &[],
+                &["look=band|box|lower_third too, as the Messages tab's Look"],
             ),
             line(
                 "message delete NAME | message show --text WORDS",
@@ -405,6 +405,19 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(52),
             line("prop new NAME [PICTURE] | prop delete NAME", &["prop.new", "prop.new-picture", "prop.delete"], &[]),
+            line(
+                "prop rename NAME to NEW | prop duplicate NAME | prop move NAME up|down|N",
+                &["prop.rename", "prop.duplicate", "prop.move"],
+                &[],
+            ),
+            line(
+                "prop set NAME name=… clears=SECONDS|on|off picture=ITEM",
+                &["prop.set", "prop.set-picture"],
+                &[
+                    "the Props tab's settings: Clears itself, and a picture from",
+                    "the media bin (undo takes a picture back)",
+                ],
+            ),
             line(
                 "macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME",
                 &["macro.new", "macro.add", "macro.remove", "macro.delete"],
@@ -1964,10 +1977,10 @@ mod tests {
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
-        // or a stage layout, 2 for their builds, 5 for a theme's templates and 3 for the stage
-        // layouts, less the one that gives the general names (`presentation …`), which names
-        // words, not a shape of its own.
-        assert_eq!(commands, 336, "the help's command lines");
+        // or a stage layout, 2 for their builds, 5 for a theme's templates, 3 for the stage
+        // layouts and 2 for props, less the one that gives the general names (`presentation …`),
+        // which names words, not a shape of its own.
+        assert_eq!(commands, 338, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }
