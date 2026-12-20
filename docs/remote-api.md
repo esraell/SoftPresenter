@@ -825,6 +825,20 @@ which changed outside the app (`ok: true`, `data.applied: true`; show its `text`
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise).
 
+A command that changed something is answered once its change has been published, and its
+reply says the state it is in: `data.state` is `{"version": V, "seq": S}`, where `version` is the
+[version](#changes-and-versions) of the parts with the change in (the `version` a snapshot or
+change message carries), and `seq` the last [event's](#events). A page that has applied version
+V or later shows the change; one that hasn't yet waits for the change message that brings it,
+which may come before or after the reply. A change to a song, playlist, theme, screen or stage
+layout sends every part, the playlists and the library too, before its reply. A read, a refusal
+and a live value set leave `state` out. (On the command line `data.state.version` is the event's
+number, as [cli.md](cli.md#replies-as-json) says.)
+
+A change's reply also names what it made, changed or removed of the songs, playlists, themes,
+screens and stage layouts in `data.changed`, each with its revision
+([cli.md](cli.md#revisions-and-if-rev)).
+
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
 happened and who made the original change. For example:
 
@@ -1002,6 +1016,20 @@ doesn't have: {part}.” with the part's name; so does, from a room phone, `outp
 `integrations`, which it is never sent. A malformed `expect` is refused with the command's id before the
 app sees it. The Buttons role is refused if it sends `expect`. Omit the field for the usual
 command behaviour. Refusal text follows the app's language.
+
+A command may also name the things it relies on by their revisions, with `if_rev`: an object of
+up to 32 keys `KIND:ID` (`song`, `playlist`, `theme`, `screen` or `layout`, and its id; a
+playlist's is its name) to the revision the page read (`rev` in `songs`, `playlists --rev`,
+`themes --rev`, `screens`, `stage layouts`, `song info`, and in a change's `data.changed`):
+
+    {"type": "command", "id": 9, "args": ["slide", "text", "River Song", "1", "New words"],
+     "if_rev": {"song:829a…": "5c1e…"}}
+
+If one has moved on, nothing is done: `ok: false`, `code` `changed`, and `data` with `moved`
+(the keys that moved) and `current` (each one's revision now, null for one that is gone). An
+`if_rev` that isn't such an object, or a revision that isn't 1 to 64 characters of text, is
+refused as `bad_request` before the app sees it. The app checks it after the role's policy and
+`expect`.
 
 ### The live preview
 

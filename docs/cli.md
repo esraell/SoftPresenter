@@ -128,7 +128,11 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
 - **`--wait`** makes a command that runs in the background (a pack with videos, a large pack
   import, a Bible download) wait until it is done; see [jobs](#undo-jobs-and-the-menu-bar).
   `status --wait SECONDS` is something else: it waits for a change
-  ([below](#waiting-for-a-change)).
+  ([below](#waiting-for-a-change)), and `until` waits for one thing to be so
+  ([below](#waiting-until-something-is-so)).
+- **`--if-rev KIND:ID=REV`** makes a change depend on what was read: it is done only while that
+  thing is still at that revision, and otherwise refused as `changed` (exit 5) with nothing done
+  ([below](#revisions-and-if-rev)).
 - **Files** can be given by full path or relative to the current folder.
 - **Exit codes** come from the reply's `code` ([below](#codes-and-exit-codes)): 0 when the
   command was done (a change made but not saved over a song file changed outside the app too:
@@ -199,6 +203,7 @@ mistake impossible:
 |---|---|
 | `sp` or `status` | What is on screen (song, slide, words), what Next will put on screen (the words of the line under the window's preview: "Next: Chorus", "Next: Amazing Grace, slide 1", "Next: nothing — end of the playlist"; no line when Next would put nothing new on), the media, the backdrop if one is set ("Backdrop: Candle"; it is not a layer, so with only the backdrop up the first line still says nothing is on screen; JSON: `backdrop` with `name` and `missing`, or `null`), any message and props, the announcements layer, a media playlist playing, running timers, the audio, the playlist in front, the theme version on (once any theme has one), whether the screens, Continuous and Identify are on, whether the display is kept awake while a screen is on and how ("Display kept awake: yes (caffeinate -d -i)", or "no (no screen is on)"; see [what keeps it awake](features.md#screens)), and the main theme |
 | `status --wait SECONDS [--since TOKEN]` | The same, once something has changed since TOKEN (or, with no TOKEN, from now), or when SECONDS (0 to 30) are up; see [waiting for a change](#waiting-for-a-change) |
+| `until CONDITION [--timeout SECONDS]` | Answered once a job is done, a track or video is playing, paused, stopped or at a point, a screen is in a health, or a connection is up or down; refused as `timeout` (exit 7) when SECONDS (30 unless given, up to 60) are up; see [waiting until something is so](#waiting-until-something-is-so) |
 | `songs` (or `presentations`) | Every presentation in the library, numbered: the songs, slides made from pictures or files, and saved Bible passages. A song whose file changed outside the app is marked. `--json` gives each song's `number`, `title`, stable `id` and `changed_outside`; `go`, `slides`, `slide` and the other commands that name a song take the id in place of its title or number |
 | `slides [SONG]` | A song's slides: number, group, words (lines joined with " / ", main language first), which is on screen, and marks for a slide that is off, labelled or has a hot key |
 | `slides item N [in PLAYLIST]` | The slides of a playlist's item N (of the playlist in front if none is named): a song's, or a saved Bible passage's, made as opening it would make them but without opening it, so the Bible page stays as it is |
@@ -329,6 +334,71 @@ for `status --wait` (a timer starting or stopping does).
 
 A page's loop, then: `status --json` once, then `status --wait 25 --since TOKEN` again and again,
 each time with the token the last reply gave.
+
+### Waiting until something is so
+
+`until` asks once and is answered by the app as soon as what it names is so, instead of a script
+asking again and again. It is held as a `status --wait` is (on a thread of its own, at most 8 at
+once, counted apart from those), and looked at again as soon as something happens, or every
+quarter of a second for what the app isn't told of at once.
+
+| Condition | Answered when |
+|---|---|
+| `job N` (or `job N done`) | The job is done, well or not; the reply is the job's own, as `job N` gives it. A job this run hasn't got is `not_found` at once |
+| `audio playing\|paused\|stopped`, `audio at SECONDS` (or `track …`) | A track is playing; one is loaded and paused; none is loaded; one is at SECONDS or later |
+| `video playing\|paused\|stopped`, `video at SECONDS` | The same for the video on screen |
+| `screen SCREEN good\|starting\|off\|trouble` | The screen's health, as Settings › Screens shows it (`screen.health` events say each change). A name no screen has is `not_found` at once |
+| `voxlive\|timelychurch\|canva connected\|disconnected` | The connection is up or down (`on`/`off` and `up`/`down` are the same words) |
+| `remote on\|off` | Remote Control is listening, or not |
+
+    $ sp until job 2
+    Saved river-video.sppack: 1 song, 1 video (1 MB).
+    $ sp until audio at 30 --timeout 45
+    audio at 30: yes, after 12.4 s.
+    $ sp until screen "HDMI main" good --timeout 10; echo $?
+    screen HDMI main good: not within 10 s.
+    7
+
+`--json` gives `data.until` (its words), `met`, `waited_ms`, and `now`, what the thing is now:
+`{"loaded", "playing", "seconds"}` for a track or video, `{"health"}` for a screen,
+`{"connected"}` for a connection. A job's reply is the job's (`job`, `run`, `done`), with `until`,
+`met` and `waited_ms`; a job still going when the time is up is refused as `timeout`, with `done`
+false. What holds already is answered at once (`waited_ms` 0), and `--timeout 0` never waits.
+`sp CMD --wait` waits for its job with `until job N`, asked again while the job goes on; with an
+app from before `until`, it asks `job N` as it did.
+
+`until` is for the command line. A page, a key or an assistant that sends it is answered at once,
+with what is so now, when its way in lets it through at all.
+
+### Revisions and if-rev
+
+Songs, playlists, themes, screens and stage layouts each have a revision, a word that changes
+whenever the thing does: `songs`, `song info`, `screens` and `stage layouts` give it as `rev` in
+their JSON, and `playlists --rev` and `themes --rev` list each playlist and theme with theirs
+(`data.playlists`: `name`, `rev`; `data.themes`: `id`, `name`, `rev`).
+
+A change's reply names what it made, changed or removed in `data.changed`, each with its kind
+(`song`, `playlist`, `theme`, `screen`, `layout`), `id` (a playlist's is its name), its name
+(`title` for a song) and its revision now, or `removed: true`:
+
+    $ sp song rename "River Copy" to Stream --json | jq -c .data.changed
+    [{"kind":"song","id":"829a…","title":"Stream","rev":"5c1e…"}]
+
+`--if-rev KIND:ID=REV`, given once or more, makes a change depend on what was
+read: if any of those things is at another revision now, nothing is done, and the reply is
+`changed` (exit 5) with `data.moved` (the keys that moved on) and `data.current` (each key's
+revision now, null for one that is gone):
+
+    $ REV=$(sp songs --json | jq -r '.data[] | select(.title=="River Song") | .rev')
+    $ ID=$(sp songs --json | jq -r '.data[] | select(.title=="River Song") | .id')
+    $ sp slide text "River Song" 1 "New words" --if-rev "song:$ID=$REV"
+    $ sp slide text "River Song" 1 "Newer words" --if-rev "song:$ID=$REV"; echo $?
+    River Song changed since it was read, so nothing was done. Read it again, then try once more.
+    5
+
+A playlist is named by its name (`playlist:Sunday=REV`). `--if-rev` is sent with version 3 of
+the socket's protocol, which an app from before it refuses, rather than make the change
+unchecked.
 
 ## Running the show
 
@@ -1987,7 +2057,8 @@ an AI assistant can't use these: whether a computer sends reports is decided at 
     Chose ClearAll from the menu.
 
 Any command that starts a job takes `--wait`, and then prints the job's result and exits with
-its code. Menu items that open a window or a file chooser open it on the Mac, as a click does.
+its code. The app answers it once the job is done (`until job N`), so nothing is asked again
+meanwhile. Menu items that open a window or a file chooser open it on the Mac, as a click does.
 
 `sp menu Settings` opens Settings in the operator’s window. `sp menu ConfigureScreens` opens the
 selected screen’s editor in Settings › Screens. The live preview and show controls stay available.
@@ -2357,8 +2428,9 @@ change was made in the app but not saved over its song's file, which changed out
 command line also gives `data.state`: `version`, the number of the last event said (the `seq` of
 [Remote Control's events](remote-api.md)), which every change moves on, and `token`, as `status`
 gives it. Live values set, cleared or stepped (`value set`, `value next`…) leave it out, as they
-may come many times a second. A song made with `song new` is named in `data.changed`:
-`[{"kind": "song", "id": "…", "rev": "…"}]`.
+may come many times a second. What a change made, changed or removed of the songs, playlists,
+themes, screens and stage layouts is named in `data.changed`, each with its revision
+([revisions](#revisions-and-if-rev)): `[{"kind": "song", "id": "…", "title": "…", "rev": "…"}]`.
 
 A word that is no command, with `--json`, is answered the same way: `unknown_command`, exit 2.
 
