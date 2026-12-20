@@ -677,8 +677,7 @@ impl App {
         if redo {
             state.removed_songs.retain(|at| !songs.contains(at));
         } else {
-            let on_screen = self.show.live().is_some();
-            opens = state.take_songs_away(&mut self.show, songs, on_screen, |_, state| {
+            opens = state.take_songs_away(&mut self.show, songs, |_, state| {
                 state.removed_songs.extend_from_slice(songs);
             });
         }

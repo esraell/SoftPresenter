@@ -4599,27 +4599,24 @@ impl crate::App {
             let name = args.get(at + 1).cloned().ok_or("--library NAME, or --library none")?;
             let mut rest: Vec<String> = args.to_vec();
             rest.drain(at..=at + 1);
-            let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+            let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
             let wanted = if name.eq_ignore_ascii_case("none") {
                 None
             } else {
                 let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
                 Some(state.libraries[find("library", &names, &name)?].id)
             };
-            let shown = std::mem::replace(&mut state.library_shown, wanted);
             // A folder imported then goes into that library (or none), not one named after it.
+            // The library listed stays the one the window shows, which says what is opened.
             self.import_library_override = Some(wanted);
             let result = self.ctl_song(&rest);
             self.import_library_override = None;
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.library_shown = shown;
-            }
             return result;
         }
-        // Where new songs go: the library shown, said in the reply.
+        // Where new songs go, said in the reply.
+        let library = self.library_for_new();
         let into = self.running.as_ref().and_then(|r| {
-            let state = &r.home_state;
-            state.library_shown.and_then(|id| state.libraries.iter().find(|l| l.id == id)).map(|l| l.name.clone())
+            r.home_state.libraries.iter().find(|have| Some(have.id) == library).map(|have| have.name.clone())
         });
         let into_words = into.as_ref().map_or_else(String::new, |name| format!(" into the library {name}"));
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
@@ -4785,7 +4782,6 @@ impl crate::App {
                     return Err("song import FILE…".to_owned());
                 }
                 // Packs are opened here, and what came in is said; the rest import as songs.
-                let library = self.running.as_ref().and_then(|r| r.home_state.library_shown);
                 let packs: Vec<std::path::PathBuf> = paths.iter().filter(|path| crate::pack::is_pack(path)).cloned().collect();
                 paths.retain(|path| !crate::pack::is_pack(path));
                 let mut said_packs = Vec::new();

@@ -1453,12 +1453,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist has it, the question says so: "It comes out of the playlist “Sunday” too.", or how
   many playlists when there are several. An item whose song is only missing (its file is on a
   drive that isn't there) stays. The playlist or library open stays open, scrolled where it was.
-  With nothing on screen, the next song down opens in place of the one deleted, or the one above
-  when there is none below. With a slide on screen, or when the song deleted was the one on screen
-  and came off, nothing opens, so Next and Enter never put up a song nobody opened: Next goes on
-  in what is on screen, as after Remove from Playlist. Undo and Redo of earlier steps don't bring
-  the song's items back; a step whose playlist was renamed before the song was deleted can't be
-  undone, and says so.
+  When no slide has been shown yet, the next song down opens in place of the one deleted, or the
+  one above when there is none below. Once a slide is on screen, or was until it was cleared, no
+  other song opens, so Next and Enter never put up a song nobody opened: Next goes on from that
+  slide, as after Remove from Playlist. When that slide was of the song deleted, Next puts up
+  nothing until a song is opened. Undo and Redo of earlier steps don't bring the song's items
+  back; a step whose playlist was renamed before the song was deleted can't be undone, and says so.
   `sp undo` and `sp redo` do the same from the command line whatever the window shows, and say
   which song and slides changed.
 - A song's menu (its ⋯, or a right-click): Add to the playlist in front, Add to Playlist (any

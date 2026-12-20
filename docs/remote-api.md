@@ -747,8 +747,8 @@ if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
 `number`), each with its title in `song`. `selected_song` is the song shown in the window, null
-when none is (as after the one open was deleted with a slide on screen). `main_theme` is the main theme's name as kept; the
-built-in theme under the name the app gave it has `main_theme_built_in: true` and, when the
+when none is (as after the one open was deleted once a slide had been shown). `main_theme` is the
+main theme's name as kept; the built-in theme under the name the app gave it has `main_theme_built_in: true` and, when the
 window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)).
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.

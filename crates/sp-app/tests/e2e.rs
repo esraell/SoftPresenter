@@ -7612,9 +7612,14 @@ fn a_song_deleted_leaves_the_playlist_listed_without_it() {
         }
     };
     nothing_comes(&copy);
-    // With nothing on screen the next song down is opened, else the one above.
+    // With no slide for Next to go on from, the next song down is opened, else the one above; a
+    // picture on screen is no such slide.
     copy.ok(&["playlist", "go", "Gamma"]);
     assert_eq!(now(&copy).as_deref(), Some("Gamma"));
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "show", "Blue"]);
     copy.ok(&["song", "delete", "Gamma", "--yes"]);
     assert_eq!(now(&copy).as_deref(), Some("Delta"), "the next is open");
     copy.ok(&["song", "delete", "Delta", "--yes"]);
@@ -7632,13 +7637,16 @@ fn status_lines(copy: &Copy<'_>) -> Vec<String> {
     text.lines().filter(|line| !line.starts_with("Display kept awake:")).map(str::to_owned).collect()
 }
 
-/// What is on screen is gone on in, whatever song is deleted beside it: the song open deleted
-/// lines up nothing in its place, so Next, Previous and what `sp status` says of them are as
-/// after Remove from Playlist, with the slide on screen from the playlist, from a library or
-/// from the Bible page. In a library too, no show key starts a song nobody chose.
+/// Next goes on from the slide on screen, or last on screen before it was cleared, whatever song
+/// is deleted beside it: the song open deleted lines up nothing in its place, so Next, Previous
+/// and what `sp status` says of them are as after Remove from Playlist, with that slide from the
+/// playlist, from a library or from the Bible page, and with a picture up since. In a library
+/// too, no show key starts a song nobody chose.
 #[test]
 fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
     let Some(run) = Run::new("a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next") else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
     let files = ["Alpha", "Delta"].map(|title| {
         let file = run.file(&format!("{title}.txt"));
         let words = song_text(&[("Verse 1", &format!("{title} one")), ("Verse 2", &format!("{title} two"))]);
@@ -7649,6 +7657,7 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
     copy.ok(&["song", "import", &files[0], &files[1]]);
     copy.ok(&["song", "new", "Gamma", "--words", "Gamma words"]);
     copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
     let (page, mut socket, ..) = page_for_confirmation_test(&copy);
     let mut asked = 0;
     // All `sp status` says but the song shown in the window, which one only taken out of the
@@ -7657,7 +7666,9 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
         status_lines(copy).into_iter().filter(|line| !line.starts_with("Song shown in the window:")).collect()
     };
     let places = [("the playlist", "Alpha"), ("a library", "Delta"), ("the Bible page", "Psalm")];
-    for (place, title) in places {
+    // As it is, cleared, and cleared with a picture shown after it.
+    let afterwards = ["on screen", "cleared", "a picture"];
+    for ((place, title), since) in places.into_iter().flat_map(|place| afterwards.map(|since| (place, since))) {
         let mut after = Vec::new();
         for delete in [false, true] {
             copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
@@ -7671,11 +7682,18 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
                 // Two verses, the whole chapter's slides.
                 _ => copy.ok(&["bible", "Psalm 117:1", "--show"]),
             };
+            if since != "on screen" {
+                copy.ok(&["clear"]);
+            }
+            if since == "a picture" {
+                copy.ok(&["media", "show", "Blue"]);
+            }
             copy.ok(&["view", "service"]);
             copy.ok(&["playlist", "open", "Sunday"]);
             copy.ok(&["playlist", "go", "Beta"]);
             let status = copy.status();
             assert_eq!(status["playlist"]["item_last_opened"], "Beta", "{place}: {status}");
+            assert_eq!(status["live"].is_null(), since != "on screen", "{place}, {since}: {status}");
             if delete {
                 copy.ok(&["song", "delete", "Beta", "--yes"]);
             } else {
@@ -7701,7 +7719,7 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
         let (removed, deleted) = (&after[0], &after[1]);
         assert!(removed.1.as_ref().is_some_and(|(live, slide)| live.contains(title) && *slide == 1), "{removed:?}");
         assert!(removed.0[0].iter().any(|line| line.starts_with("Next: ")), "{removed:?}");
-        assert_eq!(deleted, removed, "from {place}");
+        assert_eq!(deleted, removed, "from {place}, {since}");
     }
     // A library listed, its song open deleted: none is opened in its place.
     copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
@@ -7715,6 +7733,17 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
         copy.ok(&[key]);
         copy.assert_live("Delta", slide);
     }
+    // Cleared first: the same, and Next goes on from where Delta was.
+    copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["select", "Beta"]);
+    let next = copy.status()["next_slide"].clone();
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    let status = copy.status();
+    assert!(status["selected_song"].is_null(), "{status}");
+    assert_eq!(status["next_slide"], next, "{status}");
+    copy.ok(&["next"]);
+    assert_eq!(copy.live().map(|(song, _)| song).as_deref(), Some("Delta"));
     copy.quit().assert_clean(&run);
 }
 
@@ -7774,6 +7803,28 @@ fn a_song_made_copied_or_imported_leaves_the_playlist_open() {
     assert_eq!(copy.status()["selected_song"], "Theta");
     copy.ok(&["song", "duplicate", "Theta"]);
     assert_eq!(copy.status()["selected_song"], "Theta copy");
+    // `--library` says where a song goes, not which library is listed: one that the library
+    // listed doesn't show isn't opened, one that it does is.
+    copy.ok(&["library", "new", "Other"]);
+    for (listed, into, title, opens) in [
+        ("Hymns", "Other", "Iota", false),
+        ("Hymns", "none", "Kappa", false),
+        ("Hymns", "Hymns", "Lambda", true),
+        ("all", "Other", "Omicron", true),
+    ] {
+        let (file, made) = (write(title, &songs), format!("New {title}"));
+        copy.ok(&["library", "open", listed]);
+        for (song, args) in
+            [(made.as_str(), ["new", &made, "--words", "Some words"].as_slice()), (title, ["import", &file].as_slice())]
+        {
+            copy.ok(&["select", "Theta"]);
+            copy.ok(&[&["song"], args, &["--library", into]].concat());
+            let open = copy.status()["selected_song"].clone();
+            assert_eq!(open, if opens { song } else { "Theta" }, "{listed} listed, {song} into {into}");
+        }
+    }
+    let in_other = copy.ok(&["library", "Other"]).text;
+    assert!(in_other.contains("New Iota") && in_other.contains("Omicron"), "{in_other}");
     copy.quit().assert_clean(&run);
 }
 

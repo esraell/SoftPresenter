@@ -1076,11 +1076,11 @@ mod tests {
         };
         show.apply(sp_engine::Command::Select(1));
         // One of them: the other is opened.
-        let opens = state.take_songs_away(&mut show, &[1], false, |_, state| state.removed_songs.push(1));
+        let opens = state.take_songs_away(&mut show, &[1], |_, state| state.removed_songs.push(1));
         assert_eq!((opens, state.picked_songs.len()), (Some(sp_engine::Command::Select(2)), 0));
         show.apply(sp_engine::Command::Select(2));
         // The rest, and the library with it.
-        let opens = state.take_songs_away(&mut show, &[2], false, |_, state| {
+        let opens = state.take_songs_away(&mut show, &[2], |_, state| {
             state.removed_songs.push(2);
             state.libraries.clear();
             state.library_shown = None;

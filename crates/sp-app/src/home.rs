@@ -3384,21 +3384,22 @@ impl HomeState {
 
     /// Songs go from the song list (`gone`, by their places: deleted, a songbook removed, an import
     /// undone), as `take` takes them away. The playlist or library listed stays listed (nothing
-    /// the operator didn't ask to move moves them out of it), so when the song chosen is one of
-    /// them and nothing is on screen, what is chosen is its neighbour there: the next song down
-    /// the list, else the one above, else nothing. With a slide on the audience's screens
-    /// (`on_screen`: it was as the songs were deleted, even one of theirs), nothing is chosen in
-    /// its place: Next and Enter would put on screen a song nobody opened. An open item of
-    /// another kind stays open. Returns what chooses the neighbour, for the app to carry out.
+    /// the operator didn't ask to move moves them out of it). When the song chosen is one of them
+    /// and Next has no slide to go on from (none shown yet), what is chosen is its neighbour
+    /// there: the next song down the list, else the one above, else nothing. With a slide on
+    /// screen, or last on screen before it was cleared, nothing is chosen in its place, even when
+    /// that slide goes too: Next does what it does after Remove from Playlist, and neither it nor
+    /// Enter puts on screen a song nobody opened. An open item of another kind stays open.
+    /// Returns what chooses the neighbour, for the app to carry out.
     pub fn take_songs_away(
         &mut self,
         show: &mut Show,
         gone: &[usize],
-        on_screen: bool,
         take: impl FnOnce(&Show, &mut HomeState),
     ) -> Option<Command> {
         let chosen_goes = gone.contains(&show.selected());
-        let neighbour = if chosen_goes && !on_screen { self.neighbour_of_chosen(show, gone) } else { None };
+        let neighbour =
+            if chosen_goes && show.cursor().is_none() { self.neighbour_of_chosen(show, gone) } else { None };
         take(show, self);
         self.let_go_of_songs(gone, chosen_goes);
         gone.iter().for_each(|song| show.let_go_of(*song));

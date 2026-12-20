@@ -664,9 +664,9 @@ better; the replies and the JSON are the same, and the JSON's fields keep their 
     9 songs came in: Zpěvník pro zkoušku (7), Christmas 2025 (2). 1 already in your library was left out.
 
 New and imported songs go into the library shown in the song list, and the reply says which;
-`--library NAME` or `--library none` chooses. The first opens there; while a playlist is listed,
-the playlist stays open on what it had. Titles should be unique: `song new` and
-`song rename` warn when another song has the title.
+`--library NAME` or `--library none` chooses. The first opens when the song list shows it; while a
+playlist is listed, or a library that doesn't have it, what is open stays open. Titles should be
+unique: `song new` and `song rename` warn when another song has the title.
 
 **What `song import` reads:** plain text in any common encoding (UTF-8, UTF-16, and the older
 Windows encodings for Russian, Ukrainian and Western languages), with section names such as

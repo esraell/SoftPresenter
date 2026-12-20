@@ -4600,8 +4600,7 @@ mod tests {
 
     /// Songs deleted as the app deletes them (`delete_songs` in `main.rs`).
     fn delete(show: &mut Show, state: &mut HomeState, gone: &[usize]) {
-        let on_screen = show.live().is_some();
-        let opens = state.take_songs_away(show, gone, on_screen, |show, state| {
+        let opens = state.take_songs_away(show, gone, |show, state| {
             let places = crate::removed::GoneSongs::new(show, state, gone).places_in(&state.services);
             state.delete_songs(gone, &places);
         });

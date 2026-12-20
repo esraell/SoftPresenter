@@ -331,8 +331,7 @@ impl crate::App {
         }
         let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
         let state = &mut running.home_state;
-        let on_screen = self.show.live().is_some();
-        let opens = state.take_songs_away(&mut self.show, &taken, on_screen, |_, state| {
+        let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
             let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
             state.removed_songs.extend(taken.iter().copied());
             for library in &mut state.libraries {
