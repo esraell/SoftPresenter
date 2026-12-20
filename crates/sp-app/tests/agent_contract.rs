@@ -61,7 +61,6 @@ const SOCKET_PATH_MOST: usize = 100;
 
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
-const CCLI_LICENCE: &str = "§1.21 CCLI licence";
 const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
@@ -524,16 +523,16 @@ fn today_the_settings_help_offers_keys_that_settings_set_refuses() {
     copy.quit();
 }
 
-/// The window takes any text as the CCLI licence; the command takes digits only.
+/// §1.21: the command takes any text on one line as the CCLI licence, as the window's field does.
 #[test]
-fn today_the_command_takes_a_ccli_licence_of_digits_only() {
-    let Some(run) = Run::new("today_the_command_takes_a_ccli_licence_of_digits_only") else { return };
-    let why = pinned(CCLI_LICENCE);
+fn the_command_takes_a_ccli_licence_of_any_text_as_the_window_does() {
+    let Some(run) = Run::new("the_command_takes_a_ccli_licence_of_any_text") else { return };
     let copy = run.start();
-    let refused = copy.sp(&["settings", "set", "ccli_licence=CSPL-12345"]);
-    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
-    assert!(refused.text().contains("digits only"), "{why}: {refused:?}");
-    copy.ok(&["settings", "set", "ccli_licence=12345"]);
+    copy.ok(&["settings", "set", "ccli_licence=CSPL-12345"]);
+    let settings = copy.ok(&["settings"]);
+    assert_eq!(settings.data()["ccli_licence"], "CSPL-12345", "{}", settings.reply);
+    let refused = copy.sp(&["settings", "set", "ccli_licence=12\n34"]);
+    assert_eq!(refused.reply["code"], "bad_request", "a line break is refused: {refused:?}");
     copy.quit();
 }
 

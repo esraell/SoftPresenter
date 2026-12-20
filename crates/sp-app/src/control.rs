@@ -2568,7 +2568,7 @@ Screens and settings
   settings                     the choices kept between runs
   groups                       each group's colour, and the letter key that jumps to it
   settings set key=value…      transition=KIND[:SECONDS] media_transition=… copyright=never|first|
-                               last|every ccli_licence=N start_audience=on|off continuous=on|off
+                               last|every ccli_licence=TEXT start_audience=on|off continuous=on|off
                                end_mark=on|off (a mark under a song's last slide as sung)
                                end_look_mark=star|dash|degree|bullet|dot|small-square|square
                                end_look_size=40-160 end_look_colour=words|#RRGGBB

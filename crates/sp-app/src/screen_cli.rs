@@ -863,7 +863,7 @@ impl crate::App {
                      end_look_mark=star|dash|degree|bullet|dot|small-square|square end_look_size=40-160 \
                      end_look_colour=words|#RRGGBB end_look_place=under|bottom end_look_under=each|last \
                      church_languages=CODE,… \
-                     ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
+                     ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
                      keys_on_buttons=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
@@ -951,11 +951,19 @@ impl crate::App {
                     said.push(format!("copyright line {}", show.name().to_lowercase()));
                     changes.push(Box::new(move |state| state.copyright_show = show));
                 }
+                // Any text on one line, as Settings › Slides' field takes it (a licence may have
+                // letters: CSPL-12345).
                 "ccli_licence" | "ccli" | "licence" | "license" => {
-                    if !value.chars().all(|c| c.is_ascii_digit()) {
-                        return Err(format!("A CCLI licence number is digits only, not {value}."));
+                    if value.contains(['\n', '\r']) {
+                        let said = "A CCLI licence is one line.";
+                        crate::control::note_refusal(
+                            said,
+                            crate::commands::codes::Code::BadRequest,
+                            serde_json::json!({}),
+                        );
+                        return Err(said.to_owned());
                     }
-                    let value = value.to_owned();
+                    let value = value.trim().to_owned();
                     said.push(format!("CCLI licence {value}"));
                     changes.push(Box::new(move |state| state.ccli_licence = value));
                 }
