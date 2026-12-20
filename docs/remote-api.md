@@ -550,6 +550,11 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     with the settings, and became commands after room phones were given what they have;
   - **the video inputs:** `inputs` and every `media input` command, made commands after room
     phones were given what they have (`media show` of an input tile stays open);
+  - **the other commands made after room phones were given what they have:** `song words`,
+    `song loop`, `audio track move|rename|remove`, `audio playlist use|rename` and `canva stop`.
+    Making a song, a slide or an audio playlist stays open, with the options that do in one step
+    what a room phone could in two (`song new … --theme|--template|--playlist`, `slide add …
+    --blank|--media`), and so does `audio pause on|off`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
     words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to

@@ -649,6 +649,12 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // what they have, and none of it for them. Showing a tile (`media show`) stays open.
         ("inputs", _) => Some(1),
         ("media", "input") => Some(2),
+        // Made commands after room phones were given what they have, and none of it for them: a
+        // song's words and its loop, the Audio tab's tracks and its playlist chosen or renamed,
+        // and stopping Canva Sync's sign-in or sync. Making a song, a slide or an audio playlist
+        // stays open, with the options that do in one step what a room phone could in two.
+        ("song", "words" | "loop") | ("audio", "track") | ("canva", "stop") => Some(2),
+        ("audio", "playlist") if matches!(word(2).as_str(), "use" | "rename") => Some(3),
         ("video", "level") => Some(2),
         ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
         // The outputs send song words and notices off the box: set up by the admin, listed by all.
@@ -2456,12 +2462,6 @@ mod tests {
         "media-playlist delete Loop --yes",
         "audio playlist new Walk-in",
         "audio playlist delete Walk-in",
-        "audio playlist use Walk-in",
-        "audio playlist rename Walk-in to Prelude",
-        "audio track move Prelude to 1",
-        "audio track rename Prelude to Organ",
-        "audio track remove Prelude",
-        "song words Amazing x",
         "slide add Amazing --blank",
         "slide add Amazing after 1 --media Welcome",
         "song new Hymn --playlist Sunday at 1",
@@ -2476,7 +2476,8 @@ mod tests {
     ];
 
     /// What stays with the admin, though Control may send it: settings of any kind, the screens'
-    /// setup and deleting what is kept on the box. Said in Room's words.
+    /// setup, deleting what is kept on the box, and commands made after room phones were given
+    /// what they have. Said in Room's words.
     const ROOM_ADMIN: &[&str] = &[
         "settings set continuous=on",
         "settings set end_mark=off",
@@ -2504,6 +2505,15 @@ mod tests {
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
+        "song words Amazing x",
+        "song loop Amazing on",
+        "SONG LOOP Amazing off",
+        "audio track move Prelude to 1",
+        "audio track rename Prelude to Organ",
+        "audio track remove Prelude",
+        "audio playlist use Walk-in",
+        "audio playlist rename Walk-in to Prelude",
+        "canva stop",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -2568,7 +2578,7 @@ mod tests {
         ("inputs", &["*"]),
         ("media-playlist", &[]),
         ("voxlive", &["look"]),
-        ("canva", &["divider"]),
+        ("canva", &["divider", "stop"]),
         // The room's code is on its screen: a room phone gets none of the sound desk.
         ("mixer", &["*"]),
         // Nor of a Stream Deck plugged into the box, which the admin sets up.
@@ -2579,7 +2589,8 @@ mod tests {
         ("messages", &[]),
         ("props", &[]),
         ("macros", &[]),
-        ("audio", &[]),
+        // The Audio tab's tracks; its playlist chosen or renamed is in [`ROOM_THIRD_WORDS`].
+        ("audio", &["track"]),
         ("next", &[]),
         ("previous", &[]),
         ("prev", &[]),
@@ -2603,7 +2614,7 @@ mod tests {
         ("macro", &["startup", "delete"]),
         ("announce", &[]),
         ("bible", &["language", "remove"]),
-        ("song", &["delete"]),
+        ("song", &["delete", "words", "loop"]),
         ("job", &[]),
         ("search", &[]),
         ("group", &[]),
@@ -2639,6 +2650,10 @@ mod tests {
         ("outputs", &[]),
         ("output", &["add", "set", "remove", "delete", "pause", "resume", "test"]),
     ];
+
+    /// Shapes Room's own list refuses by their third word, which [`ROOM_DECISIONS`] can't say by
+    /// the second: the Audio tab's playlist chosen or renamed (making and deleting one stay open).
+    const ROOM_THIRD_WORDS: &[(&str, &str, &[&str])] = &[("audio", "playlist", &["use", "rename"])];
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
     /// pages are set at the computer: `refused_here` to every page and Stream Deck key, in every
@@ -3001,6 +3016,12 @@ mod tests {
             );
         }
         let refuses = |line: &str| room_refuses(&words(line));
+        for (first, second, thirds) in ROOM_THIRD_WORDS {
+            assert_eq!(refuses(&format!("{first} {second} frobnicate X")), None, "{first} {second}");
+            for third in *thirds {
+                assert!(refuses(&format!("{first} {second} {third} X")).is_some(), "{first} {second} {third}");
+            }
+        }
         for (word, refused) in ROOM_DECISIONS {
             if refused.contains(&"*") {
                 assert_eq!(refuses(word), Some(1), "{word}");
@@ -3034,7 +3055,10 @@ mod tests {
             let decided = ROOM_DECISIONS
                 .iter()
                 .find(|(have, _)| *have == word(0))
-                .is_some_and(|(_, refused)| refused.contains(&"*") || refused.contains(&word(1).as_str()));
+                .is_some_and(|(_, refused)| refused.contains(&"*") || refused.contains(&word(1).as_str()))
+                || ROOM_THIRD_WORDS.iter().any(|(first, second, thirds)| {
+                    word(0) == *first && word(1) == *second && thirds.contains(&word(2).as_str())
+                });
             assert!(decided, "{line} is refused by Room's list, but no decision says so");
         }
     }
