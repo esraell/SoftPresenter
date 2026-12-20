@@ -125,7 +125,9 @@ impl crate::App {
                 let _ = reply.send(reply_now);
             }
             Ok(policy::Kind::SetsUp) if call.check => {
-                let _ = reply.send(self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed));
+                // A refusal with its code, as a command's (`not_found`, `changed`; else `failed`).
+                let checked = self.mcp_screen_setup(&request.args, &call);
+                let _ = reply.send(checked.unwrap_or_else(|why| crate::control::refusal_of(why, "screen")));
             }
             Ok(_) if call.check => {
                 let _ = reply.send(Reply::done("Allowed."));
@@ -136,7 +138,8 @@ impl crate::App {
                 self.history.by = crate::By::Assistant;
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
-                    self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
+                    self.mcp_screen_setup(&request.args, &call)
+                        .unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
                 } else {
                     self.control(el, &request.args)
                 };

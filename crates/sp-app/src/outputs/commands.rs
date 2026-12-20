@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::config::{self, Kind, OutputConfig};
 use super::{Asked, Outputs};
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 
@@ -33,18 +34,56 @@ const NOT_FOR_ASSISTANTS: &str = "That is done at the computer, never by an AI a
 /// Where a webhook's secret is kept in the system's store, under the output's id.
 pub(super) const SECRET_SERVICE: &str = "SoftPresenter webhook";
 
-pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
+/// A command refused, in words, with the code its reply carries (`commands::codes`). Words from
+/// the settings' readers (`config`) say the command was written wrong, so they are `usage`.
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub code: Code,
+    pub text: String,
+}
+
+impl Refused {
+    fn new(code: Code, text: impl Into<String>) -> Refused {
+        Refused { code, text: text.into() }
+    }
+
+    /// No output of the id asked for: `not_found`.
+    pub(super) fn no_output(id: &str) -> Refused {
+        Refused::new(
+            Code::NotFound,
+            tf("outputs.not_found", "There's no output {id}. See: sp output list", &[("id", id)]),
+        )
+    }
+
+    /// As the reply says it; one for an output that isn't there names what was looked for
+    /// (`data.param`), as every other command's does.
+    pub(super) fn reply(self) -> Reply {
+        let not_found = self.code == Code::NotFound;
+        let mut reply = Reply::refused(self.code, self.text);
+        if not_found {
+            reply.put("param", json!("output"));
+        }
+        reply
+    }
+}
+
+impl From<String> for Refused {
+    fn from(text: String) -> Refused {
+        Refused::new(Code::Usage, text)
+    }
+}
+
+pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
     let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
     let rest = words.get(1..).unwrap_or_default();
     if asked == Asked::Assistant && !matches!(verb.as_str(), "" | "list") {
-        return Err(NOT_FOR_ASSISTANTS.to_owned());
+        return Err(Refused::new(Code::RefusedAssistant, NOT_FOR_ASSISTANTS));
     }
     if asked == Asked::Device && !matches!(verb.as_str(), "" | "list") {
-        return Err(t(
-            "outputs.admin_only",
-            "Outputs are set up at the computer, or from a page signed in with the password.",
-        )
-        .to_owned());
+        return Err(Refused::new(
+            Code::RefusedRole,
+            t("outputs.admin_only", "Outputs are set up at the computer, or from a page signed in with the password."),
+        ));
     }
     match verb.as_str() {
         "" | "list" if rest.is_empty() => Ok(list(outputs, asked)),
@@ -83,7 +122,7 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
             };
             Ok(Reply::with(text, json!({"id": id, "paused": paused})))
         }
-        _ => Err(usage()),
+        _ => Err(usage().into()),
     }
 }
 
@@ -91,29 +130,26 @@ fn usage() -> String {
     tf("outputs.usage", "Write it as: {usage}", &[("usage", USAGE)])
 }
 
-/// A files output names a folder on the computer: never set up or changed from a page.
-fn refuse_files_to_page(kind: Kind, asked: Asked) -> Result<(), String> {
+/// A files output names a folder on the computer: never set up or changed from a page
+/// (`refused_here`).
+fn refuse_files_to_page(kind: Kind, asked: Asked) -> Result<(), Refused> {
     if kind == Kind::Files && asked == Asked::Page {
-        return Err(crate::remote::policy::AtComputer::OutputFiles.words().to_owned());
+        return Err(Refused::new(Code::RefusedHere, crate::remote::policy::AtComputer::OutputFiles.words()));
     }
     Ok(())
 }
 
 /// The output named by the one word in `words`, by its id, as `config::normal_id` writes it.
-fn one_output(outputs: &Outputs, words: &[String], asked: Asked) -> Result<usize, String> {
-    let [word] = words else { return Err(usage()) };
+fn one_output(outputs: &Outputs, words: &[String], asked: Asked) -> Result<usize, Refused> {
+    let [word] = words else { return Err(usage().into()) };
     let at = find(outputs, word)?;
     refuse_files_to_page(outputs.configs[at].kind, asked)?;
     Ok(at)
 }
 
-fn find(outputs: &Outputs, word: &str) -> Result<usize, String> {
+fn find(outputs: &Outputs, word: &str) -> Result<usize, Refused> {
     let id = config::normal_id(word);
-    outputs
-        .configs
-        .iter()
-        .position(|output| output.id == id)
-        .ok_or_else(|| tf("outputs.not_found", "There's no output {id}. See: sp output list", &[("id", &id)]))
+    outputs.configs.iter().position(|output| output.id == id).ok_or_else(|| Refused::no_output(&id))
 }
 
 /// Each output, as the computer sees it, or (for a page or an assistant) without where it sends
@@ -194,13 +230,16 @@ fn take_options(output: &mut OutputConfig, words: &[String]) -> Result<(), Strin
     Ok(())
 }
 
-fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
-    let [kind, target, options @ ..] = words else { return Err(usage()) };
+fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
+    let [kind, target, options @ ..] = words else { return Err(usage().into()) };
     let kind = Kind::from_word(kind).ok_or_else(usage)?;
     refuse_files_to_page(kind, asked)?;
     if outputs.configs.len() >= config::MOST_OUTPUTS {
         let most = config::MOST_OUTPUTS.to_string();
-        return Err(tf("outputs.too_many", "There can be at most {most} outputs.", &[("most", &most)]));
+        return Err(Refused::new(
+            Code::Failed,
+            tf("outputs.too_many", "There can be at most {most} outputs.", &[("most", &most)]),
+        ));
     }
     let target = normal_target(kind, target, asked)?;
     let mut output = OutputConfig::new(config::free_id(kind, &outputs.configs), kind, target);
@@ -233,7 +272,7 @@ fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
 }
 
 /// A target as kept: an OSC address as `host:port`, a webhook's address written out again.
-fn normal_target(kind: Kind, text: &str, asked: Asked) -> Result<String, String> {
+fn normal_target(kind: Kind, text: &str, asked: Asked) -> Result<String, Refused> {
     if asked != Asked::Computer {
         refuse_this_computer(kind, text)?;
     }
@@ -271,19 +310,21 @@ fn this_computer(host: &str) -> bool {
 
 /// From a page, an output doesn't send to this computer itself: its services that listen only
 /// there are the computer's, and a test's answer would tell a page about them. Set up at the
-/// computer, it may (Node-RED or a show program on the same computer).
-fn refuse_this_computer(kind: Kind, text: &str) -> Result<(), String> {
+/// computer, it may (Node-RED or a show program on the same computer): `refused_here`.
+fn refuse_this_computer(kind: Kind, text: &str) -> Result<(), Refused> {
     let host = match kind {
         Kind::Osc => config::osc_target(text)?.0,
         Kind::Webhook => config::webhook_url(text)?.host,
         Kind::Files => return Ok(()),
     };
     if this_computer(&host) {
-        return Err(t(
-            "outputs.this_computer_page",
-            "From the remote page, an output can't send to this computer itself: set that up at the computer.",
-        )
-        .to_owned());
+        return Err(Refused::new(
+            Code::RefusedHere,
+            t(
+                "outputs.this_computer_page",
+                "From the remote page, an output can't send to this computer itself: set that up at the computer.",
+            ),
+        ));
     }
     Ok(())
 }
@@ -349,22 +390,22 @@ pub fn refuse_page_target_here_within(args: &[String], wait: std::time::Duration
 }
 
 /// A new secret for a webhook, kept in the system's store under its id before it is shown.
-fn keep_new_secret(outputs: &Outputs, id: &str) -> Result<String, String> {
+fn keep_new_secret(outputs: &Outputs, id: &str) -> Result<String, Refused> {
     use aws_lc_rs::rand::SecureRandom;
     let mut bytes = [0u8; 32];
     aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| t("outputs.no_random", "A secret couldn't be made. Try again.").to_owned())?;
+        .map_err(|_| Refused::new(Code::Failed, t("outputs.no_random", "A secret couldn't be made. Try again.")))?;
     let secret = format!("spwh_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-    outputs.secrets.set(SECRET_SERVICE, id, &secret)?;
+    outputs.secrets.set(SECRET_SERVICE, id, &secret).map_err(|problem| Refused::new(Code::Failed, problem))?;
     Ok(secret)
 }
 
 /// `set ID key=value…`: the settings of the output's kind, all of them or none.
-fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
-    let [word, settings @ ..] = words else { return Err(usage()) };
+fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
+    let [word, settings @ ..] = words else { return Err(usage().into()) };
     if settings.is_empty() {
-        return Err(usage());
+        return Err(usage().into());
     }
     let at = one_output(outputs, std::slice::from_ref(word), asked)?;
     let mut output = outputs.configs[at].clone();
@@ -381,7 +422,7 @@ fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
             ("rate", Kind::Osc) => output.rate = Some(config::parse_rate(value)?),
             ("events", Kind::Osc | Kind::Webhook) => output.events = config::parse_events(value, output.kind)?,
             ("secret", Kind::Webhook) if value.trim().eq_ignore_ascii_case("new") => new_secret = true,
-            _ => return Err(settings_problem(&output)),
+            _ => return Err(settings_problem(&output).into()),
         }
     }
     output.check()?;
@@ -466,8 +507,16 @@ mod tests {
         assert!(run_line(&mut outputs, "resume osc-1", Asked::Computer).ok);
         assert!(!outputs.configs[0].paused);
         assert!(run_line(&mut outputs, "remove osc-1", Asked::Computer).ok);
-        assert!(!run_line(&mut outputs, "remove osc-1", Asked::Computer).ok, "gone");
-        assert!(!run_line(&mut outputs, "add osc 8.8.8.8:53", Asked::Computer).ok, "outside the network");
+        let gone = run_line(&mut outputs, "remove osc-1", Asked::Computer);
+        assert!(!gone.ok, "gone");
+        assert_eq!((gone.code.as_deref(), &gone.data["param"]), (Some("not_found"), &json!("output")));
+        let outside = run_line(&mut outputs, "add osc 8.8.8.8:53", Asked::Computer);
+        assert!(!outside.ok, "outside the network");
+        // A command written wrong, a bad address among them, is `usage`.
+        assert_eq!(outside.code.as_deref(), Some("usage"));
+        for line in ["add osc nowhere", "add webhook ftp://x", "set files-1 rate=5", "frobnicate", "remove"] {
+            assert_eq!(run_line(&mut outputs, line, Asked::Computer).code.as_deref(), Some("usage"), "{line}");
+        }
         assert!(!run_line(&mut outputs, "add folder /srv/x", Asked::Computer).ok, "no other word for a kind");
         assert!(!run_line(&mut outputs, "add osc 10.0.0.2:9 --frobnicate", Asked::Computer).ok);
         outputs.stop();
@@ -604,6 +653,7 @@ mod tests {
         ] {
             let reply = run_line(&mut outputs, &line, Asked::Page);
             assert!(!reply.ok && reply.text == at_computer, "{line}: {}", reply.text);
+            assert_eq!(reply.code.as_deref(), Some("refused_here"), "{line}");
         }
         assert!(run_line(&mut outputs, "add osc 192.168.1.30:9000", Asked::Page).ok, "the admin's page may");
         // Not to this computer itself, however it is written.
@@ -619,21 +669,26 @@ mod tests {
         ] {
             let reply = run_line(&mut outputs, line, Asked::Page);
             assert!(!reply.ok && reply.text.contains("this computer"), "{line}: {}", reply.text);
+            assert_eq!(reply.code.as_deref(), Some("refused_here"), "{line}");
         }
         assert!(run_line(&mut outputs, "pause webhook-1", Asked::Page).ok);
         // A test is held for the app to send its reply when it is done.
         assert!(run_line(&mut outputs, "test osc-1", Asked::Page).ok);
         assert_eq!(outputs.take_test_due(), Some(("osc-1".to_owned(), Asked::Page)));
-        assert!(!run_line(&mut outputs, "test osc-9", Asked::Computer).ok);
+        let missing = run_line(&mut outputs, "test osc-9", Asked::Computer);
+        assert!(!missing.ok);
+        assert_eq!((missing.code.as_deref(), &missing.data["param"]), (Some("not_found"), &json!("output")));
         assert_eq!(outputs.take_test_due(), None);
         for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5", "test osc-1"] {
             let reply = run_line(&mut outputs, line, Asked::Assistant);
             assert!(!reply.ok && reply.text == NOT_FOR_ASSISTANTS, "{line}");
+            assert_eq!(reply.code.as_deref(), Some("refused_assistant"), "{line}");
             // A device paired, or a Stream Deck's key, whatever role let it by: never the admin.
             let reply = crate::i18n::with_language(crate::i18n::Language::English, || {
                 run_line(&mut outputs, line, Asked::Device)
             });
             assert!(!reply.ok && reply.text.contains("signed in with the password"), "{line}: {}", reply.text);
+            assert_eq!(reply.code.as_deref(), Some("refused_role"), "{line}");
         }
         assert_eq!(outputs.take_test_due(), None, "no test held for a device");
         for asked in [Asked::Page, Asked::Device, Asked::Assistant] {

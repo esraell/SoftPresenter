@@ -30,6 +30,7 @@ use serde_json::json;
 use super::config::{Format, Header, Kind, Rule, SourceConfig};
 use super::engine::Sources;
 use super::run::{self, Limits};
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 
@@ -42,6 +43,43 @@ const USAGE: &str = "source list | add NAME KIND ADDRESS [--format F] [--every S
 /// The longest a value is shown in `source test`'s text.
 const LONGEST_SHOWN: usize = 200;
 
+/// A command refused, with the code its reply carries (`commands::codes`). Words about the
+/// command's own words (its usage, an option, a kind, settings that don't read) are `usage`.
+struct Refused {
+    code: Code,
+    text: String,
+}
+
+impl From<String> for Refused {
+    fn from(text: String) -> Refused {
+        Refused { code: Code::Usage, text }
+    }
+}
+
+impl Refused {
+    /// As the reply says it; one for a source that isn't there names what was looked for
+    /// (`data.param`), as every other command's does.
+    fn reply(self) -> Reply {
+        let not_found = self.code == Code::NotFound;
+        let mut reply = Reply::refused(self.code, self.text);
+        if not_found {
+            reply.put("param", json!("source"));
+        }
+        reply
+    }
+}
+
+/// No source called `name`: `not_found`.
+fn no_such(name: &str) -> Refused {
+    Refused { code: Code::NotFound, text: tf("sources.no_such", "There is no source named {name}.", &[("name", name)]) }
+}
+
+/// What the engine refused for the source `name`: `not_found` when there is no such source,
+/// else `failed`.
+fn by_engine<'a>(sources: &'a Sources, name: &'a str) -> impl Fn(String) -> Refused + 'a {
+    move |text| Refused { code: if sources.config(name).is_none() { Code::NotFound } else { Code::Failed }, text }
+}
+
 /// Carries out one `source` command: `words` are the words after `source`. `test` waits for
 /// the network: from the window's thread, use [`test_in_background`].
 pub fn run(sources: &Sources, words: &[String]) -> Reply {
@@ -52,14 +90,14 @@ pub fn run(sources: &Sources, words: &[String]) -> Reply {
         "add" => add(sources, rest),
         "edit" => edit(sources, rest),
         "remove" | "delete" => one_name(rest).and_then(|name| {
-            sources.remove(name)?;
+            sources.remove(name).map_err(by_engine(sources, name))?;
             Ok(Reply::with(
                 tf("sources.removed", "Removed the source {name}.", &[("name", name)]),
                 json!({"name": name}),
             ))
         }),
         "pause" => one_name(rest).and_then(|name| {
-            sources.set_paused(name, true)?;
+            sources.set_paused(name, true).map_err(by_engine(sources, name))?;
             Ok(Reply::with(
                 tf(
                     "sources.paused",
@@ -70,23 +108,23 @@ pub fn run(sources: &Sources, words: &[String]) -> Reply {
             ))
         }),
         "resume" => one_name(rest).and_then(|name| {
-            sources.set_paused(name, false)?;
+            sources.set_paused(name, false).map_err(by_engine(sources, name))?;
             Ok(Reply::with(
                 tf("sources.resumed", "The source {name} runs again.", &[("name", name)]),
                 json!({"name": name, "paused": false}),
             ))
         }),
         "test" => to_test(sources, rest).map(|config| test(&config, sources.limits())),
-        _ => Err(usage()),
+        _ => Err(usage().into()),
     };
-    result.unwrap_or_else(Reply::failed)
+    result.unwrap_or_else(Refused::reply)
 }
 
 /// `source test` on a thread of its own: `done` is called with the reply, there.
 pub fn test_in_background(sources: &Sources, words: &[String], done: impl FnOnce(Reply) + Send + 'static) {
     let config = match to_test(sources, words) {
         Ok(config) => config,
-        Err(problem) => return done(Reply::failed(problem)),
+        Err(problem) => return done(problem.reply()),
     };
     let limits = sources.limits();
     let done = Arc::new(Mutex::new(Some(done)));
@@ -108,10 +146,10 @@ fn usage() -> String {
     tf("sources.usage", "Write it as: {usage}", &[("usage", USAGE)])
 }
 
-fn one_name(words: &[String]) -> Result<&str, String> {
+fn one_name(words: &[String]) -> Result<&str, Refused> {
     match words {
         [name] => Ok(name.as_str()),
-        _ => Err(usage()),
+        _ => Err(usage().into()),
     }
 }
 
@@ -138,7 +176,7 @@ fn list(sources: &Sources) -> Reply {
     Reply::with(lines.join("\n"), json!({"sources": data}))
 }
 
-fn add(sources: &Sources, words: &[String]) -> Result<Reply, String> {
+fn add(sources: &Sources, words: &[String]) -> Result<Reply, Refused> {
     let config = match words {
         [flag, text] if flag == "--json" => from_json(text)?,
         [name, kind, url, rest @ ..] => {
@@ -148,18 +186,19 @@ fn add(sources: &Sources, words: &[String]) -> Result<Reply, String> {
             config.note_link();
             config
         }
-        _ => return Err(usage()),
+        _ => return Err(usage().into()),
     };
     let name = config.name.clone();
-    sources.add(config)?;
+    // Settings that don't read are `usage` (checked here first, as the engine checks them
+    // again); a name taken, or too many sources, `failed`.
+    config.check()?;
+    sources.add(config).map_err(|text| Refused { code: Code::Failed, text })?;
     Ok(Reply::with(tf("sources.added", "Added the source {name}.", &[("name", &name)]), json!({"name": name})))
 }
 
-fn edit(sources: &Sources, words: &[String]) -> Result<Reply, String> {
-    let [name, rest @ ..] = words else { return Err(usage()) };
-    let mut config = sources
-        .config(name)
-        .ok_or_else(|| tf("sources.no_such", "There is no source named {name}.", &[("name", name)]))?;
+fn edit(sources: &Sources, words: &[String]) -> Result<Reply, Refused> {
+    let [name, rest @ ..] = words else { return Err(usage().into()) };
+    let mut config = sources.config(name).ok_or_else(|| no_such(name))?;
     let (kind, url, follow_link) = (config.kind, config.url.clone(), config.follow_link);
     match rest {
         [flag, text] if flag == "--json" => {
@@ -177,17 +216,16 @@ fn edit(sources: &Sources, words: &[String]) -> Result<Reply, String> {
         config.follow_link = follow_link;
     }
     let name = config.name.clone();
-    sources.replace(config)?;
+    config.check()?;
+    sources.replace(config).map_err(by_engine(sources, &name))?;
     Ok(Reply::with(tf("sources.edited", "Changed the source {name}.", &[("name", &name)]), json!({"name": name})))
 }
 
 /// The source `source test` tries: a saved one, or one given as for `add` (not saved).
-fn to_test(sources: &Sources, words: &[String]) -> Result<SourceConfig, String> {
+fn to_test(sources: &Sources, words: &[String]) -> Result<SourceConfig, Refused> {
     let config = match words {
         [flag, text] if flag == "--json" => from_json(text)?,
-        [name] => sources
-            .config(name)
-            .ok_or_else(|| tf("sources.no_such", "There is no source named {name}.", &[("name", name)]))?,
+        [name] => sources.config(name).ok_or_else(|| no_such(name))?,
         [name, kind, url, rest @ ..] => {
             let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
             let mut config = SourceConfig::new(name, kind, url);
@@ -195,7 +233,7 @@ fn to_test(sources: &Sources, words: &[String]) -> Result<SourceConfig, String> 
             config.note_link();
             config
         }
-        _ => return Err(usage()),
+        _ => return Err(usage().into()),
     };
     config.check()?;
     Ok(config)

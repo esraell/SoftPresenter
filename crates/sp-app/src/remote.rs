@@ -104,14 +104,15 @@ impl server::Backend for Bridge {
         // A page's output never sends to this computer itself: a name it gives that resolves here
         // is refused as one written so is. Looking it up waits for the network, so it is done here,
         // on a thread of its own, before the app sees the command. Only a page signed in with the
-        // password gets that far; anyone else is refused by the policy.
+        // password gets that far; anyone else is refused by the policy. Refused as done at the
+        // computer only (`refused_here`), as a target written so is.
         if caller.via == policy::Via::Password && !crate::outputs::page_targets(&args).is_empty() {
             let send = Arc::clone(&self.send);
             // With no thread to look it up, the reply is dropped: the page is told it failed.
             let _ = std::thread::Builder::new().name("output lookup".into()).spawn(move || {
                 match crate::outputs::refuse_page_target_here_within(&args, OUTPUT_LOOKUP_WAIT) {
                     Some(refused) => {
-                        let _ = reply.send(Reply::failed(refused));
+                        let _ = reply.send(Reply::refused(Code::RefusedHere, refused));
                     }
                     None => {
                         send(ToApp::Command { caller, args, expect, ask, reply });

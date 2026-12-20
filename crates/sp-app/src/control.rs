@@ -405,7 +405,7 @@ fn unknown_command(word: &str) -> String {
 /// A command's refusal (`Err` from its handler) as a reply with its code: what the name it
 /// couldn't resolve was noted for; else `usage` when the words are the command's usage line (it
 /// starts with the command, typed in lower case); else `failed`.
-fn refusal_of(text: String, command: &str) -> Reply {
+pub(crate) fn refusal_of(text: String, command: &str) -> Reply {
     let noted = NOTED.with(|noted| noted.borrow_mut().take());
     if let Some(noted) = noted.filter(|noted| !noted.text.is_empty() && text.contains(&noted.text)) {
         let mut reply = Reply::refused(noted.code, text);
@@ -2782,9 +2782,15 @@ impl crate::App {
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
-            let Some(running) = self.running.as_ref() else { return Reply::failed("The app isn't ready.") };
+            let Some(running) = self.running.as_ref() else {
+                return Reply::refused(Code::NotReady, "The app isn't ready.").retry_after(Duration::from_secs(1));
+            };
+            // Sent with the order as it was read, and the playlists moved since: `changed`, naming
+            // the part to read again as an `expect` does.
             if let Err(problem) = check_playlist_order(rev, &running.home_state.services.order_rev()) {
-                return Reply::failed(problem);
+                let mut reply = Reply::refused(Code::Changed, problem);
+                reply.put("moved", serde_json::json!(["playlists"]));
+                return reply;
             }
         }
         let result = match word.as_str() {

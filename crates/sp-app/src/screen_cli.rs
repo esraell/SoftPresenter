@@ -321,7 +321,14 @@ impl crate::App {
             return Ok(Reply::with(question, serde_json::json!({"binding": binding})));
         }
         if call.screen_setup.as_deref() != Some(binding.as_str()) {
-            return Err("The screen setup changed while you were asked. Nothing was done. Ask again.".to_owned());
+            // What it acts on changed since it was read: `changed`.
+            let moved = "The screen setup changed while you were asked. Nothing was done. Ask again.";
+            crate::control::note_refusal(
+                moved,
+                crate::commands::codes::Code::Changed,
+                serde_json::json!({"moved": ["screens"]}),
+            );
+            return Err(moved.to_owned());
         }
         let said = format!("Updated the screen {}.", crate::mcp::quoted_name(&before.name, 200));
         state.screens[at] = after;

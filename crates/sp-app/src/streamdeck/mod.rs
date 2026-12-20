@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 use crate::host::{Host, LoopWaker};
 use sp_render::wgpu;
 
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::tf;
 use crate::remote::policy;
@@ -898,18 +899,17 @@ impl App {
                 continue;
             }
             let ndi_on_screen = self.live_ndi_item().is_some();
-            // A key is pressed by anyone at the deck: never the admin, whatever its layout's role.
-            let refused = policy::refusal_by(role, policy::Via::Deck, args)
-                .or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen));
-            if let Some(refused) = refused {
-                applog::problem("streamdeck", &format!("key {}: {refused}", key + 1));
+            // Refused as a page's command is, and said with its code as its reply would be.
+            if let Some((code, refused)) = key_refusal(role, args, ndi_on_screen) {
+                applog::problem("streamdeck", &format!("key {} ({}): {refused}", key + 1, code.word()));
                 continue;
             }
             // As for a page: files and folders on the computer stay closed while it runs.
             self.remote_call = true;
             self.run_control(el, args, Some(FROM), By::Page(FROM.to_owned()), false, move |reply| {
                 if !reply.ok {
-                    applog::problem("streamdeck", &format!("key {}: {}", key + 1, reply.text));
+                    let code = reply.code.as_deref().unwrap_or(Code::Failed.word());
+                    applog::problem("streamdeck", &format!("key {} ({code}): {}", key + 1, reply.text));
                 }
                 // Done, but with something to see to (a change not saved): said too.
                 for warned in &reply.warnings {
@@ -1036,6 +1036,15 @@ impl App {
     }
 }
 
+/// Why a key's command is refused, with the code a page's reply would carry
+/// (`policy::refusal_by_coded`, then what is on screen, as `remote_event` asks): a key is pressed
+/// by anyone at the deck, so it is never the admin, whatever its layout's role. `None` when it
+/// may be carried out.
+fn key_refusal(role: policy::Role, args: &[String], ndi_on_screen: bool) -> Option<(Code, String)> {
+    policy::refusal_by_coded(role, policy::Via::Deck, args)
+        .or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen).map(|refused| (Code::RefusedRole, refused)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,17 +1109,24 @@ mod tests {
             assert!(refused(closed), "{closed}");
         }
         // Nor, in a layout the file gives Control, setting up the outputs: a password sign-in's
-        // alone. Listing them is open.
-        let control = |text: &str| {
-            with_language(Language::English, || {
-                policy::refusal_by(policy::Role::Control, policy::Via::Deck, &words(text))
-            })
-        };
+        // alone, refused_role as a paired device's. Listing them is open.
+        let control =
+            |text: &str| with_language(Language::English, || key_refusal(policy::Role::Control, &words(text), false));
         for admin in ["output add osc 192.168.1.20:8000", "output remove webhook-1", "output pause osc-1"] {
-            assert!(control(admin).is_some_and(|why| why.contains("Stream Deck key")), "{admin}");
+            let (code, why) = control(admin).unwrap_or_else(|| panic!("{admin}"));
+            assert_eq!(code, Code::RefusedRole, "{admin}");
+            assert!(why.contains("Stream Deck key"), "{admin}: {why}");
         }
         assert_eq!(control("output list"), None);
         assert_eq!(control("next"), None);
+        // A key's refusals carry the codes a page's do: what no page may is refused_here, what
+        // the Buttons role may not is refused_role, as is muting an NDI item's sound kept with it.
+        let buttons =
+            |text: &str, ndi: bool| key_refusal(policy::Role::Buttons, &words(text), ndi).map(|(code, _)| code);
+        assert_eq!(buttons("remote off", false), Some(Code::RefusedHere));
+        assert_eq!(buttons("song delete 1", false), Some(Code::RefusedRole));
+        assert_eq!(buttons("video mute", true), Some(Code::RefusedRole));
+        assert_eq!(buttons("video mute", false), None);
     }
 
     #[test]

@@ -7918,7 +7918,10 @@ impl App {
             } else if let (Some(due), Some(outputs)) = (output_test, self.outputs.as_mut()) {
                 outputs.hold_test(due, send);
             } else {
-                send(control::Reply::failed("The app isn't ready."));
+                send(
+                    control::Reply::refused(commands::codes::Code::NotReady, "The app isn't ready.")
+                        .retry_after(Duration::from_secs(1)),
+                );
             }
         } else {
             log_command(args, from, reply.ok);

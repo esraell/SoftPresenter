@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::link::{Address, Attaching, typed_check};
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 
@@ -36,24 +37,31 @@ impl crate::App {
                     match *word {
                         "--code" => code = rest.next(),
                         "--check" => check = rest.next(),
-                        _ => return Reply::failed(ROOM_USAGE),
+                        _ => return Reply::refused(Code::Usage, ROOM_USAGE),
                     }
                 }
-                let (Some(code), Some(check)) = (code, check) else { return Reply::failed(ROOM_USAGE) };
+                // The command's words written wrong: `usage`.
+                let (Some(code), Some(check)) = (code, check) else { return Reply::refused(Code::Usage, ROOM_USAGE) };
                 let address = match Address::parse(address) {
                     Ok(address) => address,
-                    Err(problem) => return Reply::failed(problem),
+                    Err(problem) => return Reply::refused(Code::Usage, problem),
                 };
                 if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
-                    return Reply::failed(t("room.attach.code", "The code is the 6 figures shown at the box."));
+                    return Reply::refused(
+                        Code::Usage,
+                        t("room.attach.code", "The code is the 6 figures shown at the box."),
+                    );
                 }
                 let check = match typed_check(check) {
                     Ok(check) => check,
                     Err(_) => {
-                        return Reply::failed(t(
-                            "room.attach.check",
-                            "The key check is the 16 figures shown at the box, as 3FA2-0B1C-9D4E-77AA.",
-                        ));
+                        return Reply::refused(
+                            Code::Usage,
+                            t(
+                                "room.attach.check",
+                                "The key check is the 16 figures shown at the box, as 3FA2-0B1C-9D4E-77AA.",
+                            ),
+                        );
                     }
                 };
                 match super::link::start_attach(address.clone(), (*code).to_owned(), check) {
@@ -98,7 +106,7 @@ impl crate::App {
                     Err(problem) => Reply::failed(problem),
                 }
             }
-            _ => Reply::failed(ROOM_USAGE),
+            _ => Reply::refused(Code::Usage, ROOM_USAGE),
         }
     }
 

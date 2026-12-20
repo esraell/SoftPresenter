@@ -527,13 +527,9 @@ pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
 }
 
 /// Why a page or device in this role, come in `via` this way, may not send this command
-/// ([`refusal`], then [`admin_refusal`]); `None` when it may.
-pub fn refusal_by(role: Role, via: Via, args: &[String]) -> Option<String> {
-    refusal(role, args).or_else(|| admin_refusal(via, &as_carried_out(args)))
-}
-
-/// [`refusal_by`] with its reply's code: [`refusal_code`] for a role's refusal, `refused_role`
-/// for an admin's command from a paired device or a deck key.
+/// ([`refusal`], then [`admin_refusal`]), with its reply's code: [`refusal_code`] for a role's
+/// refusal, `refused_role` for an admin's command from a paired device or a deck key. `None`
+/// when it may.
 pub fn refusal_by_coded(role: Role, via: Via, args: &[String]) -> Option<(crate::commands::codes::Code, String)> {
     refusal(role, args).map(|refused| (refusal_code(role, args), refused)).or_else(|| {
         admin_refusal(via, &as_carried_out(args)).map(|refused| (crate::commands::codes::Code::RefusedRole, refused))
@@ -996,6 +992,12 @@ fn offered_bible(typed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::codes::Code;
+
+    /// [`refusal_by_coded`]'s words alone.
+    fn refusal_by(role: Role, via: Via, args: &[String]) -> Option<String> {
+        refusal_by_coded(role, via, args).map(|(_, why)| why)
+    }
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -2709,6 +2711,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{line} {via:?}"));
                 assert!(refused.contains("signed in with the password"), "{line} {via:?}: {refused}");
                 assert!(refused.contains(&line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")), "{refused}");
+                // The way in can't: refused_role, as a role's refusal is.
+                assert_eq!(
+                    refusal_by_coded(Role::Control, via, &words(line)).map(|(code, _)| code),
+                    Some(Code::RefusedRole)
+                );
             }
             // The narrower roles refuse it in their own words, however they came in.
             for role in [Role::Buttons, Role::Room, Role::Read, Role::Main] {
@@ -2723,8 +2730,14 @@ mod tests {
             }
         }
         // A files output stays the computer's, even for the admin.
+        // No page may: refused_here, done at the computer only.
         for line in ["output add files /srv/stream", "output set files-1 folder=/etc", "output test files-1"] {
             assert!(refusal_by(Role::Control, Via::Password, &words(line)).is_some(), "{line}");
+            assert_eq!(
+                refusal_by_coded(Role::Control, Via::Password, &words(line)).map(|(code, _)| code),
+                Some(Code::RefusedHere),
+                "{line}"
+            );
         }
         // Listing is open to every way in, in every role that reads.
         for line in ["outputs", "output", "output list"] {

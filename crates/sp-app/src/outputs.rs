@@ -366,19 +366,18 @@ impl Outputs {
     /// is done (`take_test_replies`). A running files output also writes all its files again.
     pub fn hold_test(&mut self, (id, asked): (String, Asked), send: impl FnOnce(Reply) + 'static) {
         let Some(config) = self.configs.iter().find(|config| config.id == id).cloned() else {
-            send(Reply::failed(crate::i18n::tf(
-                "outputs.not_found",
-                "There's no output {id}. See: sp output list",
-                &[("id", &id)],
-            )));
+            send(commands::Refused::no_output(&id).reply());
             return;
         };
         if self.held.iter().any(|held| held.id == id) {
-            send(Reply::failed(crate::i18n::tf(
-                "outputs.test_running",
-                "{id} is being tested already; its reply comes when that test is done.",
-                &[("id", &id)],
-            )));
+            send(Reply::refused(
+                crate::commands::codes::Code::Busy,
+                crate::i18n::tf(
+                    "outputs.test_running",
+                    "{id} is being tested already; its reply comes when that test is done.",
+                    &[("id", &id)],
+                ),
+            ));
             return;
         }
         if let Some(runner) = self.runners.iter().find(|runner| runner.config.id == id) {
@@ -413,9 +412,10 @@ impl Outputs {
         }
     }
 
-    /// Carries out one `output` command: `words` are the words after `output`.
+    /// Carries out one `output` command: `words` are the words after `output`. A refusal carries
+    /// its code (`commands::Refused`).
     pub fn command(&mut self, words: &[String], asked: Asked) -> Reply {
-        commands::run(self, words, asked).unwrap_or_else(Reply::failed)
+        commands::run(self, words, asked).unwrap_or_else(commands::Refused::reply)
     }
 
     /// The notices the outputs' threads gave since the last look.

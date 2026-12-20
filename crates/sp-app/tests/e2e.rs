@@ -8752,6 +8752,7 @@ fn only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_c
     ] {
         let refused = page.command(&mut paired, id, &args);
         assert_eq!(refused["ok"], false, "{args:?}: {refused}");
+        assert_eq!(refused["code"], "refused_role", "{args:?}: {refused}");
         assert!(refused["text"].as_str().is_some_and(|text| text.contains("signed in with the password")), "{refused}");
     }
     let listed = page.command(&mut paired, 5, &["output", "list"]);
@@ -8769,6 +8770,8 @@ fn only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_c
     for (n, target) in here.iter().enumerate() {
         let refused = page.command(&mut signed_in, 10 + n as u64, &["output", "add", "osc", target, "--paused"]);
         assert_eq!(refused["ok"], false, "{target}: {refused}");
+        // Refused by the lookup before the app sees it, with the code a target written so gets.
+        assert_eq!(refused["code"], "refused_here", "{target}: {refused}");
         assert!(refused["text"].as_str().is_some_and(|text| text.contains("this computer")), "{refused}");
     }
     // The computer's list: one output, which a page set up.
@@ -9042,6 +9045,8 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(moved["reply"]["ok"], true, "{moved}");
     let (stale, _) = ask(&mut socket, 14, &["playlist", "open", "1", "--rev", rev]);
     assert_eq!(stale["reply"]["ok"], false, "{stale}");
+    assert_eq!(stale["reply"]["code"], "changed", "{stale}");
+    assert_eq!(stale["reply"]["data"]["moved"], serde_json::json!(["playlists"]), "{stale}");
     assert!(stale["reply"]["text"].as_str().unwrap_or_default().contains("playlist order has changed"), "{stale}");
     assert_eq!(copy.ok(&["playlists"]).data, serde_json::json!(["Evening", "Service"]));
     assert_eq!(copy.status()["playlist"]["name"], "Service");

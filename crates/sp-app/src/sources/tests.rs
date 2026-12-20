@@ -580,7 +580,9 @@ fn the_engine_adds_pauses_lists_and_removes_sources_and_keeps_them() {
             ]),
         );
         assert!(reply.ok, "{}", reply.text);
-        assert!(!super::command(&sources, &words(&["add", "FUND", "file", "/x"])).ok, "names are one of a kind");
+        let taken = super::command(&sources, &words(&["add", "FUND", "file", data.to_str().expect("a path")]));
+        assert!(!taken.ok, "names are one of a kind");
+        assert_eq!(taken.code.as_deref(), Some("failed"));
         let listed = super::command(&sources, &words(&["list"]));
         let shown = format!("{} {}", listed.text, listed.data);
         assert!(listed.ok && shown.contains("fund") && shown.contains("remote"), "{shown}");
@@ -595,9 +597,27 @@ fn the_engine_adds_pauses_lists_and_removes_sources_and_keeps_them() {
         let reply = super::command(&sources, &words(&["edit", "fund", "--into", "fund2"]));
         assert!(reply.ok, "{}", reply.text);
         assert_eq!(sources.config("fund").and_then(|config| config.into).as_deref(), Some("fund2"));
-        assert!(!super::command(&sources, &words(&["edit", "fund", "--every", "0"])).ok);
+        let bad = super::command(&sources, &words(&["edit", "fund", "--every", "0"]));
+        assert!(!bad.ok);
+        assert_eq!(bad.code.as_deref(), Some("usage"), "{}", bad.text);
         assert!(super::command(&sources, &words(&["remove", "remote"])).ok);
-        assert!(!super::command(&sources, &words(&["remove", "remote"])).ok);
+        // A refusal carries its code: a source that isn't there is `not_found`, naming what was
+        // looked for; words written wrong are `usage`.
+        for line in
+            [&["remove", "remote"][..], &["pause", "remote"], &["edit", "remote", "--paused"], &["test", "remote"]]
+        {
+            let gone = super::command(&sources, &words(line));
+            assert!(!gone.ok, "{line:?}");
+            assert_eq!((gone.code.as_deref(), &gone.data["param"]), (Some("not_found"), &json!("source")), "{line:?}");
+        }
+        for line in [
+            &["frobnicate"][..],
+            &["remove"],
+            &["add", "x", "carrier-pigeon", "y"],
+            &["add", "x", "fetch", "https://example.org", "--bogus"],
+        ] {
+            assert_eq!(super::command(&sources, &words(line)).code.as_deref(), Some("usage"), "{line:?}");
+        }
         sources.wait_saved();
     }
     // Started again from what was saved: one source, paused, with its change.
