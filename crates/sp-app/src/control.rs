@@ -5665,11 +5665,28 @@ impl crate::App {
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
         }
+        // Looked up (or added to a playlist) without --show, the passage leaves the operator's
+        // window as it is: a command never takes the operator's view. A Bible slide open in
+        // an editor is not changed under it.
+        let editing_passage = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.editing.as_ref())
+            .is_some_and(|draft| self.bible_slots.contains(&draft.at.presentation));
+        if editing_passage && !show_it {
+            let said = "A Bible slide is open in the Edit view at the computer; look the passage up once it is closed.";
+            note_refusal(said, Code::EditingAtComputer, serde_json::json!({}));
+            return Err(said.to_owned());
+        }
         let (found, message, title, first) = {
             let running = self.running.as_mut().ok_or("The app isn't ready.")?;
             let state = &mut running.home_state;
-            state.bible_open = true;
-            state.editing = None;
+            // Put on screen, it is shown in the Bible view, as the window shows what goes on
+            // screen from there (the Edit view, over it, is closed).
+            if show_it {
+                state.bible_open = true;
+                state.editing = None;
+            }
             state.bible.lookup = reference.clone();
             state.bible.look_up_from_control(live);
             // Said back as the Bible page names it to the operator, in the language typed; the

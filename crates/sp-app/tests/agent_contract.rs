@@ -689,6 +689,29 @@ fn another_bible_template_for_the_main_theme_gives_the_boxes_out_again_as_the_wi
     copy.quit();
 }
 
+/// §1.21: `bible REFERENCE` without `--show` leaves the operator's window as it is: an Edit view
+/// open at the computer stays open (a command never takes the operator's view).
+#[test]
+fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
+    let Some(run) = Run::new("a_passage_looked_up_leaves_the_operators_edit_view_open") else { return };
+    let copy = run.start();
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.ok(&["redo"]).text().contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let looked = copy.ok(&["bible", "John 3:16"]);
+    assert!(looked.text().contains("on the Bible page"), "{looked:?}");
+    copy.ok(&["bible", "John 3:17", "--add", "to", "Sunday"]);
+    assert!(editing(), "the Edit view is still open");
+    copy.quit();
+}
+
 /// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
 /// command's copy never joins the playlist, even with it open.
 #[test]

@@ -903,7 +903,7 @@ and an OSC output's or webhook's `events`.
 
 | Command | Does |
 |---|---|
-| `bible REFERENCE` | Looks a passage up on the Bible page, with the translations and options chosen there |
+| `bible REFERENCE` | Looks a passage up on the Bible page, with the translations and options chosen there, leaving the operator's window as it is (an open Edit view stays open; with a Bible slide open in it, it is refused with `editing_at_computer`); only `--show` goes to the Bible view |
 | `bible REFERENCE --show` | The same, and puts its first verse on screen; `next` and `previous` then go verse by verse (with a slide a verse, on through the passage's chapter) |
 | `bible REFERENCE --add [to PLAYLIST]` | Looks it up and keeps it in a playlist, as the page's + Add does; the same passage in the same translations, there already, goes in again and the reply says where both are ("Added John 3:16 to Sunday again: it is items 2 and 5 now.") |
 | `bible text REFERENCE` | The passage's verses, slide by slide, made with the Bible page's translations and options as looking it up would make them, but leaving the page as it is (what it shows, what is typed in it, and the view the window is in): for a script or an assistant reading a passage while the operator uses the page |
