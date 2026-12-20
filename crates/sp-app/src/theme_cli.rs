@@ -172,8 +172,10 @@ impl crate::App {
         Ok(Reply::with(numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `bible rows BIBLE…`: the translations shown, first to last (the first in the main box with
-    /// its reference, the second in the translation box), as choosing them on the page does.
+    /// `bible rows BIBLE…`: the translations shown, first to last, as choosing them on the page
+    /// does ([`crate::home::BiblePage::set_bibles`]): a row that stays keeps its boxes; four at
+    /// most, each Bible once (`bad_request` otherwise, as the page has no more rows and greys a
+    /// Bible another row shows).
     fn bible_rows(&mut self, words: &[String]) -> Result<Reply, String> {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let shelf: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.short.clone()).collect();
@@ -201,9 +203,20 @@ impl crate::App {
                 .map_or_else(|| find("Bible", &names, typed), Ok)?;
             chosen.push(at);
         }
-        state.bible.rows =
-            chosen.iter().map(|at| crate::home::BibleRow { bible: Some(*at), verse: None, reference: None }).collect();
-        state.bible.assign_boxes();
+        if let Err(refused) = state.bible.set_bibles(&chosen) {
+            let said = match refused {
+                crate::home::BiblesRefused::TooMany => format!(
+                    "The Bible page shows {} translations at most, not {}.",
+                    crate::home::BiblePage::MAX_ROWS,
+                    chosen.len()
+                ),
+                crate::home::BiblesRefused::Twice(at) => {
+                    format!("{} is named twice; a Bible shows in one row.", shelf[at])
+                }
+            };
+            crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+            return Err(said);
+        }
         let said: Vec<&str> = chosen.iter().map(|at| shelf[*at].as_str()).collect();
         Ok(Reply::done(format!("The Bible page shows {}.", said.join(", then "))))
     }
@@ -495,17 +508,25 @@ impl crate::App {
                 if self.themes[at].id.is_nil() {
                     return Err("The Built-in theme stays; it can be changed but not deleted.".to_owned());
                 }
-                if at == self.songs_theme {
-                    return Err(format!("{} is the main theme; make another theme the main one first.", names[at]));
-                }
+                // The main theme may go, as the window's Delete lets it: presentations and Bible
+                // slides use the built-in theme instead, as its question says.
+                let main = at == self.songs_theme;
                 if !yes {
-                    return Err(format!(
-                        "This deletes the theme {} for good; songs that use it go back to the main theme. Add --yes to do it.",
-                        names[at]
-                    ));
+                    let after = if main {
+                        "it is the main theme: presentations and Bible slides will use the built-in theme instead"
+                    } else {
+                        "songs that use it go back to the main theme"
+                    };
+                    return Err(format!("This deletes the theme {} for good; {after}. Add --yes to do it.", names[at]));
                 }
                 self.with_state(|state| state.theme_request = Some(crate::home::ThemeRequest::Delete(at)));
                 self.handle_themes();
+                if main {
+                    return Ok(Reply::done(format!(
+                        "Deleted the theme {}; the built-in theme is the main theme now.",
+                        names[at]
+                    )));
+                }
                 Ok(Reply::done(format!("Deleted the theme {}.", names[at])))
             }
             "box" => self.theme_box(words),
@@ -595,6 +616,8 @@ impl crate::App {
             "none" | "neither" => (false, false),
             _ => return Err(usage.to_owned()),
         };
+        let bible_template = |theme: &sp_model::Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+        let was = bible_template(&self.themes[at]);
         let theme_ref = &mut self.themes[at];
         theme_ref.templates[t].songs = songs;
         if bible {
@@ -604,7 +627,14 @@ impl crate::App {
             theme_ref.templates[t].bible = false;
         }
         let name = theme_ref.templates[t].name.clone();
+        let moved = at == self.songs_theme && bible_template(&self.themes[at]) != was;
         self.theme_saved_and_shown(at);
+        // Another template for the main theme's Bible slides points the translations at its
+        // boxes, as choosing one in Bible Options (or marking one in the Theme Editor) does.
+        if moved {
+            self.with_state(|state| state.bible.assign_boxes());
+            self.refresh_output();
+        }
         Ok(Reply::done(format!("{}, {name}: for {wanted}.", names[at])))
     }
 

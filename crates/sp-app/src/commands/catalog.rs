@@ -570,7 +570,7 @@ const STYLE_KEYS: &[Key] = &[
     Key { key: "valign", value: Param::Choice { key: "valign", values: &["top", "middle", "bottom"] } },
     Key {
         key: "caps",
-        value: Param::Choice { key: "caps", values: &["none", "all_caps", "small_caps", "title_case", "start_case"] },
+        value: Param::Choice { key: "caps", values: &["none", "all_caps", "lowercase", "title_case", "start_case"] },
     },
     Key {
         key: "scaling",
@@ -583,7 +583,13 @@ const STYLE_KEYS: &[Key] = &[
         key: "line_transform",
         value: Param::Choice {
             key: "line_transform",
-            values: &["none", "remove_line_returns", "line_returns_as_slashes"],
+            values: &[
+                "none",
+                "remove_line_returns",
+                "replace_line_returns",
+                "one_word_per_line",
+                "one_character_per_line",
+            ],
         },
     },
     Key { key: "line_height", value: Param::Number { key: "line_height", min: 0.1, max: 10.0, unit: Unit::Count } },
@@ -634,6 +640,8 @@ const SCREEN_KEYS: &[Key] = &[
     Key { key: "alpha", value: Param::Choice { key: "alpha", values: &["straight", "premultiplied"] } },
     Key { key: "key", value: ANY_WORD },
     Key { key: "sound", value: ON_OFF_VALUE },
+    // An NDI screen's pictures a second.
+    Key { key: "rate", value: Param::Choice { key: "rate", values: &["29.97", "30", "59.94", "60", "25", "50"] } },
     Key { key: "voxlive", value: ON_OFF_VALUE },
     // The screen's own switch, as on its card in Settings › Screens.
     Key { key: "on", value: ON_OFF_VALUE },
@@ -645,7 +653,6 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "media_transition", value: ANY_WORD },
     Key { key: "copyright", value: Param::Choice { key: "copyright", values: &["never", "first", "last", "every"] } },
     Key { key: "ccli_licence", value: ANY_WORD },
-    Key { key: "start_audience", value: ON_OFF_VALUE },
     Key { key: "continuous", value: ON_OFF_VALUE },
     Key { key: "end_mark", value: ON_OFF_VALUE },
     // The main theme's end of song look, as Settings › Slides › Change how it looks… sets it.
@@ -665,9 +672,15 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "end_look_under", value: Param::Choice { key: "end_look_under", values: &["each", "last"] } },
     // The church's languages, top first, as the setup's Languages step keeps them.
     Key { key: "church_languages", value: ANY_WORD },
-    Key { key: "start_with", value: ANY_WORD },
     Key { key: "view", value: Param::Choice { key: "view", values: &["grid", "words", "table"] } },
-    Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
+    // View › Size; or so many across, whatever size the slides are then.
+    Key { key: "slide_size", value: Param::Choice { key: "slide_size", values: &["small", "medium", "large"] } },
+    Key { key: "columns", value: Param::Number { key: "columns", min: 2.0, max: 7.0, unit: Unit::Count } },
+    // Settings › Slides › In your window › Interface size, in %.
+    Key {
+        key: "interface_size",
+        value: Param::Choice { key: "interface_size", values: &["auto", "80", "90", "100", "125", "150", "175"] },
+    },
     // The name a screens-only copy shows on its waiting screen.
     Key { key: "room_name", value: ANY_WORD },
     // Settings › Keys › Show keys on buttons, and the switch at the foot of the key list.
@@ -1045,8 +1058,9 @@ pub const CATALOG: &[Spec] = &[
         .says("Show a message.")
         .ex(&["message show Welcome"]),
     row("message.hide", Messages, &["message", "hide"], Live, Everyone)
-        .says("Take the messages off.")
-        .ex(&["message hide"]),
+        .params(&[Param::Optional(&MESSAGE)])
+        .says("Take the message that is up off, or that message only.")
+        .ex(&["message hide", "message hide Welcome"]),
     row("prop.show", Props, &["prop", "show"], Live, Everyone)
         .params(&[PROP])
         .says("Show a prop.")
@@ -2233,9 +2247,18 @@ pub const CATALOG: &[Spec] = &[
         .says("Rename a song.")
         .ex(&["song rename \"Morning Song\" to \"Evening Song\""]),
     row("song.duplicate", Songs, &["song", "duplicate"], Prepare, NotButtons)
-        .params(&[SONG, Param::Optional(&Param::Words { key: "as", most: 1 })])
-        .says("Make a copy of a song.")
-        .ex(&["song duplicate \"Amazing Grace\"", "song duplicate \"Amazing Grace\" as \"Grace (short)\""]),
+        .params(&[
+            SONG,
+            Param::Optional(&Param::Words { key: "as", most: 1 }),
+            Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
+            AT,
+        ])
+        .says("Make a copy of a song, and put it in a playlist too: just after the song there, or at a place.")
+        .ex(&[
+            "song duplicate \"Amazing Grace\"",
+            "song duplicate \"Amazing Grace\" as \"Grace (short)\"",
+            "song duplicate \"Amazing Grace\" --playlist Sunday",
+        ]),
     row("song.theme", Songs, &["song", "theme"], Edit, NotButtons)
         .params(&[SONG, THEME])
         .undo(Undoable)

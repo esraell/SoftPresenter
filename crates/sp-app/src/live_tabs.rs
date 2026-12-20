@@ -433,15 +433,9 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         if let Some((kind, overrun, renamed)) = shown.fold {
             let timer = &mut state.timers[index];
-            let kind_changed = kind != timer.kind;
-            if kind_changed || overrun != timer.allow_overrun {
-                let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&timer.kind)
-                    || (kind_changed && matches!(kind, timers::Kind::CountdownTo { .. }) && !timer.running());
-                timer.kind = kind;
+            if kind != timer.kind || overrun != timer.allow_overrun {
+                timer.set_kind(kind, day);
                 timer.allow_overrun = overrun;
-                if reset {
-                    timer.reset(day);
-                }
                 state.timers_changed = true;
                 ui.ctx().request_repaint();
             }
@@ -975,11 +969,8 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
             state.stage_message = words;
             state.stage_message_live = true;
         } else {
-            let at = crate::messages::quick_message(&mut state.messages);
-            let message = &mut state.messages[at];
-            message.text = words;
-            message.look = crate::messages::Look::BottomBand;
-            message.dismiss_after = None;
+            let at = crate::messages::typed_message(&mut state.messages, &words);
+            let message = &state.messages[at];
             crate::showstate::overlay("message", true, message.id, &message.name);
             state.message_live = Some((message.clone(), Instant::now()));
             state.messages_changed = true;
@@ -2716,8 +2707,8 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             .hint(t("tools.audio.previous", "Previous track (the start of this one first)"))
             .clicked()
         {
-            if loaded && playing.position.as_secs_f32() > 3.0 {
-                request = Some(AudioRequest::Skip(-(playing.position.as_secs_f32() + 1.0)));
+            if let Some(restart) = AudioRequest::previous_restarts(playing.position).filter(|_| loaded) {
+                request = Some(restart);
             } else if let Some(at) = place.filter(|_| !list.is_empty()) {
                 let before = list[(at + list.len() - 1) % list.len()];
                 if loaded {

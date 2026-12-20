@@ -626,9 +626,9 @@ Settings for slide style (key=value; key=reset goes back to the theme's; reset a
   italic=on|off        underline=on|off     strike=on|off        shadow=on|off   (yes|no too)
   color=#RRGGBB[AA]    outline=0-100        outline_color=#RRGGBB[AA]
   align=left|center|right|justify           valign=top|middle|bottom
-  caps=none|all_caps|small_caps|title_case|start_case
+  caps=none|all_caps|lowercase|title_case|start_case
   scaling=none|text_down|text_up|text_up_or_down|container_up_or_down
-  line_transform=none|remove_line_returns|line_returns_as_slashes
+  line_transform=none|remove_line_returns|replace_line_returns|one_word_per_line|one_character_per_line
   line_height=0.1-10   letter_spacing=-50-200  paragraph_spacing=0-500   baseline=-500-500
 ";
 

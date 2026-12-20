@@ -72,6 +72,19 @@ fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found)
 
 /// Where a screen goes, in words; a DeckLink output's format with where it comes from ("at
 /// 1080p30, as Desktop Video Setup has it").
+/// How many audience screens there are.
+fn audience_screens(screens: &[Screen]) -> usize {
+    screens.iter().filter(|screen| screen.kind == Kind::Audience).count()
+}
+
+/// The refusal of taking away the only audience screen (`bad_request`: the Screens window greys
+/// its − for it, as "There is always one audience screen").
+fn always_one_audience_screen(name: &str) -> String {
+    let said = format!("There is always one audience screen, and {name} is the only one; add another first.");
+    crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+    said
+}
+
 fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
     match output {
         Output::Automatic => "the first other display (or a window)".to_owned(),
@@ -352,8 +365,10 @@ impl crate::App {
                 let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
                 let at = find("screen", &names, &typed)?;
-                if state.screens.len() < 2 {
-                    return Err(format!("{} is the only screen; there is always one.", names[at]));
+                // As the Screens window's −, greyed for the only audience screen: a stage screen
+                // may go, even the last.
+                if state.screens[at].kind == Kind::Audience && audience_screens(&state.screens) <= 1 {
+                    return Err(always_one_audience_screen(&names[at]));
                 }
                 if !yes {
                     return Err(format!("This deletes the screen {}. Add --yes to do it.", names[at]));
@@ -376,9 +391,11 @@ impl crate::App {
             _ => return Err(usage.to_owned()),
         };
         let found = self.decklink_found();
+        // As the Screens window's + adds one: going nowhere until it is told where, so nothing
+        // changes on any display by surprise.
         let (name, output) = match rest.iter().position(|w| w.eq_ignore_ascii_case("on")) {
             Some(at) => (rest[..at].join(" "), parse_output(&rest[at + 1..], &found, None)?),
-            None => (rest.join(" "), Output::Window),
+            None => (rest.join(" "), Output::Off),
         };
         let name = name.trim().to_owned();
         if name.is_empty() {
@@ -400,9 +417,16 @@ impl crate::App {
             ));
         }
         let screen = if stage { Screen::stage(name.clone(), output) } else { Screen::new(name.clone(), output) };
+        let off = screen.output == Output::Off;
         state.screens.push(screen);
         state.screens_changed = true;
-        Ok(Reply::done(format!("Added the {} screen {name}, on {said}.", if stage { "stage" } else { "audience" })))
+        let kind = if stage { "stage" } else { "audience" };
+        if off {
+            return Ok(Reply::done(format!(
+                "Added the {kind} screen {name}. It goes nowhere yet: say where with screen set \"{name}\" output=display:NAME|window|ndi:NAME|decklink:NAME|automatic."
+            )));
+        }
+        Ok(Reply::done(format!("Added the {kind} screen {name}, on {said}.")))
     }
 
     /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
@@ -607,6 +631,13 @@ impl crate::App {
                         "stage" => Kind::Stage,
                         other => return Err(format!("kind is audience or stage, not {other}.")),
                     };
+                    // There is always one audience screen, as in the Screens window.
+                    if screen.kind == Kind::Stage
+                        && state.screens[index].kind == Kind::Audience
+                        && audience_screens(&state.screens) <= 1
+                    {
+                        return Err(always_one_audience_screen(&names[index]));
+                    }
                     said.push(format!(
                         "a{} {value} screen",
                         if value.eq_ignore_ascii_case("audience") { "n" } else { "" }
@@ -832,7 +863,8 @@ impl crate::App {
                      end_look_mark=star|dash|degree|bullet|dot|small-square|square end_look_size=40-160 \
                      end_look_colour=words|#RRGGBB end_look_place=under|bottom end_look_under=each|last \
                      church_languages=CODE,… \
-                     ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
+                     ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table \
+                     slide_size=small|medium|large columns=2-7 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
                      keys_on_buttons=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
@@ -865,7 +897,11 @@ impl crate::App {
                         state.church_languages.join(", ")
                     }
                 ),
-                format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
+                format!(
+                    "slides: {}, {}",
+                    view_words(&prefs.slide_view),
+                    slide_size_words(prefs.slide_size, prefs.columns)
+                ),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
                 format!(
@@ -875,6 +911,8 @@ impl crate::App {
                 format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
             ];
             let mut data = serde_json::to_value(&prefs).unwrap_or_default();
+            // The size as View › Size names it (`null` when `columns` says how many go across).
+            data["slide_size"] = serde_json::json!(prefs.slide_size.map(|size| SLIDE_SIZE_NAMES[size_step(size)]));
             data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
         }
@@ -920,11 +958,19 @@ impl crate::App {
                     said.push(format!("copyright line {}", show.name().to_lowercase()));
                     changes.push(Box::new(move |state| state.copyright_show = show));
                 }
+                // Any text on one line, as Settings › Slides' field takes it (a licence may have
+                // letters: CSPL-12345).
                 "ccli_licence" | "ccli" | "licence" | "license" => {
-                    if !value.chars().all(|c| c.is_ascii_digit()) {
-                        return Err(format!("A CCLI licence number is digits only, not {value}."));
+                    if value.contains(['\n', '\r']) {
+                        let said = "A CCLI licence is one line.";
+                        crate::control::note_refusal(
+                            said,
+                            crate::commands::codes::Code::BadRequest,
+                            serde_json::json!({}),
+                        );
+                        return Err(said.to_owned());
                     }
-                    let value = value.to_owned();
+                    let value = value.trim().to_owned();
                     said.push(format!("CCLI licence {value}"));
                     changes.push(Box::new(move |state| state.ccli_licence = value));
                 }
@@ -967,9 +1013,21 @@ impl crate::App {
                     said.push(view_words(word).to_owned());
                     changes.push(Box::new(move |state| state.slide_view = view));
                 }
+                // As View › Size: the slides' size, so as many go across as fit.
+                "slide_size" => {
+                    let typed = value.to_lowercase();
+                    let step = SLIDE_SIZE_NAMES
+                        .iter()
+                        .position(|name| *name == typed)
+                        .ok_or_else(|| format!("slide_size is small, medium or large, not {value}."))?;
+                    let size = crate::media_row::SLIDE_SIZES[step];
+                    said.push(format!("{typed} slides"));
+                    changes.push(Box::new(move |state| state.slide_size = Some(size)));
+                }
                 "columns" => {
+                    // The slides are drawn two to seven across, whatever is kept.
                     let columns =
-                        value.parse::<usize>().ok().filter(|c| (1..=12).contains(c)).ok_or("columns is 1 to 12.")?;
+                        value.parse::<usize>().ok().filter(|c| (2..=7).contains(c)).ok_or("columns is 2 to 7.")?;
                     said.push(format!("{columns} slides across"));
                     // So many across, whatever size View › Size had chosen.
                     changes.push(Box::new(move |state| {
@@ -1085,6 +1143,24 @@ fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) ->
             format!("interface size: {n}% ({now}% now, as large as the window has room for)")
         }
         crate::interface_size::InterfaceSize::Percent(n) => format!("interface size: {n}%"),
+    }
+}
+
+/// The words `settings` names View › Size's sizes by, in the order of
+/// [`crate::media_row::SLIDE_SIZES`].
+const SLIDE_SIZE_NAMES: [&str; 3] = ["small", "medium", "large"];
+
+/// Which of View › Size's sizes a kept size is: the nearest.
+fn size_step(size: u16) -> usize {
+    crate::media_row::nearest_size(f32::from(size))
+}
+
+/// How big the slides are, as `settings` says it: the size View › Size chose, else so many
+/// across.
+fn slide_size_words(size: Option<u16>, columns: usize) -> String {
+    match size {
+        Some(size) => format!("{} slides", SLIDE_SIZE_NAMES[size_step(size)]),
+        None => format!("{columns} across"),
     }
 }
 

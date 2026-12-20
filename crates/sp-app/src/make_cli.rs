@@ -270,11 +270,18 @@ impl crate::App {
                 state.rename_timer(index, &new)?;
                 format!("is now called {}", new.trim())
             }
+            // As the timer's settings in the window: a new length keeps it running.
             _ => {
                 let kind = parse_kind(rest, &form)?;
-                state.timers[index].kind = kind;
-                state.timers[index].reset(crate::timers::seconds_into_day());
-                kind_words(&kind, state.clock.known())
+                let timer = &mut state.timers[index];
+                let was_running = timer.running();
+                let again = timer.set_kind(kind, crate::timers::seconds_into_day());
+                let said = kind_words(&kind, state.clock.known());
+                match (was_running, again) {
+                    (true, false) => format!("{said}, and keeps running"),
+                    (true, true) => format!("{said}, stopped at its start"),
+                    (false, _) => said,
+                }
             }
         };
         state.timers_changed = true;
@@ -374,8 +381,8 @@ impl crate::App {
             return Err("message show --text WORDS".to_owned());
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let at = crate::messages::quick_message(&mut state.messages);
-        state.messages[at].text = text.replace("\\n", "\n");
+        // As the Messages tab's field shows them: in the band, staying until taken off.
+        let at = crate::messages::typed_message(&mut state.messages, &text.replace("\\n", "\n"));
         state.messages_changed = true;
         let (id, name) = (state.messages[at].id, state.messages[at].name.clone());
         self.run_action(ShowAction::Message { id, show: true });
@@ -538,7 +545,7 @@ impl crate::App {
     }
 
     fn macro_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages, show|hide message NAME, \
+        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages|audio|announcements, show|hide message NAME, \
                      show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, \
                      announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual";
         let names = self.macro_names();
@@ -816,6 +823,14 @@ impl crate::App {
     fn audio_step(&mut self, forward: bool) -> Result<Reply, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let playing = state.audio_playing.track.ok_or("No track is playing.")?;
+        // Back, as the Audio tab's Previous: more than three seconds in, the track starts again.
+        let position = self.player.playing().position;
+        if !forward && let Some(restart) = crate::home::AudioRequest::previous_restarts(position) {
+            let name = state.audio.track(playing).map_or_else(|| "the track".to_owned(), |track| track.name.clone());
+            self.with_state(|state| state.audio_request = Some(restart));
+            self.handle_audio();
+            return Ok(Reply::done(format!("Back to the start of {name}.")));
+        }
         let (list, at) = state.audio.place_of(playing).ok_or("The track playing isn't in a playlist.")?;
         let tracks = &list.tracks;
         if tracks.is_empty() {

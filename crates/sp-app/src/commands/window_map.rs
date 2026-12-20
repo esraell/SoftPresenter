@@ -379,8 +379,7 @@ routes! {
         AudioRequest::Play(_) => Media, Command("audio.play");
         AudioRequest::TogglePause => Media, Command("audio.pause");
         AudioRequest::Stop => Media, Command("audio.stop");
-        // part: ±15 s; Previous's restart of the track is `audio seek 0`, which `audio previous`
-        // doesn't do (A6, A7).
+        // part: ±15 s (A7); Previous's restart of the track is `audio previous` too (A6).
         AudioRequest::Skip(_) => Media, Command("audio.seek");
         AudioRequest::Seek(_) => Media, Command("audio.seek");
         // part: up to 100 %, the window to 150 % (A11).
@@ -420,7 +419,7 @@ routes! {
 routes! {
     /// A song's menu in the library.
     of_song, song_arm, SONG_ARMS: SongRequest {
-        // part: from a playlist, the copy never joins it (L11).
+        // From a playlist, the copy joins it as `--playlist P` puts it (L11).
         SongRequest::Duplicate { .. } => Songs, Command("song.duplicate");
         SongRequest::Delete => Songs, Command("song.delete");
     }
@@ -452,7 +451,8 @@ routes! {
     /// The Theme Editor's list of themes, and a theme's end of song look.
     of_theme, theme_arm, THEME_ARMS: ThemeRequest {
         ThemeRequest::UseForSongs(_) => Themes, Command("theme.main");
-        // part: `for=bible` also takes the template off songs (B22).
+        // part: the picker keeps the template's use for songs; the command is told it, `for=both`
+        // or `for=bible` (B22).
         ThemeRequest::UseForBible(..) => Bible, Command("theme.template");
         // part: the copy isn't opened in the Theme Editor.
         ThemeRequest::Duplicate(_) => Themes, Command("theme.duplicate");
@@ -460,7 +460,6 @@ routes! {
         ThemeRequest::New => Themes, Command("theme.duplicate");
         // part: `view themes` can't choose the theme (T2).
         ThemeRequest::Edit(_) => Themes, Command("view");
-        // part: refuses the main theme, which the window deletes (T8).
         ThemeRequest::Delete(_) => Themes, Command("theme.delete");
         ThemeRequest::Move(..) => Themes, Missing("`theme move THEME to N` (T3)");
         // part: the main theme's, as Settings' door sets it (`settings set end_look_…=`); a theme

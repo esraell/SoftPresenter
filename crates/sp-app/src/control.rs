@@ -2226,7 +2226,7 @@ Layers and controls
   backdrop                     the picture the screens show where they would be black
   backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
-  message show NAME | message hide
+  message show NAME | message hide [NAME]
   prop show NAME | prop hide NAME
   timer start|stop|reset NAME
   timer new NAME countdown M:SS | to HH:MM | up [to M:SS]     (30 alone is 30 minutes)
@@ -2260,9 +2260,9 @@ Layers and controls
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
-                               steps: clear all|slide|media|props|messages, show|hide message
-                               NAME, show|hide prop NAME, start|stop|reset timer NAME,
-                               audience on|off, song SONG, media ITEM, announce SONG|media
+                               steps: clear all|slide|media|props|messages|audio|announcements,
+                               show|hide message NAME, show|hide prop NAME, start|stop|reset timer
+                               NAME, audience on|off, song SONG, media ITEM, announce SONG|media
                                ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual
   macro step NAME N STEP       step N does STEP instead, at the same point
   macro move NAME N to M       step N becomes step M
@@ -2437,7 +2437,7 @@ Presentations (songs among them), libraries and playlists
                                as an import does (lists every change; --apply makes them, keeping a
                                copy of each file; FOLDER: where they were imported from, to name
                                them after their files)
-  song rename SONG to TITLE | song duplicate SONG [as TITLE]
+  song rename SONG to TITLE | song duplicate SONG [as TITLE] [--playlist P [at N]]
   song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none
   song info SONG [artist=… author=… publisher=… year=… ccli=…]
   song words SONG TEXT         Edit Words' Done: the song's words replaced by song text in one word
@@ -2561,6 +2561,7 @@ Screens and settings
                                background=solid|see-through alpha=straight|premultiplied
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
+                               rate=29.97|30|59.94|60|25|50 (an NDI screen's pictures a second)
                                voxlive=on|off (off: nothing in place of VoxLive's captions)
                                on=on|off (its switch: off, it keeps where it goes)
   screen SCREEN voxlive on|off the same, the short way
@@ -2568,7 +2569,7 @@ Screens and settings
   settings                     the choices kept between runs
   groups                       each group's colour, and the letter key that jumps to it
   settings set key=value…      transition=KIND[:SECONDS] media_transition=… copyright=never|first|
-                               last|every ccli_licence=N start_audience=on|off continuous=on|off
+                               last|every ccli_licence=TEXT continuous=on|off
                                end_mark=on|off (a mark under a song's last slide as sung)
                                end_look_mark=star|dash|degree|bullet|dot|small-square|square
                                end_look_size=40-160 end_look_colour=words|#RRGGBB
@@ -2576,9 +2577,10 @@ Screens and settings
                                theme's end mark look) church_languages=ru,en (top first)
                                a transition that moves takes a DIRECTION: from-left, from-right,
                                from-top or from-bottom (transition=push:0.6:from-left)
-                               start_with=nothing|media-playlist:NAME|announcements:SONG
-                               view=grid|words|table columns=1-12
+                               view=grid|words|table slide_size=small|medium|large columns=2-7
                                language=auto|en|es|ru|uk|de (the app's own words)
+                               interface_size=auto|80|90|100|125|150|175 (how large the windows
+                               draw everything, in %)
                                room_name=NAME (on a screens-only copy's waiting screen)
                                keys_on_buttons=on|off (a tag beside each button with its key)
   keys                         every show key and what it does, the key layout and the click
@@ -5218,11 +5220,28 @@ impl crate::App {
                 self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true });
                 Ok(Reply::done(format!("Showing the message {}.", names[at])))
             }
+            // As the window takes a message off: a saved message's card takes off that message
+            // only, and the typed field's Take off whatever message is up. Nothing up is no
+            // change, said in words.
             Some("hide") => {
-                self.apply(vec![Command::Clear(Layer::Messages)]);
-                Ok(Reply::done("The message is off the screens."))
+                let up = state.message_live.as_ref().map(|(message, _)| (message.id, message.name.clone()));
+                let typed = rest(args, 2);
+                let (id, name) = if typed.trim().is_empty() {
+                    match up {
+                        Some(up) => up,
+                        None => return Ok(Reply::done("No message is on the screens.")),
+                    }
+                } else {
+                    let at = find("message", &names, &typed)?;
+                    if up.as_ref().map(|(id, _)| *id) != Some(ids[at]) {
+                        return Ok(Reply::done(format!("The message {} isn't on the screens.", names[at])));
+                    }
+                    (ids[at], names[at].clone())
+                };
+                self.run_action(sp_model::ShowAction::Message { id, show: false });
+                Ok(Reply::done(format!("Took the message {name} off the screens.")))
             }
-            _ => Err("message show NAME, or message hide".to_owned()),
+            _ => Err("message show NAME, or message hide [NAME]".to_owned()),
         }
     }
 
@@ -5648,11 +5667,28 @@ impl crate::App {
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
         }
+        // Looked up (or added to a playlist) without --show, the passage leaves the operator's
+        // window as it is: a command never takes the operator's view. A Bible slide open in
+        // an editor is not changed under it.
+        let editing_passage = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.editing.as_ref())
+            .is_some_and(|draft| self.bible_slots.contains(&draft.at.presentation));
+        if editing_passage && !show_it {
+            let said = "A Bible slide is open in the Edit view at the computer; look the passage up once it is closed.";
+            note_refusal(said, Code::EditingAtComputer, serde_json::json!({}));
+            return Err(said.to_owned());
+        }
         let (found, message, title, first) = {
             let running = self.running.as_mut().ok_or("The app isn't ready.")?;
             let state = &mut running.home_state;
-            state.bible_open = true;
-            state.editing = None;
+            // Put on screen, it is shown in the Bible view, as the window shows what goes on
+            // screen from there (the Edit view, over it, is closed).
+            if show_it {
+                state.bible_open = true;
+                state.editing = None;
+            }
             state.bible.lookup = reference.clone();
             state.bible.look_up_from_control(live);
             // Said back as the Bible page names it to the operator, in the language typed; the

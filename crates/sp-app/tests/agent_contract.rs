@@ -59,12 +59,6 @@ const SOCKET_PATH_MOST: usize = 100;
 // ---------------------------------------------------------------------------------------------
 // The rules each pinning test names
 
-const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
-const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
-const CCLI_LICENCE: &str = "§1.21 CCLI licence";
-const TIMER_LENGTH: &str = "§1.21 changing a timer's kind or length";
-const MAIN_THEME: &str = "§1.21 deleting the main theme";
-const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
 
@@ -487,112 +481,282 @@ fn a_menu_item_with_nothing_to_act_on_answers_nothing_done() {
     copy.quit();
 }
 
-/// `slide style keys` offers `caps=small_caps` and `line_transform=line_returns_as_slashes`,
-/// which `slide style` refuses, and leaves out `caps=lowercase`, which it takes.
+/// §1.21: `slide style keys` offers the values `slide style` takes, and every one it offers is
+/// taken.
 #[test]
-fn today_slide_style_keys_offers_values_that_slide_style_refuses() {
-    let Some(run) = Run::new("today_slide_style_keys_offers_values_that_slide_style_refuses") else { return };
-    let why = pinned(STALE_STYLE_KEYS);
+fn slide_style_keys_offers_the_values_slide_style_takes() {
+    let Some(run) = Run::new("slide_style_keys_offers_the_values_slide_style_takes") else { return };
     let copy = run.start();
     let keys = copy.ok(&["slide", "style", "keys"]);
-    assert!(keys.text().contains("small_caps") && keys.text().contains("line_returns_as_slashes"), "{why}: {keys:?}");
-    assert!(!keys.text().contains("lowercase"), "{why}: {keys:?}");
+    assert!(!keys.text().contains("small_caps") && !keys.text().contains("line_returns_as_slashes"), "{keys:?}");
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
-    for offered in ["caps=small_caps", "line_transform=line_returns_as_slashes"] {
-        let refused = copy.sp(&["slide", "style", "River", "1", offered]);
-        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
-        assert!(refused.text().contains("isn't a value slide style takes"), "{why}: {offered}: {refused:?}");
+    for (key, values) in [
+        ("caps", "none|all_caps|lowercase|title_case|start_case"),
+        ("line_transform", "none|remove_line_returns|replace_line_returns|one_word_per_line|one_character_per_line"),
+    ] {
+        assert!(keys.text().contains(&format!("{key}={values}")), "{key}: {keys:?}");
+        for value in values.split('|') {
+            copy.ok(&["slide", "style", "River", "1", &format!("{key}={value}")]);
+        }
     }
-    copy.ok(&["slide", "style", "River", "1", "caps=lowercase"]);
     copy.quit();
 }
 
-/// `help settings` offers `start_with=` and `start_audience=`, which `settings set` refuses, and
-/// leaves out `interface_size=`, which it takes.
+/// §1.21: `help settings` offers the keys `settings set` takes: not `start_with=` and
+/// `start_audience=` (macros now, refused), and `interface_size=` and `slide_size=`, taken.
 #[test]
-fn today_the_settings_help_offers_keys_that_settings_set_refuses() {
-    let Some(run) = Run::new("today_the_settings_help_offers_keys_that_settings_set_refuses") else { return };
-    let why = pinned(STALE_SETTINGS_HELP);
+fn the_settings_help_offers_the_keys_settings_set_takes() {
+    let Some(run) = Run::new("the_settings_help_offers_the_keys_settings_set_takes") else { return };
     let copy = run.start();
     let help = copy.ok(&["help", "settings"]);
-    assert!(help.text().contains("start_with=") && help.text().contains("start_audience="), "{why}: {help:?}");
-    assert!(!help.text().contains("interface_size="), "{why}: {help:?}");
-    for (offered, now) in [("start_with=nothing", "is a macro now"), ("start_audience=off", "is a macro step now")] {
-        let refused = copy.sp(&["settings", "set", offered]);
-        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
-        assert!(refused.text().contains(now), "{why}: {offered}: {refused:?}");
+    assert!(!help.text().contains("start_with=") && !help.text().contains("start_audience="), "{help:?}");
+    assert!(help.text().contains("interface_size=") && help.text().contains("slide_size="), "{help:?}");
+    for (refused, now) in [("start_with=nothing", "is a macro now"), ("start_audience=off", "is a macro step now")] {
+        let answer = copy.sp(&["settings", "set", refused]);
+        assert!(!answer.ok() && answer.text().contains(now), "{refused}: {answer:?}");
     }
     copy.ok(&["settings", "set", "interface_size=100"]);
+    copy.ok(&["settings", "set", "slide_size=medium"]);
     copy.quit();
 }
 
-/// The window takes any text as the CCLI licence; the command takes digits only.
+/// §1.21: `settings set slide_size=` chooses the slides' size as View › Size does, and `columns=`
+/// takes no more than the slides are drawn across (two to seven).
 #[test]
-fn today_the_command_takes_a_ccli_licence_of_digits_only() {
-    let Some(run) = Run::new("today_the_command_takes_a_ccli_licence_of_digits_only") else { return };
-    let why = pinned(CCLI_LICENCE);
+fn the_slides_size_is_chosen_as_view_size_chooses_it() {
+    let Some(run) = Run::new("the_slides_size_is_chosen_as_view_size_chooses_it") else { return };
     let copy = run.start();
-    let refused = copy.sp(&["settings", "set", "ccli_licence=CSPL-12345"]);
-    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
-    assert!(refused.text().contains("digits only"), "{why}: {refused:?}");
-    copy.ok(&["settings", "set", "ccli_licence=12345"]);
+    copy.ok(&["settings", "set", "slide_size=large"]);
+    let settings = copy.ok(&["settings"]);
+    assert_eq!(settings.data()["slide_size"], "large", "{}", settings.reply);
+    assert!(settings.text().contains("large slides"), "{settings:?}");
+    copy.ok(&["settings", "set", "columns=4"]);
+    let settings = copy.ok(&["settings"]);
+    assert!(settings.data()["slide_size"].is_null(), "columns takes the size's place: {}", settings.reply);
+    assert!(settings.text().contains("4 across"), "{settings:?}");
+    for refused in ["slide_size=huge", "columns=12", "columns=1"] {
+        let answer = copy.sp(&["settings", "set", refused]);
+        assert!(!answer.ok(), "{refused}: {answer:?}");
+    }
     copy.quit();
 }
 
-/// The window keeps a timer running when its length changes; `timer set` resets and stops it,
-/// even with the same kind.
+/// §1.21: the command takes any text on one line as the CCLI licence, as the window's field does.
 #[test]
-fn today_timer_set_stops_a_running_timer_given_a_new_length() {
-    let Some(run) = Run::new("today_timer_set_stops_a_running_timer_given_a_new_length") else { return };
-    let why = pinned(TIMER_LENGTH);
+fn the_command_takes_a_ccli_licence_of_any_text_as_the_window_does() {
+    let Some(run) = Run::new("the_command_takes_a_ccli_licence_of_any_text") else { return };
+    let copy = run.start();
+    copy.ok(&["settings", "set", "ccli_licence=CSPL-12345"]);
+    let settings = copy.ok(&["settings"]);
+    assert_eq!(settings.data()["ccli_licence"], "CSPL-12345", "{}", settings.reply);
+    let refused = copy.sp(&["settings", "set", "ccli_licence=12\n34"]);
+    assert_eq!(refused.reply["code"], "bad_request", "a line break is refused: {refused:?}");
+    copy.quit();
+}
+
+/// §1.21: `timer set` changes a timer as its settings in the window do: a new length keeps it
+/// running; another kind starts it again, stopped.
+#[test]
+fn timer_set_keeps_a_running_timer_running_given_a_new_length_as_the_window_does() {
+    let Some(run) = Run::new("timer_set_keeps_a_running_timer_running_given_a_new_length") else { return };
     let copy = run.start();
     copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
     copy.ok(&["timer", "start", "Sermon"]);
-    let running = timer(&copy, "Sermon");
-    assert_eq!(running["running"], true, "the timer runs: {running}");
-    copy.ok(&["timer", "set", "Sermon", "countdown", "20:00"]);
+    let set = copy.ok(&["timer", "set", "Sermon", "countdown", "20:00"]);
+    assert!(set.text().contains("keeps running"), "{set:?}");
     let after = timer(&copy, "Sermon");
-    assert_eq!(after["running"], false, "{why}: the same kind, a new length, and it stopped: {after}");
+    assert_eq!(after["running"], true, "the same kind, a new length, and it runs on: {after}");
+    let set = copy.ok(&["timer", "set", "Sermon", "up"]);
+    assert!(set.text().contains("stopped at its start"), "{set:?}");
+    let after = timer(&copy, "Sermon");
+    assert_eq!(after["running"], false, "another kind starts it again, stopped: {after}");
     copy.quit();
 }
 
-/// The window lets the main theme be deleted; the command refuses.
+/// §1.21: words shown with `message show --text` stay until taken off, as the Messages tab's
+/// field shows them, whatever leave time the message they are kept in was given.
 #[test]
-fn today_the_command_refuses_to_delete_the_main_theme() {
-    let Some(run) = Run::new("today_the_command_refuses_to_delete_the_main_theme") else { return };
-    let why = pinned(MAIN_THEME);
+fn typed_words_stay_on_screen_until_taken_off_as_the_window_shows_them() {
+    let Some(run) = Run::new("typed_words_stay_on_screen_until_taken_off") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "show", "--text", "Welcome"]);
+    copy.ok(&["message", "set", "Quick message", "leaves=10"]);
+    copy.ok(&["message", "show", "--text", "Parents to the nursery, please"]);
+    let messages = copy.ok(&["messages"]);
+    let quick = messages.data().as_array().into_iter().flatten().find(|one| one["quick"] == true).cloned();
+    let quick = quick.unwrap_or_else(|| panic!("no quick message in {}", messages.reply));
+    assert_eq!(quick["text"], "Parents to the nursery, please", "{quick}");
+    assert_eq!(quick["showing"], true, "{quick}");
+    assert!(quick["leaves_after"].is_null(), "typed words stay until taken off: {quick}");
+    copy.quit();
+}
+
+/// §1.21: `message hide NAME` takes off that message only, as its card in the Messages tab does;
+/// `message hide` whatever message is up, as the typed field's Take off does.
+#[test]
+fn message_hide_takes_off_the_message_named_only_as_the_window_does() {
+    let Some(run) = Run::new("message_hide_takes_off_the_message_named_only") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    copy.ok(&["message", "new", "Nursery", "Parents to the nursery, please"]);
+    let showing = |name: &str| {
+        let messages = copy.ok(&["messages"]);
+        let found = messages.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned();
+        found.unwrap_or_else(|| panic!("no message {name} in {}", messages.reply))["showing"] == true
+    };
+    copy.ok(&["message", "show", "Parking"]);
+    let other = copy.ok(&["message", "hide", "Nursery"]);
+    assert!(other.text().contains("isn't on the screens"), "{other:?}");
+    assert!(showing("Parking"), "another message's hide leaves Parking up");
+    copy.ok(&["message", "hide", "Parking"]);
+    assert!(!showing("Parking"), "Parking is off");
+    copy.ok(&["message", "show", "Nursery"]);
+    copy.ok(&["message", "hide"]);
+    assert!(!showing("Nursery"), "message hide takes off whatever is up");
+    let nothing = copy.ok(&["message", "hide"]);
+    assert!(nothing.text().contains("No message is on the screens"), "{nothing:?}");
+    copy.quit();
+}
+
+/// §1.21: there is always one audience screen, as the Screens window greys its − for the only one
+/// (`bad_request`); a stage screen may go. A screen added goes nowhere until told where, as the
+/// window's + adds one.
+#[test]
+fn screens_keep_one_audience_screen_and_a_new_one_goes_nowhere_as_the_window_does() {
+    let Some(run) = Run::new("screens_keep_one_audience_screen_and_a_new_one_goes_nowhere") else { return };
+    let copy = run.start();
+    let audience = || -> Vec<String> {
+        let screens = copy.ok(&["screens"]);
+        let list = screens.data().as_array().cloned().unwrap_or_default();
+        list.iter()
+            .filter(|one| one["kind"] == "audience")
+            .map(|one| one["name"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let first = audience();
+    assert_eq!(first.len(), 1, "one audience screen to start with: {first:?}");
+    let added = copy.ok(&["screen", "add", "stage", "Band"]);
+    assert!(added.text().contains("goes nowhere yet"), "{added:?}");
+    let on = copy.ok(&["screen", "add", "stage", "Choir", "on", "window"]);
+    assert!(on.text().contains("on a window"), "{on:?}");
+    let refused = copy.sp(&["screen", "delete", &first[0], "--yes"]);
+    assert!(!refused.ok(), "the only audience screen stays: {refused:?}");
+    assert_eq!(refused.reply["code"], "bad_request", "{refused:?}");
+    assert_eq!(refused.exit, Some(2), "{refused:?}");
+    let refused = copy.sp(&["screen", "set", &first[0], "kind=stage"]);
+    assert_eq!(refused.reply["code"], "bad_request", "nor is it made a stage screen: {refused:?}");
+    copy.ok(&["screen", "delete", "Band", "--yes"]);
+    copy.ok(&["screen", "add", "audience", "Lobby", "on", "window"]);
+    copy.ok(&["screen", "delete", &first[0], "--yes"]);
+    assert_eq!(audience(), ["Lobby"], "with another, the first may go");
+    copy.quit();
+}
+
+/// §1.21: the main theme may be deleted, as the window's Delete lets it; the built-in theme is
+/// the main theme then.
+#[test]
+fn the_main_theme_may_be_deleted_as_the_window_lets_it() {
+    let Some(run) = Run::new("the_main_theme_may_be_deleted_as_the_window_lets_it") else { return };
     let copy = run.start();
     // A theme of its own (the Built-in theme is never deleted, for a reason of its own).
     copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
     copy.ok(&["theme", "main", "Sunday Look"]);
-    let refused = copy.sp(&["theme", "delete", "Sunday Look", "--yes"]);
-    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
-    assert!(refused.text().contains("is the main theme"), "{why}: {refused:?}");
+    let asked = copy.sp(&["theme", "delete", "Sunday Look"]);
+    assert!(!asked.ok() && asked.text().contains("built-in theme instead"), "the ask says so: {asked:?}");
+    let deleted = copy.ok(&["theme", "delete", "Sunday Look", "--yes"]);
+    assert!(deleted.text().contains("the built-in theme is the main theme now"), "{deleted:?}");
     let themes = copy.ok(&["themes"]);
-    assert!(themes.text().contains("Sunday Look"), "{why}: the theme is still there: {themes:?}");
+    assert!(!themes.text().contains("Sunday Look"), "the theme is gone: {themes:?}");
     copy.quit();
 }
 
-/// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
-/// command's copy never joins the playlist, even with it open.
+/// §1.21: `bible rows` chooses the translations as the page does: four at most, each Bible once
+/// (`bad_request`), and nothing changes when refused.
 #[test]
-fn today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist() {
-    let Some(run) = Run::new("today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist") else {
-        return;
-    };
-    let why = pinned(DUPLICATED_FROM_PLAYLIST);
+fn bible_rows_keep_the_pages_limits_as_the_window_does() {
+    let Some(run) = Run::new("bible_rows_keep_the_pages_limits") else { return };
+    let copy = run.start();
+    let before = copy.ok(&["bible", "rows"]).data().clone();
+    let twice = copy.sp(&["bible", "rows", "KJV", "KJV"]);
+    assert_eq!(twice.reply["code"], "bad_request", "a Bible twice: {twice:?}");
+    let five = copy.sp(&["bible", "rows", "KJV", "KJV", "KJV", "KJV", "KJV"]);
+    assert_eq!(five.reply["code"], "bad_request", "five rows: {five:?}");
+    assert!(five.text().contains("at most"), "{five:?}");
+    assert_eq!(copy.ok(&["bible", "rows"]).data(), &before, "nothing changed");
+    copy.ok(&["bible", "rows", "KJV"]);
+    let after = copy.ok(&["bible", "rows"]).data().clone();
+    assert_eq!(after.as_array().map(Vec::len), Some(1), "{after}");
+    copy.quit();
+}
+
+/// §1.21: another template for the main theme's Bible slides points the translations at its boxes,
+/// as choosing one in Bible Options does: a second translation with no box there shows nowhere.
+#[test]
+fn another_bible_template_for_the_main_theme_gives_the_boxes_out_again_as_the_window_does() {
+    let Some(run) = Run::new("another_bible_template_gives_the_boxes_out_again") else { return };
+    let copy = run.start();
+    copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
+    copy.ok(&["theme", "main", "Sunday Look"]);
+    copy.ok(&["bible", "rows", "KJV", "SYN"]);
+    let rows = copy.ok(&["bible", "rows"]);
+    assert!(rows.data()[1].as_str().is_some_and(|row| row.ends_with("words in Translation")), "{}", rows.reply);
+    copy.ok(&["theme", "template", "Sunday Look", "One language", "for=bible"]);
+    let rows = copy.ok(&["bible", "rows"]);
+    assert!(rows.data()[0].as_str().is_some_and(|row| row.ends_with("words in Main")), "{}", rows.reply);
+    assert!(rows.data()[1].as_str().is_some_and(|row| row.ends_with("not shown")), "{}", rows.reply);
+    copy.quit();
+}
+
+/// §1.21: `bible REFERENCE` without `--show` leaves the operator's window as it is: an Edit view
+/// open at the computer stays open (a command never takes the operator's view).
+#[test]
+fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
+    let Some(run) = Run::new("a_passage_looked_up_leaves_the_operators_edit_view_open") else { return };
+    let copy = run.start();
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.ok(&["redo"]).text().contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let looked = copy.ok(&["bible", "John 3:16"]);
+    assert!(looked.text().contains("on the Bible page"), "{looked:?}");
+    copy.ok(&["bible", "John 3:17", "--add", "to", "Sunday"]);
+    assert!(editing(), "the Edit view is still open");
+    copy.quit();
+}
+
+/// §1.21: duplicating a song into a playlist puts the copy just after the song's item there, as
+/// Duplicate on that item does in the window, or at the place given; without `--playlist` the
+/// copy stays out of the playlists.
+#[test]
+fn a_song_duplicated_into_a_playlist_goes_just_after_it_as_the_window_puts_it() {
+    let Some(run) = Run::new("a_song_duplicated_into_a_playlist_goes_just_after_it") else { return };
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "Hill", "--words", "On the hill"]);
     copy.ok(&["playlist", "new", "Sunday"]);
     copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
-    copy.ok(&["playlist", "open", "Sunday"]);
-    copy.ok(&["song", "duplicate", "River", "as", "River Again"]);
-    assert_eq!(titles_in(&copy, "Sunday"), ["River"], "{why}");
-    assert!(song_titles(&copy).iter().any(|title| title == "River Again"), "the copy is made");
+    copy.ok(&["playlist", "add", "Hill", "to", "Sunday"]);
+    copy.ok(&["song", "duplicate", "River", "as", "River Alone"]);
+    assert_eq!(titles_in(&copy, "Sunday"), ["River", "Hill"], "without --playlist it stays out");
+    let put = copy.ok(&["song", "duplicate", "River", "as", "River Again", "--playlist", "Sunday"]);
+    assert!(put.text().contains("place 2 in Sunday"), "{put:?}");
+    assert_eq!(titles_in(&copy, "Sunday"), ["River", "River Again", "Hill"]);
+    copy.ok(&["song", "duplicate", "Hill", "--playlist", "Sunday", "at", "1"]);
+    assert_eq!(titles_in(&copy, "Sunday").first().map(String::as_str), Some("Hill copy"));
+    let refused = copy.sp(&["song", "duplicate", "Hill", "--playlist", "Sunday", "at", "9"]);
+    assert!(!refused.ok(), "no place 9: {refused:?}");
     copy.quit();
 }
 
-/// The window's Previous restarts the track; `audio previous` needs a track playing.
+/// The window's Previous, with no track loaded, lines up the track before the one ready (a choice
+/// the Audio tab keeps to itself); `audio previous` needs a track playing. Its restart after three
+/// seconds is the window's own rule (`AudioRequest::previous_restarts`, tested in `home`).
 #[test]
 fn today_audio_previous_needs_a_track_playing() {
     let Some(run) = Run::new("today_audio_previous_needs_a_track_playing") else { return };
