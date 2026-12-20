@@ -8,6 +8,7 @@
 //! - `tools`: the tools, each one or a few `sp` commands, and the questions they ask.
 //! - `skills`: the two skills it serves (MCP's Skills extension).
 //! - `policy`: the app's side: which commands an assistant may send, and what each needs.
+//! - `untrusted`: which facts in a tool's result hold words from the library or people, marked.
 //! - `pane`: Settings › AI assistants (MCP).
 //! - `connect`: adding SoftPresenter to Claude Desktop and Claude Code with one click (the card's
 //!   buttons) or one command (`sp mcp connect|disconnect|status`).
@@ -25,6 +26,7 @@ pub mod policy;
 mod protocol;
 mod skills;
 mod tools;
+mod untrusted;
 
 pub use policy::Switches;
 pub use protocol::serve;

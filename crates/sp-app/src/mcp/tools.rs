@@ -911,11 +911,12 @@ impl Answer {
         Answer::refused(reply.code().unwrap_or(Code::Failed), reply.text.clone(), seen_of(reply))
     }
 
-    /// As MCP's `CallToolResult`.
+    /// As MCP's `CallToolResult`: its facts with the keys that hold words from the library or
+    /// people marked (`_untrusted`, made here for every tool: `untrusted`).
     pub fn result(&self) -> Value {
         let mut result = json!({"content": [{"type": "text", "text": self.text}], "isError": self.error});
         if let Some(data) = &self.data {
-            result["structuredContent"] = data.clone();
+            result["structuredContent"] = super::untrusted::marked(data.clone());
         }
         result
     }

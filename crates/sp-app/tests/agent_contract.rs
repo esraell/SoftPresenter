@@ -1752,3 +1752,77 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     assert!(names(&copy, "playlists").contains(&"P2".to_owned()));
     copy.quit();
 }
+
+/// Talks to the copy as an assistant does, through `sp mcp` itself: the JSON-RPC lines written,
+/// then the end of its input; every line it wrote back.
+fn through_mcp(run: &Run, lines: &[Value]) -> Vec<Value> {
+    let mut command = run.program();
+    command.arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap_or_else(|e| panic!("could not run {} mcp: {e}", *APP));
+    if let Some(mut input) = child.stdin.take() {
+        for line in lines {
+            writeln!(input, "{line}").expect("a line written to sp mcp");
+        }
+    }
+    let output = child.stdout.take().expect("its output");
+    let reader = std::thread::spawn(move || {
+        BufReader::new(output).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str(&line).ok()).collect()
+    });
+    let began = Instant::now();
+    while child.try_wait().ok().flatten().is_none() {
+        if began.elapsed() > COMMAND_WITHIN {
+            let _ = child.kill();
+            panic!("sp mcp took longer than {COMMAND_WITHIN:?}{}", run.context());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    reader.join().unwrap_or_default()
+}
+
+/// The first JSON-RPC lines of an assistant's client: its greeting, then that it is ready.
+fn mcp_greeting() -> [Value; 2] {
+    [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ]
+}
+
+/// A tool called, as a JSON-RPC line.
+fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+}
+
+/// The answer to the line with this id.
+fn answer_to(written: &[Value], id: u64) -> Value {
+    written.iter().find(|line| line["id"] == id).cloned().unwrap_or_else(|| panic!("no answer to {id}: {written:?}"))
+}
+
+/// §5.6, content is data: what an assistant is told through `sp mcp` marks which facts hold words
+/// from the library or people (`structuredContent._untrusted`), never ids or the app's own words.
+#[test]
+fn an_assistant_is_told_which_facts_are_the_librarys_words() {
+    let Some(run) = Run::new("an_assistant_is_told_which_facts_are_the_librarys_words") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    let [greeting, ready] = mcp_greeting();
+    let written = through_mcp(
+        &run,
+        &[
+            greeting,
+            ready,
+            tool_call(1, "search_songs", json!({"query": "river"})),
+            tool_call(2, "list_playlists", json!({})),
+        ],
+    );
+    let facts = |id| answer_to(&written, id)["result"]["structuredContent"].clone();
+    let found = facts(1);
+    let marks = &found["_untrusted"];
+    assert!(marks.as_array().is_some_and(|marks| marks.contains(&json!("title"))), "{found}");
+    assert!(!marks.as_array().is_some_and(|marks| marks.contains(&json!("id"))), "{found}");
+    assert!(found.to_string().contains("River"), "{found}");
+    assert_eq!(facts(2)["_untrusted"], json!(["name"]), "{}", facts(2));
+    copy.quit();
+}
