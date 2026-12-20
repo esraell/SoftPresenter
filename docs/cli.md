@@ -23,6 +23,7 @@ change, as everything else may (see the README).
   [AI assistants (MCP)](#ai-assistants-mcp)
 - [Song text](#song-text) · [song files edited outside the app](#song-files-edited-outside-the-app) ·
   [song packs](#song-packs)
+- [Every command, and who may send it](commands.md): one table, made from the app's own list
 - [Recipes](#recipes) · [replies as JSON](#replies-as-json) ·
   [not on the command line yet](#not-on-the-command-line-yet) ·
   [how it works](#how-it-works-and-who-can-use-it)
