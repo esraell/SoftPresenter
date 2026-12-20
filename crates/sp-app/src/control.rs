@@ -673,9 +673,14 @@ impl AudioReply {
 #[derive(Clone, Copy)]
 pub(crate) enum AudioOpening<'a> {
     Pending,
-    /// Still on its way, waiting for the sound output to start (a Mac's display asleep), for
-    /// longer than an output that runs takes ([`crate::audio::REPLY_WAITING_AFTER`]).
-    WaitingForOutput,
+    /// Still on its way, waiting for the sound output to start (a Mac's display asleep, or an
+    /// output slow to start), for longer than an output that runs takes
+    /// ([`crate::audio::REPLY_WAITING_AFTER`]); paused meanwhile, or not.
+    WaitingForOutput {
+        paused: bool,
+    },
+    /// Waiting for the sound output to start as the app quits: it won't be heard.
+    QuitWaiting,
     Gone,
     ReplacedBy(&'a str),
     Stopped,
@@ -724,16 +729,39 @@ fn audio_answer(
                 "{name} didn't start because Stop was asked for while it was opening.",
                 &[("name", name)],
             )),
-            AudioOpening::WaitingForOutput => AudioAnswer::Waiting(tf(
+            // Why the output hasn't started isn't known (a display asleep, a Bluetooth or AirPlay
+            // output slow to start), so it isn't guessed at.
+            AudioOpening::WaitingForOutput { paused: false } => AudioAnswer::Waiting(tf(
                 "control.audio.waiting_for_output",
-                "{name} is waiting for the sound output, which hasn't started (a display or TV asleep?). It plays \
-                 once the output starts.",
+                "{name} is waiting for the sound output to start. It plays once the output starts.",
+                &[("name", name)],
+            )),
+            AudioOpening::WaitingForOutput { paused: true } => AudioAnswer::Waiting(tf(
+                "control.audio.waiting_for_output_paused",
+                "{name} is waiting for the sound output to start, and is paused.",
+                &[("name", name)],
+            )),
+            AudioOpening::QuitWaiting => AudioAnswer::Refused(tf(
+                "control.audio.quit_waiting",
+                "{name} didn't start because SoftPresenter quit while it waited for the sound output to start.",
                 &[("name", name)],
             )),
             AudioOpening::Gone if !all => AudioAnswer::PutAside,
             AudioOpening::Pending if !all && now < until => AudioAnswer::Held,
             _ => AudioAnswer::AsMade,
         },
+    }
+}
+
+/// How a held reply's track stands while it has `waited` for the sound output to start (`None`:
+/// it doesn't wait): said once it has waited longer than an output that runs takes, paused or
+/// not; and, with `all` (quitting), however short the wait, as it won't be heard.
+fn while_waiting(waited: Option<std::time::Duration>, paused: bool, all: bool) -> Option<AudioOpening<'static>> {
+    let waited = waited?;
+    if all {
+        Some(AudioOpening::QuitWaiting)
+    } else {
+        (waited >= crate::audio::REPLY_WAITING_AFTER).then_some(AudioOpening::WaitingForOutput { paused })
     }
 }
 
@@ -2921,12 +2949,10 @@ impl crate::App {
         for mut held in std::mem::take(&mut self.held_audio) {
             let outcome = self.player.outcome(held.track);
             let waited = self.player.waited_for_output(held.track);
-            let opening = if waited.is_some_and(|waited| waited >= crate::audio::REPLY_WAITING_AFTER) {
-                AudioOpening::WaitingForOutput
-            } else if self.player.on_its_way(held.track) {
-                AudioOpening::Pending
-            } else {
-                AudioOpening::Gone
+            let opening = match while_waiting(waited, self.player.playing().paused, all) {
+                Some(opening) => opening,
+                None if self.player.on_its_way(held.track) => AudioOpening::Pending,
+                None => AudioOpening::Gone,
             };
             if held.ready(outcome, opening, now, all) {
                 answered.push(held);
@@ -4444,10 +4470,10 @@ impl crate::App {
                     (state.audio_volume * 100.0).round() as u32,
                 );
                 let names: Vec<String> = tracks.into_iter().map(|(_, name)| name).collect();
-                let waiting = if self.player.waiting_for_output() {
-                    "\nWaiting for the sound's output to start (a display or TV asleep?): the track plays once it does."
-                } else {
-                    ""
+                let waiting = match (self.player.waiting_for_output(), self.player.playing().paused) {
+                    (false, _) => "",
+                    (true, false) => "\nWaiting for the sound output to start. The track plays once it does.",
+                    (true, true) => "\nWaiting for the sound output to start.",
                 };
                 let text = format!("{now}{waiting}\n{switches}\n{}", numbered(&names));
                 return Ok(Reply::with(text, serde_json::json!(names)));
@@ -5260,26 +5286,52 @@ mod tests {
         assert_eq!(reply.text, "Tone was put aside before it started. Another track or Stop came first.");
     }
 
-    /// A track waiting for the sound output (a Mac's display asleep) may wait far longer than a
-    /// reply is held: the reply is sent at once, saying so, and still says the request was taken
-    /// (`audio next` while it waits answers at once). Quitting says the same.
+    /// A track waiting for the sound output (a Mac's display asleep, or an output slow to start)
+    /// may wait far longer than a reply is held: after half a second the reply is sent, saying
+    /// so without guessing why, and still says the request was taken (`audio next` while it
+    /// waits answers at once); paused, it doesn't say the track plays. Quitting while it waits,
+    /// however short the wait, says it didn't start, not "Playing".
     #[test]
     fn a_held_audio_reply_says_at_once_that_its_track_waits_for_the_sound_output() {
-        use super::{AUDIO_WAIT, AudioAnswer, AudioOpening, AudioReply, Reply, audio_answer};
+        use super::{AUDIO_WAIT, AudioAnswer, AudioOpening, AudioReply, Reply, audio_answer, while_waiting};
         use crate::i18n::{Language, with_language};
+        use std::time::Duration;
         let now = std::time::Instant::now();
-        let waiting = "Tone is waiting for the sound output, which hasn't started (a display or TV asleep?). It plays \
-                       once the output starts.";
+        let waiting = "Tone is waiting for the sound output to start. It plays once the output starts.";
+        let paused = "Tone is waiting for the sound output to start, and is paused.";
+        let quit = "Tone didn't start because SoftPresenter quit while it waited for the sound output to start.";
+        // When it is said.
+        let half = crate::audio::REPLY_WAITING_AFTER;
+        assert_eq!(half, Duration::from_millis(500));
+        assert!(while_waiting(None, false, false).is_none());
+        assert!(while_waiting(None, false, true).is_none(), "not waiting: as before");
+        assert!(while_waiting(Some(half / 2), false, false).is_none(), "held on a moment");
+        assert!(matches!(
+            while_waiting(Some(half), false, false),
+            Some(AudioOpening::WaitingForOutput { paused: false })
+        ));
+        assert!(matches!(
+            while_waiting(Some(half), true, false),
+            Some(AudioOpening::WaitingForOutput { paused: true })
+        ));
+        for waited in [Duration::ZERO, half / 2, half * 4] {
+            assert!(matches!(while_waiting(Some(waited), false, true), Some(AudioOpening::QuitWaiting)));
+        }
+        // In these words.
         with_language(Language::English, || {
-            for all in [false, true] {
-                assert_eq!(
-                    audio_answer("Tone", None, AudioOpening::WaitingForOutput, now + AUDIO_WAIT, now, all),
-                    AudioAnswer::Waiting(waiting.to_owned())
-                );
-            }
+            let answer = |opening| audio_answer("Tone", None, opening, now + AUDIO_WAIT, now, false);
+            assert_eq!(
+                answer(AudioOpening::WaitingForOutput { paused: false }),
+                AudioAnswer::Waiting(waiting.to_owned())
+            );
+            assert_eq!(
+                answer(AudioOpening::WaitingForOutput { paused: true }),
+                AudioAnswer::Waiting(paused.to_owned())
+            );
+            assert_eq!(answer(AudioOpening::QuitWaiting), AudioAnswer::Refused(quit.to_owned()));
             // Heard or refused meanwhile, that is said instead.
-            let heard =
-                audio_answer("Tone", Some(Ok(())), AudioOpening::WaitingForOutput, now + AUDIO_WAIT, now, false);
+            let opening = AudioOpening::WaitingForOutput { paused: false };
+            let heard = audio_answer("Tone", Some(Ok(())), opening, now + AUDIO_WAIT, now, false);
             assert_eq!(heard, AudioAnswer::AsMade);
             let (send, receive) = std::sync::mpsc::channel();
             let mut held = AudioReply {
@@ -5290,7 +5342,7 @@ mod tests {
                 reply: Reply::done("Playing Tone."),
                 send: Box::new(move |reply| send.send(reply).unwrap()),
             };
-            assert!(held.ready(None, AudioOpening::WaitingForOutput, now, false), "sent at once");
+            assert!(held.ready(None, opening, now, false), "sent at once");
             (held.send)(held.reply);
             let reply = receive.try_recv().unwrap();
             assert!(reply.ok);

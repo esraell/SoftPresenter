@@ -415,6 +415,32 @@ struct Opening {
     at: Instant,
     /// Paused meanwhile: it is opened paused.
     paused: bool,
+    /// The track's length, read from its file meanwhile ([`length_found`]; `None` inside while
+    /// it can't be told): a place past its end is refused, or brought back, as for a track that
+    /// plays.
+    length: Arc<std::sync::OnceLock<Option<Duration>>>,
+}
+
+impl Opening {
+    /// The track's length, once read from its file.
+    fn length(&self) -> Option<Duration> {
+        self.length.get().copied().flatten()
+    }
+}
+
+/// The length of `track`, read from its file on a thread of its own (the window's thread never
+/// reads a file): set to `None` if it can't be told.
+fn length_found(track: &Track) -> Arc<std::sync::OnceLock<Option<Duration>>> {
+    let length = Arc::new(std::sync::OnceLock::new());
+    let found = length.clone();
+    let path = track.path.clone();
+    let reading = std::thread::Builder::new().name("audio length".to_owned()).spawn(move || {
+        let _ = found.set(stream::length_of(&path));
+    });
+    if reading.is_err() {
+        let _ = length.set(None);
+    }
+    length
 }
 
 /// Plays the tracks: each decoded ahead on a thread of its own ([`stream`]), and joined, faded
@@ -540,6 +566,7 @@ impl Player {
             from: Duration::ZERO,
             at: Instant::now(),
             paused: false,
+            length: Arc::default(),
         });
         let (again, note) = opening.wait.look(&track.name);
         if let Some(note) = note {
@@ -552,6 +579,7 @@ impl Player {
             from: Duration::ZERO,
             at: Instant::now(),
             paused: false,
+            length: length_found(track),
             ..opening
         });
         None
@@ -572,11 +600,20 @@ impl Player {
             opening.again = again;
             return;
         }
+        // A place asked for meanwhile is taken once the track's length has been read (in a
+        // moment), so a place past its end is brought back, as `seek_audio` does.
+        if !opening.from.is_zero() && opening.length.get().is_none() {
+            opening.again = Duration::from_millis(5);
+            return;
+        }
         let Some(opening) = self.opening.take() else { return };
+        let from = opening
+            .length()
+            .map_or(opening.from, |length| opening.from.min(length.saturating_sub(Duration::from_millis(100))));
         // Paused meanwhile, the deck is made paused: nothing of the track is heard until it is
         // played on.
         let started = self.open_output(opening.paused).and_then(|()| {
-            self.start(&opening.track, opening.from, |stream| deck::Order::Play { stream, fade: Duration::ZERO })
+            self.start(&opening.track, from, |stream| deck::Order::Play { stream, fade: Duration::ZERO })
         });
         // The wait is let go only once the output is open: the check keeps it running meanwhile.
         let Opening { track, at, .. } = opening;
@@ -641,6 +678,10 @@ impl Player {
         before_replacing: impl FnOnce(&Self),
     ) -> Result<(), String> {
         self.cancel_then();
+        // Nothing heard yet (the track before still opening, or waiting for the sound output, or
+        // none): there is nothing to crossfade from, so the track begins at once rather than
+        // fading in from silence.
+        let fade = if self.heard() { fade } else { Duration::ZERO };
         // The sound output, not opened yet, may have to be seen running first: the track is then
         // kept, and played once it has been (`open_once_running`). The wait is let go only once
         // the output is open, at the end: the check keeps the output running meanwhile.
@@ -704,6 +745,12 @@ impl Player {
         let now = self.now.as_ref().filter(|_| self.then.is_none() && self.asked.is_none())?;
         let near = now.stream.decoded() || now.stream.left().is_some_and(|left| left <= fade + LEAD);
         (near && self.gave_up != Some(now.track)).then_some(now.track)
+    }
+
+    /// Whether a track is being heard (or paused after it was): one asked for counts once its
+    /// first frame has played.
+    fn heard(&self) -> bool {
+        self.now.is_some() || self.asked.as_ref().is_some_and(|asked| asked.stream.began.load(Ordering::Acquire))
     }
 
     /// True while a track is on its way (asked for, waiting for the sound output, or lined up),
@@ -811,7 +858,7 @@ impl Player {
     pub fn playing(&self) -> Playing {
         if let Some(opening) = &self.opening {
             let track = Some(opening.track.id);
-            return Playing { track, position: opening.from, length: None, paused: opening.paused };
+            return Playing { track, position: opening.from, length: opening.length(), paused: opening.paused };
         }
         let paused = self.out.as_ref().is_some_and(|out| out.controls.paused());
         match self.asked.as_ref().or(self.now.as_ref()) {
@@ -1447,6 +1494,11 @@ mod tests {
 
     /// A wave file of silence: one channel, 16 bits, 8000 samples a second.
     fn quiet_wav(samples: u32) -> Vec<u8> {
+        level_wav(samples, 0)
+    }
+
+    /// A mono 16-bit WAV at 8 kHz, every sample `level`.
+    fn level_wav(samples: u32, level: i16) -> Vec<u8> {
         let mut wav = Vec::new();
         wav.extend_from_slice(b"RIFF");
         wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
@@ -1460,7 +1512,9 @@ mod tests {
         wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&(samples * 2).to_le_bytes());
-        wav.resize(wav.len() + samples as usize * 2, 0);
+        for _ in 0..samples {
+            wav.extend_from_slice(&level.to_le_bytes());
+        }
         wav
     }
 
@@ -1559,12 +1613,22 @@ mod tests {
 
         /// Plays a block of the deck, as the sound card's thread would.
         fn play(&self) {
-            if let Some(deck) = self.deck.lock().unwrap().as_mut() {
-                for _ in 0..deck::BLOCK * 2 {
-                    let _ = deck.next();
-                }
-            }
+            let _ = self.take(deck::BLOCK * 2);
         }
+
+        /// Plays `samples` of the deck (left and right in turn), and gives them.
+        fn take(&self, samples: usize) -> Vec<f32> {
+            self.deck.lock().unwrap().as_mut().map(|deck| deck.by_ref().take(samples).collect()).unwrap_or_default()
+        }
+    }
+
+    /// Waits (up to 5 s) for the length of a track waiting for the sound output to be read.
+    fn wait_for_length(player: &Player) -> Option<Duration> {
+        let began = Instant::now();
+        while player.playing().length.is_none() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.playing().length
     }
 
     /// A folder of a test's own, deleted when the test is done with it.
@@ -1579,13 +1643,19 @@ mod tests {
     /// A player whose sound output is the stand-in, not running, and quiet tracks of three
     /// seconds by those names to play (their files are deleted with the folder).
     fn stand_in_player(names: &[&str]) -> (StandIn, Player, Vec<Track>, Folder) {
+        let levels: Vec<(&str, i16)> = names.iter().map(|name| (*name, 0)).collect();
+        stand_in_player_at(&levels)
+    }
+
+    /// As [`stand_in_player`], each track at its own level.
+    fn stand_in_player_at(tracks: &[(&str, i16)]) -> (StandIn, Player, Vec<Track>, Folder) {
         let folder = Folder(std::env::temp_dir().join(format!("pc-wait-{}", Uuid::new_v4())));
         std::fs::create_dir_all(&folder.0).unwrap();
-        let tracks = names
+        let tracks = tracks
             .iter()
-            .map(|name| {
+            .map(|(name, level)| {
                 let path = folder.0.join(format!("{name}.wav"));
-                std::fs::write(&path, quiet_wav(8000 * 3)).unwrap();
+                std::fs::write(&path, level_wav(8000 * 3, *level)).unwrap();
                 Track::of(path)
             })
             .collect();
@@ -1606,8 +1676,8 @@ mod tests {
         assert_eq!(stand_in.opened(), 0, "the output isn't opened before it is seen running");
         assert!(player.waiting_for_output() && player.busy());
         assert_eq!(player.look_again(), Some(Duration::from_millis(5)));
-        let shown = Playing { track: Some(tracks[0].id), position: Duration::ZERO, length: None, paused: false };
-        assert_eq!(player.playing(), shown, "shown at its place, as a track still opening is");
+        let shown = |playing: Playing| (playing.track, playing.position, playing.paused);
+        assert_eq!(shown(player.playing()), (Some(tracks[0].id), Duration::ZERO, false), "shown at its place");
         assert_eq!(player.outcome(tracks[0].id), None, "not started");
         assert!(player.on_its_way(tracks[0].id));
         assert!(player.waited_for_output(tracks[0].id).is_some());
@@ -1617,7 +1687,7 @@ mod tests {
         assert_eq!(player.playing().position, Duration::from_secs(1));
         player.play_fading(&tracks[1], Duration::from_secs(2), |_| replaced += 1).unwrap();
         assert_eq!(replaced, 2, "what replaced it is said, for a reply held for it");
-        assert_eq!(player.playing(), Playing { track: Some(tracks[1].id), ..Playing::default() });
+        assert_eq!(shown(player.playing()), (Some(tracks[1].id), Duration::ZERO, false));
         assert!(!player.on_its_way(tracks[0].id) && player.on_its_way(tracks[1].id));
         assert_eq!(player.waited_for_output(tracks[0].id), None);
         for _ in 0..20 {
@@ -1642,6 +1712,8 @@ mod tests {
         player.play_fading(&tracks[1], Duration::ZERO, |_| {}).unwrap();
         player.seek(&tracks[1], Duration::from_secs(1));
         player.toggle_pause();
+        // A place asked for is taken once the track's length has been read (in a moment).
+        wait_for_length(&player);
         stand_in.set_runs(true);
         assert_eq!(player.tick(|_| "track".to_owned()), Vec::new());
         assert_eq!(stand_in.opened(), 1);
@@ -1700,5 +1772,63 @@ mod tests {
         assert!(matches!(player.outcome(tracks[0].id), Some(Err(_))));
         assert!(!player.waiting_for_output() && !player.on_its_way(tracks[0].id));
         assert_eq!(player.playing(), Playing::default());
+    }
+
+    /// While a track waits for the sound output, its length is read from its file, so a place
+    /// past its end is refused as for a track that plays (`seek_to`); one asked for before the
+    /// length was known is brought back to just before the end when the output starts, rather
+    /// than the track failing as one that "could not be played from that place".
+    #[test]
+    fn a_place_past_the_end_of_a_waiting_track_is_refused_or_brought_back() {
+        let (stand_in, mut player, tracks, _folder) = stand_in_player(&["One"]);
+        player.play_fading(&tracks[0], Duration::ZERO, |_| {}).unwrap();
+        assert!(player.waiting_for_output());
+        assert_eq!(wait_for_length(&player), Some(Duration::from_secs(3)), "read while it waits");
+        let playing = player.playing();
+        assert_eq!(
+            seek_to("99:00", playing.position, playing.length),
+            Err("The track is 0:03 long; 99:00 is past its end.".to_owned())
+        );
+        // A place taken before the length was known (a window's seek doesn't refuse).
+        player.seek(&tracks[0], Duration::from_secs(99 * 60));
+        stand_in.set_runs(true);
+        let events = tick_until(&mut player, |player, events| {
+            stand_in.play();
+            !events.is_empty() || player.outcome(tracks[0].id).is_some()
+        });
+        assert!(!events.iter().any(|event| matches!(event, Event::Failed { .. })), "{events:?}");
+        assert_eq!(player.outcome(tracks[0].id), Some(Ok(())));
+        player.stop();
+    }
+
+    /// A track asked for in the moment the sound output starts, before the track it opened
+    /// with has been heard, begins at once: there is nothing to crossfade from, so it isn't
+    /// faded in from silence over the crossfade.
+    #[test]
+    fn a_track_asked_for_before_anything_is_heard_is_not_faded_in_from_silence() {
+        let (stand_in, mut player, tracks, _folder) = stand_in_player_at(&[("Quiet", 0), ("Half", 16_384)]);
+        player.play_fading(&tracks[0], Duration::ZERO, |_| {}).unwrap();
+        stand_in.set_runs(true);
+        assert_eq!(player.tick(|_| "track".to_owned()), Vec::new());
+        assert_eq!(stand_in.opened(), 1);
+        // The window shows the first track playing, so `Next` passes the crossfade.
+        assert_eq!(player.playing().track, Some(tracks[0].id));
+        player.play_fading(&tracks[1], Duration::from_secs(2), |_| {}).unwrap();
+        let mut heard = Vec::new();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(5) {
+            heard.extend(stand_in.take(deck::BLOCK * 2));
+            let _ = player.tick(|_| "track".to_owned());
+            if heard.iter().position(|sample| *sample != 0.0).is_some_and(|at| heard.len() > at + 4000) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let at = heard.iter().position(|sample| *sample != 0.0).expect("the second track is heard");
+        // Past the moment's fade that keeps a start from clicking (10 ms, 480 frames) and a block,
+        // it is at its own level, not still rising over two seconds.
+        let settled = &heard[at + 2 * (480 + deck::BLOCK)..at + 4000];
+        assert!(settled.iter().all(|sample| (sample - 0.5).abs() < 0.01), "{:?}", &settled[..8]);
+        player.stop();
     }
 }

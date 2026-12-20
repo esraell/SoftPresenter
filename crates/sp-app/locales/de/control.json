@@ -1,5 +1,7 @@
 {
-  "control.audio.waiting_for_output": "{name} wartet, bis die Tonausgabe startet (ein Bildschirm oder Fernseher im Ruhezustand?). Der Titel spielt, sobald sie startet.",
+  "control.audio.quit_waiting": "{name} hat nicht begonnen, weil SoftPresenter beendet wurde, während der Titel auf den Start der Tonausgabe wartete.",
+  "control.audio.waiting_for_output": "{name} wartet, bis die Tonausgabe startet. Der Titel spielt, sobald sie startet.",
+  "control.audio.waiting_for_output_paused": "{name} wartet, bis die Tonausgabe startet, und ist pausiert.",
   "control.undo.slide_count": ", Folien (jetzt {n})",
   "control.undo.one_slide": ", Folie {n}",
   "control.undo.several_slides": ", Folien {first} und {last}",

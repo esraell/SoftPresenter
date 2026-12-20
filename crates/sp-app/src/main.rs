@@ -6978,7 +6978,8 @@ impl App {
                 return;
             }
             Some(AudioRequest::Play(id)) => {
-                // A track chosen while another plays crossfades from it, if a crossfade is set.
+                // A track chosen while another plays crossfades from it, if a crossfade is set (and
+                // something has been heard: `Player::play_fading`).
                 let playing = self.player.playing();
                 let crossfade = Duration::from_secs_f32(state.audio.crossfade.clamp(0.0, 10.0));
                 let fade = if playing.track.is_some() && !playing.paused { crossfade } else { Duration::ZERO };

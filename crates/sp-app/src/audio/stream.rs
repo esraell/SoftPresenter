@@ -466,6 +466,15 @@ fn open_ffmpeg(path: &Path, name: &str, native_problem: &str, shared: &Shared) -
     Ok(Decoder::Ffmpeg { reader })
 }
 
+/// A track's length, from its file: as the app's own decoder tells it, or else FFmpeg; `None`
+/// if neither can. It opens and reads the file, so never on the window's thread.
+pub fn length_of(path: &Path) -> Option<Duration> {
+    use rodio::Source;
+    native(path).ok().and_then(|decoder| decoder.total_duration()).or_else(|| {
+        sp_video::sound_info(path).ok().and_then(|info| info.duration).and_then(|s| Duration::try_from_secs_f64(s).ok())
+    })
+}
+
 /// The app's own decoder for a file.
 fn native(path: &Path) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File>>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
