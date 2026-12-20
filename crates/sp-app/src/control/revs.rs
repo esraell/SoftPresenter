@@ -172,6 +172,13 @@ fn compared<T: PartialEq>(
     found
 }
 
+/// The playlists made, changed or removed between two lists of them, each by its name, as
+/// `data.changed` names them: a dry run's preview names them the same way.
+pub(crate) fn playlists_changed(before: &[crate::service::Service], after: &[crate::service::Service]) -> Vec<Value> {
+    let name = |list: &crate::service::Service| list.name.clone();
+    compared(Kind::Playlist, before, after, name, |list| &list.name, crate::service::Service::rev)
+}
+
 /// The songs made, changed or put back since `before` (a version of the song replaced in the
 /// show is a change), then those removed. `listed` says which places are songs at all (not a
 /// Bible passage the app made).
@@ -286,15 +293,7 @@ impl crate::App {
             song_rev,
         ));
         if let Some(state) = state {
-            let playlist = |list: &crate::service::Service| list.name.clone();
-            found.extend(compared(
-                Kind::Playlist,
-                &before.playlists,
-                &state.services.list,
-                playlist,
-                |list| &list.name,
-                crate::service::Service::rev,
-            ));
+            found.extend(playlists_changed(&before.playlists, &state.services.list));
             found.extend(compared(
                 Kind::Screen,
                 &before.screens,

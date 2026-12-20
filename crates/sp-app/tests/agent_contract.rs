@@ -1104,7 +1104,7 @@ fn a_playlist_changes_dry_run_says_its_plan_and_changes_nothing() {
     let sunday = order_before["playlists"].as_array().into_iter().flatten().find(|list| list["name"] == "Sunday");
     assert_eq!(plan["playlist"]["rev"], sunday.expect("Sunday")["rev"], "the revision it was planned against");
     let changed = tried.data()["changed"].as_array().into_iter().flatten();
-    let planned: Vec<Value> = changed.map(|item| item["id"].clone()).collect();
+    let planned: Vec<Value> = changed.filter(|thing| thing["kind"] == "item").map(|item| item["id"].clone()).collect();
     assert_eq!(planned, [uid(0), uid(2)], "§4.5: the items it would take out, by their ids: {}", tried.reply);
     assert_eq!((items(&copy), order(&copy)), (items_before.clone(), order_before.clone()), "§4.5: nothing changed");
 
@@ -1128,6 +1128,83 @@ fn a_playlist_changes_dry_run_says_its_plan_and_changes_nothing() {
         .map(|item| item["id"].clone())
         .collect();
     assert_eq!(removed, planned, "the real call took out what the plan named");
+    copy.quit();
+}
+
+/// §4.5, the plan kind: for each row on plan and apply, a dry run's `data.changed` is what the
+/// real call's reply then names, entry for entry and in order (the items, then the playlists
+/// made, changed with their new rev, or removed), but for the id of an item put in, which only
+/// the real call makes. When nothing is named, both leave `changed` out, as for a change that
+/// is already so.
+#[test]
+fn a_playlist_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_playlist_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let picture = run.root.join("Olive.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([90, 110, 60])).save(&picture).expect("the picture");
+    let copy = run.start();
+    for title in ["Amazing Grace", "How Great", "River"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} words")]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Amazing Grace", "River"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    copy.ok(&["version", "add", "Offering", "to", "Evening"]);
+
+    let mut tried = std::collections::BTreeSet::new();
+    for words in [
+        &["playlist", "new", "Youth"][..],
+        &["playlist", "rename", "Youth", "to", "Night"],
+        &["playlist", "open", "Night"],
+        &["playlist", "move", "Night", "1"],
+        &["playlist", "add", "How Great", "at", "1", "to", "Sunday"],
+        &["playlist", "header", "Welcome", "in", "Sunday"],
+        &["playlist", "media", "1", "in", "Sunday"],
+        &["playlist", "media-playlist", "Loop", "in", "Sunday"],
+        &["playlist", "placeholder", "Sermon", "in", "Sunday"],
+        &["playlist", "fill", "Sermon", "with", "River", "in", "Sunday"],
+        &["playlist", "item", "2", "show-with", "Offering", "in", "Sunday"],
+        // Already so: the items are as they were, and no playlist is named.
+        &["playlist", "item", "2", "show-with", "Offering", "in", "Sunday"],
+        &["playlist", "move", "3", "to", "1", "in", "Sunday"],
+        &["playlist", "remove", "1,3", "from", "Sunday"],
+        &["playlist", "delete", "Night"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        let real = copy.ok(words);
+        let mut named = real.data()["changed"].clone();
+        for thing in named.as_array_mut().into_iter().flatten() {
+            if thing["kind"] == "item"
+                && thing["made"] == true
+                && let Some(fields) = thing.as_object_mut()
+            {
+                assert!(fields.remove("id").is_some_and(|id| id.is_string()), "{words:?}: {}", real.reply);
+            }
+        }
+        assert_eq!(
+            dry.data()["changed"],
+            named,
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(tried, planned, "each row a dry run plans is compared here");
     copy.quit();
 }
 

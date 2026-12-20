@@ -401,17 +401,53 @@ impl Planned {
     }
 
     /// The same for a program: the playlist it acts on (its name, number and, for a change to
-    /// its items, their revision as found), and in `changed` what it would make, change or
-    /// remove, each named as the real call's reply names it (an item put in has its id once it
-    /// is in).
+    /// its items, their revision as found), the name or place it moves the playlist to (`to`),
+    /// and what it puts in or shows in a version (`item`: its title and place, what it is, the
+    /// placeholder it fills, the version). What it would make, change or remove is
+    /// [`Planned::changed`].
     pub fn data(&self) -> Value {
+        let mut data = json!({
+            "playlist": {
+                "name": self.change.name(),
+                "number": self.change.playlist().map(|at| at + 1),
+                "rev": self.against.items.as_ref().map(|(_, rev, _)| rev),
+            },
+        });
+        match &self.change {
+            Change::Rename { to, .. } => data["to"] = json!(to),
+            Change::MoveList { to, .. } => data["to"] = json!(to + 1),
+            Change::Put { place, item, what, .. } => {
+                data["item"] = json!({"title": item.title(), "number": place, "what": what.word()});
+            }
+            Change::Add { item, .. } => data["item"] = json!({"title": item.title(), "number": self.added_at()}),
+            Change::Fill { slot, uid, placeholder, item, .. } => {
+                data["item"] = json!({
+                    "title": item.title(), "number": slot + 1, "fills": {"id": uid, "title": placeholder},
+                });
+            }
+            Change::ShowWith { slot, uid, title, version, keep, .. } => {
+                data["item"] = json!({
+                    "id": uid, "title": title, "number": slot + 1,
+                    "version": version.as_ref().map(|version| &version.name), "keep": keep,
+                });
+            }
+            Change::Open { .. }
+            | Change::New { .. }
+            | Change::Delete { .. }
+            | Change::Remove { .. }
+            | Change::Move { .. } => {}
+        }
+        data
+    }
+
+    /// What it would make, change or remove, as the real call's reply names it in
+    /// `data.changed`, from the playlists as `services` has them: the items it takes out or moves,
+    /// or the song it adds, then each playlist it makes, changes (with the revision it would
+    /// have) or removes, found by making the same change to a copy of the playlists
+    /// ([`preview`]). A song added has no `id` here: it gets one only once it is in.
+    pub fn changed(&self, services: &crate::service::Services) -> Vec<Value> {
         let playlist = self.change.name();
-        let item = |item: &Item, number: usize| json!({"kind": "item", "title": item.title(), "playlist": playlist, "number": number});
-        let changed: Vec<Value> = match &self.change {
-            Change::Open { .. } => Vec::new(),
-            Change::New { .. } => vec![json!({"kind": "playlist", "id": playlist, "made": true})],
-            Change::Rename { to, .. } => vec![json!({"kind": "playlist", "id": playlist, "to": to})],
-            Change::Delete { .. } => vec![json!({"kind": "playlist", "id": playlist, "removed": true})],
+        let mut changed: Vec<Value> = match &self.change {
             Change::Remove { places, titles, uids, .. } => places
                 .iter()
                 .zip(titles)
@@ -429,40 +465,69 @@ impl Planned {
                     json!({"kind": "item", "id": uid, "title": title, "playlist": playlist, "was": place + 1, "number": to + k})
                 })
                 .collect(),
-            Change::MoveList { at, to, .. } => {
-                vec![json!({"kind": "playlist", "id": playlist, "was": at + 1, "number": to + 1})]
-            }
-            Change::Put { place, item: put, what, .. } => {
-                let mut made = item(put, *place);
-                made["made"] = json!(true);
-                made["what"] = json!(what.word());
-                vec![made]
-            }
-            Change::Add { item: song, .. } => {
-                let mut made = item(song, self.added_at());
-                made["made"] = json!(true);
-                vec![made]
-            }
-            Change::Fill { slot, uid, placeholder, item: with, .. } => {
-                let mut filled = item(with, slot + 1);
-                filled["id"] = json!(uid);
-                filled["fills"] = json!(placeholder);
-                vec![filled]
-            }
-            Change::ShowWith { slot, uid, title, version, keep, .. } => vec![json!({
-                "kind": "item", "id": uid, "title": title, "playlist": playlist, "number": slot + 1,
-                "version": version.as_ref().map(|version| &version.name), "keep": keep,
+            Change::Add { item, .. } => vec![json!({
+                "kind": "item", "title": item.title(), "playlist": playlist, "number": self.added_at(), "made": true,
             })],
+            _ => Vec::new(),
         };
-        json!({
-            "playlist": {
-                "name": playlist,
-                "number": self.change.playlist().map(|at| at + 1),
-                "rev": self.against.items.as_ref().map(|(_, rev, _)| rev),
-            },
-            "changed": changed,
-        })
+        let after = preview(services, &self.change);
+        changed.extend(crate::control::revs::playlists_changed(&services.list, &after.list));
+        changed
     }
+}
+
+/// The playlists as they would be once `change` is made: a copy of them with the same change
+/// made through `Services`' own, as [`carry_out`] makes it (a song added or filled in from its
+/// file as it was read; an item put in has an id of the copy's, not the one it will get).
+fn preview(services: &crate::service::Services, change: &Change) -> crate::service::Services {
+    let mut after = services.clone();
+    match change.clone() {
+        Change::Open { at, .. } => after.show(at),
+        Change::New { name } => {
+            after.list.push(crate::service::Service {
+                name,
+                items: Vec::new(),
+                uids: Default::default(),
+                origin: None,
+            });
+        }
+        Change::Rename { at, to, .. } => {
+            if let Some(list) = after.list.get_mut(at) {
+                list.name = to;
+            }
+        }
+        Change::Delete { at, .. } => {
+            after.remove_at(at);
+        }
+        Change::Remove { at, places, .. } => {
+            after.remove_items(at, &places);
+        }
+        Change::Move { at, places, to, .. } => {
+            match places.as_slice() {
+                [one] => after.move_to(at, *one, to - 1),
+                several => after.move_block_to(at, several, to - 1),
+            };
+        }
+        Change::MoveList { at, to, .. } => {
+            after.move_playlist(at, to);
+        }
+        Change::Put { at, place, item, .. } | Change::Add { at, place: Some(place), item, .. } => {
+            after.place_in(at, place - 1, item);
+        }
+        Change::Add { at, place: None, item, .. } => {
+            after.add_to(at, item);
+        }
+        Change::Fill { at, slot, item, .. } => {
+            after.fill_in(at, slot, item);
+        }
+        Change::ShowWith { at, slot, version, keep, .. } => {
+            let entry = after.list.get_mut(at).and_then(|list| list.items.get_mut(slot));
+            if let Some(set) = entry.and_then(Item::show_with_mut) {
+                *set = version.map(|version| crate::service::ShowWith { version: version.id, keep });
+            }
+        }
+    }
+    after
 }
 
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
@@ -1260,20 +1325,23 @@ mod tests {
             let planned = plan_on(&bench, &parsed).unwrap_or_else(|why| panic!("{words:?}: {why}"));
             assert_eq!(seen(&bench.state), before, "{words:?}: the plan changed nothing");
             assert_eq!(planned.words(), *said, "{words:?}");
-            let data = planned.data();
+            let services = bench.state.services.clone();
+            let predicted = planned.changed(&services);
             let answer = apply_on(&mut bench, planned).unwrap_or_else(|Refusal(why)| panic!("{words:?}: {why:?}"));
             assert!(answer.ok, "{words:?}");
             assert_eq!(answer.text, *reply, "{words:?}");
             assert!(done(&bench.state), "{words:?}: {:?}", titles(&bench.state, 0));
-            // What the plan named as removed or moved is what the reply names.
-            if let Some(changed) = answer.data.get("changed").and_then(Value::as_array)
-                && data["changed"]
-                    .as_array()
-                    .is_some_and(|planned| planned.iter().all(|thing| thing.get("id").is_some()))
-            {
-                let id = |things: &[Value]| things.iter().map(|thing| thing["id"].clone()).collect::<Vec<_>>();
-                assert_eq!(id(changed), id(data["changed"].as_array().unwrap()), "{words:?}");
+            // What the plan names is what the real call's reply names: the items the change
+            // names, then the playlists `control()` finds changed after it, but for the id of an
+            // item put in, which only the real call makes.
+            let mut real = answer.data.get("changed").and_then(Value::as_array).cloned().unwrap_or_default();
+            real.extend(crate::control::revs::playlists_changed(&services.list, &bench.state.services.list));
+            for thing in real.iter_mut().filter(|thing| thing["kind"] == "item" && thing["made"] == true) {
+                if let Some(fields) = thing.as_object_mut() {
+                    fields.remove("id");
+                }
             }
+            assert_eq!(predicted, real, "{words:?}");
         }
         let on: std::collections::BTreeSet<&str> =
             crate::commands::catalog::CATALOG.iter().filter(|spec| spec.run.is_some()).map(|spec| spec.id).collect();

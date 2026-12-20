@@ -230,10 +230,13 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
-        // A dry run (`run_command` with `dry_run`): the decision at the level chosen, then what
-        // needs no change looked at (`control::dry`). Nothing is carried out or asked, and the
-        // window shows nothing; a refusal goes in the assistants' log, as a check's does. A
-        // command the decision lets by only with the person's yes is allowed, said asked first.
+        // A dry run (`run_command` with `dry_run`): the decision at the level chosen, then one
+        // that would wait on the person's yes in this window answers `needs_confirmation`, with
+        // the question and no token; any other is the dry run itself (`control::dry`): a playlist
+        // change's plan, or for any other command what needs no change looked at. Nothing is
+        // carried out or asked, and the window shows nothing; a refusal goes in the assistants'
+        // log, as a check's does. A command the decision lets by only with the person's yes is
+        // allowed, said asked first.
         if request.is_dry_run() {
             let answer = match level {
                 None => Reply::refused(Code::NotReady, "SoftPresenter is still starting; try again in a moment.")

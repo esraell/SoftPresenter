@@ -2049,7 +2049,8 @@ impl crate::App {
                     Some((code, refused)) => {
                         let _ = reply.send(Reply::refused(code, refused));
                     }
-                    // A dry run, allowed: what needs no change is looked at, nothing carried out.
+                    // A dry run, allowed: a playlist change's plan, or for any other command what
+                    // needs no change looked at; nothing carried out.
                     // What the window asks first is said, never asked (no token is made or spent).
                     None if dry_run => {
                         let asks_first = caller.role == Role::Control && asks::window_asks(self, &args).is_some();

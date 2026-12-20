@@ -836,8 +836,9 @@ it are. With `"dry_run": true` (when the snapshot's `takes` lists it) the comman
 `if_rev`, and then, for a playlist change, its plan, made as when it is sent, or for any other
 command that the things it acts on are there. Its reply says which command it is, what it
 changes and whether undo takes it back; a playlist change also says what it would do, in words
-(`data.plan`, with the playlist) and in `data.changed` (each item it would make, change or take
-out), with `data.dry_run: "plan"`. Any other reply, and a refusal by the role's policy, has
+(`data.plan`, with the playlist) and in `data.changed`, as the real call's reply would name it
+but for what only the real call knows, such as a new item's id ([cli.md](cli.md#the-basics)),
+with `data.dry_run: "plan"`. Any other reply, and a refusal by the role's policy, has
 `data.dry_run: "policy"`. A refusal is the one the command would get. A command the window asks about first says so
 (`data.asks_first`); a dry run never asks, and spends or makes no `ask` token. `expect` isn't
 looked at in a dry run.

@@ -91,6 +91,12 @@ pub fn by_id(id: &str) -> Option<&'static Spec> {
     CATALOG.iter().find(|spec| spec.id == id)
 }
 
+/// Whether a typed first word, lowercased, begins a row whose first word is `word`: the same
+/// word, or one a handler takes in its place (`prev`, `back`).
+pub fn begins(typed: &str, word: &str) -> bool {
+    same(typed, 0, typed, word)
+}
+
 /// Whether a typed word is a row's word at this place.
 fn same(first: &str, at: usize, typed: &str, word: &str) -> bool {
     typed == word

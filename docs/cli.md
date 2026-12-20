@@ -161,12 +161,21 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     `remove`, `move`, `header`, `media`, `media-playlist`, `placeholder`, `fill` and `item N
     show-with`). The change is planned exactly as when it is sent, and the reply says what it
     would do: in words (`sp --dry-run playlist remove 1,3 from Sunday` says "Remove 2 items from
-    Sunday: Amazing Grace, How Great. Nothing was done: this was a dry run."), and as data:
-    `data.plan` has those words and the playlist (`name`, `number`, and `rev` for a change to its
-    items), and `data.changed` each thing it would make, change or take out, named as the reply
-    to the real command names it (an item's `id`, `title`, `was` and `number`). Sent for real,
-    the command is planned again from the playlists as they are then: to hold it to what the dry
-    run saw, send it with `--if-rev` or the playlists' `--rev`.
+    Sunday: Amazing Grace, How Great. Nothing was done: this was a dry run."), and as data.
+    `data.plan` has those words, the playlist (`name`, `number`, and `rev` for a change to its
+    items), and where the row has them `to` (the new name, or the place the playlist moves to)
+    and `item` (what goes in or is shown in a version: its `title` and `number`, `what` it is,
+    the placeholder it `fills`, the `version` and `keep`). `data.changed` is what the real
+    call's reply would name in its `data.changed`, in the same order: the items taken out or
+    moved and a song added, then each playlist made, changed (with the `rev` it would have) or
+    removed. It is left out when nothing would be named, as for moving a playlist among the
+    others. A song added has no `id` there: it gets one once it is in. A song added or filled
+    in whose file changed outside SoftPresenter may be read again by the real call first; then
+    the song's title and the playlist's `rev` can differ, and the real reply names the song
+    too. A song renamed a moment before may still have its old title in the playlists; the
+    real call puts the new one in first. Sent for real, the command is
+    planned again from the playlists as they are then: to hold it to what the dry run saw, send
+    it with `--if-rev` or the playlists' `--rev`.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.

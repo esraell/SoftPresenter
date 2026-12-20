@@ -360,9 +360,12 @@ the tools keep:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist change it
   is planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
-  with the playlist) and in `data.changed` (each item it would make, change or take out), with
-  `dry_run: "plan"`; for any other command, and a refusal by the level chosen, `dry_run:
-  "policy"` ([what each kind looks at](cli.md#the-basics)).
+  with the playlist) and in `data.changed`, as the real call's reply would name it but for what
+  only the real call knows, such as a new item's id, with `dry_run: "plan"`; for any other
+  command, and a refusal by the level chosen, `dry_run: "policy"` ([what each kind looks at,
+  and what a plan can't know](cli.md#the-basics)). One that would wait on the person's yes in
+  the window is told `needs_confirmation`, with the question and no token
+  ([above](#what-cant-be-undone-a-yes-in-the-window)).
   An app from before dry runs refuses it (`bad_request`, the protocol's version) rather than
   carrying it out. A refusal is the one the command would get, and goes in the assistants' log
   as any refusal does.

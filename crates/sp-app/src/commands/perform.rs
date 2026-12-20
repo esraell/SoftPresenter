@@ -16,9 +16,12 @@
 //! An area plugs in with a [`Run`] on each of its rows and a variant of [`Step`] for its plans.
 //! The rows on plan and apply, and those not yet, are counted by the test below.
 
+use std::sync::LazyLock;
+
 use serde_json::Value;
 
-use super::resolve::{Parsed, resolve};
+use super::catalog::CATALOG;
+use super::resolve::{Parsed, begins, resolve};
 use crate::By;
 use crate::control::Reply;
 
@@ -55,19 +58,30 @@ pub enum Step {
 }
 
 impl Plan {
-    /// What it would do, in words for a person, in the language words are being made in (a
-    /// page's; `sp` has them in English): "Remove 2 items from Sunday: Amazing Grace, How Great."
+    /// What it would do, in words for a person, in the window's language (`tf`): "Remove 2
+    /// items from Sunday: Amazing Grace, How Great." The control socket puts a reply's text back
+    /// into English for scripts (`i18n::english_of`), but not these words in `data.plan`.
     pub fn words(&self) -> String {
         match &self.step {
             Step::Playlist(planned) => planned.words(),
         }
     }
 
-    /// The same for a program: what it acts on, and in `changed` each thing it would make,
-    /// change or remove, as the real call's reply names them.
+    /// The same for a program: what it acts on, and details of the change.
     pub fn data(&self) -> Value {
         match &self.step {
             Step::Playlist(planned) => planned.data(),
+        }
+    }
+
+    /// Each thing it would make, change or remove, from the app as it is now, as the real
+    /// call's reply names them in `data.changed`, but for what only the real call can know (a
+    /// new item's id).
+    pub fn changed(&self, app: &crate::App) -> Vec<Value> {
+        match &self.step {
+            Step::Playlist(planned) => {
+                app.running.as_ref().map(|running| planned.changed(&running.home_state.services)).unwrap_or_default()
+            }
         }
     }
 }
@@ -88,10 +102,26 @@ impl Refusal {
 /// A plan carried out: its reply, or its refusal.
 pub type Outcome = Result<Reply, Refusal>;
 
+/// The first words of the rows on plan and apply, found once.
+static FIRST_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut words: Vec<&str> =
+        CATALOG.iter().filter(|spec| spec.run.is_some()).filter_map(|spec| spec.words.first().copied()).collect();
+    words.sort_unstable();
+    words.dedup();
+    words
+});
+
 /// The row these words are, when it is on plan and apply, read as `control()` reads them: a
 /// playlist order sent last (`--rev REV`, `control::playlist_order_words`), which `control()`
 /// checks before it carries anything out, is taken off. `typed` keeps the words as sent.
+///
+/// `control()` asks this of every command, so words whose first is no such row's (`value set`,
+/// which a key or a program may send many times a second) go no further than that word.
 pub(crate) fn planned(sent: &[String]) -> Option<Parsed> {
+    let first = sent.first()?.to_lowercase();
+    if !FIRST_WORDS.iter().any(|word| begins(&first, word)) {
+        return None;
+    }
     let (words, _) = crate::control::playlist_order_words(sent);
     let mut parsed = resolve(words).filter(|parsed| parsed.spec.run.is_some())?;
     parsed.typed = sent.to_vec();
@@ -171,7 +201,7 @@ mod tests {
         (Area::Messages, 6),
         (Area::Props, 10),
         (Area::Macros, 8),
-        (Area::Settings, 98),
+        (Area::Settings, 100),
         (Area::Stage, 10),
         (Area::Values, 25),
         (Area::Bible, 10),
@@ -206,5 +236,36 @@ mod tests {
             assert!(NOT_YET.iter().any(|(area, _)| *area == spec.area), "{:?} is counted", spec.area);
         }
         assert!(said.is_empty(), "{}", said.join("\n"));
+    }
+
+    /// `planned` looks no further than the first word when no row on plan and apply begins with
+    /// it, and finds just what reading the words whole finds: for every row's examples, typed in
+    /// capitals too, and for the words a key sends many times a second.
+    #[test]
+    fn a_row_on_plan_and_apply_is_known_from_its_first_word_as_from_all_its_words() {
+        use crate::commands::resolve::{resolve, tests::received};
+        let whole = |sent: &[String]| {
+            let (words, _) = crate::control::playlist_order_words(sent);
+            resolve(words).filter(|parsed| parsed.spec.run.is_some()).map(|parsed| parsed.spec.id)
+        };
+        let mut found = std::collections::BTreeSet::new();
+        for spec in CATALOG {
+            for example in spec.examples {
+                let typed = received(spec, example);
+                let capitals: Vec<String> = typed.iter().map(|word| word.to_uppercase()).collect();
+                for sent in [typed, capitals] {
+                    let quick = super::planned(&sent).map(|parsed| parsed.spec.id);
+                    assert_eq!(quick, whole(&sent), "{sent:?}");
+                    found.extend(quick);
+                }
+            }
+        }
+        let on: std::collections::BTreeSet<&str> = ON_PLAN.iter().copied().collect();
+        assert_eq!(found, on, "every row on plan and apply has an example");
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<String>>();
+        for line in ["value set Offering 1200", "next", "playlist go 2", "playlist Sunday --rev 0"] {
+            assert!(super::planned(&words(line)).is_none(), "{line}");
+        }
+        assert!(super::planned(&words("PLAYLIST NEW Easter --rev 0")).is_some(), "the first word in capitals");
     }
 }
