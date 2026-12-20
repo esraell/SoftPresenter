@@ -863,7 +863,8 @@ impl crate::App {
                      end_look_mark=star|dash|degree|bullet|dot|small-square|square end_look_size=40-160 \
                      end_look_colour=words|#RRGGBB end_look_place=under|bottom end_look_under=each|last \
                      church_languages=CODE,… \
-                     ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
+                     ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table \
+                     slide_size=small|medium|large columns=2-7 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
                      keys_on_buttons=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
@@ -896,7 +897,11 @@ impl crate::App {
                         state.church_languages.join(", ")
                     }
                 ),
-                format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
+                format!(
+                    "slides: {}, {}",
+                    view_words(&prefs.slide_view),
+                    slide_size_words(prefs.slide_size, prefs.columns)
+                ),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
                 format!(
@@ -906,6 +911,8 @@ impl crate::App {
                 format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
             ];
             let mut data = serde_json::to_value(&prefs).unwrap_or_default();
+            // The size as View › Size names it (`null` when `columns` says how many go across).
+            data["slide_size"] = serde_json::json!(prefs.slide_size.map(|size| SLIDE_SIZE_NAMES[size_step(size)]));
             data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
         }
@@ -1006,9 +1013,21 @@ impl crate::App {
                     said.push(view_words(word).to_owned());
                     changes.push(Box::new(move |state| state.slide_view = view));
                 }
+                // As View › Size: the slides' size, so as many go across as fit.
+                "slide_size" => {
+                    let typed = value.to_lowercase();
+                    let step = SLIDE_SIZE_NAMES
+                        .iter()
+                        .position(|name| *name == typed)
+                        .ok_or_else(|| format!("slide_size is small, medium or large, not {value}."))?;
+                    let size = crate::media_row::SLIDE_SIZES[step];
+                    said.push(format!("{typed} slides"));
+                    changes.push(Box::new(move |state| state.slide_size = Some(size)));
+                }
                 "columns" => {
+                    // The slides are drawn two to seven across, whatever is kept.
                     let columns =
-                        value.parse::<usize>().ok().filter(|c| (1..=12).contains(c)).ok_or("columns is 1 to 12.")?;
+                        value.parse::<usize>().ok().filter(|c| (2..=7).contains(c)).ok_or("columns is 2 to 7.")?;
                     said.push(format!("{columns} slides across"));
                     // So many across, whatever size View › Size had chosen.
                     changes.push(Box::new(move |state| {
@@ -1124,6 +1143,24 @@ fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) ->
             format!("interface size: {n}% ({now}% now, as large as the window has room for)")
         }
         crate::interface_size::InterfaceSize::Percent(n) => format!("interface size: {n}%"),
+    }
+}
+
+/// The words `settings` names View › Size's sizes by, in the order of
+/// [`crate::media_row::SLIDE_SIZES`].
+const SLIDE_SIZE_NAMES: [&str; 3] = ["small", "medium", "large"];
+
+/// Which of View › Size's sizes a kept size is: the nearest.
+fn size_step(size: u16) -> usize {
+    crate::media_row::nearest_size(f32::from(size))
+}
+
+/// How big the slides are, as `settings` says it: the size View › Size chose, else so many
+/// across.
+fn slide_size_words(size: Option<u16>, columns: usize) -> String {
+    match size {
+        Some(size) => format!("{} slides", SLIDE_SIZE_NAMES[size_step(size)]),
+        None => format!("{columns} across"),
     }
 }
 

@@ -2577,7 +2577,7 @@ Screens and settings
                                a transition that moves takes a DIRECTION: from-left, from-right,
                                from-top or from-bottom (transition=push:0.6:from-left)
                                start_with=nothing|media-playlist:NAME|announcements:SONG
-                               view=grid|words|table columns=1-12
+                               view=grid|words|table slide_size=small|medium|large columns=2-7
                                language=auto|en|es|ru|uk|de (the app's own words)
                                room_name=NAME (on a screens-only copy's waiting screen)
                                keys_on_buttons=on|off (a tag beside each button with its key)

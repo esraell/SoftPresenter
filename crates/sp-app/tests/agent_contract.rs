@@ -523,6 +523,27 @@ fn today_the_settings_help_offers_keys_that_settings_set_refuses() {
     copy.quit();
 }
 
+/// §1.21: `settings set slide_size=` chooses the slides' size as View › Size does, and `columns=`
+/// takes no more than the slides are drawn across (two to seven).
+#[test]
+fn the_slides_size_is_chosen_as_view_size_chooses_it() {
+    let Some(run) = Run::new("the_slides_size_is_chosen_as_view_size_chooses_it") else { return };
+    let copy = run.start();
+    copy.ok(&["settings", "set", "slide_size=large"]);
+    let settings = copy.ok(&["settings"]);
+    assert_eq!(settings.data()["slide_size"], "large", "{}", settings.reply);
+    assert!(settings.text().contains("large slides"), "{settings:?}");
+    copy.ok(&["settings", "set", "columns=4"]);
+    let settings = copy.ok(&["settings"]);
+    assert!(settings.data()["slide_size"].is_null(), "columns takes the size's place: {}", settings.reply);
+    assert!(settings.text().contains("4 across"), "{settings:?}");
+    for refused in ["slide_size=huge", "columns=12", "columns=1"] {
+        let answer = copy.sp(&["settings", "set", refused]);
+        assert!(!answer.ok(), "{refused}: {answer:?}");
+    }
+    copy.quit();
+}
+
 /// §1.21: the command takes any text on one line as the CCLI licence, as the window's field does.
 #[test]
 fn the_command_takes_a_ccli_licence_of_any_text_as_the_window_does() {

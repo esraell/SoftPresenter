@@ -587,7 +587,12 @@ fn transitions_menu(ui: &mut egui::Ui, state: &mut HomeState) -> bool {
 /// from before the steps, when the tiles were so many across) the nearest to how wide the
 /// tiles are drawn.
 pub(crate) fn size_ticked(state: &HomeState) -> usize {
-    let wide = state.slide_size.map_or(state.slide_tile_wide, f32::from);
+    nearest_size(state.slide_size.map_or(state.slide_tile_wide, f32::from))
+}
+
+/// Which of [`SLIDE_SIZES`] is nearest this width (`settings` names a size kept from before
+/// the steps by it too).
+pub(crate) fn nearest_size(wide: f32) -> usize {
     let far = |size: &u16| (f32::from(*size) - wide).abs();
     (0..SLIDE_SIZES.len()).min_by(|a, b| far(&SLIDE_SIZES[*a]).total_cmp(&far(&SLIDE_SIZES[*b]))).unwrap_or(1)
 }

@@ -667,7 +667,9 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "church_languages", value: ANY_WORD },
     Key { key: "start_with", value: ANY_WORD },
     Key { key: "view", value: Param::Choice { key: "view", values: &["grid", "words", "table"] } },
-    Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
+    // View › Size; or so many across, whatever size the slides are then.
+    Key { key: "slide_size", value: Param::Choice { key: "slide_size", values: &["small", "medium", "large"] } },
+    Key { key: "columns", value: Param::Number { key: "columns", min: 2.0, max: 7.0, unit: Unit::Count } },
     // The name a screens-only copy shows on its waiting screen.
     Key { key: "room_name", value: ANY_WORD },
     // Settings › Keys › Show keys on buttons, and the switch at the foot of the key list.
