@@ -1,0 +1,249 @@
+//! A dry run: what a command would do, said without carrying it out (`dry_run: true` on the
+//! control socket, the Remote Control WebSocket and `run_command`).
+//!
+//! This is the policy kind, and the reply says so (`data.dry_run: "policy"`). The command is read
+//! as its row (`commands::resolve`) and put to the same decision as when it is sent, for whoever
+//! sends it (by the caller, before [`App::dry_run`]); then what needs no change is looked at: the
+//! things it names, if it depends on them as they were read (`if_rev`), and that the things it
+//! names are there. Nothing is carried out, kept by a key, asked about or shown in the window.
+//! Whether the change itself would go through isn't known until it is made: planning a change
+//! apart from making it is still to come.
+
+use serde_json::{Value, json};
+
+use super::{Reply, find_by_id, refusal_of};
+use crate::commands::catalog::{CATALOG, Kind, Param, Spec};
+use crate::commands::codes::Code;
+use crate::commands::render;
+use crate::commands::resolve::resolve;
+use crate::commands::structured::params_of;
+use crate::i18n::tf;
+
+/// What a dry run's reply says in `data.dry_run`, refused or not: the policy kind.
+pub const KIND: &str = "policy";
+
+impl crate::App {
+    /// A dry run of `args`, which the caller has put to the decision for whoever sent them and
+    /// found allowed (`asks_first`: allowed only with the person's yes, which a dry run never
+    /// asks for). Its reply: the row, what it changes and whether undo takes it back, and what was
+    /// looked at; or the refusal the command would get from what was looked at, with the same
+    /// code (`changed`, `not_found`, `ambiguous`, `usage`, `unknown_command`).
+    pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
+        marked(self.dry_run_of(args, if_rev, asks_first))
+    }
+
+    fn dry_run_of(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
+        let Some(parsed) = resolve(args) else { return no_row(args) };
+        let spec = parsed.spec;
+        if let Some(refused) = self.refused_by_if_rev(if_rev) {
+            return refused;
+        }
+        let mut checked: Vec<&str> = vec!["policy"];
+        if if_rev.is_some() {
+            checked.push("if_rev");
+        }
+        // The params as the structured form gives them, when the words read as the row's; a
+        // secret's never said back.
+        let params = params_of(spec, args).ok().map(|mut params| {
+            for param in spec.params {
+                if let &Param::Secret { key } = bare(param) {
+                    params.remove(key);
+                }
+            }
+            params
+        });
+        if let Some(params) = &params {
+            for param in spec.params {
+                let Some((key, kind)) = looked_for(spec, param) else { continue };
+                let Some(typed) = params.get(key).and_then(Value::as_str) else { continue };
+                if let Err(why) = self.find_named(kind, typed) {
+                    return refusal_of(why, spec.words[0]);
+                }
+                checked.push(key);
+            }
+        }
+        let row = render::row(spec);
+        let text = if asks_first {
+            tf(
+                "control.dry_run.asks_first",
+                "Allowed with a yes: {cmd}. SoftPresenter asks first when it is sent. Nothing was done.",
+                &[("cmd", spec.id)],
+            )
+        } else {
+            tf(
+                "control.dry_run.allowed",
+                "Allowed: {cmd}. Nothing was done: a dry run checks whether it may be sent and what it names, not the change itself.",
+                &[("cmd", spec.id)],
+            )
+        };
+        Reply::with(
+            text,
+            json!({
+                "id": spec.id,
+                "access": row["access"],
+                "undo": row["undo"],
+                "touches": row["touches"],
+                "finishes": row["finishes"],
+                "reach": row["reach"],
+                "params": params,
+                "checked": checked,
+                "asks_first": asks_first,
+            }),
+        )
+    }
+
+    /// Whether the thing of `kind` named `typed` is there, found as the command's handler finds
+    /// it (by name, number or id); its refusal, noted with its code, if not.
+    fn find_named(&self, kind: Kind, typed: &str) -> Result<(), String> {
+        let look = |what: &str, things: Vec<(String, sp_model::Uuid)>| {
+            let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) = things.into_iter().unzip();
+            find_by_id(what, &names, &ids, typed).map(drop)
+        };
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        match (kind, state) {
+            (Kind::Song, _) => self.find_song_as_is(typed).map(drop),
+            (Kind::Playlist, Some(_)) => self.playlist_at_for_cli(Some(typed)).map(drop),
+            (Kind::Theme, _) => look("theme", self.themes.iter().map(|theme| (theme.name.clone(), theme.id)).collect()),
+            (Kind::Screen, Some(state)) => {
+                look("screen", state.screens.iter().map(|screen| (screen.name.clone(), screen.id)).collect())
+            }
+            (Kind::Message, Some(state)) => {
+                look("message", state.messages.iter().map(|m| (m.name.clone(), m.id)).collect())
+            }
+            (Kind::Prop, Some(state)) => look("prop", state.props.iter().map(|p| (p.name.clone(), p.id)).collect()),
+            (Kind::Timer, Some(state)) => look("timer", state.timers.iter().map(|t| (t.name.clone(), t.id)).collect()),
+            (Kind::Macro, Some(state)) => look("macro", state.macros.iter().map(|m| (m.name.clone(), m.id)).collect()),
+            // Not ready yet, or a kind a dry run doesn't look for: the handler says.
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The reply marked as a dry run's, refused or not.
+fn marked(mut reply: Reply) -> Reply {
+    if !reply.data.is_object() {
+        reply.data = json!({});
+    }
+    if let Some(fields) = reply.data.as_object_mut() {
+        fields.insert("dry_run".to_owned(), json!(KIND));
+    }
+    reply
+}
+
+/// A dry run's refusal for something before the command is read (its shape, the decision), as
+/// the command itself would be refused, marked as a dry run's.
+pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
+    marked(Reply::refused(code, text.into()))
+}
+
+/// A param without its `Optional` and `AfterKey`.
+/// Whether a command the computer's own user sends would be refused for want of its yes: a row
+/// that takes `--yes` (what can't be undone: a delete, a disconnect, a mixer scene), sent without
+/// it. Its dry run says it is allowed with a yes.
+pub(crate) fn wants_yes(args: &[String]) -> bool {
+    let takes_yes = |spec: &Spec| spec.params.iter().any(|param| matches!(bare(param), Param::Flag { word: "--yes" }));
+    resolve(args).is_some_and(|parsed| takes_yes(parsed.spec)) && !args.iter().any(|word| word == "--yes")
+}
+
+fn bare(param: &Param) -> &Param {
+    match param {
+        Param::Optional(inner) | Param::AfterKey(inner) => bare(inner),
+        other => other,
+    }
+}
+
+/// The name a dry run looks for, with its kind: a thing the command acts on, which must be there
+/// for it to go through. Not a thing it makes (a row with `new`), nor where it puts something
+/// (`to`, `--playlist`, which may be made then), nor the things of another row's world (a song
+/// of the catalog's).
+fn looked_for(spec: &Spec, param: &Param) -> Option<(&'static str, Kind)> {
+    let &Param::Name { key, of } = bare(param) else { return None };
+    if spec.words.contains(&"new") {
+        return None;
+    }
+    let first = spec.words[0];
+    let looked = match of {
+        // `playlist add VoxLive …` names VoxLive's item, which isn't among the songs.
+        Kind::Song => !matches!(first, "catalog" | "timelychurch") && spec.id != "playlist.add",
+        Kind::Playlist => matches!(key, "playlist" | "in" | "from"),
+        Kind::Theme => first == "theme",
+        Kind::Screen => first == "screen",
+        Kind::Message => first == "message",
+        Kind::Prop => first == "prop",
+        Kind::Timer => first == "timer",
+        Kind::Macro => first == "macro",
+        _ => false,
+    };
+    looked.then_some((key, of))
+}
+
+/// The words of no row: an unknown command, or a command's words in a shape it doesn't take.
+fn no_row(args: &[String]) -> Reply {
+    let first = args.first().map(|word| word.trim().to_lowercase()).unwrap_or_default();
+    if !CATALOG.iter().any(|spec| spec.words.first() == Some(&first.as_str())) {
+        return Reply::refused(Code::UnknownCommand, super::unknown_command(&first));
+    }
+    Reply::refused(
+        Code::Usage,
+        tf(
+            "control.dry_run.no_row",
+            "Those words aren't a shape of {command}: sp help {command} shows how it goes.",
+            &[("command", &first)],
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::resolve::by_id;
+
+    /// Every row that takes `--yes`, checked without it, wants its yes; with it, or a row that
+    /// takes none, doesn't.
+    #[test]
+    fn a_command_that_takes_yes_wants_it() {
+        let mut rows = 0;
+        for spec in CATALOG {
+            let takes_yes = spec.params.iter().any(|param| matches!(bare(param), Param::Flag { word: "--yes" }));
+            for example in spec.examples {
+                let typed = crate::commands::resolve::tests::received(spec, example);
+                let without: Vec<String> = typed.iter().filter(|word| *word != "--yes").cloned().collect();
+                if takes_yes {
+                    assert!(wants_yes(&without), "{example}");
+                    let mut with = without.clone();
+                    with.push("--yes".to_owned());
+                    assert!(!wants_yes(&with), "{example}");
+                } else if resolve(&typed).is_some_and(|parsed| parsed.spec.id == spec.id) {
+                    assert!(!wants_yes(&typed), "{example}");
+                }
+            }
+            rows += usize::from(takes_yes);
+        }
+        assert!(rows >= 10, "{rows} rows take --yes");
+    }
+
+    /// A dry run looks for what a command acts on, never what it makes or where it puts it.
+    #[test]
+    fn a_dry_run_looks_for_what_a_command_acts_on() {
+        let looked = |id: &str| -> Vec<&str> {
+            let spec = by_id(id).unwrap();
+            spec.params.iter().filter_map(|param| looked_for(spec, param)).map(|(key, _)| key).collect()
+        };
+        assert_eq!(looked("go"), ["song"]);
+        assert_eq!(looked("playlist.go"), ["in"]);
+        assert!(looked("playlist.add").is_empty(), "VoxLive's item, or a playlist that may be made");
+        assert!(looked("song.new-into").is_empty(), "a new song names what it makes");
+        assert!(looked("timer.new").is_empty());
+        assert_eq!(looked("timer.start"), ["timer"]);
+        assert!(looked("slide.timer").iter().all(|key| *key != "timer"), "a slide's timer may be off");
+    }
+
+    /// A refusal before the command is read is marked as a dry run's too.
+    #[test]
+    fn a_dry_runs_refusal_says_so() {
+        let reply = refused(Code::RefusedRole, "No.");
+        assert_eq!((reply.code.as_deref(), reply.data["dry_run"].as_str()), (Some("refused_role"), Some(KIND)));
+        assert_eq!(no_row(&["zzz".to_owned()]).code.as_deref(), Some("unknown_command"));
+        assert_eq!(no_row(&["playlists".to_owned(), "zzz".to_owned()]).code.as_deref(), Some("usage"));
+    }
+}

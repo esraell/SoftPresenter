@@ -50,6 +50,8 @@ pub enum ToApp {
         /// What the change depends on (`control::revs`), as the page sent it.
         if_rev: Option<serde_json::Value>,
         ask: Option<String>,
+        /// Only say what would happen (`control::dry`).
+        dry_run: bool,
         reply: oneshot::Sender<Reply>,
     },
     Thumb {
@@ -103,6 +105,7 @@ impl server::Backend for Bridge {
         expect: Option<hub::Expect>,
         if_rev: Option<serde_json::Value>,
         ask: Option<String>,
+        dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         // A page's output never sends to this computer itself: a name it gives that resolves here
@@ -119,13 +122,13 @@ impl server::Backend for Bridge {
                         let _ = reply.send(Reply::refused(Code::RefusedHere, refused));
                     }
                     None => {
-                        send(ToApp::Command { caller, args, expect, if_rev, ask, reply });
+                        send(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
                     }
                 }
             });
             return answer;
         }
-        (self.send)(ToApp::Command { caller, args, expect, if_rev, ask, reply });
+        (self.send)(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
         answer
     }
 
@@ -2015,11 +2018,15 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, mut args, expect, if_rev, ask, reply } => {
+            ToApp::Command { caller, mut args, expect, if_rev, ask, dry_run, reply } => {
                 let now = Instant::now();
-                // Spend the token even if the command is later refused (for example by expect).
-                let confirmation =
-                    if caller.role == Role::Control { self.remote.asks.take(ask.as_deref(), now) } else { None };
+                // Spend the token even if the command is later refused (for example by expect);
+                // never on a dry run, which asks nothing and carries nothing out.
+                let confirmation = if caller.role == Role::Control && !dry_run {
+                    self.remote.asks.take(ask.as_deref(), now)
+                } else {
+                    None
+                };
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
@@ -2035,8 +2042,18 @@ impl crate::App {
                     .or_else(|| {
                         main_drives.then(|| (Code::RefusedRole, crate::room::follow::main_in_control().to_owned()))
                     }) {
+                    Some((code, refused)) if dry_run => {
+                        let _ = reply.send(reply_for_page(crate::control::dry::refused(code, refused)));
+                    }
                     Some((code, refused)) => {
                         let _ = reply.send(Reply::refused(code, refused));
+                    }
+                    // A dry run, allowed: what needs no change is looked at, nothing carried out.
+                    // What the window asks first is said, never asked (no token is made or spent).
+                    None if dry_run => {
+                        let asks_first = caller.role == Role::Control && asks::window_asks(self, &args).is_some();
+                        let answer = self.dry_run(&args, if_rev.as_ref(), asks_first);
+                        let _ = reply.send(reply_for_page(answer));
                     }
                     None => {
                         if let Some(expect) = expect {
@@ -2366,19 +2383,32 @@ mod tests {
         };
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
-            bridge.command(caller(policy::Via::Password), words("output add osc localhost:9000"), None, None, None)
+            bridge.command(
+                caller(policy::Via::Password),
+                words("output add osc localhost:9000"),
+                None,
+                None,
+                None,
+                false,
+            )
         })
         .blocking_recv()
         .expect("an answer");
         assert!(!refused.ok);
         assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
         for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
-            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None);
+            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None, false);
             assert!(answer.blocking_recv().expect("an answer").ok, "{line}");
         }
         // A device paired is refused by the policy in the app: nothing is looked up for it.
-        let answer =
-            bridge.command(caller(policy::Via::Paired), words("output add osc localhost:9000"), None, None, None);
+        let answer = bridge.command(
+            caller(policy::Via::Paired),
+            words("output add osc localhost:9000"),
+            None,
+            None,
+            None,
+            false,
+        );
         assert!(answer.blocking_recv().expect("an answer").ok, "passed on as it came");
         assert_eq!(reached.lock().unwrap().len(), 4);
     }

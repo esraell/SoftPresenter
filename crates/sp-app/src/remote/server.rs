@@ -315,7 +315,8 @@ pub struct Caller {
 
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
 pub trait Backend: Send + Sync + 'static {
-    /// Carries a command out as `sp`'s are, and replies.
+    /// Carries a command out as `sp`'s are, and replies; with `dry_run`, says what would happen
+    /// and carries nothing out (`control::dry`).
     fn command(
         &self,
         caller: Caller,
@@ -323,6 +324,7 @@ pub trait Backend: Send + Sync + 'static {
         expect: Option<Expect>,
         if_rev: Option<serde_json::Value>,
         ask: Option<String>,
+        dry_run: bool,
     ) -> oneshot::Receiver<Reply>;
     /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
     /// are drawn, but only when `look` is the look it has now: the app compares first, so an
@@ -3145,6 +3147,42 @@ fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
     Some(Expect { version, epoch, parts })
 }
 
+/// A page's command as its words: `args`, a list of at most 64 words, or the structured form,
+/// `cmd` (a command's id) with `params`, turned into the row's words as a page gives it
+/// (`commands::structured`): a file or a secret is refused before it is put in any words. In the
+/// page's language: called inside `Shared::said`.
+fn page_words(message: &serde_json::Value) -> Result<Vec<String>, Reply> {
+    use crate::commands::structured::{self, Giver};
+    let given = |key: &str| message.get(key).filter(|value| !value.is_null());
+    match (given("cmd"), given("args"), given("params")) {
+        (Some(_), Some(_), _) => Err(Reply::refused(
+            Code::BadRequest,
+            t("control.structured.both", "A command is given as args or as cmd, not both."),
+        )),
+        (Some(cmd), None, params) => {
+            let Some(cmd) = cmd.as_str() else {
+                return Err(Reply::refused(
+                    Code::BadRequest,
+                    t("control.structured.params_alone", "params go with cmd, a command's id."),
+                ));
+            };
+            structured::words_of(cmd, params, Giver::Page).map(|(_, words)| words).map_err(|refused| refused.reply())
+        }
+        (None, _, Some(_)) => Err(Reply::refused(
+            Code::BadRequest,
+            t("control.structured.params_alone", "params go with cmd, a command's id."),
+        )),
+        (None, args, None) => args
+            .and_then(serde_json::Value::as_array)
+            .and_then(|args| {
+                (args.len() <= 64).then(|| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect())?
+            })
+            .ok_or_else(|| {
+                Reply::refused(Code::BadRequest, t("remote.refused.args", "A command's args are a list of words."))
+            }),
+    }
+}
+
 /// Acts on one message from a page; what to send it back at once, if anything.
 async fn take_message(
     shared: &Arc<Shared>,
@@ -3257,16 +3295,21 @@ async fn take_message(
                     shared.said(|| t("remote.error.no_id", "A command needs an id: a number, or a short word.")),
                 ));
             }
-            let args: Option<Vec<String>> =
-                message.get("args").and_then(serde_json::Value::as_array).and_then(|args| {
-                    (args.len() <= 64).then(|| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect())?
-                });
             let refused = |code: Code, words: &'static str| reply_message(&id, &Reply::refused(code, words));
-            let Some(args) = args else {
-                return Some(refused(
-                    Code::BadRequest,
-                    shared.said(|| t("remote.refused.args", "A command's args are a list of words.")),
-                ));
+            // Its words, typed or in the structured form; and whether it is only a dry run.
+            let args = match shared.said(|| page_words(&message)) {
+                Ok(args) => args,
+                Err(reply) => return Some(reply_message(&id, &reply)),
+            };
+            let dry_run = match message.get("dry_run") {
+                None | Some(serde_json::Value::Null) => false,
+                Some(serde_json::Value::Bool(dry_run)) => *dry_run,
+                Some(_) => {
+                    return Some(refused(
+                        Code::BadRequest,
+                        shared.said(|| t("control.structured.dry_run", "dry_run is true or false.")),
+                    ));
+                }
             };
             // The device is still remembered (it is closed as soon as it is forgotten; this is
             // the check at the moment it counts).
@@ -3358,7 +3401,7 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args, expect, if_rev, ask);
+            let answer = shared.backend.command(caller.clone(), args, expect, if_rev, ask, dry_run);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

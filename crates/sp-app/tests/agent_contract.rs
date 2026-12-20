@@ -11,8 +11,9 @@
 //! - **Contract tests** hold the replies as §4 says they are to be: one envelope (`ok`, `code`,
 //!   `id`, `text`, `data.changed`, `data.state`, `warnings`), a code for each kind of refusal,
 //!   exit codes from one table, the request's id echoed back, revisions and `if_rev`, and the
-//!   state after a change. Those still to be built (`dry_run`) are `#[ignore = "phase A"]` and fail
-//!   today; run them with `cargo test -p sp-app --test agent_contract -- --ignored`.
+//!   state after a change, and `dry_run` (the policy kind: a change planned apart from made is
+//!   still to come). One still to be built would be `#[ignore = "phase A"]` and fail today; run
+//!   such with `cargo test -p sp-app --test agent_contract -- --ignored`.
 //!
 //! The launcher is a small copy of the one in `e2e.rs`, which keeps its helpers to itself. One
 //! copy runs at a time, whatever `--test-threads` says. A copy is always quit when its test ends,
@@ -1030,27 +1031,106 @@ fn a_request_id_is_echoed_back() {
     copy.quit();
 }
 
-/// §4.5: `sp --dry-run` answers what the command would change, and changes nothing; a refusal in
-/// a dry run is the real call's, with the same code and exit.
+/// §4.5, the policy kind: `sp --dry-run` answers which command it is, what it changes and
+/// whether undo takes it back, and changes nothing; a refusal in a dry run (a name that isn't
+/// there) is the real call's, with the same code and exit. What exactly a change would make
+/// (`data.changed`) needs the change planned apart from made, which isn't built yet, so the reply
+/// says which kind of dry run it was: `"dry_run": "policy"`.
 #[test]
-#[ignore = "phase A"]
 fn dry_run_says_what_would_change_and_changes_nothing() {
     let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };
     let copy = run.start();
     let tried = copy.sp(&["--dry-run", "song", "new", "River", "--words", "The river flows"]);
     assert!(tried.ok() && tried.exit == Some(0), "§4.5: a dry run answers as the real call would: {tried:?}");
-    assert_eq!(tried.data()["dry_run"], true, "§4.5: it says it was a dry run: {}", tried.reply);
-    let changed = tried.data()["changed"].as_array().cloned().unwrap_or_default();
-    assert!(changed.iter().any(|thing| thing["kind"] == "song"), "§4.5: what would be made: {}", tried.reply);
+    assert_eq!(tried.data()["dry_run"], "policy", "§4.5: it says it was a dry run, and which: {}", tried.reply);
+    assert_eq!(tried.data()["id"], "song.new-words", "§4.5: the command it is: {}", tried.reply);
+    assert!(
+        tried.data()["access"].is_string() && tried.data()["undo"].is_string() && tried.data()["touches"].is_array(),
+        "§4.5: what it changes, and whether undo takes it back: {}",
+        tried.reply
+    );
     assert!(!song_titles(&copy).iter().any(|title| title == "River"), "§4.5: nothing was made");
+    // `--dry-run` anywhere among the words, as `--json` is: never sent as one of the command's.
+    let after = copy.sp(&["song", "new", "Brook", "--words", "Still waters", "--dry-run"]);
+    assert_eq!((after.ok(), &after.data()["dry_run"]), (true, &json!("policy")), "{after:?}");
+    assert!(!song_titles(&copy).iter().any(|title| title == "Brook"), "§4.5: nothing was made");
+    // What asks first is said (from sp, the real call needs --yes), and nothing is deleted.
+    copy.ok(&["song", "new", "Delta", "--words", "Wide and slow"]);
+    let asks = copy.sp(&["--dry-run", "song", "delete", "Delta"]);
+    assert_eq!((asks.ok(), &asks.data()["asks_first"]), (true, &json!(true)), "{asks:?}");
+    let given = copy.sp(&["--dry-run", "song", "delete", "Delta", "--yes"]);
+    assert_eq!((given.ok(), &given.data()["asks_first"]), (true, &json!(false)), "{given:?}");
+    assert!(song_titles(&copy).iter().any(|title| title == "Delta"), "§4.5: nothing was deleted");
     let refused = copy.sp(&["--dry-run", "go", "No Such Song"]);
     let real = copy.sp(&["go", "No Such Song"]);
-    assert!(refused.reply["code"].is_string(), "§4.5: the refusal has its code: {}", refused.reply);
+    assert_eq!(refused.reply["code"], "not_found", "§4.5: the refusal has its code: {}", refused.reply);
+    assert_eq!(refused.data()["dry_run"], "policy", "§4.5: a dry run's refusal says so: {}", refused.reply);
     assert_eq!(
         (&refused.reply["code"], refused.exit),
         (&real.reply["code"], real.exit),
         "§4.5: a dry run's refusal is the real call's"
     );
+    copy.quit();
+}
+
+/// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
+/// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
+/// and nothing is done. A dry run of a change changes nothing, and is never kept by its key: the
+/// same key then makes the change.
+#[test]
+fn a_structured_request_is_carried_out_as_its_rows_words() {
+    let Some(run) = Run::new("a_structured_request_is_carried_out_as_its_rows_words") else { return };
+    let copy = run.start();
+    let made = copy.raw(&json!({"v": 3, "id": 1, "cmd": "playlist.new", "params": {"title": "Evening"}}));
+    assert_eq!((&made["ok"], &made["id"]), (&json!(true), &json!(1)), "{made}{}", run.context());
+    let dry = copy.raw(&json!({
+        "v": 3, "id": 2, "cmd": "playlist.new", "params": {"title": "Morning"}, "dry_run": true, "key": "dry-morning"
+    }));
+    assert_eq!((&dry["ok"], &dry["data"]["dry_run"]), (&json!(true), &json!("policy")), "{dry}");
+    assert_eq!((&dry["data"]["id"], &dry["data"]["params"]), (&json!("playlist.new"), &json!({"title": "Morning"})));
+    for (params, param) in [(json!({}), "title"), (json!({"title": "Noon", "colour": "red"}), "colour")] {
+        let wrong = copy.raw(&json!({"v": 3, "cmd": "playlist.new", "params": params}));
+        assert_eq!((&wrong["code"], &wrong["data"]["param"]), (&json!("usage"), &json!(param)), "{wrong}");
+    }
+    let unknown = copy.raw(&json!({"v": 3, "cmd": "playlist.make", "params": {"title": "Noon"}}));
+    assert_eq!(unknown["code"], "unknown_command", "{unknown}");
+    let neither = copy.raw(&json!({"v": 3, "id": 9}));
+    assert_eq!(neither["code"], "bad_request", "neither args nor cmd: {neither}");
+    let not_there = copy.raw(&json!({"v": 3, "cmd": "go", "params": {"song": "No Such Song"}, "dry_run": true}));
+    assert_eq!((&not_there["code"], &not_there["data"]["dry_run"]), (&json!("not_found"), &json!("policy")));
+    let lists = copy.ok(&["playlists"]);
+    assert!(lists.text().contains("Evening"), "made: {lists:?}");
+    assert!(!lists.text().contains("Morning") && !lists.text().contains("Noon"), "nothing else made: {lists:?}");
+    let keyed = copy.raw(&json!({"v": 3, "cmd": "playlist.new", "params": {"title": "Morning"}, "key": "dry-morning"}));
+    assert!(keyed["ok"] == json!(true) && keyed["warnings"].is_null(), "the change itself, not a kept reply: {keyed}");
+    assert!(copy.ok(&["playlists"]).text().contains("Morning"));
+    copy.quit();
+}
+
+/// An assistant's dry run (`sp mcp` marks it, beside a check) is decided at the level the person
+/// chose and carries nothing out: a change it may make is allowed, one that needs the person's
+/// yes is said to ask first and is never asked, and one it may not is refused as it would be,
+/// marked as a dry run's. The structured form never takes a secret from it.
+#[test]
+fn an_assistants_dry_run_is_decided_at_its_level_and_does_nothing() {
+    let Some(run) = Run::new("an_assistants_dry_run_is_decided_at_its_level_and_does_nothing") else { return };
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": true}"#).expect("the switches");
+    let copy = run.start();
+    let dry = json!({"tool": "run_command", "check": true, "dry_run": true});
+    let made = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Evening"], "mcp": dry}));
+    assert_eq!((&made["ok"], &made["data"]["dry_run"]), (&json!(true), &json!("policy")), "{made}{}", run.context());
+    assert_eq!(made["data"]["asks_first"], false, "{made}");
+    let next = copy.raw(&json!({"v": 3, "cmd": "next", "mcp": dry}));
+    assert_eq!((&next["ok"], &next["data"]["asks_first"]), (&json!(true), &json!(true)), "{next}");
+    let secret = copy.raw(&json!({"v": 2, "args": ["remote", "password", "hunter2-kept-out"], "mcp": dry}));
+    assert_eq!((&secret["code"], &secret["data"]["dry_run"]), (&json!("refused_assistant"), &json!("policy")));
+    let structured = copy.raw(
+        &json!({"v": 3, "cmd": "remote.password", "params": {"password": "hunter2"}, "mcp": {"tool": "run_command"}}),
+    );
+    assert_eq!((&structured["code"], &structured["data"]["param"]), (&json!("refused_assistant"), &json!("password")));
+    assert!(!structured.to_string().contains("hunter2"), "{structured}");
+    assert!(!copy.ok(&["playlists"]).text().contains("Evening"), "nothing made");
     copy.quit();
 }
 

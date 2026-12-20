@@ -176,6 +176,37 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
+        // A dry run (`run_command` with `dry_run`): the decision at the level chosen, then what
+        // needs no change looked at (`control::dry`). Nothing is carried out or asked, and the
+        // window shows nothing; a refusal goes in the assistants' log, as a check's does. A
+        // command the decision lets by only with the person's yes is allowed, said asked first.
+        if request.is_dry_run() {
+            let answer = match level {
+                None => Reply::refused(Code::NotReady, "SoftPresenter is still starting; try again in a moment.")
+                    .retry_after(std::time::Duration::from_secs(1)),
+                // As for any request: a token that names no session, or none under Full control.
+                Some((_, full)) if session.is_none() && (token.is_some() || full) => grant::no_session(),
+                Some((switches, full)) => {
+                    let unasked = McpCall { asked: false, ..call.clone() };
+                    let asked = McpCall { asked: true, ..call.clone() };
+                    match policy::decide_at(switches, full, &request.args, &unasked) {
+                        Ok(_) => self.dry_run(&request.args, request.if_rev.as_ref(), false),
+                        Err(_) if policy::decide_at(switches, full, &request.args, &asked).is_ok() => {
+                            self.dry_run(&request.args, request.if_rev.as_ref(), true)
+                        }
+                        Err((code, why, word)) => {
+                            crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
+                            crate::control::dry::refused(code, why)
+                        }
+                    }
+                }
+            };
+            if !answer.ok && answer.code.as_deref() != Some(Code::NotReady.word()) {
+                audit::keep(&audit::record(&call, &request.args, &tool, &answer));
+            }
+            let _ = reply.send(answer);
+            return;
+        }
         let decided = match level {
             // A token that names no session, at any level, and none at all while Full control is
             // the choice: hello again (nothing is done; `sp mcp` asks for a new token itself).

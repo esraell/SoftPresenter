@@ -82,6 +82,9 @@ const OUTRO: &[&str] = &[
     "A change sent with --if-rev KIND:ID=REV (KIND song, playlist, theme, screen or layout; a",
     "playlist by its name) is done only while that thing is at the revision REV a list gave; else it",
     "is refused as changed (exit 5), and nothing is done.",
+    "",
+    "sp --dry-run COMMAND only checks a command: the reply says whether it may be sent and whether",
+    "what it names is there (refused as the command would be), and nothing is done.",
 ];
 
 /// The help's parts, each a heading and its lines, in the help's order.
@@ -1966,7 +1969,7 @@ pub fn row(spec: &Spec) -> Value {
         "id": spec.id,
         "area": name(spec.area),
         "words": spec.words,
-        "params": spec.params.iter().map(param).collect::<Vec<_>>(),
+        "params": spec.params.iter().map(typed_param).collect::<Vec<_>>(),
         "access": name(spec.access),
         "reach": name(spec.reach),
         "undo": name(spec.undo),
@@ -1977,6 +1980,18 @@ pub fn row(spec: &Spec) -> Value {
         "since": spec.since,
         "help": help,
     })
+}
+
+/// A row's param as data: as [`param`] gives it, and `"after_key": true` where it is typed after
+/// its key (`in Sunday`, `--layer media`, `me 2`), as the structured form puts it in the words.
+fn typed_param(given: &Param) -> Value {
+    let mut value = param(given);
+    if super::structured::typed_after_key(given)
+        && let Some(fields) = value.as_object_mut()
+    {
+        fields.insert("after_key".to_owned(), Value::Bool(true));
+    }
+    value
 }
 
 fn param(given: &Param) -> Value {
@@ -1992,6 +2007,7 @@ fn param(given: &Param) -> Value {
         Param::Choice { key, values } => json!({"type": "choice", "key": key, "values": values}),
         Param::Settings { keys } => json!({
             "type": "settings",
+            "key": "settings",
             "keys": keys.iter().map(|Key { key, value }| json!({"key": key, "value": param(value)})).collect::<Vec<_>>(),
         }),
         Param::File { key, exists } => json!({"type": "file", "key": key, "exists": exists}),
@@ -1999,11 +2015,19 @@ fn param(given: &Param) -> Value {
         Param::Words { key, most } => {
             json!({"type": "words", "key": key, "most": (most != usize::MAX).then_some(most)})
         }
-        Param::Flag { word } => json!({"type": "flag", "word": word}),
+        // The structured form takes a flag by its word, as it is typed.
+        Param::Flag { word } => json!({"type": "flag", "key": word, "word": word}),
         Param::Optional(inner) => {
             let mut value = param(inner);
             if let Some(fields) = value.as_object_mut() {
                 fields.insert("optional".to_owned(), Value::Bool(true));
+            }
+            value
+        }
+        Param::AfterKey(inner) => {
+            let mut value = param(inner);
+            if let Some(fields) = value.as_object_mut() {
+                fields.insert("after_key".to_owned(), Value::Bool(true));
             }
             value
         }

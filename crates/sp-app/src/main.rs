@@ -1051,7 +1051,8 @@ enum AppEvent {
     LivePreview,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
-    Control(control::Incoming),
+    /// (Boxed: a request is the largest of the events by far.)
+    Control(Box<control::Incoming>),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
     /// out as `sp`'s are), a slide to draw, the state to publish.
     Remote(remote::ToApp),
@@ -17774,7 +17775,8 @@ impl App {
         let id = match event {
             AppEvent::Menu(id) => id,
             // A command from `softpresenter ctl`: done now, and its outcome sent back.
-            AppEvent::Control(mut incoming) => {
+            AppEvent::Control(incoming) => {
+                let mut incoming = *incoming;
                 let _stall = stall::inside(stall::Doing::Command);
                 // When this thread took it up, for the timing a tester may ask for (`cli_timing`).
                 incoming.reply.taken_up();
@@ -17782,6 +17784,15 @@ impl App {
                 // AI assistants and `mcp::policy` first (which never lets a wait through).
                 if incoming.request.mcp.is_some() {
                     self.mcp_control(el, incoming);
+                    return;
+                }
+                // A dry run says what would happen, and carries nothing out (`control::dry`): the
+                // computer's own user may send any command, so only what it names is looked at,
+                // and whether it wants its yes (`--yes`) and was checked without it.
+                if incoming.request.dry_run {
+                    let control::Incoming { request, reply } = incoming;
+                    let asks_first = control::dry::wants_yes(&request.args);
+                    let _ = reply.send(self.dry_run(&request.args, request.if_rev.as_ref(), asks_first));
                     return;
                 }
                 // A wait for a change, with nothing changed yet, is held and answered later
@@ -19384,7 +19395,7 @@ fn main() -> ExitCode {
             let started = Instant::now();
             match control::listen(move |incoming| {
                 if let Ok(proxy) = proxy.lock() {
-                    let _ = proxy.send_event(AppEvent::Control(incoming));
+                    let _ = proxy.send_event(AppEvent::Control(Box::new(incoming)));
                 }
             }) {
                 Ok(listening) => {

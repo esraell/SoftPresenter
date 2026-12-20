@@ -513,6 +513,11 @@ impl<A: App> Server<A> {
                 return Some(answer.result());
             }
         };
+        // A dry run is only sent, to be told what would happen: never asked about, never
+        // carried out, whichever way the command would go.
+        if tools::dry_run_asked(arguments) {
+            return Some(tools::dry_run(tool, &words, &self.app).result());
+        }
         match tools::route(words) {
             tools::Route::Now(words) => Some(tools::run_now(tool, &words, &self.app).result()),
             tools::Route::Ask(delegate, delegated) => {

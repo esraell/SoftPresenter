@@ -27,6 +27,7 @@ use uds_windows::{UnixListener, UnixStream};
 
 use crate::commands::codes::{Code, Warning};
 use crate::commands::ids::find as find_by_id;
+use crate::commands::structured::{self, Giver};
 use crate::host::Host;
 use crate::private_folder;
 
@@ -35,6 +36,7 @@ mod inputs;
 // The keys that run the show (Settings › Keys), from the command line.
 mod show_keys;
 // Each kept thing's revision, what a change made or changed, and `if_rev`.
+pub(crate) mod dry;
 pub(crate) mod revs;
 pub(crate) mod until;
 
@@ -90,10 +92,12 @@ const NOT_LISTENING: &str = "SoftPresenter isn't running (or isn't listening for
 /// How long a program is asked to wait before it asks again, when too much is waiting already.
 const BUSY_WAIT: Duration = Duration::from_secs(1);
 
-/// One request: the words typed after `ctl`.
+/// One request: the words typed after `ctl`, or (version 3) the same command in the structured
+/// form, `cmd` and `params`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Request {
     pub v: u32,
+    #[serde(default)]
     pub args: Vec<String>,
     /// Set by `sp mcp` on each request it sends for an AI assistant: the app then checks the
     /// request against Settings › AI assistants and `mcp::policy`, not as the
@@ -113,6 +117,25 @@ pub struct Request {
     /// `changed` (`revs`). `sp` sends it for `--if-rev KIND:ID=REV`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_rev: Option<serde_json::Value>,
+    /// (Version 3.) The command in the structured form, in place of `args`: its id, as
+    /// `sp help --json` gives it (`playlist.go`), with its params by key in `params`. It is
+    /// turned into the row's words (`commands::structured`), which go on as typed words do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
+    /// (Version 3.) Only say what would happen, carrying nothing out: the command is read and
+    /// put to the same decision, and what it names is looked for (`control::dry`). Never kept by
+    /// a key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+impl Request {
+    /// Whether it is only a dry run: marked so itself, or by `sp mcp` (`McpCall::dry_run`).
+    pub fn is_dry_run(&self) -> bool {
+        self.dry_run || self.mcp.as_ref().is_some_and(|call| call.dry_run)
+    }
 }
 
 /// The replies kept by their requests' `key`, so a program that sends a change again, not knowing
@@ -164,9 +187,20 @@ impl Drop for KeyGuard {
 /// What a request carries for its reply (version 3): its id to give back, and for a change with a
 /// key, its place among the replies kept; or the answer it gets at once: an id or key of the
 /// wrong shape, the kept reply of a change already done with that key, or `busy` while the first
-/// is still being carried out.
-fn begin(request: &Request) -> Result<(Option<serde_json::Value>, Option<KeyGuard>), Reply> {
+/// is still being carried out. A command in the structured form is turned into its words here,
+/// first (or refused, [`structured_words`]); a dry run is never kept by a key.
+fn begin(request: &mut Request) -> Result<(Option<serde_json::Value>, Option<KeyGuard>), Reply> {
     if request.v < 3 {
+        // An older request can't carry them: refused, never carried out as if it didn't.
+        if request.cmd.is_some() || request.params.is_some() || request.dry_run {
+            return Err(Reply::refused(
+                Code::BadRequest,
+                crate::i18n::t(
+                    "control.structured.older",
+                    "cmd, params and dry_run come with version 3 of the protocol.",
+                ),
+            ));
+        }
         return Ok((None, None));
     }
     let id = match &request.id {
@@ -182,6 +216,12 @@ fn begin(request: &Request) -> Result<(Option<serde_json::Value>, Option<KeyGuar
         }
     };
     let refused = |reply: Reply| Err(with_id(reply, &id));
+    if let Err(reply) = structured_words(request) {
+        return refused(reply);
+    }
+    if request.is_dry_run() {
+        return Ok((id, None));
+    }
     let Some(key) = &request.key else { return Ok((id, None)) };
     if key.is_empty() || key.len() > 128 {
         return refused(Reply::refused(Code::BadRequest, "A request's key is a word of at most 128 characters."));
@@ -220,6 +260,46 @@ fn begin(request: &Request) -> Result<(Option<serde_json::Value>, Option<KeyGuar
     }
 }
 
+/// Whether a request's line gives `args` (a request read already, so it is JSON).
+fn gives_args(line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Given {
+        args: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Given>(line).is_ok_and(|given| given.args.is_some())
+}
+
+/// A request's command in the structured form (`cmd`, `params`) as its words, in `args`, made as
+/// the row's handler reads them (`commands::structured`); an assistant's through `sp mcp` as an
+/// assistant gives it, so a file or a secret is refused before it is put in any words. Refused:
+/// both forms at once, or `params` without `cmd` (`bad_request`), and whatever the structured
+/// form refuses, naming the param.
+fn structured_words(request: &mut Request) -> Result<(), Reply> {
+    let Some(cmd) = &request.cmd else {
+        if request.params.is_some() {
+            return Err(Reply::refused(
+                Code::BadRequest,
+                crate::i18n::t("control.structured.params_alone", "params go with cmd, a command's id."),
+            ));
+        }
+        return Ok(());
+    };
+    if !request.args.is_empty() {
+        return Err(Reply::refused(
+            Code::BadRequest,
+            crate::i18n::t("control.structured.both", "A command is given as args or as cmd, not both."),
+        ));
+    }
+    let giver = if request.mcp.is_some() { Giver::Assistant } else { Giver::Computer };
+    match structured::words_of(cmd, request.params.as_ref(), giver) {
+        Ok((_, words)) => {
+            request.args = words;
+            Ok(())
+        }
+        Err(refused) => Err(refused.reply()),
+    }
+}
+
 /// The reply with its request's id, when it gave one.
 fn with_id(reply: Reply, id: &Option<serde_json::Value>) -> Reply {
     match id {
@@ -241,6 +321,11 @@ pub struct McpCall {
     /// True to be told whether it would be allowed, without carrying it out.
     #[serde(default)]
     pub check: bool,
+    /// True for `run_command`'s dry run: the decision at the level chosen, with the yes and
+    /// without, and what the command names looked for (`control::dry`); nothing carried out or
+    /// asked. Sent with `check` too, so an app that doesn't know it only checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
     /// The screen and changes as they were when the setup question was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_setup: Option<String>,
@@ -807,6 +892,13 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
         }
         serde_json::from_str::<Request>(line.trim())
             .map_err(|e| format!("Not a request SoftPresenter understands: {e}"))
+            .and_then(|request| {
+                // `args` may be left out only for `cmd`, which stands in for it.
+                if request.cmd.is_none() && !gives_args(line.trim()) {
+                    return Err("Not a request SoftPresenter understands: it gives no args.".to_owned());
+                }
+                Ok(request)
+            })
     }) {
         Err(problem) => (Reply::refused(Code::BadRequest, problem), None, None),
         // An older command line (version 1) can't carry an assistant's mark, so its requests are
@@ -823,11 +915,8 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
             None,
             None,
         ),
-        Ok(request) => {
-            if let Some(timing) = timing.as_mut() {
-                timing.what = format!("{:?}", shown_args(&request.args));
-            }
-            let keyed = match begin(&request) {
+        Ok(mut request) => {
+            let keyed = match begin(&mut request) {
                 Ok((id, keyed)) => {
                     echo = id;
                     keyed
@@ -838,7 +927,12 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                     return;
                 }
             };
+            if let Some(timing) = timing.as_mut() {
+                timing.what = format!("{:?}", shown_args(&request.args));
+            }
             match wait_for(&request.args) {
+                // A dry run carries nothing out, so nothing is waited for: answered at once.
+                _ if request.is_dry_run() => ask(deliver, request, Duration::from_secs(15), false, keyed),
                 Some(Ok((wait, _))) => {
                     if let Some(leaving) = Leaving::take(&waiting.status, MOST_WAITING) {
                         let (deliver, echo) = (deliver.clone(), echo.clone());
@@ -1319,7 +1413,10 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // command, `--wait` waits here for the job it started.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
     let wait = !status && args.iter().any(|a| a == "--wait");
-    let args: Vec<String> = args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect();
+    // `--dry-run`, wherever it is: only told what would happen (`dry`), nothing carried out.
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let args: Vec<String> =
+        args.into_iter().filter(|a| a != "--json" && a != "--dry-run" && (status || a != "--wait")).collect();
     // `--if-rev KIND:ID=REV`: what the change depends on, sent beside the words (`revs`).
     let (args, if_rev) = match revs::if_rev_words(args) {
         Ok(taken) => taken,
@@ -1427,16 +1524,18 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
             }
             None => Reply::done(HELP.trim_end()),
         }
-    } else if if_rev.is_empty() {
+    } else if if_rev.is_empty() && !dry_run {
         send(&args).unwrap_or_else(unsent)
     } else {
-        // Version 3, which an app that doesn't know `if_rev` refuses rather than making the
-        // change unchecked.
-        let if_rev = if_rev.into_iter().map(|(key, rev)| (key, serde_json::Value::String(rev))).collect();
+        // Version 3, which an app that doesn't know `if_rev` or `dry_run` refuses rather than
+        // making the change unchecked.
+        let if_rev: serde_json::Map<String, serde_json::Value> =
+            if_rev.into_iter().map(|(key, rev)| (key, serde_json::Value::String(rev))).collect();
         let request = Request {
             v: PROTOCOL,
             args: args.clone(),
-            if_rev: Some(serde_json::Value::Object(if_rev)),
+            if_rev: (!if_rev.is_empty()).then_some(serde_json::Value::Object(if_rev)),
+            dry_run,
             ..Request::default()
         };
         send_request(socket_path, &request, None).unwrap_or_else(unsent)
@@ -2666,6 +2765,9 @@ duplicate can be several at once: 1,3,5, 2-4 or several #IDs, found before anyth
 A change sent with --if-rev KIND:ID=REV (KIND song, playlist, theme, screen or layout; a
 playlist by its name) is done only while that thing is at the revision REV a list gave; else it
 is refused as changed (exit 5), and nothing is done.
+
+sp --dry-run COMMAND only checks a command: the reply says whether it may be sent and whether
+what it names is there (refused as the command would be), and nothing is done.
 ";
 
 /// `job N`'s reply: how the job went, that it is still going, or that this run has no such job.
@@ -7134,36 +7236,93 @@ mod tests {
             key: key.map(str::to_owned),
             ..Request::default()
         };
-        let made = request(&["playlist", "new", "Sunday"], serde_json::json!(7), Some(&key), false);
-        let (id, keyed) = begin(&made).expect("begun");
+        let mut made = request(&["playlist", "new", "Sunday"], serde_json::json!(7), Some(&key), false);
+        let (id, keyed) = begin(&mut made).expect("begun");
         assert_eq!(id, Some(serde_json::json!(7)));
         let keyed = keyed.expect("kept by its key");
-        let again = begin(&request(&["playlist", "new", "Sunday"], serde_json::json!("r-2"), Some(&key), false));
+        let again = begin(&mut request(&["playlist", "new", "Sunday"], serde_json::json!("r-2"), Some(&key), false));
         let busy = again.err().expect("busy while the first goes on");
         assert_eq!((busy.code.as_deref(), busy.id.as_deref()), (Some("busy"), Some(&serde_json::json!("r-2"))));
         // An assistant's key of the same word is its own.
-        let (_, theirs) = begin(&request(&["playlist", "new", "Sunday"], serde_json::json!(1), Some(&key), true))
+        let (_, theirs) = begin(&mut request(&["playlist", "new", "Sunday"], serde_json::json!(1), Some(&key), true))
             .expect("an assistant's key is its own");
         drop(theirs);
         keyed.done(&Reply::done("Made the playlist Sunday."));
-        let repeated = begin(&made).err().expect("the kept reply");
+        let repeated = begin(&mut made).err().expect("the kept reply");
         assert!(repeated.ok && repeated.text == "Made the playlist Sunday.", "{repeated:?}");
         assert_eq!(repeated.warnings[0].code, "repeated");
         // The same key with other words is a mistake, never the first one's reply.
-        let other_words = begin(&request(&["playlist", "new", "Monday"], serde_json::json!(3), Some(&key), false));
+        let other_words = begin(&mut request(&["playlist", "new", "Monday"], serde_json::json!(3), Some(&key), false));
         assert_eq!(other_words.err().and_then(|reply| reply.code).as_deref(), Some("bad_request"));
         // A refusal isn't kept: the same key tries again.
         let other = format!("{key}-refused");
-        let (_, keyed) = begin(&request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).unwrap();
+        let (_, keyed) =
+            begin(&mut request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).unwrap();
         keyed.expect("kept").done(&Reply::failed("No."));
-        assert!(begin(&request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).is_ok());
+        assert!(begin(&mut request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).is_ok());
         // A read keeps nothing; an id of the wrong shape is refused; version 2 gives no id back.
-        let (_, none) = begin(&request(&["status"], serde_json::json!(1), Some(&key), false)).unwrap();
+        let (_, none) = begin(&mut request(&["status"], serde_json::json!(1), Some(&key), false)).unwrap();
         assert!(none.is_none());
-        let wrong = begin(&request(&["status"], serde_json::json!({"a": 1}), None, false)).err().unwrap();
+        let wrong = begin(&mut request(&["status"], serde_json::json!({"a": 1}), None, false)).err().unwrap();
         assert_eq!(wrong.code.as_deref(), Some("bad_request"));
-        let two = Request { v: 2, ..request(&["status"], serde_json::json!(1), None, false) };
-        assert_eq!(begin(&two).unwrap().0, None);
+        let mut two = Request { v: 2, ..request(&["status"], serde_json::json!(1), None, false) };
+        assert_eq!(begin(&mut two).unwrap().0, None);
+    }
+
+    /// A version 3 request in the structured form is turned into its row's words before anything
+    /// else reads it (its key among them); one of the wrong shape is refused with its id, naming
+    /// the param. A dry run is never kept by its key, and an older request that carries any of
+    /// them is refused, never carried out as if it didn't.
+    #[test]
+    fn a_structured_request_is_its_rows_words() {
+        use super::{PROTOCOL, Request, begin};
+        let structured = |cmd: &str, params: serde_json::Value| Request {
+            v: PROTOCOL,
+            cmd: Some(cmd.to_owned()),
+            params: Some(params),
+            id: Some(serde_json::json!(9)),
+            ..Request::default()
+        };
+        let mut sent = structured("playlist.go", serde_json::json!({"item": 2, "in": "Sunday"}));
+        assert!(begin(&mut sent).is_ok());
+        assert_eq!(sent.args, names(&["playlist", "go", "2", "in", "Sunday"]));
+        let refused = |mut request: Request| begin(&mut request).err().expect("refused");
+        let missing = refused(structured("go", serde_json::json!({})));
+        assert_eq!(missing.code.as_deref(), Some("usage"));
+        assert_eq!(
+            (missing.data["param"].as_str(), missing.id.as_deref()),
+            (Some("song"), Some(&serde_json::json!(9)))
+        );
+        assert_eq!(refused(structured("no.such", serde_json::json!({}))).code.as_deref(), Some("unknown_command"));
+        let both = Request { args: names(&["next"]), ..structured("next", serde_json::json!({})) };
+        assert_eq!(refused(both).code.as_deref(), Some("bad_request"));
+        let params_alone = Request { cmd: None, args: names(&["next"]), ..structured("next", serde_json::json!({})) };
+        assert_eq!(refused(params_alone).code.as_deref(), Some("bad_request"));
+        // An assistant's request (`sp mcp`'s mark) gives no secret; the computer's own may.
+        let secret = structured("remote.password", serde_json::json!({"password": "hunter2"}));
+        let theirs = refused(Request { mcp: Some(super::McpCall::default()), ..secret.clone() });
+        assert_eq!(theirs.code.as_deref(), Some("refused_assistant"));
+        assert!(!theirs.text.contains("hunter2"));
+        let mut ours = secret;
+        assert!(begin(&mut ours).is_ok());
+        // A dry run of a change is never kept by its key: the same key then makes the change.
+        let key = format!("dry-{}", std::process::id());
+        let dry = |dry_run: bool| Request {
+            key: Some(key.clone()),
+            dry_run,
+            ..structured("playlist.new", serde_json::json!({"title": "Dry"}))
+        };
+        let (_, kept) = begin(&mut dry(true)).expect("a dry run");
+        assert!(kept.is_none(), "a dry run is kept by no key");
+        let (_, kept) = begin(&mut dry(false)).expect("the change itself");
+        assert!(kept.is_some());
+        // Version 2 knows none of them.
+        for older in [
+            Request { v: 2, ..structured("next", serde_json::json!({})) },
+            Request { v: 2, args: names(&["next"]), dry_run: true, ..Request::default() },
+        ] {
+            assert_eq!(refused(older).code.as_deref(), Some("bad_request"));
+        }
     }
 
     /// The quoted words of a match's arms, from `start` to the next `_ =>` at that indent.

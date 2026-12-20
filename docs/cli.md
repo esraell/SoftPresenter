@@ -149,6 +149,16 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
 - **`--if-rev KIND:ID=REV`** makes a change depend on what was read: it is done only while that
   thing is still at that revision, and otherwise refused as `changed` (exit 5) with nothing done
   ([below](#revisions-and-if-rev)).
+- **`sp --dry-run COMMAND`** only checks a command, and nothing is done. The reply says which
+  command it is (`data.id`), what it changes (`access`, `touches`), whether undo takes it back
+  (`undo`), its params as the structured form gives them (`params`), and what was looked at
+  (`checked`): whether it may be sent, `--if-rev`, and that the songs, playlists, themes,
+  screens, messages, props, timers and macros it acts on are there. A refusal is the one the
+  command itself would get, with the same code and exit (`not_found` for a song that isn't
+  there). A command that asks first (`--yes`) and is checked without it is allowed with
+  `asks_first: true`. `data.dry_run` is `"policy"` in every such reply: what exactly a change
+  would make is known only once it is made. `--dry-run` may come anywhere among the words, as
+  `--json` may.
 - **Files** can be given by full path or relative to the current folder.
 - **Exit codes** come from the reply's `code` ([below](#codes-and-exit-codes)): 0 when the
   command was done (a change made but not saved over a song file changed outside the app too:
@@ -2710,9 +2720,28 @@ These need the window for now; some can be reached with `sp menu`.
   answered with the first one's reply and the warning `repeated`, and nothing is done again;
   while the first is still being carried out, it is answered `busy`; with other words it is
   refused `bad_request`. A refusal isn't kept, so the same key may try again; a read is never
-  kept. `sp` itself sends version 2.
+  kept. `sp` itself sends version 2, and version 3 for `--if-rev` and `--dry-run`.
 
       {"v": 3, "id": "r-17", "key": "add-river-0930", "args": ["playlist", "add", "River Song", "to", "Sunday"]}
+- Version 3 also takes a command in the **structured form**, in place of `args`: `cmd`, the
+  command's id as `sp help --json` gives it, with `params`, an object of its params by the key
+  `sp help --json` gives each one. A name or words is a string (words may be a list of strings),
+  a number a number, a choice one of its values, a flag by its word (`"--show": true`), and
+  settings one object under `settings` (an object has no order: they are typed `shows` first,
+  then by key). The app turns it into the command's words, which then go
+  on exactly as typed words do: the same decision, the same handler, the same reply.
+
+      {"v": 3, "id": 4, "cmd": "playlist.go", "params": {"item": 2, "slide": 3, "in": "Sunday"}}
+
+  It is refused before anything is done: `unknown_command` for a `cmd` that is no command (with
+  the ids that start the same); `usage`, naming the param in `data.param`, for a param missing,
+  one the command hasn't, a value of the wrong kind, or params that make another command's words
+  (that command named); `bad_request` for `params` that aren't an object, `args` and `cmd`
+  together, or more than 64 words. A file or a secret only the computer's own user gives: from
+  [`sp mcp`](#ai-assistants-mcp) it is refused `refused_assistant` before it is put in any words.
+- Version 3's `"dry_run": true` is [`--dry-run`](#the-basics): the command is only checked. A dry
+  run is never kept by its `key`. A version 2 request carrying `cmd`, `params` or `dry_run` is
+  refused `bad_request`, never carried out as if it didn't.
 - The app answers one command at a time, each within 15 seconds. A
   [`status --wait`](#waiting-for-a-change) is the exception: its connection is held on a thread
   of its own (at most 8 at once, for at most 30 seconds each) while the app carries on.

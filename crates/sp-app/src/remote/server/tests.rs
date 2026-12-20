@@ -22,6 +22,8 @@ struct Fake {
     expects: Mutex<Vec<Expect>>,
     /// Each command's `if_rev`, as passed on.
     if_revs: Mutex<Vec<Option<serde_json::Value>>>,
+    /// Each command's `dry_run`, as passed on.
+    dry_runs: Mutex<Vec<bool>>,
     refreshed: AtomicUsize,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
@@ -49,10 +51,12 @@ impl Backend for FakeBackend {
         expect: Option<Expect>,
         if_rev: Option<serde_json::Value>,
         _ask: Option<String>,
+        dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let _ = reply.send(answer_for(&args));
         self.0.if_revs.lock().unwrap().push(if_rev);
+        self.0.dry_runs.lock().unwrap().push(dry_run);
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
         }
@@ -1014,6 +1018,57 @@ fn an_if_rev_of_the_wrong_shape_is_refused_before_the_app() {
         assert_eq!((reply["id"].clone(), reply["reply"]["ok"].clone()), (json!(4), json!(true)), "{reply}");
         assert_eq!(*test.fake.if_revs.lock().unwrap(), [Some(good)]);
     });
+}
+
+/// A page's command in the structured form reaches the app as the row's words, as typed words
+/// do; one of the wrong shape is refused by the server, naming the param, and the app never sees
+/// it; a secret is never a page's, and never said back; a dry run is passed on as one.
+#[test]
+fn a_structured_command_reaches_the_app_as_its_rows_words() {
+    use serde_json::json;
+
+    let test = start_test("command-structured");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let messages = [
+            (1, json!({"cmd": "playlist.go", "params": {"item": 2, "in": "Sunday"}}), None, None),
+            (2, json!({"cmd": "next", "dry_run": true}), None, None),
+            (3, json!({"cmd": "go", "params": {}}), Some("usage"), Some("song")),
+            (4, json!({"cmd": "go", "params": {"song": "x", "colour": "red"}}), Some("usage"), Some("colour")),
+            (5, json!({"cmd": "no.such"}), Some("unknown_command"), Some("cmd")),
+            (6, json!({"cmd": "next", "args": ["next"]}), Some("bad_request"), None),
+            (7, json!({"args": ["next"], "params": {}}), Some("bad_request"), None),
+            (8, json!({"cmd": "next", "dry_run": "yes"}), Some("bad_request"), None),
+            (
+                9,
+                json!({"cmd": "remote.password", "params": {"password": "hunter2"}}),
+                Some("refused_here"),
+                Some("password"),
+            ),
+        ];
+        for (id, mut message, code, param) in messages {
+            message["type"] = json!("command");
+            message["id"] = json!(id);
+            page.send(tungstenite::Message::text(message.to_string())).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!(reply["id"], id, "{reply}");
+            assert_eq!(reply["reply"]["ok"], code.is_none(), "{reply}");
+            assert_eq!(reply["reply"]["code"].as_str(), code, "{reply}");
+            if code.is_some() {
+                assert_eq!(reply["reply"]["data"]["param"].as_str(), param, "{reply}");
+            }
+            assert!(!reply.to_string().contains("hunter2"), "{reply}");
+        }
+    });
+    assert_eq!(
+        *test.fake.commands.lock().unwrap(),
+        [
+            vec!["playlist".to_owned(), "go".to_owned(), "2".to_owned(), "in".to_owned(), "Sunday".to_owned()],
+            vec!["next".to_owned()]
+        ]
+    );
+    assert_eq!(*test.fake.dry_runs.lock().unwrap(), [false, true]);
 }
 
 #[test]
