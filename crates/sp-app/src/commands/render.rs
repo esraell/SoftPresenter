@@ -74,8 +74,10 @@ const INTRO: &[&str] = &[
 /// Under the last part, after a blank line.
 const OUTRO: &[&str] = &[
     "Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several",
-    "things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can",
-    "also be named by its id, as song info and the JSON replies give it.",
+    "things lists them instead of guessing. Numbers are as the lists show them, from 1. A thing can",
+    "also be named by its id, as the JSON replies give it, or by # and its start (\"#3f2a\", put in",
+    "quotes in a shell). Items of a playlist, slides and media bin items to remove, delete, move or",
+    "duplicate can be several at once: 1,3,5, 2-4 or several #IDs, found before anything changes.",
 ];
 
 /// The help's parts, each a heading and its lines, in the help's order.
@@ -290,6 +292,8 @@ pub const SECTIONS: &[Section] = &[
                 &["media.show", "media.add", "media.samples", "media.delete"],
                 &[],
             ),
+            line("media --ids | themes --ids | media-playlist --ids", &["media", "themes"], &["each with its id"])
+                .at(54),
             line("media move ITEM earlier|later | media move ITEM to N", &["media.move", "media.move-to"], &[]),
             line("inputs", &["inputs"], &["the video inputs to add: NDI sources, cameras, capture cards"]),
             line(
@@ -924,7 +928,8 @@ pub const SECTIONS: &[Section] = &[
             line("library open NAME | all", &["library.open"], &["show a library's songs, or all songs"]),
             line("song delete SONG --yes", &["song.delete"], &[]),
             line("playlist open NAME", &["playlist.open"], &[]),
-            line("playlist add SONG [to PLAYLIST]", &["playlist.add"], &["(VoxLive names the VoxLive item)"]).at(48),
+            line("playlist add SONG [at N] [to PLAYLIST]", &["playlist.add"], &["(VoxLive names the VoxLive item)"])
+                .at(48),
             line(
                 "playlist new NAME | playlist rename OLD to NEW | playlist delete NAME",
                 &["playlist.new", "playlist.rename", "playlist.delete"],
@@ -932,7 +937,12 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("playlist remove ITEM [from PLAYLIST]", &["playlist.remove"], &["(ITEM by number, title or uid)"])
                 .at(48),
-            line("playlist move ITEM to N [in PLAYLIST]", &["playlist.move"], &[]),
+            line(
+                "playlist move ITEM to N [in PLAYLIST]",
+                &["playlist.move"],
+                &["(several: 1,3,5 or 2-4, moved together)"],
+            )
+            .at(48),
             line("playlist move NAME|NUMBER PLACE|up|down", &["playlist.move-in-list"], &[]),
             line("playlist header TEXT [at N] [in PLAYLIST]", &["playlist.header"], &[]),
             line(
@@ -1275,7 +1285,7 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "slide delete SONG N | slide duplicate SONG N | slide move SONG N to M",
                 &["slide.delete", "slide.duplicate", "slide.move"],
-                &[],
+                &["N: one slide, or several (1,3,5, 2-4 or #IDs) as one undo step"],
             ),
             line(
                 "slide group SONG N NAME",
@@ -1978,9 +1988,10 @@ mod tests {
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
         // or a stage layout, 2 for their builds, 5 for a theme's templates, 3 for the stage
-        // layouts and 2 for props, less the one that gives the general names (`presentation …`),
-        // which names words, not a shape of its own.
-        assert_eq!(commands, 338, "the help's command lines");
+        // layouts and 2 for props, 1 for the lists with each thing's id (`media --ids`…), less
+        // the one that gives the general names (`presentation …`), which names words, not a
+        // shape of its own.
+        assert_eq!(commands, 339, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

@@ -111,9 +111,24 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
 
 - **Numbers** are places in the lists (`sp songs`, `sp slides SONG`, `sp playlist NAME`…), from 1.
   A list changes when things are added or deleted, so list again before using a number.
-- **A song's id**, as `sp song info` and the JSON replies (`playlist`, `status`) give it, names
-  it too, and never changes: `sp slides e6985576-8dfd-44d8-b81c-99a7dc6a9b54`. It tells apart
-  songs that share a title.
+- **An id**, as `sp song info` and the JSON replies give it, names a thing too, and never
+  changes: `sp slides e6985576-8dfd-44d8-b81c-99a7dc6a9b54`. It tells apart things that share a
+  name. `#` and the id's first four or more characters will do, quoted so the shell keeps the
+  `#`: `sp slides "#e698"`. A start several ids share is refused, with each of them listed. Every
+  command that takes a name takes an id: songs, playlist items (their `uid`), slides, media bin
+  items, media playlists, themes, templates, theme versions, arrangements and groups, screens,
+  stage layouts and their objects, messages, props, timers, macros, libraries and audio
+  playlists. The lists give each one's `id` in JSON (`songs`, `slides`, `playlist`, `screens`,
+  `stage layouts`, `timers`, `messages`, `props`, `macros`, `libraries`, `theme templates`);
+  `media`, `themes` and `media-playlist` give theirs with `--ids`
+  (`{"names": […], "media"|"themes"|"playlists": [{"number", "id", "name"…}]}`). Playlists and
+  Bibles have no id: a playlist is named by its name or number, a Bible by its short name.
+- **Several at once**: `playlist remove`, `playlist move`, `slide delete`, `slide duplicate`,
+  `slide move` and `media delete` take several items or slides, as `1,3,5`, `2-4` or several
+  `"#ID"`s (commas or spaces between them). Every one is found before anything changes: one that
+  isn't there refuses the lot with `not_found` (or `ambiguous`), naming it, and nothing changes.
+  The change is one step for `sp undo` (a media bin item deleted is still for good), and the
+  JSON reply's `data.changed` lists each thing changed, with its `id`.
 - **Names with spaces** can be quoted, or typed as separate words where nothing else follows:
   `sp go blessed assurance 2`, `sp playlist add open fields to friday`. The words `to`, `from`,
   `in`, `at` and `as` part a name from what follows (at the last of them), so quote a name
@@ -420,7 +435,8 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media show ITEM`, `media next`, `media previous` | A picture or video behind the words; the next or previous one in the bin (it wraps around). `ITEM`, here, in the other media commands and in a macro's `media` and `announce media` steps, is its number in `sp media`, its name, or its id (what the remote page sends, since numbers change when the bin is put in another order) |
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
-| `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is) |
+| `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is). Several at once: `media delete 1,3 --yes`, `media delete 2-4 --yes`, `media delete "#3f2a" "#9c1d" --yes`; all are found first, and one not there deletes none |
+| `media --ids` | The bin's names as `media` gives them, and `media`: each item's `number`, `id`, `name` and `kind` (`picture`, `video`, `input`) |
 | `inputs` | The video inputs the Add a video input window offers, numbered in its order: the NDI sources on the network first, then this computer's cameras and capture cards. Each says how it comes in (NDI and its computer, or USB, Card, Built in, Camera), the tiles already made for it, and its trouble where it has one (no signal, not sending, in use elsewhere…). Asking looks for them, on the network and on the computer, as the window does while it is open and for ten seconds after: a source found in the meantime is in the next `inputs`, and the reply says when it is still looking. It says too when NDI isn't installed. JSON: `inputs`, each with `number`, `name`, `source` (an NDI source's whole name, a device's name), `kind` (`ndi`, `usb`, `card`, `builtin`, `other`), `computer`, `tiles` and `trouble`; `looking`, `devices_looking`, and `ndi` (`installed`, `not_installed`, `getting_ready`, `failed`) |
 | `media input add INPUT` | A tile for a video input at the end of the bin (and of the media playlist shown, if it is arranged by hand), named after it, as a card clicked in Add a video input. INPUT by its number in `inputs`, its whole name (`"STREAM-PC (Camera 1)"`) or its own (`"Camera 1"`). An input with a tile already gets one more, as in the window, and the reply says so |
 | `media input set ITEM to INPUT` | Another input for an input tile; the screens follow if it is up. Its name follows only if it was still its old input's |
@@ -1114,7 +1130,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide frame SONG N\|all OBJECT x= y= w= h=` | Where an object sits, in the slide's pixels (1920 × 1080); `reset` puts it back. A box partly or wholly off the slide is warned about |
 | `slide add SONG [after N] [group NAME] WORDS` | A new slide, at the end unless after N; with a group, only the new slide is in it |
 | `slide add SONG [after N] [group NAME] --blank`, `… --media ITEM` | A new slide with no words: `--blank` is empty and laid out like the slide before it (the slide menu's Add Slide); `--media` shows a picture or video from the media bin when it goes on screen, as the media bin's Add to … as a Slide makes it |
-| `slide delete SONG N`, `slide duplicate SONG N`, `slide move SONG N to M` | Deletes (at once; `sp undo` puts it back), copies or moves a slide (a moved slide joins the group where it lands) |
+| `slide delete SONG N`, `slide duplicate SONG N`, `slide move SONG N to M` | Deletes (at once; `sp undo` puts it back), copies or moves a slide (a moved slide joins the group where it lands). N may be several slides, `1,3,5`, `2-4` or `"#ID"`s, all found before anything changes and changed as one undo step: those deleted go together; the copies go, in order, after the last of them; those moved go together, in order, the first to place M (each joins the group where it lands). `data.changed` lists each slide with its `id` (a copy's new one, with `copy_of`) |
 | `slide group SONG N NAME` | Slide N starts a group of that name (or renames the group it starts) |
 | `slide label SONG N LABEL\|none`, `slide notes SONG N TEXT\|none`, `slide hotkey SONG N KEY\|none` | A slide's label, operator notes and hot key (one letter or digit) |
 | `slide checked SONG N` | Takes the "to check" mark off a slide that came in from a presentation (the menu's Mark as Checked) |
@@ -1276,10 +1292,10 @@ Buttons pages or room phones.
 |---|---|
 | `playlists`, `playlist list` | Lists the playlists in chooser order |
 | `playlist open NAME`, `playlist open NUMBER --rev REV` | Puts a playlist in front |
-| `playlist add SONG [to PLAYLIST]` | Adds a song at the end (of the playlist in front if none is named); `VoxLive` adds the VoxLive item, once VoxLive is connected. A song the playlist has already goes in again, as another item (a song sung again later), and the reply says where each is: "Added River Song to Sunday again: it is items 2 and 5 now." (so a script run twice adds it twice; `playlist` lists them, each with its own `uid`) |
+| `playlist add SONG [at N] [to PLAYLIST]` | Adds a song at the end, or at place N (of the playlist in front if none is named; `at N` counts only when a number follows, so a song called "Live at 5" is still that song); `VoxLive` adds the VoxLive item, once VoxLive is connected. A song the playlist has already goes in again, as another item (a song sung again later), and the reply says where each is: "Added River Song to Sunday again: it is items 2 and 5 now." (so a script run twice adds it twice; `playlist` lists them, each with its own `uid`) |
 | `playlist new NAME`, `playlist rename OLD to NEW`, `playlist delete NAME` | Makes, renames or deletes a playlist (the last one stays; deleted at once, `sp undo` puts it back). The playlist in front stays in front with its open item; deleting the one in front brings the one before it (or the next) to the front |
 | `playlist move NAME\|NUMBER PLACE\|up\|down` | Moves a playlist in the chooser, counting from 1. The playlist in front and its open item stay open |
-| `playlist remove ITEM [from PLAYLIST]`, `playlist move ITEM to N [in PLAYLIST]` | Takes out or moves an item, by number, title or `uid` (from `playlist --json`, which names it exactly wherever it has moved to); the open item of the playlist in front stays open (unless it is the one taken out) |
+| `playlist remove ITEM [from PLAYLIST]`, `playlist move ITEM to N [in PLAYLIST]` | Takes out or moves an item, by number, title or `uid` (from `playlist --json`, which names it exactly wherever it has moved to; `"#"` and its start will do); the open item of the playlist in front stays open (unless it is the one taken out). ITEM may be several, `1,3,5`, `2-4` or `"#ID"`s: all are found first, and one not there changes nothing. Several taken out are one undo step; several moved go together, in order, the first to place N. `data.changed` gives each item's `uid` as `id` |
 | `playlist header TEXT [at N] [in PLAYLIST]` | A header that groups the items after it |
 | `playlist media ITEM [at N] [in PLAYLIST]` | A picture or video from the media bin (the countdown video) |
 | `playlist media-playlist NAME [at N] [in PLAYLIST]` | A media playlist (the announcement loop), to play from the playlist |

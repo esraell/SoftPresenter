@@ -2136,6 +2136,7 @@ Running the show
 
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
+  media --ids | themes --ids | media-playlist --ids   each with its id
   media move ITEM earlier|later | media move ITEM to N
   inputs                       the video inputs to add: NDI sources, cameras, capture cards
   media input add INPUT        a tile for one, in the media bin (INPUT as inputs lists it)
@@ -2341,10 +2342,10 @@ Presentations (songs among them), libraries and playlists
   library open NAME | all      show a library's songs, or all songs
   song delete SONG --yes
   playlist open NAME
-  playlist add SONG [to PLAYLIST]               (VoxLive names the VoxLive item)
+  playlist add SONG [at N] [to PLAYLIST]        (VoxLive names the VoxLive item)
   playlist new NAME | playlist rename OLD to NEW | playlist delete NAME
   playlist remove ITEM [from PLAYLIST]          (ITEM by number, title or uid)
-  playlist move ITEM to N [in PLAYLIST]
+  playlist move ITEM to N [in PLAYLIST]         (several: 1,3,5 or 2-4, moved together)
   playlist move NAME|NUMBER PLACE|up|down
   playlist header TEXT [at N] [in PLAYLIST]
   playlist media ITEM [at N] [in PLAYLIST]      a picture or video from the media bin
@@ -2462,6 +2463,7 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
                                a new slide with no words: empty, laid out like the one before it, or showing a
                                media bin item (Add to … as a Slide)
   slide delete SONG N | slide duplicate SONG N | slide move SONG N to M
+                               N: one slide, or several (1,3,5, 2-4 or #IDs) as one undo step
   slide group SONG N NAME      slide N starts a group of that name (or renames its group)
   slide label SONG N LABEL|none | slide notes SONG N TEXT|none
   slide enable SONG N | slide disable SONG N     (a disabled slide is passed over)
@@ -2660,8 +2662,10 @@ AI assistants (answered by sp itself, without the app; docs/mcp.md)
   mcp disconnect APP           take it out again
 
 Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several
-things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can
-also be named by its id, as song info and the JSON replies give it.
+things lists them instead of guessing. Numbers are as the lists show them, from 1. A thing can
+also be named by its id, as the JSON replies give it, or by # and its start (\"#3f2a\", put in
+quotes in a shell). Items of a playlist, slides and media bin items to remove, delete, move or
+duplicate can be several at once: 1,3,5, 2-4 or several #IDs, found before anything changes.
 ";
 
 /// `job N`'s reply: how the job went, that it is still going, or that this run has no such job.
