@@ -87,6 +87,7 @@
   "mcp.full.revoked": "Die volle Kontrolle wurde zurückgenommen. Kein KI-Assistent hat sie jetzt.",
   "mcp.notice.full": "{name} ist als KI-Assistent mit voller Kontrolle über SoftPresenter verbunden. Zum Beenden „KI stoppen“ drücken.",
   "mcp.notice.full_kept": "Volle Kontrolle für KI-Assistenten ist an, wie beim letzten Beenden von SoftPresenter: Jeder mit diesem Computer verbundene Assistent kann fast alles steuern und ändern, ohne zu fragen. Zum Beenden „KI stoppen“ drücken, oder „Zurücknehmen“ unter Einstellungen › KI-Assistenten.",
+  "mcp.notice.full_elsewhere": "Volle Kontrolle für KI-Assistenten wurde auf einem anderen Computer gewählt, oder SoftPresenter konnte diesen nicht unterscheiden, deshalb ist sie hier aus. Um sie auf diesem Computer zu haben, wähle „Volle Kontrolle“ unter Einstellungen › KI-Assistenten.",
   "mcp.confirm.unnamed": "Ein KI-Assistent",
   "mcp.confirm.asks": "{name} fragt: {question}",
   "mcp.confirm.live": "{name} möchte ändern, was auf den Bildschirmen ist: {command}",

@@ -238,6 +238,13 @@ fn stamped(call: &McpCall) -> McpCall {
     })
 }
 
+/// The `confirm` token what is sent now carries ([`confirming`]): for the protocol's tests,
+/// whose stand-in app isn't reached through [`stamped`].
+#[cfg(test)]
+pub(super) fn confirm_now() -> Option<String> {
+    STAMP.with(|stamp| stamp.borrow().confirm.clone())
+}
+
 /// The words of the hello this process says once it can reach the app: `agent hello NAME`, with
 /// the client's name for itself (empty when it gave none).
 pub fn hello_words(name: Option<&str>) -> [String; 3] {
@@ -983,9 +990,11 @@ impl Answer {
     }
 
     /// As MCP's `CallToolResult`: its facts with the keys that hold words from the library or
-    /// people marked (`_untrusted`, made here for every tool: `untrusted`).
+    /// people marked (`_untrusted`, made here for every tool: `untrusted`), and its words, which
+    /// may quote them, marked whole.
     pub fn result(&self) -> Value {
-        let mut result = json!({"content": [{"type": "text", "text": self.text}], "isError": self.error});
+        let words = super::untrusted::text_block(json!({"type": "text", "text": self.text}));
+        let mut result = json!({"content": [words], "isError": self.error});
         if let Some(data) = &self.data {
             result["structuredContent"] = super::untrusted::marked(data.clone());
         }

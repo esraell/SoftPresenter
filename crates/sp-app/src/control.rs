@@ -561,7 +561,7 @@ pub(crate) fn note_candidate_ids(id_of: impl Fn(usize) -> Option<String>) {
     });
 }
 
-fn forget_noted() {
+pub(crate) fn forget_noted() {
     NOTED.with(|noted| noted.borrow_mut().take());
 }
 
@@ -2786,8 +2786,8 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
                                the history keeps
   agents hold on|off           refuse assistants' commands that change what is up (go, next,
                                clear, show, delete), or not; editing and reading go on
-  agents live-lock on|off      ask in the window before each assistant's change to what is up
-                               (go, next, clear, show), or not
+  agents live-lock on|off      ask in the window before each assistant's change that Hold
+                               refuses (go, next, clear, show, delete, a screen's setup), or not
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since

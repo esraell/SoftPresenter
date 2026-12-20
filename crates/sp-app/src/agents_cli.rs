@@ -1,7 +1,7 @@
 //! `sp agents …`: the AI assistants' own commands, at the computer only (reach `Computer` in the
 //! catalog: no page, device or assistant may send them, at any level). What is going on
 //! (`agents`, `agents status`), Hold (`agents hold on|off`), Live lock (`agents live-lock on|off`:
-//! each change an assistant makes to what is up waits on a yes in the window, `mcp::confirm`),
+//! each change an assistant makes that Hold refuses waits on a yes in the window, `mcp::confirm`),
 //! Stop assistants (`agents stop`), and undoing one assistant session's changes (`agents undo
 //! SESSION`). `agents log` is answered by
 //! `sp` itself, from the data folder, without the app (`mcp::audit`).
@@ -122,8 +122,9 @@ impl crate::App {
         Ok(Reply::with(text, json!({"hold": on, "changed": changed})))
     }
 
-    /// `agents live-lock on|off`: whether each change an assistant makes to what is up waits on
-    /// the person's yes in the window. Turned off, the questions it asked end.
+    /// `agents live-lock on|off`: whether each change an assistant makes that Hold refuses (to
+    /// what is up, a deletion, a screen's setup) waits on the person's yes in the window. Turned
+    /// off, the questions it asked end.
     fn agents_live_lock(&mut self, on: bool) -> Result<Reply, String> {
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
         let state = &mut running.home_state;
@@ -134,7 +135,7 @@ impl crate::App {
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
-                "Live lock is on: each change an AI assistant makes to what is on the screens (go, next, clear, show) waits on a yes in SoftPresenter's window, until sp agents live-lock off."
+                "Live lock is on: each change an AI assistant makes to what is on the screens (go, next, clear, show, delete, a screen's setup) waits on a yes in SoftPresenter's window, until sp agents live-lock off."
             }
             (true, false) => "Live lock is on already.",
             (false, true) => "Live lock is off: AI assistants change what is on the screens as their level allows.",

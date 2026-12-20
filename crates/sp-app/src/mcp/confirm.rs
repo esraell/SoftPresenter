@@ -1,7 +1,8 @@
 //! The person's yes in SoftPresenter's own window, for an AI assistant's command that needs one
 //! there: one that can't be undone (the window has a question for it: a deletion, a removal, a
 //! disconnection, a song's version read again or written over its file), at whatever level lets
-//! it by; and while Live lock is on (`sp agents live-lock on`), each change to what is up.
+//! it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
+//! holds (`policy::held`: what puts up, moves on or takes off, a deletion, a screen's setup).
 //!
 //! For an assistant `--yes` isn't consent: it types it as easily as any other word. So the app
 //! answers such a command `needs_confirmation`, with `data.confirm: {token, question}`, and puts
@@ -9,8 +10,9 @@
 //! again with `confirm` (the token) once the person has answered there. The token:
 //!
 //! - is good for the session that asked, and exactly the words asked about and what they name
-//!   (the question worded from them, the thing by its id and revision): if any of that changed
-//!   meanwhile, the command is refused as `changed`;
+//!   (the question worded from them, each thing they name by its id and revision): if any of
+//!   that changed meanwhile (a song renamed, so the same words name another; one edited), the
+//!   command is refused as `changed`;
 //! - is good once, and for two minutes (one for Live lock's); Don't Allow, its time running out
 //!   and Stop assistants each end it, and take its question out of the notices;
 //! - is made only for a command every other check let by (the level, the never-list, Hold, the
@@ -21,6 +23,11 @@
 //! `sp notices answer N agent:allow|agent:deny`; no page and no assistant can answer one (the
 //! catalog keeps those answers at the computer, and the never-list refuses `notices answer` to
 //! every agent). Kept in memory only, with the grants (`pane::View`).
+//!
+//! A question names things by their names, which an assistant under Full control may have just
+//! chosen (a song renamed needs no yes): every name in it is cleaned and quoted
+//! (`mcp::quoted_name`: one line, no format characters or quotation marks, cut short), so a
+//! name can't close its quote and say more, or show other than it reads.
 
 use std::time::{Duration, Instant};
 
@@ -289,13 +296,93 @@ fn asker(who: Option<&Who>) -> String {
 impl crate::App {
     /// Why an assistant's command of this kind needs the person's yes in this window, if it
     /// does: it can't be undone (the window has a question for it), or Live lock is on and it
-    /// changes what is up.
+    /// changes the screens as Hold counts it (`policy::held`: a `Live` row, a deletion, a
+    /// screen's setup).
     pub(crate) fn window_yes_needed(&self, kind: Kind, args: &[String]) -> Option<Why> {
         if crate::remote::asks::asks_in_window(args) {
             return Some(Why::Irreversible);
         }
         let live_lock = self.running.as_ref().is_some_and(|running| running.home_state.mcp.live_lock());
-        (live_lock && kind == Kind::Live).then_some(Why::LiveLock)
+        (live_lock && super::policy::held(kind, args)).then_some(Why::LiveLock)
+    }
+
+    /// What the words name now, as their row finds each thing by name, number or id: each by its
+    /// kind, id and revision (an item of a playlist by the playlist's), or the words themselves
+    /// when nothing is found. What a Live lock question is tied to, beside the words: a song
+    /// renamed so that the same words name another, or one edited, after the person's yes, is
+    /// then `changed`.
+    fn named_now(&self, args: &[String]) -> Vec<String> {
+        use crate::commands::catalog::{Kind as Of, Param};
+        let Some(parsed) = crate::commands::resolve::resolve(args) else { return Vec::new() };
+        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return Vec::new() };
+        use crate::control::revs::rev_of as rev;
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let found = |of: Of, typed: &str| -> Option<String> {
+            let pick = |things: Vec<(String, sp_model::Uuid, String)>| {
+                let names: Vec<String> = things.iter().map(|(name, _, _)| name.clone()).collect();
+                let ids: Vec<sp_model::Uuid> = things.iter().map(|(_, id, _)| *id).collect();
+                let at = crate::commands::ids::find("thing", &names, &ids, typed).ok()?;
+                Some(format!("{}:{}", things[at].1, things[at].2))
+            };
+            match of {
+                Of::Song => {
+                    let at = self.find_song_as_is(typed).ok()?;
+                    let song = self.show.presentations().get(at)?;
+                    Some(format!("{}:{}", song.id, crate::control::revs::song_rev(song)))
+                }
+                Of::Playlist | Of::Item => {
+                    let typed = (of == Of::Playlist).then_some(typed);
+                    let list = state?.services.list.get(self.playlist_at_for_cli(typed).ok()?)?;
+                    Some(format!("{}:{}", list.name, list.rev()))
+                }
+                Of::Theme => pick(self.themes.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Screen => pick(state?.screens.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Message => pick(state?.messages.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Prop => pick(state?.props.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Timer => pick(state?.timers.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Macro => pick(state?.macros.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                Of::Layout => {
+                    pick(state?.stage_layouts.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect())
+                }
+                Of::MediaPlaylist => {
+                    pick(state?.media_playlists.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect())
+                }
+                Of::Media => {
+                    let bin = self.show.media();
+                    let item = bin.get(crate::control::find_media(bin, typed).ok()?)?;
+                    // Not kept in a saved form of its own: its whole state stands for it.
+                    Some(format!("{}:{}", item.id, rev(&format!("{item:?}"))))
+                }
+                Of::Library => pick(state?.libraries.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+                // Found inside something bigger: all of it stands for them. A slide, an object, an
+                // arrangement or a group is in the song in front, or the song named (tied too).
+                Of::Slide | Of::Object | Of::Arrangement | Of::Group => {
+                    let at = self.show.live().map_or(self.show.selected(), |at| at.presentation);
+                    let song = self.show.presentations().get(at)?;
+                    Some(format!("in {}:{}", song.id, crate::control::revs::song_rev(song)))
+                }
+                Of::AudioPlaylist | Of::Track => Some(format!("audio:{}", rev(&state?.audio))),
+                Of::Version | Of::Template => Some(format!("themes:{}", rev(&self.themes))),
+                _ => None,
+            }
+        };
+        let named = parsed
+            .spec
+            .params
+            .iter()
+            .filter_map(|param| {
+                let bare = match param {
+                    Param::Optional(inner) => *inner,
+                    other => other,
+                };
+                let &Param::Name { key, of } = bare else { return None };
+                let typed = params.get(key)?.as_str()?;
+                Some(format!("{key}={}", found(of, typed).unwrap_or_else(|| format!("? {typed}"))))
+            })
+            .collect();
+        // A lookup that found nothing noted its refusal: not this command's to say.
+        crate::control::forget_noted();
+        named
     }
 
     /// The window's question for an assistant's command, worded from what it names now, and what
@@ -312,7 +399,7 @@ impl crate::App {
         let name = asker(who);
         match why {
             Why::Irreversible => {
-                let Some(ask) = crate::remote::asks::window_asks(self, args) else {
+                let Some(ask) = crate::remote::asks::assistant_asks(self, args) else {
                     return Err(Reply::refused(Code::RefusedHere, super::policy::NOT_UNDOABLE));
                 };
                 let Some(target) = ask.target() else {
@@ -361,7 +448,7 @@ impl crate::App {
                     "{name} asks to change what is on the screens: {command}",
                     &[("name", &name), ("command", &shown.join(" "))],
                 );
-                let seal = format!("{}\n{question}", json!(args));
+                let seal = format!("{}\n{}\n{question}", json!(args), self.named_now(args).join("\n"));
                 Ok((question, seal, true))
             }
         }
@@ -459,6 +546,66 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Every thing a row Live lock asks for names (Hold's rows) is tied to its yes by id and
+    /// revision (`named_now`), or is one its words say alone: listed here, each with why. What
+    /// can't be undone is asked about as E6 asks, with its own tie.
+    #[test]
+    fn what_live_lock_asks_about_is_tied_to_the_yes() {
+        use crate::commands::catalog::{Access, CATALOG, Kind as Of, Param, Undo};
+        let words_alone = [
+            // A Bible reference names fixed words; a revision is a tie itself.
+            Of::Reference,
+            Of::Rev,
+            // Named by the sound desk and by VoxLive, not by anything SoftPresenter renames.
+            Of::Strip,
+            Of::VoxLiveScreen,
+            // A live value's path is its name: no command renames one.
+            Of::Value,
+        ];
+        let pinned = [
+            Of::Song,
+            Of::Playlist,
+            Of::Item,
+            Of::Theme,
+            Of::Screen,
+            Of::Message,
+            Of::Prop,
+            Of::Timer,
+            Of::Macro,
+            Of::Layout,
+            Of::MediaPlaylist,
+            Of::Media,
+            Of::Library,
+            Of::Slide,
+            Of::Object,
+            Of::Arrangement,
+            Of::Group,
+            Of::AudioPlaylist,
+            Of::Track,
+            Of::Version,
+            Of::Template,
+        ];
+        let held = |spec: &&crate::commands::catalog::Spec| {
+            matches!(spec.access, Access::Live | Access::Remove | Access::Setup) && spec.undo != Undo::Irreversible
+        };
+        let mut loose = std::collections::BTreeSet::new();
+        for spec in CATALOG.iter().filter(held) {
+            for param in spec.params {
+                let bare = match param {
+                    Param::Optional(inner) => *inner,
+                    other => other,
+                };
+                if let &Param::Name { key, of } = bare
+                    && !pinned.contains(&of)
+                    && !words_alone.contains(&of)
+                {
+                    loose.insert(format!("{of:?} ({}: {key})", spec.id));
+                }
+            }
+        }
+        assert!(loose.is_empty(), "named by words alone: {loose:#?}");
     }
 
     fn token_of(met: &Met) -> String {

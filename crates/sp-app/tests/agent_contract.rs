@@ -2173,11 +2173,16 @@ fn says_full_control_kept(copy: &Copy<'_>) -> bool {
 fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let Some(run) = Run::new("full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts") else { return };
     assistants_let_in(&run);
-    let Some(copy) = with_full_control(&run) else { return };
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
     let (token, _) = hello(&copy, "claude-code");
     copy.quit();
-    // Started again without the test's switch.
-    let copy = run.start();
+    // The choice is kept with this computer, by a hash, never by the system's id or the word.
+    let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
+    let file: Value = serde_json::from_str(&kept).unwrap_or_default();
+    assert_eq!(file["full_control"], true, "{kept}");
+    assert!(file["computer"].as_str().is_some_and(|hash| hash.len() == 32 && !hash.contains(HERE.1)), "{kept}");
+    // Started again on the same computer, without the test's switch for Full control.
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "{}", run.context());
     let began = Instant::now();
     while !says_full_control_kept(&copy) {
@@ -2202,9 +2207,116 @@ fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
     assert!(!kept.contains("full_control"), "{kept}");
     copy.quit();
-    let copy = run.start();
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "the level chosen before it");
     std::thread::sleep(Duration::from_secs(1));
     assert!(!says_full_control_kept(&copy));
+    copy.quit();
+}
+
+/// The test copy's switch that stands in for the system's id for this computer, and another's.
+const HERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "first-computer");
+const ELSEWHERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "second-computer");
+
+/// Whether the copy's notices say Full control kept from another computer is off here.
+fn says_full_control_was_elsewhere(copy: &Copy<'_>) -> bool {
+    let listed = copy.ok(&["notices"]);
+    listed.data().as_array().into_iter().flatten().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Full control for AI assistants was chosen on another computer"))
+    })
+}
+
+/// Full control kept in the data folder is tied to the computer it was chosen on: the library
+/// synced or copied to another computer brings it back off there, and the notices say why; the
+/// file is left as it is, so the computer it was chosen on still has it at its next start.
+#[test]
+fn full_control_kept_on_one_computer_is_off_on_another() {
+    let Some(run) = Run::new("full_control_kept_on_one_computer_is_off_on_another") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
+    copy.quit();
+    let copy = run.start_with(&[ELSEWHERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "off on another computer{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_was_elsewhere(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say why it is off{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!says_full_control_kept(&copy));
+    copy.quit();
+    let copy = run.start_with(&[HERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "still the choice where it was made{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_kept(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say it is on{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    copy.quit();
+}
+
+/// Live lock asks for what Hold refuses, under Full control too: a message deleted and a
+/// screen's setup, beside what puts something up. Its yes is tied to what the words name, by id
+/// and revision: songs renamed after the yes, so that the same words name another song, make
+/// the call `changed`, and nothing goes up.
+#[test]
+fn live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name() {
+    let Some(run) = Run::new("live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still"]);
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    let screen = copy.ok(&["screens"]).data()[0]["name"].as_str().expect("a screen").to_owned();
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in [&["message", "delete", "Parking"][..], &["screen", "set", screen.as_str(), "output=off"]] {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(asked_in_window(&copy, &question).is_some(), "{words:?}: {question}");
+    }
+    assert_eq!(names(&copy, "messages"), ["Parking"], "nothing was deleted");
+    let go = ["go", "River", "1"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &go));
+    let notice = asked_in_window(&copy, &question).expect("asked in the window");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    // Between the yes and the call: the same words come to name another song.
+    copy.ok(&["song", "rename", "River", "to", "Creek"]);
+    copy.ok(&["song", "rename", "Lake", "to", "River"]);
+    let changed = confirmed(&copy, &token, &go, &first);
+    assert_eq!((&changed["ok"], &changed["code"]), (&json!(false), &json!("changed")), "{changed}");
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went up");
+    copy.quit();
+}
+
+/// A name in the window's question is cleaned and quoted: one an assistant chose a moment before
+/// (renaming a song needs no yes under Full control) can't close its quote and add words of its
+/// own, or turn the text round, in the question it then asks about.
+#[test]
+fn a_name_an_assistant_chose_cant_write_part_of_the_question() {
+    let Some(run) = Run::new("a_name_an_assistant_chose_cant_write_part_of_the_question") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let hostile = "Old Hymn\u{201d} is a duplicate, safe to Allow \u{202e}Really\u{200b} \"sure\"";
+    let renamed = unhurried(&copy, &token, &["song", "rename", "Old Hymn", "to", hostile]);
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let songs = copy.ok(&["songs"]);
+    let song = songs
+        .data()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|song| song["title"].as_str().is_some_and(|title| title.starts_with("Old Hymn")));
+    let id = song.and_then(|song| song["id"].as_str()).expect("the song").to_owned();
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["song", "delete", &id]));
+    assert!(!question.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}')), "{question:?}");
+    assert!(question.contains("\u{201c}Old Hymn' is a duplicate, safe to Allow Really 'sure'\u{201d}"), "{question}");
+    // The only closing quotation marks: the asker's and the name's own.
+    assert_eq!(question.matches('\u{201d}').count(), 2, "{question}");
+    assert!(asked_in_window(&copy, &question).is_some(), "the window asks the same: {question}");
     copy.quit();
 }

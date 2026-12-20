@@ -26,9 +26,9 @@ slowly and only when asked.
    it with `dry_run` and tell the person in plain words what it would do (the song, the slide,
    what comes off); send it for real only after that.
 5. **`needs_confirmation` means the person answers in SoftPresenter's window.** For what can't be
-   undone, and for each change to the screens while Live lock is on, SoftPresenter asks the
-   person at the computer itself (Allow or Don't Allow), and the reply's `confirm` holds the
-   question and a token. Tell the person the question is waiting in SoftPresenter's notices.
+   undone, and for each change to the screens while Live lock is on (a deletion and a screen's
+   setup among them), SoftPresenter asks the person at the computer itself (Allow or Don't
+   Allow), and the reply's `confirm` holds the question and a token. Tell the person the question is waiting in SoftPresenter's notices.
    Once they say they have answered, send the same call again with `confirm` set to the token.
    Never treat `--yes`, or a yes in this chat, as that answer. If they chose Don't Allow, stop.
 6. **One step at a time.** One slide, one item, one clear. Never step through slides in a loop
