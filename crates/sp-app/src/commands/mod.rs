@@ -14,6 +14,7 @@
 
 pub mod catalog;
 pub mod codes;
+pub mod ids;
 pub mod objects;
 pub mod policy;
 pub mod render;

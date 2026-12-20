@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::App;
-use crate::control::{Reply, find, find_media};
+use crate::commands::ids::find as find_by_id;
+use crate::control::{Reply, find, find_media_many};
 use crate::home::cant_undo;
 use crate::i18n::{quoted, t, tf};
 
@@ -131,12 +132,18 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
         }
         ("media", "delete") => {
-            let item = app.and_then(|app| {
+            // One item, or several (`1,3`, `2-4`, `#ID`s): each by its id, so the yes is for them.
+            let given: Vec<String> = rest.iter().filter(|word| *word != "--yes").cloned().collect();
+            let items = app.map_or_else(Vec::new, |app| {
                 let bin = app.show.media();
-                find_media(bin, &typed).ok().map(|at| &bin[at])
+                find_media_many(bin, &given).map(|found| found.iter().map(|at| &bin[*at]).collect()).unwrap_or_default()
             });
-            target = item.map(|item| item.id.to_string());
-            let name = quoted(item.map_or(typed.as_str(), |item| &item.name));
+            target =
+                (!items.is_empty()).then(|| items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>().join(","));
+            let name = match items.as_slice() {
+                [] => quoted(typed.as_str()),
+                many => many.iter().map(|item| quoted(&item.name)).collect::<Vec<_>>().join(", "),
+            };
             (
                 tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
                 cant_undo(t("dialogs.delete_media.note", "The file stays where it is on your Mac.")),
@@ -146,7 +153,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("media-playlist", "delete") => {
             let lists = state.map_or(&[][..], |state| state.media_playlists.as_slice());
             let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
-            let at = find("media playlist", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
+            let at = find_by_id("media playlist", &names, &ids, &typed).ok();
             target = at.map(|at| lists[at].id.to_string());
             let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
             let note = t("media.delete_playlist.hint", "The media stays in All Media");
@@ -159,7 +167,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("screen", "delete") => {
             let screens = state.map_or(&[][..], |state| state.screens.as_slice());
             let names: Vec<String> = screens.iter().map(|screen| screen.name.clone()).collect();
-            let at = find("screen", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = screens.iter().map(|screen| screen.id).collect();
+            let at = find_by_id("screen", &names, &ids, &typed).ok();
             target = at.map(|at| screens[at].id.to_string());
             let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
             (
@@ -171,7 +180,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("theme", "delete") => {
             let themes = app.map_or(&[][..], |app| app.themes.as_slice());
             let names: Vec<String> = themes.iter().map(|theme| theme.name.clone()).collect();
-            let at = find("theme", &names, &typed).ok();
+            let ids: Vec<sp_model::Uuid> = themes.iter().map(|theme| theme.id).collect();
+            let at = find_by_id("theme", &names, &ids, &typed).ok();
             target = at.map(|at| themes[at].id.to_string());
             let name = at.map_or_else(|| typed.as_str().into(), |at| crate::theme_store::shown_theme_name(&themes[at]));
             let note = if app.is_some_and(|app| Some(app.songs_theme) == at) {

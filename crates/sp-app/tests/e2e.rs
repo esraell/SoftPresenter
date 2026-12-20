@@ -376,7 +376,8 @@ impl Run {
         let code = status.code();
         let agrees = if ok { code == Some(0) } else { code.is_some_and(|code| (1..=7).contains(&code)) };
         assert!(agrees, "sp {words} exited {status} with {reply}{}", self.context());
-        Reply { words, ok, text, data: reply["data"].clone(), took }
+        let code = reply["code"].as_str().map(str::to_owned);
+        Reply { words, ok, text, code, data: reply["data"].clone(), took }
     }
 
     /// The end of the log and of the copy's standard error, for a failure's message.
@@ -681,6 +682,8 @@ struct Reply {
     words: String,
     ok: bool,
     text: String,
+    /// A refusal's code (`not_found`, `ambiguous`…); none when it was done.
+    code: Option<String>,
     data: Value,
     took: Duration,
 }
@@ -8207,6 +8210,230 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// `#` and the first characters of an id (or the whole id) for a thing's id.
+fn id_start(id: &Value) -> String {
+    let id = id.as_str().unwrap_or_else(|| panic!("no id: {id}"));
+    format!("#{}", &id[..8])
+}
+
+/// Every command that takes a name takes the thing's id too, whole or as `#` and its start, and
+/// the lists give each thing's id.
+#[test]
+fn a_thing_is_named_by_its_id_wherever_a_name_is_taken() {
+    let Some(run) = Run::new("a_thing_is_named_by_its_id_wherever_a_name_is_taken") else { return };
+    let blue = run.file("Blue.png");
+    write_png(&blue, [30, 90, 200]);
+    let copy = run.start(&[]);
+    let named = |list: &Value, key: &str, name: &str| -> Value {
+        let found = list.as_array().into_iter().flatten().find(|thing| thing[key] == name);
+        found.unwrap_or_else(|| panic!("no {name} in {list}"))["id"].clone()
+    };
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nDown by the river\n\n[Verse 2]\nUp the hill"]);
+    // A song, by the start of its id and by the whole of it.
+    let river = named(&copy.ok(&["songs"]).data, "title", "River");
+    assert_eq!(copy.ok(&["slides", &id_start(&river)]).data.as_array().map(Vec::len), Some(2));
+    assert_eq!(copy.ok(&["slides", river.as_str().expect("an id")]).data.as_array().map(Vec::len), Some(2));
+    // A slide, read and changed.
+    let second = copy.ok(&["slides", "River"]).data[1]["id"].clone();
+    let slide = copy.ok(&["slide", "River", &id_start(&second)]).data;
+    assert_eq!((slide["slide"].as_u64(), &slide["id"], &slide["song_id"]), (Some(2), &second, &river));
+    copy.ok(&["slide", "label", "River", &id_start(&second), "Bridge"]);
+    assert_eq!(copy.ok(&["slides", "River"]).data[1]["label"], "Bridge");
+    // An id no slide has is refused as not found.
+    let none = copy.refused(&["slide", "label", "River", "#ffffffff", "Bridge"], "No slide has the id #ffffffff");
+    assert_eq!(none.code.as_deref(), Some("not_found"), "{}", none.text);
+    // A playlist's item, by its uid's start.
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["song", "new", "Hill", "--words", "[Verse 1]\nOn the hill"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Hill", "to", "Sunday"]);
+    let hill = copy.ok(&["playlist", "Sunday"]).data[1]["uid"].clone();
+    copy.ok(&["playlist", "move", &id_start(&hill), "to", "1", "in", "Sunday"]);
+    assert_eq!(copy.ok(&["playlist", "Sunday"]).data[0]["uid"], hill);
+    // A media bin item, and a media playlist.
+    copy.ok(&["media", "add", &blue.to_string_lossy()]);
+    let media = copy.ok(&["media", "--ids"]).data;
+    assert_eq!(media["names"], serde_json::json!(["Blue.png"]));
+    assert_eq!((media["media"][0]["kind"].as_str(), media["media"][0]["number"].as_u64()), (Some("picture"), Some(1)));
+    copy.ok(&["media", "set", &id_start(&media["media"][0]["id"]), "scaling=fit"]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    let lists = copy.ok(&["media-playlist", "--ids"]).data;
+    let loop_id = named(&lists["playlists"], "name", "Loop");
+    copy.ok(&["media-playlist", "items", &id_start(&loop_id)]);
+    // A theme and its template.
+    let themes = copy.ok(&["themes", "--ids"]).data;
+    let theme = themes["themes"][0]["id"].clone();
+    assert_eq!(themes["themes"][0]["name"], themes["names"][0]);
+    let templates = copy.ok(&["theme", "templates", &id_start(&theme)]).data["templates"].clone();
+    let template = templates[0]["id"].clone();
+    let used = if templates[0]["songs"] == true { "songs" } else { "none" };
+    let whole = |id: &Value| id.as_str().expect("an id").to_owned();
+    copy.ok(&["theme", "template", &whole(&theme), &whole(&template), &format!("for={used}")]);
+    // The built-in theme's templates have ids that start alike: a start they share is refused,
+    // with each of them listed.
+    let shared = id_start(&template);
+    if templates.as_array().into_iter().flatten().filter(|other| id_start(&other["id"]) == shared).count() > 1 {
+        let several = copy.refused(&["theme", "template", &whole(&theme), &shared, "for=songs"], "Several templates");
+        assert_eq!(several.code.as_deref(), Some("ambiguous"), "{}", several.text);
+        assert!(several.data["candidates"].as_array().is_some_and(|all| all.len() > 1), "{:?}", several.data);
+    }
+    // A message, a prop, a timer, a macro and a library.
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    let message = named(&copy.ok(&["messages"]).data, "name", "Welcome");
+    copy.ok(&["message", "set", &id_start(&message), "text=Hi"]);
+    assert_eq!(copy.ok(&["messages"]).data[0]["text"], "Hi");
+    copy.ok(&["prop", "new", "Logo"]);
+    let prop = named(&copy.ok(&["props"]).data, "name", "Logo");
+    copy.ok(&["prop", "rename", &id_start(&prop), "to", "Sun"]);
+    assert_eq!(named(&copy.ok(&["props"]).data, "name", "Sun"), prop);
+    copy.ok(&["timer", "new", "Countdown", "countdown", "5:00"]);
+    let timer = named(&copy.ok(&["timers"]).data, "name", "Countdown");
+    copy.ok(&["timer", "rename", &id_start(&timer), "to", "Walk-in"]);
+    assert_eq!(named(&copy.ok(&["timers"]).data, "name", "Walk-in"), timer);
+    copy.ok(&["macro", "new", "Start"]);
+    let made = named(&copy.ok(&["macros"]).data, "name", "Start");
+    copy.ok(&["macro", "startup", &id_start(&made), "on"]);
+    assert_eq!(copy.ok(&["macros"]).data[0]["runs_when_opening"], true);
+    copy.ok(&["library", "new", "Red"]);
+    let red = named(&copy.ok(&["libraries"]).data, "name", "Red");
+    copy.ok(&["library", "add", "River", "to", &id_start(&red)]);
+    // A screen and a stage layout.
+    let screens = copy.ok(&["screens"]).data;
+    let audience = screens.as_array().into_iter().flatten().find(|screen| screen["kind"] == "audience");
+    let audience = audience.unwrap_or_else(|| panic!("no audience screen in {screens}"))["id"].clone();
+    copy.ok(&["screen", &id_start(&audience), "voxlive", "off"]);
+    copy.ok(&["stage", "layout", "new", "Band"]);
+    let band = named(&copy.ok(&["stage", "layouts"]).data, "name", "Band");
+    copy.ok(&["stage", "layout", "rename", &id_start(&band), "to", "Calm"]);
+    assert_eq!(named(&copy.ok(&["stage", "layouts"]).data, "name", "Calm"), band);
+    copy.quit().assert_clean(&run);
+}
+
+/// Several items of a playlist, slides of a song or media bin items at once: each found before
+/// anything changes (one that isn't there refuses them all, naming it, and nothing changes),
+/// changed together as one undo step, and each named, with its id, in the reply's
+/// `data.changed`. `playlist add … at N` puts a song at a place.
+#[test]
+fn several_items_slides_and_media_change_together_or_not_at_all() {
+    let Some(run) = Run::new("several_items_slides_and_media_change_together_or_not_at_all") else { return };
+    let mut pictures = Vec::new();
+    for (name, rgb) in [("Red", [200, 30, 30]), ("Green", [40, 160, 60]), ("Blue", [30, 90, 200])] {
+        let file = run.file(&format!("{name}.png"));
+        write_png(&file, rgb);
+        pictures.push(file.to_string_lossy().into_owned());
+    }
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Beta", "Gamma", "Delta", "Omega"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} one")]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Alpha", "Beta", "Gamma", "Delta"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    let items = |copy: &Copy<'_>| copy.ok(&["playlist", "Sunday"]).data.as_array().cloned().unwrap_or_default();
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
+        items(copy).iter().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let uids = |copy: &Copy<'_>| -> Vec<Value> { items(copy).iter().map(|item| item["uid"].clone()).collect() };
+
+    // `at N`, and a place past the end refused.
+    let added = copy.ok(&["playlist", "add", "Omega", "at", "2", "to", "Sunday"]);
+    assert_eq!(titles(&copy), ["Alpha", "Omega", "Beta", "Gamma", "Delta"]);
+    let made = &added.data["changed"][0];
+    assert_eq!(
+        (made["kind"].as_str(), made["number"].as_u64(), made["made"].as_bool()),
+        (Some("item"), Some(2), Some(true))
+    );
+    assert_eq!(made["id"], uids(&copy)[1]);
+    copy.refused(&["playlist", "add", "Omega", "at", "9", "to", "Sunday"], "a song can go at 1 to 6");
+    assert_eq!(titles(&copy).len(), 5);
+
+    // One that isn't there refuses them all, naming it, and nothing changes.
+    let refused = copy.refused(&["playlist", "remove", "1,3,9", "from", "Sunday"], "There is no item 9.");
+    assert_eq!((refused.code.as_deref(), refused.data["given"].as_str()), (Some("not_found"), Some("9")));
+    assert!(refused.text.contains("nothing was changed"), "{}", refused.text);
+    let refused =
+        copy.refused(&["playlist", "move", "2", "#ffffffff", "to", "1", "in", "Sunday"], "No item has the id");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    copy.refused(&["playlist", "remove", "4-7", "from", "Sunday"], "There is no item 4-7");
+    assert_eq!(titles(&copy), ["Alpha", "Omega", "Beta", "Gamma", "Delta"]);
+
+    // Several moved go together, in their order, the first to the place given.
+    let before = uids(&copy);
+    let moved = copy.ok(&["playlist", "move", "4,2", "to", "1", "in", "Sunday"]);
+    assert_eq!(titles(&copy), ["Omega", "Gamma", "Alpha", "Beta", "Delta"]);
+    let changed = moved.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        changed.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+        [before[1].clone(), before[3].clone()]
+    );
+    assert_eq!(changed[1]["number"], 2);
+    copy.refused(&["playlist", "move", "1,2", "to", "5", "in", "Sunday"], "go at 1 to 4");
+
+    // Several taken out, by numbers and an id: one undo step puts them all back.
+    let delta = id_start(&uids(&copy)[4]);
+    let removed = copy.ok(&["playlist", "remove", "1-2", &delta, "from", "Sunday"]);
+    assert_eq!(titles(&copy), ["Alpha", "Beta"]);
+    let changed = removed.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(changed.len(), 3, "{changed:?}");
+    assert!(changed.iter().all(|item| item["removed"] == true && item["kind"] == "item"), "{changed:?}");
+    copy.ok(&["undo"]);
+    assert_eq!(titles(&copy), ["Omega", "Gamma", "Alpha", "Beta", "Delta"]);
+    // One is as it always was.
+    let one = copy.ok(&["playlist", "remove", "Gamma", "from", "Sunday"]);
+    assert_eq!(one.text, "Took Gamma out of Sunday.");
+
+    // Slides.
+    let five = "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour\n\n[Verse 5]\nFive";
+    copy.ok(&["song", "new", "Hill", "--words", five]);
+    let slides = |copy: &Copy<'_>| copy.ok(&["slides", "Hill"]).data.as_array().cloned().unwrap_or_default();
+    let words = |copy: &Copy<'_>| -> Vec<String> {
+        slides(copy).iter().filter_map(|slide| slide["words"].as_str().map(str::to_owned)).collect()
+    };
+    let refused = copy.refused(&["slide", "delete", "Hill", "2,7"], "There is no slide 7.");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    copy.refused(&["slide", "move", "Hill", "1-2", "to", "5"], "go at 1 to 4");
+    assert_eq!(words(&copy), ["One", "Two", "Three", "Four", "Five"]);
+    let moved = copy.ok(&["slide", "move", "Hill", "5,4", "to", "1"]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two", "Three"]);
+    assert_eq!(moved.data["changed"][1]["number"], 2);
+    let first = slides(&copy)[0]["id"].clone();
+    let copied = copy.ok(&["slide", "duplicate", "Hill", "1-2"]);
+    assert_eq!(words(&copy), ["Four", "Five", "Four", "Five", "One", "Two", "Three"]);
+    let made = &copied.data["changed"][0];
+    assert_eq!((made["copy_of"].clone(), made["number"].as_u64()), (first, Some(3)));
+    assert_eq!(made["id"], slides(&copy)[2]["id"]);
+    let last = id_start(&slides(&copy)[6]["id"]);
+    let deleted = copy.ok(&["slide", "delete", "Hill", "3", "4", &last]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two"]);
+    assert_eq!(deleted.data["changed"].as_array().map(Vec::len), Some(3));
+    // Each was one step.
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy).len(), 7);
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two", "Three"]);
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy), ["One", "Two", "Three", "Four", "Five"]);
+
+    // Media bin items: --yes first; one not there deletes none.
+    let mut add = vec!["media", "add"];
+    add.extend(pictures.iter().map(String::as_str));
+    copy.ok(&add);
+    copy.refused(&["media", "delete", "1,3"], "Add --yes");
+    let refused = copy.refused(&["media", "delete", "1,4", "--yes"], "There is no media item 4.");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Red.png", "Green.png", "Blue.png"]));
+    let ids = copy.ok(&["media", "--ids"]).data;
+    let gone = copy.ok(&["media", "delete", "1", &id_start(&ids["media"][2]["id"]), "--yes"]);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png"]));
+    let changed = gone.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        changed.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+        [ids["media"][0]["id"].clone(), ids["media"][2]["id"].clone()]
+    );
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp search` with a hymn's number lists that song first, then the songs whose numbers begin
 /// with it in number order, then the other matches; of two songs with the same number, the one
 /// in the library shown first. Each keeps its number in `sp songs`.
@@ -8881,7 +9108,8 @@ fn a_big_import_on_a_slow_disk_keeps_answering_and_quitting_keeps_every_song() {
     assert_eq!(songs.as_array().map(Vec::len), Some(SONGS + 1), "the songs and the sample");
     let libraries = copy.ok(&["libraries"]).data;
     let library = libraries.as_array().into_iter().flatten().find(|l| l["name"] == "Import Test");
-    assert_eq!(library, Some(&serde_json::json!({"name": "Import Test", "songs": SONGS, "missing": 0})), "{libraries}");
+    let counts = library.map(|l| (l["songs"].as_u64(), l["missing"].as_u64(), l["id"].is_string()));
+    assert_eq!(counts, Some((Some(SONGS as u64), Some(0), true)), "its songs, none missing, and its id: {libraries}");
     copy.ok(&["go", "Test Song 300", "2"]);
     assert_eq!(copy.status()["live"]["words"], "The second verse of test song 300");
     copy.quit().assert_clean(&run);

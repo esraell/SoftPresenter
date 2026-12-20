@@ -27,12 +27,14 @@ struct Read {
 type ItemWords = (usize, Option<usize>, Option<String>);
 
 /// Whether a `slide …` command (the whole of it, `slide` first) reads a slide of a song by its
-/// name: `slide SONG N [--json]`, two words after `slide`, the second a number. Every change
-/// takes more words than that (`slide timer SONG N TIMER`), so a song called Timer, Macro or
-/// Text is read, not taken for a change.
+/// name: `slide SONG N [--json]`, two words after `slide`, the second a number or an id. Every
+/// change takes more words than that (`slide timer SONG N TIMER`), so a song called Timer, Macro
+/// or Text is read, not taken for a change.
 pub(crate) fn reads_a_slide(args: &[String]) -> bool {
     let words: Vec<&String> = args.iter().skip(1).filter(|word| *word != "--json").collect();
-    matches!(words.as_slice(), [_, number] if number.parse::<usize>().is_ok())
+    // The slide by its number, or by its id (`#3f2a`).
+    matches!(words.as_slice(), [_, number]
+        if number.parse::<usize>().is_ok() || crate::commands::ids::id_typed(number).is_some())
 }
 
 /// `item N [SLIDE] [in PLAYLIST]`: a playlist item's number, a slide's number (when one is
@@ -94,7 +96,7 @@ impl crate::App {
                 (self.read_song(song)?, number.clone(), true)
             }
         };
-        let index = slide_number(&number, read.presentation.slide_count())?;
+        let index = slide_number(&number, &read.presentation)?;
         let (text, mut data) = self.slide_facts(&read, index)?;
         // A song's slide read by the song: the song's revision, for `--if-rev` on a change to it.
         if of_song {
@@ -336,8 +338,10 @@ impl crate::App {
         if let Some(notes) = &slide.notes {
             lines.push(format!("    notes: {}", notes.replace('\n', " / ")));
         }
+        let template_id = slide.template.filter(|_| template.is_some());
         let data = serde_json::json!({
-            "song": read.title, "slide": index + 1, "group": group.name, "objects": objects,
+            "song": read.title, "slide": index + 1, "id": slide.id, "song_id": read.at.map(|_| presentation.id),
+            "template_id": template_id, "group": group.name, "objects": objects,
             "enabled": slide.enabled, "label": slide.label, "notes": slide.notes, "hot_key": slide.hot_key,
             "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "macros": ran, "advance": slide.advance,
         });
@@ -354,7 +358,7 @@ impl crate::App {
         };
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let index = slide_number(number, presentation.slide_count())?;
+        let index = slide_number(number, &presentation)?;
         let (_, slide) = presentation.slide(index).ok_or("No such slide.")?;
         let which = find_object(slide, object)?;
         let words = words.replace("\\n", "\n");
@@ -393,7 +397,7 @@ impl crate::App {
         let slides: Vec<usize> = if which.eq_ignore_ascii_case("all") {
             (0..presentation.slide_count()).collect()
         } else {
-            vec![slide_number(which, presentation.slide_count())?]
+            vec![slide_number(which, &presentation)?]
         };
         // An object named first, unless the first word is a setting or reset.
         let (object, settings) = match rest {
@@ -445,11 +449,8 @@ impl crate::App {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let every = number.eq_ignore_ascii_case("all");
-        let slides: Vec<usize> = if every {
-            (0..presentation.slide_count()).collect()
-        } else {
-            vec![slide_number(number, presentation.slide_count())?]
-        };
+        let slides: Vec<usize> =
+            if every { (0..presentation.slide_count()).collect() } else { vec![slide_number(number, &presentation)?] };
         let theme = self.theme_of(at).clone();
         let reset = settings.iter().any(|w| w.eq_ignore_ascii_case("reset"));
         let mut song = presentation.as_ref().clone();
@@ -525,11 +526,8 @@ impl crate::App {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let every = number.eq_ignore_ascii_case("all");
-        let slides: Vec<usize> = if every {
-            (0..presentation.slide_count()).collect()
-        } else {
-            vec![slide_number(number, presentation.slide_count())?]
-        };
+        let slides: Vec<usize> =
+            if every { (0..presentation.slide_count()).collect() } else { vec![slide_number(number, &presentation)?] };
         let mut changed_song = presentation.as_ref().clone();
         let mut last = None;
         for index in slides {
@@ -635,15 +633,32 @@ Settings for slide style (key=value; key=reset goes back to the theme's; reset a
   line_height=0.1-10   letter_spacing=-50-200  paragraph_spacing=0-500   baseline=-500-500
 ";
 
-/// A slide by its number (from 1).
-pub(crate) fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
+/// A slide of a song by its number (from 1), or by its id (`#3f2a`, as `slides` and `slide`
+/// give it), which names it wherever it has moved to.
+pub(crate) fn slide_number(typed: &str, song: &Presentation) -> Result<usize, String> {
+    let count = song.slide_count();
     if count == 0 {
         return Err("That song has no slides.".to_owned());
+    }
+    if let Some(at) = slide_by_id(song, typed)? {
+        return Ok(at);
     }
     match typed.trim().parse::<usize>() {
         Ok(n) if n >= 1 && n <= count => Ok(n - 1),
         _ => Err(format!("Slide numbers go from 1 to {count}.")),
     }
+}
+
+/// The place of the slide of a song an id names (`commands::ids`): `None` when the words aren't
+/// an id; refused as `not_found` when no slide has it, and `ambiguous` when its start fits
+/// several.
+pub(crate) fn slide_by_id(song: &Presentation, typed: &str) -> Result<Option<usize>, String> {
+    if crate::commands::ids::id_typed(typed).is_none() {
+        return Ok(None);
+    }
+    let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+    let id = crate::commands::ids::Pick::Id(typed.trim().to_owned());
+    crate::commands::ids::resolve("slide", &[], &ids, &[id]).map(|places| places.first().copied())
 }
 
 /// What an object is called: its name, or its role, or its kind.

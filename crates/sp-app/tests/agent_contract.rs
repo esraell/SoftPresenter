@@ -768,23 +768,19 @@ fn today_audio_previous_needs_a_track_playing() {
     copy.quit();
 }
 
-/// A playlist item and a timer, each made from the command line: the reply names the playlist
-/// the item went into (with its revision), but not the item's own `uid`, and nothing of the timer
-/// (timers have no revision yet); only a list finds them.
+/// A timer and a song copy, each made from the command line: the reply names no id for it in
+/// `data.changed` (a new song's has it, and so does a playlist item's: see
+/// `a_playlist_item_put_in_is_answered_with_its_uid`), and only a list finds it.
 #[test]
 fn today_a_made_item_or_timer_is_answered_without_its_id() {
     let Some(run) = Run::new("today_a_made_item_or_timer_is_answered_without_its_id") else { return };
     let why = pinned(MADE_THINGS);
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
-    copy.ok(&["playlist", "new", "Sunday"]);
-    let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
-    let changed = added.data()["changed"].as_array().cloned().unwrap_or_default();
-    assert!(changed.iter().all(|thing| thing["uid"].is_null()), "{why}: no uid for the item: {}", added.reply);
     let made = copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
     assert!(made.data()["changed"].is_null(), "{why}: no id for the timer: {}", made.reply);
-    let items = copy.ok(&["playlist", "Sunday"]);
-    assert!(items.data()[0]["uid"].is_string(), "the list has the item's uid: {}", items.reply);
+    let copied = copy.ok(&["song", "duplicate", "River"]);
+    assert!(copied.data()["changed"].is_null(), "{why}: no id for the copy: {}", copied.reply);
     copy.quit();
 }
 
@@ -840,6 +836,25 @@ fn a_change_names_what_it_made_changed_or_removed_with_its_rev() {
 
 // ---------------------------------------------------------------------------------------------
 // Contract tests: the replies as §4 says they are to be
+
+/// §4.1 `data.changed`: a playlist item put in names its uid, the id `playlist` lists it by, and
+/// items taken out name theirs, with `removed`.
+#[test]
+fn a_playlist_item_put_in_is_answered_with_its_uid() {
+    let Some(run) = Run::new("a_playlist_item_put_in_is_answered_with_its_uid") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let made = &added.data()["changed"][0];
+    assert_eq!((made["kind"].as_str(), made["made"].as_bool()), (Some("item"), Some(true)), "§4.1: {}", added.reply);
+    let items = copy.ok(&["playlist", "Sunday"]);
+    assert_eq!(made["id"], items.data()[0]["uid"], "§4.1: the item's uid: {}", added.reply);
+    let removed = copy.ok(&["playlist", "remove", "1", "from", "Sunday"]);
+    let gone = &removed.data()["changed"][0];
+    assert_eq!((&gone["id"], gone["removed"].as_bool()), (&made["id"], Some(true)), "§4.1: {}", removed.reply);
+    copy.quit();
+}
 
 /// §4.1: every reply is one envelope. A change says what it made, with ids and revs, and the
 /// state's version after it; a read and a refusal carry the same fields; a refusal has a code.

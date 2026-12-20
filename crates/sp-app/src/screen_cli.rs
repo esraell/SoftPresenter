@@ -2,6 +2,7 @@
 //! runs, and Edit Words. Each changes the window's own state, which is saved as the
 //! window saves it, and says what it did.
 
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find};
 use crate::mcp::policy::ScreenSetting;
 use crate::screens::{DeckLinkOut, Keyer, Kind, Output, Screen};
@@ -312,7 +313,8 @@ impl crate::App {
         let (typed, settings) = crate::mcp::policy::screen_setup(args)?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.screens.iter().map(|screen| screen.name.clone()).collect();
-        let at = find("screen", &names, typed)?;
+        let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|screen| screen.id).collect();
+        let at = find_by_id("screen", &names, &ids, typed)?;
         let before = &state.screens[at];
         let (after, question) = assistant_screen_setup(&state.screens, at, settings, &state.decklink)?;
         let binding = serde_json::json!([
@@ -364,7 +366,8 @@ impl crate::App {
                 let typed = words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" ");
                 let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-                let at = find("screen", &names, &typed)?;
+                let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
+                let at = find_by_id("screen", &names, &ids, &typed)?;
                 // As the Screens window's −, greyed for the only audience screen: a stage screen
                 // may go, even the last.
                 if state.screens[at].kind == Kind::Audience && audience_screens(&state.screens) <= 1 {
@@ -445,7 +448,8 @@ impl crate::App {
         let ndi_elsewhere = self.only_at_the_computer(crate::remote::policy::AtComputer::Ndi).err();
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-        let index = find("screen", &names, &words[..at].join(" "))?;
+        let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
+        let index = find_by_id("screen", &names, &ids, &words[..at].join(" "))?;
         let layouts: Vec<(sp_model::Uuid, String)> =
             state.stage_layouts.iter().map(|l| (l.id, l.name.clone())).collect();
         let mut screen = state.screens[index].clone();
@@ -476,7 +480,7 @@ impl crate::App {
                         screen.look.key_of = None;
                         said.push("not a key".to_owned());
                     } else {
-                        let fill = find("screen", &names, value)?;
+                        let fill = find_by_id("screen", &names, &ids, value)?;
                         let of = &state.screens[fill];
                         if fill == index {
                             return Err(format!("{} can't be its own key.", names[index]));
@@ -696,14 +700,14 @@ impl crate::App {
                     screen.theme = if value.eq_ignore_ascii_case("main") || value.eq_ignore_ascii_case("none") {
                         None
                     } else {
-                        let names: Vec<String> = theme_names.iter().map(|(_, n)| n.clone()).collect();
-                        Some(theme_names[find("theme", &names, value)?].0)
+                        let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = theme_names.iter().cloned().unzip();
+                        Some(theme_names[find_by_id("theme", &names, &ids, value)?].0)
                     };
                     said.push(format!("theme {value}"));
                 }
                 "layout" => {
-                    let names: Vec<String> = layouts.iter().map(|(_, n)| n.clone()).collect();
-                    let which = find("stage layout", &names, value)
+                    let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = layouts.iter().cloned().unzip();
+                    let which = find_by_id("stage layout", &names, &ids, value)
                         .map_err(|problem| format!("{problem} The stage layouts: {}.", names.join(", ")))?;
                     screen.stage_layout = Some(layouts[which].0);
                     said.push(format!("stage layout {}", names[which]));

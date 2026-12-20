@@ -490,7 +490,7 @@ impl App {
             Target::Slide { song, slide } => {
                 let at = self.find_song(song)?;
                 let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-                let index = crate::slide_cli::slide_number(slide, presentation.slide_count())?;
+                let index = crate::slide_cli::slide_number(slide, &presentation)?;
                 let draft = EditDraft::of(&self.show, sp_engine::SlideRef { presentation: at, slide: index })
                     .ok_or("No such slide.")?;
                 let title = format!("{}, slide {}", presentation.title, index + 1);
@@ -499,13 +499,15 @@ impl App {
             Target::Prop { prop } => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.props.iter().map(|prop| prop.name.clone()).collect();
-                let at = find("prop", &names, prop)?;
+                let ids: Vec<Uuid> = state.props.iter().map(|prop| prop.id).collect();
+                let at = crate::commands::ids::find("prop", &names, &ids, prop)?;
                 let draft = crate::studio::prop_draft(state, at).ok_or("That prop is gone.")?;
                 (Place::Prop { at }, draft, self.theme.clone(), format!("the prop {}", names[at]))
             }
             Target::Template { theme, template } => {
                 let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                let at = find("theme", &names, theme)?;
+                let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
+                let at = crate::commands::ids::find("theme", &names, &ids, theme)?;
                 let index = self.template_of(at, template)?;
                 let found = &self.themes[at].templates[index];
                 let mut draft = EditDraft::of_template(found, index);

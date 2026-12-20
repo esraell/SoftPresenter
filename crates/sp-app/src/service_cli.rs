@@ -5,6 +5,7 @@
 use sp_model::{ObjectKind, Presentation, ShowAction, Transition, TransitionKind};
 
 use crate::commands::codes::Code;
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, numbered};
 use crate::i18n::tf;
 use crate::service::Item;
@@ -36,13 +37,114 @@ pub(crate) fn item_in(playlist: &crate::service::Service, typed: &str) -> Result
         });
     }
     let items: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
-    let found = find("item", &items, typed);
-    if found.is_err() {
-        // Several that fit: each named by its uid, which names it exactly.
-        let uids = playlist.uids();
-        crate::control::note_candidate_ids(|number| uids.get(number.checked_sub(1)?).map(ToString::to_string));
+    // By its title, its number, or the start of its uid (`#3f2a`); several that fit are each
+    // named by its uid, which names it exactly.
+    find_by_id("item", &items, &playlist.uids(), typed)
+        .map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
+}
+
+/// A song changed by a command on several of its slides (`None`: nothing to change), what to
+/// say of it, and each slide changed for `data.changed`.
+type SlidesChanged = (Option<Presentation>, String, Vec<serde_json::Value>);
+
+/// `SONG 1,3,5`, `SONG 2-4`, `SONG #ID #ID`: the song and the slides, when the words after the
+/// song name several; `None` for one slide, which is found as it always was.
+fn several_slides(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>)> {
+    let [song, rest @ ..] = words else { return None };
+    let rest: Vec<String> = rest.iter().filter(|word| *word != "--yes").cloned().collect();
+    let picks = crate::commands::ids::picks(&rest).filter(|picks| crate::commands::ids::names_several(picks))?;
+    Some((song.clone(), picks))
+}
+
+/// `slide move SONG 1,3,5 to M`: the song, the slides and the place (`None` when what follows
+/// "to" is no number), when several slides are named; `None` for one.
+fn slides_moving(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>, Option<usize>)> {
+    let to = words.iter().rposition(|word| word.eq_ignore_ascii_case("to"))?;
+    let (song, picks) = several_slides(&words[..to])?;
+    let target = match &words[to + 1..] {
+        [place] => place.parse::<usize>().ok(),
+        _ => None,
+    };
+    Some((song, picks, target))
+}
+
+/// Slide numbers as a reply says them: 1, 3 and 5.
+fn slide_numbers(places: &[usize]) -> String {
+    let numbers: Vec<String> = places.iter().map(|at| (at + 1).to_string()).collect();
+    match numbers.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => numbers.concat(),
     }
-    found.map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
+}
+
+/// The song without the slides at `places`; a group left empty goes, as with one.
+fn slides_deleted(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
+    let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+    let mut changed = song.clone();
+    for place in places.iter().rev() {
+        changed = changed.without_slide(*place).ok_or("That can't be done to those slides.")?;
+    }
+    let things = places
+        .iter()
+        .map(|place| serde_json::json!({"kind": "slide", "id": ids[*place], "was": place + 1, "removed": true}))
+        .collect();
+    Ok((Some(changed), format!("deleted slides {}", slide_numbers(places)), things))
+}
+
+/// The song with a copy of each slide at `places`, in their order, after the last of them (as
+/// the window's Duplicate puts copies of several), each a slide of its own.
+fn slides_copied(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
+    let slides: Vec<sp_model::Slide> =
+        places.iter().filter_map(|place| song.slide(*place).map(|(_, slide)| slide.clone())).collect();
+    let last = *places.last().ok_or("Which slides?")?;
+    let changed = song.with_slides_after(last, &slides).ok_or("That can't be done to those slides.")?;
+    let made: Vec<sp_model::Uuid> = changed.slides().skip(last + 1).take(slides.len()).map(|(_, s)| s.id).collect();
+    let things = made
+        .iter()
+        .zip(&slides)
+        .enumerate()
+        .map(|(k, (id, from))| {
+            serde_json::json!({"kind": "slide", "id": id, "number": last + 2 + k, "copy_of": from.id, "made": true})
+        })
+        .collect();
+    let said = format!("copied slides {} after slide {}", slide_numbers(places), last + 1);
+    Ok((Some(changed), said, things))
+}
+
+/// The song with the slides at `places` moved together, in their order, so the first is at
+/// `target` (1-based) and the rest follow it. Each takes the group of the place it lands in,
+/// as one slide moved does.
+fn slides_moved(song: &Presentation, places: &[usize], target: usize) -> Result<SlidesChanged, String> {
+    let count = song.slide_count();
+    let most = count + 1 - places.len();
+    if !(1..=most).contains(&target) {
+        return Err(format!(
+            "{} has {count} slides; {} slides moved together go at 1 to {most}.",
+            song.title,
+            places.len()
+        ));
+    }
+    let staying: Vec<usize> = (0..count).filter(|at| places.binary_search(at).is_err()).collect();
+    let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+    let things: Vec<serde_json::Value> = places
+        .iter()
+        .enumerate()
+        .map(|(k, place)| serde_json::json!({"kind": "slide", "id": ids[*place], "was": place + 1, "number": target + k}))
+        .collect();
+    let numbers = slide_numbers(places);
+    // Beside the slide that stays where the block's first is to land: after the one before
+    // that place when the block comes from above it (or the place is the end), else before it.
+    let p = target - 1;
+    let beside = match staying.get(p) {
+        _ if staying.is_empty() => None,
+        Some(_) if places[0] < p => Some((staying[p - 1], true)),
+        Some(here) => Some((*here, false)),
+        None => Some((staying[p - 1], true)),
+    };
+    match beside.and_then(|(to, after)| song.with_slides_moved(places, to, after)) {
+        Some((moved, _)) => Ok((Some(moved), format!("moved slides {numbers} to {target}"), things)),
+        None => Ok((None, format!("slides {numbers} are there already"), Vec::new())),
+    }
 }
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD: the words before it and after.
@@ -318,12 +420,6 @@ impl crate::App {
         }
     }
 
-    /// An item of a playlist, by its number or its title.
-    fn playlist_item(&self, list: usize, typed: &str) -> Result<usize, String> {
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        item_in(&state.services.list[list], typed)
-    }
-
     /// `playlist new|rename|delete|remove|move|header …`; `None` for a word that isn't one of them.
     pub(crate) fn ctl_playlist_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
@@ -339,16 +435,17 @@ impl crate::App {
                 }
             }
             "delete" => self.playlist_delete(words),
+            // `playlist remove ITEM|1,3|2-4|#ID… [from PLAYLIST]`: several go together.
             "remove" => {
                 let (item, list) = split_at_word(words, "from");
-                self.playlist_remove(&item.join(" "), list.as_deref())
+                self.playlist_remove(item, list.as_deref())
             }
             "move" => {
                 let (head, list) = split_at_word(words, "in");
                 let (item, to) = split_at_word(head, "to");
                 if let Some(to) = to {
                     match to.parse::<usize>() {
-                        Ok(to) => self.playlist_move(&item.join(" "), to, list.as_deref()),
+                        Ok(to) => self.playlist_move(item, to, list.as_deref()),
                         Err(_) => Err("playlist move ITEM to N [in PLAYLIST]".to_owned()),
                     }
                 } else {
@@ -437,33 +534,86 @@ impl crate::App {
         Ok(Reply::done(format!("Deleted the playlist {title}; its songs stay in the library.")))
     }
 
-    fn playlist_remove(&mut self, item: &str, list: Option<&str>) -> Result<Reply, String> {
-        let at = self.playlist_at(list)?;
-        let which = self.playlist_item(at, item)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        // The open item of the playlist in front stays open, unless it is the one taken out;
-        // `sp undo` puts it back.
-        let gone = state.take_out_items(at, &[which]);
-        let name = state.services.list[at].name.clone();
-        let title = gone.first().map(|(_, item)| item.title().to_owned()).unwrap_or_default();
-        Ok(Reply::done(format!("Took {title} out of {name}.")))
+    /// The places of the items the words name in a playlist: several (`1,3,5`, `2-4`, `#ID`s),
+    /// each found before anything changes, so one that isn't there refuses them all; or one,
+    /// by its number, title or id, as [`item_in`] finds it. In the playlist's order, each once.
+    fn playlist_items(&self, list: usize, typed: &[String]) -> Result<Vec<usize>, String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let playlist = &state.services.list[list];
+        match crate::commands::ids::picks(typed).filter(|picks| crate::commands::ids::names_several(picks)) {
+            Some(picks) => {
+                let titles: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
+                crate::commands::ids::resolve("item", &titles, &playlist.uids(), &picks).map_err(|problem| {
+                    format!("{problem} {} has {} items; nothing was changed.", playlist.name, titles.len())
+                })
+            }
+            None => item_in(playlist, &typed.join(" ")).map(|at| vec![at]),
+        }
     }
 
-    fn playlist_move(&mut self, item: &str, to: usize, list: Option<&str>) -> Result<Reply, String> {
+    fn playlist_remove(&mut self, item: &[String], list: Option<&str>) -> Result<Reply, String> {
         let at = self.playlist_at(list)?;
-        let which = self.playlist_item(at, item)?;
+        let which = self.playlist_items(at, item)?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let uids = state.services.list[at].uids();
+        // The open item of the playlist in front stays open, unless it is one taken out; `sp
+        // undo` puts them all back at once.
+        let gone = state.take_out_items(at, &which);
+        let name = state.services.list[at].name.clone();
+        let titles: Vec<&str> = gone.iter().map(|(_, item)| item.title()).collect();
+        let mut reply = Reply::done(match titles.as_slice() {
+            [one] => format!("Took {one} out of {name}."),
+            many => format!("Took {} items out of {name}: {}.", many.len(), many.join(", ")),
+        });
+        for (place, item) in &gone {
+            reply.changed(serde_json::json!({
+                "kind": "item", "id": uids.get(*place), "title": item.title(), "playlist": name,
+                "was": place + 1, "removed": true,
+            }));
+        }
+        Ok(reply)
+    }
+
+    fn playlist_move(&mut self, item: &[String], to: usize, list: Option<&str>) -> Result<Reply, String> {
+        let at = self.playlist_at(list)?;
+        let which = self.playlist_items(at, item)?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let playlist = &state.services.list[at];
         let count = playlist.items.len();
-        if !(1..=count).contains(&to) {
-            return Err(format!("{} has {count} items; there is no place {to}.", playlist.name));
+        // Several move together, in their order: the first to the place given.
+        let last = count + 1 - which.len();
+        if !(1..=last).contains(&to) {
+            return Err(match which.len() {
+                1 => format!("{} has {count} items; there is no place {to}.", playlist.name),
+                n => format!("{} has {count} items; {n} items moved together go at 1 to {last}.", playlist.name),
+            });
         }
-        let (name, title) = (playlist.name.clone(), playlist.items[which].title().to_owned());
+        let name = playlist.name.clone();
+        let uids = playlist.uids();
+        let titles: Vec<String> = which.iter().map(|place| playlist.items[*place].title().to_owned()).collect();
         // In the playlist in front, the open item stays open wherever it now is, and the item on
         // screen (a song it has twice: the copy) is still known as itself.
-        state.move_items_with(|services| services.move_to(at, which, to - 1));
-        crate::applog::event("playlist", &crate::service::moved_words(&[which], to - 1, count));
-        Ok(Reply::done(format!("Moved {title} to place {to} in {name}.")))
+        match which.as_slice() {
+            [one] => state.move_items_with(|services| services.move_to(at, *one, to - 1)),
+            several => state.move_items_with(|services| services.move_block_to(at, several, to - 1)),
+        };
+        crate::applog::event("playlist", &crate::service::moved_words(&which, to - 1, count));
+        let mut reply = Reply::done(match titles.as_slice() {
+            [one] => format!("Moved {one} to place {to} in {name}."),
+            many => format!(
+                "Moved {} items to places {to} to {} in {name}: {}.",
+                many.len(),
+                to + many.len() - 1,
+                many.join(", ")
+            ),
+        });
+        for (k, (place, title)) in which.iter().zip(&titles).enumerate() {
+            reply.changed(serde_json::json!({
+                "kind": "item", "id": uids.get(*place), "title": title, "playlist": name,
+                "was": place + 1, "number": to + k,
+            }));
+        }
+        Ok(reply)
     }
 
     /// Puts a header, a picture or video from the media bin, a media playlist or a placeholder
@@ -482,7 +632,8 @@ impl crate::App {
             "media-playlist" => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.media_playlists.iter().map(|playlist| playlist.name.clone()).collect();
-                let playlist = &state.media_playlists[find("media playlist", &names, text)?];
+                let ids: Vec<sp_model::Uuid> = state.media_playlists.iter().map(|playlist| playlist.id).collect();
+                let playlist = &state.media_playlists[find_by_id("media playlist", &names, &ids, text)?];
                 (Item::MediaPlaylist { id: playlist.id, name: playlist.name.clone() }, "media playlist")
             }
             "placeholder" => (Item::Placeholder { name: text.to_owned() }, "placeholder"),
@@ -548,7 +699,7 @@ impl crate::App {
             let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
             let items: Vec<String> =
                 state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect();
-            find("placeholder", &items, place)?
+            find_by_id("placeholder", &items, &state.services.list[list].uids(), place)?
         };
         let item = match with.trim().strip_prefix("media ") {
             Some(media) => {
@@ -617,7 +768,8 @@ impl crate::App {
     fn library_index(&self, typed: &str) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
-        find("library", &names, typed)
+        let ids: Vec<sp_model::Uuid> = state.libraries.iter().map(|l| l.id).collect();
+        find_by_id("library", &names, &ids, typed)
     }
 
     fn chooser_move(&mut self, words: &[String], playlist: bool) -> Result<Reply, String> {
@@ -862,7 +1014,8 @@ impl crate::App {
             (None, "the main theme".to_owned())
         } else {
             let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-            let index = find("theme", &names, theme)?;
+            let ids: Vec<sp_model::Uuid> = self.themes.iter().map(|t| t.id).collect();
+            let index = find_by_id("theme", &names, &ids, theme)?;
             (Some(self.themes[index].id), format!("the theme {}", names[index]))
         };
         let title = self.show.presentations()[at].title.clone();
@@ -950,6 +1103,21 @@ impl crate::App {
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
             "add" => self.slide_add(words),
+            // Several slides (`1,3,5`, `2-4`, `#ID`s) at once: one undo step.
+            "delete" | "duplicate" if several_slides(words).is_some() => {
+                let (song, picks) = several_slides(words)?;
+                self.slides_edit(&song, &picks, |song, places| match word.as_str() {
+                    "delete" => slides_deleted(song, places),
+                    _ => slides_copied(song, places),
+                })
+            }
+            "move" if slides_moving(words).is_some() => {
+                let (song, picks, target) = slides_moving(words)?;
+                match target {
+                    Some(target) => self.slides_edit(&song, &picks, |song, places| slides_moved(song, places, target)),
+                    None => Err("slide move SONG N to M   (N: one slide, or several: 1,3,5, 2-4, #ID…)".to_owned()),
+                }
+            }
             "delete" => self.slide_edit(words, |song, index, _| {
                 song.without_slide(index).map(|song| (song, format!("deleted slide {}", index + 1)))
             }),
@@ -1077,6 +1245,36 @@ impl crate::App {
         Some(result)
     }
 
+    /// Several slides of a song (`picks`), each found before anything changes (one that isn't
+    /// there refuses them all, naming it), changed together by `change` (given the song and the
+    /// slides' places, in order) and put in place as one undo step. `change` may find nothing to
+    /// do (`None`), and then nothing is put.
+    fn slides_edit(
+        &mut self,
+        song: &str,
+        picks: &[crate::commands::ids::Pick],
+        change: impl FnOnce(&Presentation, &[usize]) -> Result<SlidesChanged, String>,
+    ) -> Result<Reply, String> {
+        let at = self.find_song(song)?;
+        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
+        let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) =
+            presentation.slides().map(|(group, slide)| (group.name.clone(), slide.id)).unzip();
+        let places = crate::commands::ids::resolve("slide", &names, &ids, picks).map_err(|problem| {
+            format!("{problem} {} has {} slides; nothing was changed.", presentation.title, ids.len())
+        })?;
+        let (changed, said, things) = change(&presentation, &places)?;
+        if let Some(changed) = changed {
+            self.change_song(at, changed);
+        }
+        let mut reply = Reply::done(format!("{}: {said}.", presentation.title));
+        for mut thing in things {
+            thing["song"] = serde_json::json!(presentation.title);
+            thing["song_id"] = serde_json::json!(presentation.id);
+            reply.changed(thing);
+        }
+        Ok(reply)
+    }
+
     /// Finds the song and slide named by `words[0]` and `words[1]`, makes a changed copy of the
     /// song with `change` (given the song, the slide's index and the rest of the words), and puts
     /// it in place, undoably (so nothing needs --yes; an old one is let by).
@@ -1092,12 +1290,17 @@ impl crate::App {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let count = presentation.slide_count();
-        let index = number
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=count).contains(n))
-            .ok_or_else(|| crate::control::no_such_slide(&presentation.title, count, number))?
-            - 1;
+        let index = match crate::slide_cli::slide_by_id(&presentation, number)? {
+            Some(index) => index,
+            None => {
+                number
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=count).contains(n))
+                    .ok_or_else(|| crate::control::no_such_slide(&presentation.title, count, number))?
+                    - 1
+            }
+        };
         let (song, said) = change(&presentation, index, &rest.join(" ")).ok_or("That can't be done to that slide.")?;
         self.change_song(at, song);
         Ok(Reply::done(format!("{}: {said}.", presentation.title)))
@@ -1244,7 +1447,8 @@ impl crate::App {
             None
         } else {
             let names: Vec<String> = theme.templates.iter().map(|t| t.name.clone()).collect();
-            let at = find("template", &names, &wanted)
+            let ids: Vec<sp_model::Uuid> = theme.templates.iter().map(|t| t.id).collect();
+            let at = find_by_id("template", &names, &ids, &wanted)
                 .map_err(|problem| format!("{problem} The theme {} has: {}, or auto.", theme.name, names.join(", ")))?;
             Some(theme.templates[at].clone())
         };
@@ -1312,11 +1516,13 @@ impl crate::App {
             None
         } else if a_macro {
             let names: Vec<String> = state.macros.iter().map(|made| made.name.clone()).collect();
-            let at = crate::control::find("macro", &names, &wanted)?;
+            let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|made| made.id).collect();
+            let at = find_by_id("macro", &names, &ids, &wanted)?;
             Some((state.macros[at].id, names[at].clone()))
         } else {
             let names: Vec<String> = state.timers.iter().map(|timer| timer.name.clone()).collect();
-            let at = crate::control::find("timer", &names, &wanted)?;
+            let ids: Vec<sp_model::Uuid> = state.timers.iter().map(|timer| timer.id).collect();
+            let at = find_by_id("timer", &names, &ids, &wanted)?;
             Some((state.timers[at].id, names[at].clone()))
         };
         self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {

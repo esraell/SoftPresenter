@@ -501,6 +501,8 @@ const ON_OFF: Param = Param::Choice { key: "on", values: &["on", "off"] };
 const SHOW_KEY: Param = Param::Name { key: "key", of: Kind::ShowKey };
 const INPUT: Param = Param::Name { key: "input", of: Kind::Input };
 const YES: Param = Param::Flag { word: "--yes" };
+/// `--ids`: a list with each thing's id beside its name.
+const IDS: Param = Param::Optional(&Param::Flag { word: "--ids" });
 const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
 const SECONDS: Param = Param::Number { key: "seconds", min: 0.0, max: f64::MAX, unit: Unit::Seconds };
 const WAIT_SECONDS: Param = Param::Number { key: "--wait", min: 0.0, max: 30.0, unit: Unit::Seconds };
@@ -850,17 +852,18 @@ pub const CATALOG: &[Spec] = &[
         .says("A playlist's items: the one in front, or the one named.")
         .ex(&["playlist", "playlist 2", "playlist Sunday"]),
     row("media", Media, &["media"], Read, Everyone)
+        .params(&[IDS])
         .read()
         .room()
         .touches(REDRAW)
-        .says("The pictures and videos of the media bin.")
-        .ex(&["media"]),
+        .says("The pictures and videos of the media bin; with --ids, each one's id and kind.")
+        .ex(&["media", "media --ids"]),
     row("themes", Themes, &["themes"], Read, Everyone)
-        .params(&[REVS])
+        .params(&[REVS, IDS])
         .read()
         .room()
-        .says("The themes; with --rev, each one's id and revision.")
-        .ex(&["themes", "themes --rev"]),
+        .says("The themes; with --ids or --rev, each one's number, id and revision.")
+        .ex(&["themes", "themes --ids", "themes --rev"]),
     row("screens", Screens, &["screens"], Read, Everyone)
         .read()
         .says("Each screen and what it is doing.")
@@ -1188,8 +1191,8 @@ pub const CATALOG: &[Spec] = &[
     row("media.delete", Media, &["media", "delete"], Remove, NotButtons)
         .params(&[MEDIA, YES])
         .undo(Irreversible)
-        .says("Delete a picture or video from the media bin.")
-        .ex(&["media delete 2 --yes"]),
+        .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
+        .ex(&["media delete 2 --yes", "media delete 1,3 --yes"]),
     row("media.move", Media, &["media", "move"], Edit, NotButtons)
         .room()
         .params(&[MEDIA, Param::Choice { key: "move", values: &["earlier", "later"] }])
@@ -1247,8 +1250,9 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .touches(REDRAW)
         .since(UNRELEASED)
-        .says("The media playlists.")
-        .ex(&["media-playlist"]),
+        .params(&[IDS])
+        .says("The media playlists; with --ids, each one's id.")
+        .ex(&["media-playlist", "media-playlist --ids"]),
     row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone)
         .room()
         .params(&[MEDIA_PLAYLIST])
@@ -2525,9 +2529,13 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["playlist open Sunday"]),
     row("playlist.add", Playlists, &["playlist", "add"], Prepare, NotButtons)
         .room()
-        .params(&[SONG, TO_PLAYLIST])
-        .says("Add a song to a playlist.")
-        .ex(&["playlist add \"Amazing Grace\"", "playlist add \"Amazing Grace\" to Sunday"]),
+        .params(&[SONG, AT, TO_PLAYLIST])
+        .says("Add a song to a playlist: at its end, or at a place.")
+        .ex(&[
+            "playlist add \"Amazing Grace\"",
+            "playlist add \"Amazing Grace\" to Sunday",
+            "playlist add \"Amazing Grace\" at 1 to Sunday",
+        ]),
     row("playlist.new", Playlists, &["playlist", "new"], Prepare, NotButtons)
         .room()
         .params(&[TITLE])
@@ -2548,13 +2556,13 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[ITEM, Param::Optional(&Param::Name { key: "from", of: Kind::Playlist })])
         .undo(Undoable)
-        .says("Take an item out of a playlist.")
-        .ex(&["playlist remove 2", "playlist remove 2 from Sunday"]),
+        .says("Take items out of a playlist: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step.")
+        .ex(&["playlist remove 2", "playlist remove 2 from Sunday", "playlist remove 1,3 from Sunday"]),
     row("playlist.move", Playlists, &["playlist", "move"], Edit, NotButtons)
         .room()
         .params(&[ITEM, PLACE, IN_PLAYLIST])
-        .says("Move an item of a playlist to another place.")
-        .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday"]),
+        .says("Move items of a playlist to another place: one, or several together in their order.")
+        .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday", "playlist move 3-4 to 1"]),
     row("playlist.move-in-list", Playlists, &["playlist", "move"], Edit, NotButtons)
         .room()
         .params(&[PLAYLIST, Param::Words { key: "place", most: 1 }])
@@ -3109,22 +3117,22 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["slide add Announcements --media \"Welcome.png\""]),
     row("slide.delete", Slides, &["slide", "delete"], Remove, NotButtons)
         .room()
-        .params(&[SONG, SLIDE])
+        .params(&[SONG, SLIDES])
         .undo(Undoable)
-        .says("Delete a slide.")
-        .ex(&["slide delete \"Amazing Grace\" 2"]),
+        .says("Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step.")
+        .ex(&["slide delete \"Amazing Grace\" 2", "slide delete \"Amazing Grace\" 2,4"]),
     row("slide.duplicate", Slides, &["slide", "duplicate"], Edit, NotButtons)
         .room()
-        .params(&[SONG, SLIDE])
+        .params(&[SONG, SLIDES])
         .undo(Undoable)
-        .says("Make a copy of a slide.")
-        .ex(&["slide duplicate \"Amazing Grace\" 2"]),
+        .says("Make a copy of slides: one, or several, the copies after the last of them.")
+        .ex(&["slide duplicate \"Amazing Grace\" 2", "slide duplicate \"Amazing Grace\" 2-3"]),
     row("slide.move", Slides, &["slide", "move"], Edit, NotButtons)
         .room()
-        .params(&[SONG, SLIDE, PLACE])
+        .params(&[SONG, SLIDES, PLACE])
         .undo(Undoable)
-        .says("Move a slide to another place.")
-        .ex(&["slide move \"Amazing Grace\" 2 to 1"]),
+        .says("Move slides to another place: one, or several together in their order.")
+        .ex(&["slide move \"Amazing Grace\" 2 to 1", "slide move \"Amazing Grace\" 3,5 to 1"]),
     row("slide.group", Slides, &["slide", "group"], Edit, NotButtons)
         .room()
         .params(&[SONG, SLIDE, TITLE])

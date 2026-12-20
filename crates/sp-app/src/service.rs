@@ -723,6 +723,31 @@ impl Services {
         true
     }
 
+    /// Moves several items of a playlist (by its place, whichever it is) together, in their
+    /// order, so the first of them is at `to` and the rest follow it; false, changing nothing,
+    /// when a place is past the end or the block would run past it.
+    pub fn move_block_to(&mut self, playlist: usize, places: &[usize], to: usize) -> bool {
+        let front = self.front_at();
+        let Some(list) = self.list.get_mut(playlist) else { return false };
+        let count = list.items.len();
+        let mut moving = places.to_vec();
+        moving.sort_unstable();
+        moving.dedup();
+        if moving.is_empty() || moving.iter().any(|at| *at >= count) || to + moving.len() > count {
+            return false;
+        }
+        let staying: Vec<usize> = (0..count).filter(|at| moving.binary_search(at).is_err()).collect();
+        let order: Vec<usize> = staying[..to].iter().chain(&moving).chain(&staying[to..]).copied().collect();
+        if !order.iter().copied().eq(0..count) {
+            list.reorder(&order);
+            if playlist == front {
+                self.chosen = self.chosen.and_then(|open| order.iter().position(|was| *was == open));
+            }
+        }
+        self.changed = true;
+        true
+    }
+
     /// Puts items into a playlist (by its place), one after another in their order: after the
     /// item `after` when it is the playlist in front (the last one put in is chosen), else at
     /// its end. Returns the places they went to, one after another, or `None` when there is no
@@ -1447,6 +1472,30 @@ mod tests {
     use crate::whole_file::tests::{TestDir, written};
     use crate::writer::{Done, SAVE_AFTER, Writer};
     use std::time::Duration;
+
+    #[test]
+    fn several_items_move_together_in_their_order_and_the_open_one_follows() {
+        let mut services = Services::default();
+        for name in ["a", "b", "c", "d", "e"] {
+            services.add(song(name));
+        }
+        let uids = services.front().uids();
+        services.chosen = Some(3);
+        // d and b (given out of order) go to the front, b first, each keeping its id.
+        assert!(services.move_block_to(0, &[3, 1, 3], 0));
+        assert_eq!(services.front().items, [song("b"), song("d"), song("a"), song("c"), song("e")]);
+        assert_eq!(services.front().uids(), [uids[1], uids[3], uids[0], uids[2], uids[4]]);
+        assert_eq!(services.chosen, Some(1));
+        // To the end: the block's first lands at the last place it fits.
+        assert!(services.move_block_to(0, &[0, 1], 3));
+        assert_eq!(services.front().items, [song("a"), song("c"), song("e"), song("b"), song("d")]);
+        assert_eq!(services.chosen, Some(4));
+        // Past the end, or a place that isn't there: nothing changes.
+        assert!(!services.move_block_to(0, &[0, 1], 4));
+        assert!(!services.move_block_to(0, &[5], 0));
+        assert!(!services.move_block_to(0, &[], 0));
+        assert_eq!(services.front().items, [song("a"), song("c"), song("e"), song("b"), song("d")]);
+    }
 
     #[test]
     fn moving_a_whole_playlist_keeps_the_front_and_writes_once() {
