@@ -345,7 +345,8 @@ operator opens a new pairing. Settings › Phone remote lists it among the devic
 
 ### What Buttons may send
 
-`crates/sp-app/src/remote/policy.rs` decides, command by command (`BUTTONS_OPEN`). The rule: of
+Each command's row in the app's command list says whether Buttons may send it
+(`crates/sp-app/src/commands/policy.rs` decides; [commands.md](commands.md) lists them). The rule: of
 what Control may send, only what **reads**, or changes only **what is on the screens, what plays
 or whether something is shown**. No command open to Buttons makes, deletes, renames, moves, edits
 or sets anything kept itself, but `macro run` runs the steps the operator gave the macro, which
@@ -413,15 +414,12 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
   set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `song loop`, `view words` and
   `view reflow` (Edit Words opened again puts the song's words in place of what the operator has
-  typed there and not finished with Done), and everything Control is refused. A first word or
-  second word not listed is refused, so a command or sub-command added later stays closed to
-  Buttons until it is looked at.
+  typed there and not finished with Done), and everything Control is refused. Words that are no
+  command's row are refused to every page, so a command or sub-command added later stays closed
+  until its row says who may send it.
 - **Send the lists bare:** `["songs"]`, `["timers"]`, `["macros"]`, never `["songs",
-  "--json"]`. Buttons refuses a word it doesn't list after a command, `--json` too, and the
-  reply's `data` is there either way. The lists that take nothing after them for Buttons are
-  `songs`, `playlists`, `libraries`, `songbooks`, `songbook`, `themes`, `screens`, `timers`,
-  `messages`, `props`, `macros`, `values`, `bibles`, `settings`, `keys`, `inputs`, `groups`, `displays`, `decklink`, `menu`
-  (alone, it lists the menu bar) and `notices`; the rest list theirs in `BUTTONS_OPEN`.
+  "--json"]`. Every page is refused a word after a command that takes none, `--json` too, and the
+  reply's `data` is there either way.
 
 ## Rooms: the QR join and the Room role
 
@@ -510,10 +508,12 @@ never holds up a certificate made again.
 
 ### What Room may send
 
-`crates/sp-app/src/remote/policy.rs` decides (`room_refuses`): Control's refusal first, so Room
-never does more than Control (what no page may send is refused in Control's words), then a short
-list of what stays with the admin, signed in with the password. Everything else Control may send,
-Room may. Room is wider than Buttons (it edits), and isn't built on it.
+Each command's row in the app's command list says whether a room phone may send it
+(`crates/sp-app/src/commands/policy.rs` decides, for every role; [commands.md](commands.md) lists
+each command with who may send it). Control's refusal comes first, so Room never does more than
+Control (what no page may send is refused in Control's words). Room phones are kept narrow: what
+runs the room's screens, and the editing they had. Room edits, which Buttons doesn't; Buttons
+reads a few things Room isn't sent (each screen's output, the displays).
 
 - **Open:** everything people need for the presentation: songs, the Bible and playlists, shown
   and stepped through; media, the sound and video; messages and notices typed onto the screens;
@@ -551,10 +551,13 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   - **the video inputs:** `inputs` and every `media input` command, made commands after room
     phones were given what they have (`media show` of an input tile stays open);
   - **the other commands made after room phones were given what they have:** `song words`,
-    `song loop`, `audio track move|rename|remove`, `audio playlist use|rename` and `canva stop`.
-    Making a song, a slide or an audio playlist stays open, with the options that do in one step
-    what a room phone could in two (`song new … --theme|--template|--playlist`, `slide add …
-    --blank|--media`), and so does `audio pause on|off`;
+    `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
+    options that do in one step what a room phone could in two (`song new … --theme|--template|
+    --playlist|--blank`, `slide add … --blank|--media`), `audio pause on|off` and a transition's
+    direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
+    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause`, and a
+    transition with no direction stay open;
+  - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
     words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
@@ -566,8 +569,9 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   resume, a subscribe naming them gets the other parts it named, `/api/v1/state/outputs` answers
   `404` as for a part there isn't, and an `expect` naming one is refused as one naming an unknown
   part. Every other role (Control, Buttons, Read) is sent them. The `screens` part, which its page
-  runs the screens from, still says what each screen is doing, and a `screen.health` event it
-  subscribes to still reaches it.
+  runs the screens from, comes to a room phone with each screen's `name`, `kind` and `shown` only,
+  and `audience_on`, `stage_on` and `identify`: never what a screen is doing or what is wrong with
+  it. A `screen.health` event never reaches a room phone, even subscribed to.
 
 ## The rules every request goes through
 

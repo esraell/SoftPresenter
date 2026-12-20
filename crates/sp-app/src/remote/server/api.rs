@@ -203,6 +203,7 @@ async fn snapshot(shared: &Shared, request: Request, part: Option<&str>) -> Resp
         let body = match part {
             None => Some(format!("{head},\"parts\":{}}}", hub::parts_object(&only_wanted(hub.all(), None, role)))),
             Some(name) => hub.part(name).filter(|_| policy::part_open(role, name)).map(|value| {
+                let value = policy::part_for(role, name, value);
                 format!("{head},\"part\":{},\"value\":{value}}}", serde_json::to_string(name).unwrap_or_default())
             }),
         };
@@ -571,7 +572,9 @@ impl Stream {
                 .into_iter()
                 .filter_map(|event| {
                     self.sent.seq = event.seq;
-                    self.asked.events.matches(&event.name).then(|| frame("event", &self.sent.id(), &event.json))
+                    // Only the events its role is sent (`policy::event_open`).
+                    (self.asked.events.matches(&event.name) && policy::event_open(self.caller.role, &event.name))
+                        .then(|| frame("event", &self.sent.id(), &event.json))
                 })
                 .collect(),
             None => {

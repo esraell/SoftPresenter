@@ -2817,13 +2817,17 @@ fn change_message(version: u64, parts: &[(String, Arc<str>)]) -> String {
 }
 
 /// The parts a page subscribed to, of these (all of them when it didn't say), less those its
-/// role is never sent (`policy::part_open`): every snapshot, change and resume, over the WebSocket
-/// and `/api/v1/events`, comes through here.
+/// role is never sent (`policy::part_open`), each as its role is sent it (`policy::part_for`):
+/// every snapshot, change and resume, over the WebSocket and `/api/v1/events`, comes through here.
 fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>, role: Role) -> Vec<(String, Arc<str>)> {
     parts
         .into_iter()
         .filter(|(name, _)| policy::part_open(role, name))
         .filter(|(name, _)| wanted.is_none_or(|wanted| wanted.iter().any(|want| want == name)))
+        .map(|(name, value)| {
+            let value = policy::part_for(role, &name, value);
+            (name, value)
+        })
         .collect()
 }
 
@@ -3040,7 +3044,12 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 let out = match shared.engine.events_since(state.seq) {
                     Some(events) => {
                         state.seq = events.last().map_or(state.seq, |event| event.seq);
-                        events.into_iter().filter(|event| state.events.matches(&event.name)).map(|event| event.json.to_string()).collect()
+                        // Only the events its role is sent (`policy::event_open`).
+                        events
+                            .into_iter()
+                            .filter(|event| state.events.matches(&event.name) && policy::event_open(caller.role, &event.name))
+                            .map(|event| event.json.to_string())
+                            .collect()
                     }
                     // More came than are kept since it was last sent one: it starts again from
                     // a snapshot.

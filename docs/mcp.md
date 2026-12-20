@@ -174,7 +174,7 @@ screens now?") and goes ahead only on Yes.
 | Tool | Does | Needs |
 |---|---|---|
 | `get_status` | What is on the screens (song, slide, words, media, message), the next slide, each screen and what it is doing, NDI input and output figures from `sp status`, and the playlist in front | the first switch |
-| `set_screen` | Renames a screen, changes an existing NDI output's name or frame rate or an existing DeckLink output's format, or switches the screen off. Give `screen` and one or more of `name`, `ndi_name`, `rate`, `mode` and `off` | both switches; asks |
+| `set_screen` | Renames a screen, changes an existing NDI output's frame rate or an existing DeckLink output's format, or switches the screen off. Give `screen` and one or more of `name`, `rate`, `mode` and `off`. An NDI output's name is set at the computer: `ndi_name` is refused | both switches; asks |
 | `search_songs` | Songs whose title or words hold the words given, with each song's id (a hymn's number finds that song first, then the songs whose numbers begin with it); with no words, the library's songs (the first 50, or as many as asked, up to 200) | the first switch |
 | `read_song` | A song's words as song text (groups, slides, translation under `--`), with its details | the first switch |
 | `look_up_bible` | A passage's verses in the translations the Bible page uses, leaving the page as it is | the first switch |

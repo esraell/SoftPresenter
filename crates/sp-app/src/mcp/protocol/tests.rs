@@ -524,11 +524,6 @@ fn screen_setup_asks_about_each_change_and_carries_it_out_only_on_yes() {
             "name=NDI Livestream",
         ),
         (
-            json!({"screen": "Stage", "ndi_name": "Band"}),
-            "Set the NDI name of the screen “Stage” (screen 1, on NDI as “Church”) to “Band”?",
-            "output=ndi:Band",
-        ),
-        (
             json!({"screen": "Stage", "rate": "29.97"}),
             "Set the NDI screen “Stage” (screen 1, on NDI as “Church”) to 29.97 frames a second?",
             "rate=29.97",
@@ -577,6 +572,19 @@ fn screen_setup_asks_about_each_change_and_carries_it_out_only_on_yes() {
             }
         }
     }
+}
+
+/// An NDI output's name is set at the computer (the catalog keeps every NDI output there): no
+/// question is asked, and nothing is sent.
+#[test]
+fn an_ndi_outputs_name_is_never_an_assistants() {
+    let params = json!({"name": "set_screen", "arguments": {"screen": "Stage", "ndi_name": "Band"}});
+    let mut server = Server::new(FakeApp::new(on()));
+    let mut script = Script::new(&[modern(1, "tools/call", params, elicits())]);
+    server.run(&mut script);
+    let result = &script.written[0]["result"];
+    assert_eq!(result["isError"], true, "{result:#}");
+    assert!(!server.app.sent_any("screen"));
 }
 
 #[test]

@@ -1595,174 +1595,105 @@ fn help_for(word: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// The words after `playlist` that change something; any other word names a playlist to list.
-pub(crate) const PLAYLIST_CHANGES: &[&str] = &[
-    "open",
-    "add",
-    "new",
-    "go",
-    "rename",
-    "delete",
-    "remove",
-    "move",
-    "header",
-    "media",
-    "media-playlist",
-    "placeholder",
-    "passage",
-    "fill",
-    "item",
-];
+/// The words after `playlist` that change something: the second words of the `playlist` rows that
+/// don't only read. Any other word names a playlist to list.
+pub(crate) static PLAYLIST_CHANGES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+    let mut words = Vec::new();
+    for spec in crate::commands::catalog::CATALOG {
+        if let ["playlist", second, ..] = spec.words
+            && spec.access != crate::commands::catalog::Access::Read
+            && !words.contains(second)
+        {
+            words.push(*second);
+        }
+    }
+    words
+});
 
 /// Whether a command only reads: it changes nothing, so it isn't written to the log, and a
-/// script or page asking every second or two (`status`) doesn't fill it. Only these shapes
-/// count; any other command, a new one included, is logged.
+/// script or page asking every second or two (`status`) doesn't fill it. Its row says so (it only
+/// reads, and isn't one the log keeps all the same: `Spec::logged`); any other command, one that
+/// is no row included, is logged.
 pub fn only_reads(args: &[String]) -> bool {
-    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let alone = args.len() == 1;
-    match word(0).as_str() {
-        // `songs find` looks, `songs find --import` brings songs in.
-        "songs" => alone || word(1) == "report" || (word(1) == "find" && !args.iter().any(|w| w == "--import")),
-        "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
-        | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
-        | "songbooks" | "until" => true,
-        "values" => true,
-        "value" => args.len() == 2 && word(1) == "list",
-        "sources" => alone,
-        "source" => alone || (args.len() == 2 && word(1) == "list"),
-        "outputs" => alone,
-        "output" => alone || (args.len() == 2 && word(1) == "list"),
-        "media" | "settings" | "menu" | "backdrop" => alone,
-        "media-playlist" => alone || word(1) == "items",
-        "version" => alone || (args.len() == 2 && word(1) == "list"),
-        "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
-        // `video status [--layer media|announcements]`, and `video level` alone: every video's.
-        "video" => matches!(
-            (args.len(), word(1).as_str(), word(2).as_str()),
-            (2, "status" | "level", _) | (4, "status", "--layer")
-        ),
-        // The slide picked, alone; the show keys, alone; the video inputs (which looks for them,
-        // and changes nothing kept).
-        "pick" | "keys" | "inputs" => alone,
-        // NDI here, as Settings › Integrations' card says it.
-        "ndi" => args.len() == 2 && word(1) == "status",
-        "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
-        "canva" => alone || (args.len() == 2 && word(1) == "status"),
-        "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
-        // The desk and the switcher as they stand; `mixer follow` and `mixer link` alone list the
-        // rule's rows and the stereo-linked pairs.
-        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow" | "link" | "ceiling")),
-        "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check")),
-        // The Stream Decks plugged in and their keys, as they stand.
-        "deck" => alone || (args.len() == 2 && word(1) == "list"),
-        "catalog" => {
-            alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
-        }
-        // Where the overlay pages are, and the person's own pages listed.
-        "remote" if word(1) == "overlays" => {
-            args.len() == 2 || (args.len() == 3 && matches!(word(2).as_str(), "status" | "custom"))
-        }
-        "remote" | "mirror" | "update" => alone || (args.len() == 2 && word(1) == "status"),
-        "room" => alone || (args.len() == 2 && word(1) == "list"),
-        "notices" => alone,
-        // A start turned away asking (`one_copy`) is said in the log by `ctl_front`, as a start.
-        "front" => args.len() == 2 && word(1) == "--start",
-        "reports" => alone || (args.len() == 2 && word(1) == "show"),
-        // `bible text REFERENCE` and `bible search WORDS` leave the Bible page as it is.
-        "bible" => matches!(word(1).as_str(), "text" | "search"),
-        // `playlist [NAME]`, not `playlist add …`.
-        "playlist" => alone || !PLAYLIST_CHANGES.contains(&word(1).as_str()),
-        "library" => args.len() == 2 && word(1) == "list",
-        // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
-        // item N SLIDE …`, not `slide text …`.
-        "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
-        _ => false,
+    if args.first().is_none_or(String::is_empty) {
+        return true;
     }
+    crate::commands::resolve::resolve(args)
+        .is_some_and(|parsed| parsed.spec.access == crate::commands::catalog::Access::Read && !parsed.spec.logged)
 }
 
-/// Whether a command asks for the operator's window to be drawn again once it is done: every
-/// command does, a new one too, but those that change nothing the window shows. Each of those is
-/// carried out by a part of the app that takes `&self`: the help, `status` (a wait for a change
-/// too, answered from it), a job's progress, the lists, a search, the displays, and `decklink`.
-/// `decklink` also asks the DeckLink cards' discovery to list them again: what it finds changed
-/// comes back as its own event (`AppEvent::DeckLink`), which brings the screens in line from
-/// there. A drawing asked for by one of them would show nothing new, at the cost of the window's
-/// work each time a script, a page or `sp --wait` asks. A notice the screens give after a command
-/// is drawn all the same (`sync_screens_and_show_notices`).
+/// Whether a command asks for the operator's window to be drawn again once it is done: as its row
+/// says (`touches` holds `Redraw`). A command that is no row does. Those that don't change nothing
+/// the window shows: the help, `status`, a job's progress, the lists, a search, the displays, the
+/// sound desk and the switcher, the live values and the outputs. A drawing asked for by one of
+/// them would show nothing new, at the cost of the window's work each time a script, a page or
+/// `sp --wait` asks. A notice the screens give after a command is drawn all the same
+/// (`sync_screens_and_show_notices`).
 pub(crate) fn redraws_after(args: &[String]) -> bool {
-    let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
-    match word(0).as_str() {
-        "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
-        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" | "until" => false,
-        // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
-        // muting a mic costs it no drawing. Nor does a deck's page turned from one of its keys;
-        // Settings › Integrations draws itself again when what it shows of them changes
-        // (`studio_cards`).
-        "mixer" | "atem" | "deck" => false,
-        // Live value changes reach the linked boxes through the event loop's live value tick,
-        // and so do the values sources set.
-        "value" | "values" | "source" | "sources" => false,
-        // Nor do the outputs, which the window doesn't show.
-        "output" | "outputs" => false,
-        // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
-        // `songs report` saves one.
-        "songs" => matches!(word(1).as_str(), "find" | "report"),
-        // What the video is doing and every video's level, and the slide picked, read; the
-        // window shows them as they are.
-        "video" | "pick" => !only_reads(args),
-        // The show keys, read; a change to them shows in Settings › Keys. The video inputs, read:
-        // what the finder comes to find draws the window by itself, where it shows it.
-        "keys" | "inputs" | "ndi" => !only_reads(args),
-        _ => true,
+    if args.first().is_none_or(String::is_empty) {
+        return false;
     }
+    crate::commands::resolve::resolve(args)
+        .is_none_or(|parsed| parsed.spec.touches.contains(&crate::commands::catalog::Part::Redraw))
 }
 
-/// A command's words as the log shows them: the key given to `voxlive connect`, the client ID
-/// and secret given to `canva connect`, the code given to `timelychurch connect` and the
-/// password given to `remote password` are left out, and a VoxLive live display's address
-/// anywhere in the words (it can start paid captions) is only its host.
+/// A command's words as the log shows them. A secret (the key given to `voxlive connect`, the
+/// password given to `remote password`) and every word after it are left out; so is what follows
+/// the words a row keeps (`Spec::logs`: a source's address and headers, an output's address and
+/// settings, what a value is set to, a room's code), and a word of those kept that could be an
+/// address or an option. A command that is no row, of a command whose rows keep words out, keeps
+/// only its first word, its verb and a name. A VoxLive live display's address anywhere in the
+/// words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
-    // A source's address, headers, subscription and JSON can hold a token: only its verb and
-    // name are logged, whatever the verb (`sources add …`, mistyped, too). A word where they go
-    // that is no verb or name (an address given first) is left out with the rest.
-    if args.len() > 1 && (args[0].eq_ignore_ascii_case("source") || args[0].eq_ignore_ascii_case("sources")) {
-        let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
-        let name = args.get(2).is_some_and(|word| !word.starts_with("--") && crate::sources::check_name(word).is_ok());
-        let kept = if verb { 2 + usize::from(name) } else { 1 };
+    use crate::commands::catalog::{CATALOG, Param};
+    let secret = |param: &Param| matches!(param, Param::Secret { .. });
+    // A word kept after a row's own that names, never an address, a header or an option.
+    let plain = |word: &str| {
+        !word.is_empty() && !word.starts_with("--") && !word.contains("://") && !word.contains(['/', '@', '=', '?'])
+    };
+    let shown = |kept: usize| -> Vec<String> {
         let dropped = args.len() > kept;
-        return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
+        args.iter()
+            .take(kept)
+            .map(|word| without_voxlive_addresses(word))
+            .chain(dropped.then(|| "…".to_owned()))
+            .collect()
+    };
+    if args.is_empty() {
+        return Vec::new();
     }
-    // An output's address, folder and settings can hold a key (a webhook's address often does):
-    // only its verb and its kind or id are logged. A word where they go that is neither is left
-    // out with the rest.
-    if args.len() > 1 && (args[0].eq_ignore_ascii_case("output") || args[0].eq_ignore_ascii_case("outputs")) {
-        let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
-        let named = args.get(2).is_some_and(|word| {
-            crate::outputs::Kind::from_word(word).is_some() || crate::outputs::kind_of_id(word).is_some()
-        });
-        let kept = if verb { 2 + usize::from(named) } else { 1 };
-        let dropped = args.len() > kept;
-        return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
+    let words = crate::commands::resolve::carried_out(args);
+    match crate::commands::resolve::resolve(args) {
+        // `song --library X …` and the short `screen S voxlive on|off` keep all their words.
+        Some(parsed) if words.len() == args.len() => {
+            let spec = parsed.spec;
+            let given = match (spec.logs, spec.params.iter().position(secret)) {
+                (Some(kept), _) => kept,
+                (None, Some(at)) => at,
+                (None, None) => return shown(args.len()),
+            };
+            let named = args.iter().skip(spec.words.len()).take(given).take_while(|word| plain(word)).count();
+            shown(spec.words.len() + named)
+        }
+        Some(_) => shown(args.len()),
+        None => {
+            // The handler takes `sources` and `outputs` for `source` and `output`.
+            let first = args[0].to_lowercase();
+            let first = first.strip_suffix('s').filter(|one| ["source", "output"].contains(one)).unwrap_or(&first);
+            let rows = || CATALOG.iter().filter(|spec| spec.words[0] == first);
+            if !rows().any(|spec| spec.logs.is_some() || spec.params.iter().any(secret)) {
+                return shown(args.len());
+            }
+            // Mistyped, or a word where the verb goes: the first word, the verb, and a name, but
+            // never a word that could be a secret's.
+            let verb =
+                args.get(1).is_some_and(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()));
+            let name = verb
+                && !rows().any(|spec| spec.params.iter().any(secret))
+                && args.get(2).is_some_and(|word| plain(word));
+            shown(1 + usize::from(verb) + usize::from(name))
+        }
     }
-    // What a value is set to (names, needs, totals) stays out of the log; `set-many` has no path.
-    if crate::live_values::is_set(args) {
-        let set_many = args[1].eq_ignore_ascii_case("set-many");
-        return args.iter().take(if set_many { 2 } else { 3 }).cloned().chain(["…".to_owned()]).collect();
-    }
-    let secret = args.len() > 2
-        && (((args[0].eq_ignore_ascii_case("voxlive")
-            || args[0].eq_ignore_ascii_case("canva")
-            || args[0].eq_ignore_ascii_case("timelychurch"))
-            && args[1].eq_ignore_ascii_case("connect"))
-            || (args[0].eq_ignore_ascii_case("remote") && args[1].eq_ignore_ascii_case("password")));
-    if secret {
-        return vec![args[0].clone(), args[1].clone(), "…".to_owned()];
-    }
-    // `room attach ADDRESS --code …`: the code is for the box alone.
-    if args.len() > 2 && args[0].eq_ignore_ascii_case("room") && args[1].eq_ignore_ascii_case("attach") {
-        return vec![args[0].clone(), args[1].clone(), args[2].clone(), "…".to_owned()];
-    }
-    args.iter().map(|word| without_voxlive_addresses(word)).collect()
 }
 
 /// A word with each VoxLive live display address in it only its host. A word that is such an
@@ -1820,107 +1751,88 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     (paths, mode)
 }
 
-/// The app doesn't share the terminal's folder, so a file or folder named in `song import`,
-/// `song new` or `bible install` is sent as a full path. Only those commands: elsewhere a word
-/// that happens to match a file in the folder (a song called "notes") is meant as words.
+/// The app doesn't share the terminal's folder, so a file or folder a command's row takes is sent
+/// as a full path. Only those: elsewhere a word that happens to match a file in the folder (a song
+/// called "notes") is meant as words. A file after an option (`--to FILE`, `--in FOLDER`,
+/// `--picture FILE`) is made whole from the terminal's folder whether or not it is there yet; a
+/// file given in its place is made whole when it is there, as any word after the row's own may
+/// be one, but those after an option that names (`--as`, `--name`, `--playlist P at N`). And a
+/// source of kind `file` reads the file it is given.
 fn with_full_paths(args: Vec<String>) -> Vec<String> {
-    let second = |words: &[&str]| args.get(1).is_some_and(|w| words.iter().any(|word| w.eq_ignore_ascii_case(word)));
-    let first = |word: &str| args.first().is_some_and(|w| w.eq_ignore_ascii_case(word));
-    // `song export … --to FILE`: the file isn't there yet, so it is made whole from the
-    // terminal's folder.
-    if first("song") && second(&["export"]) {
-        let mut args = args;
-        if let Some(at) = args.iter().position(|w| w == "--to")
-            && let Some(word) = args.get(at + 1)
-            && Path::new(word).is_relative()
-            && let Ok(here) = std::env::current_dir()
-        {
-            args[at + 1] = here.join(word).to_string_lossy().into_owned();
-        }
-        return args;
-    }
-    // `bible install FILE [--name …]`: only the file is made whole, never a name given after it,
-    // nor the name of a Bible offered (a folder called "rob" in the terminal's folder is not
-    // the Russian Open Bible).
-    if first("bible") && second(&["install"]) {
-        let mut args = args;
-        if let Some(word) = args.get(2)
-            && crate::bible::offered_named(word).is_none()
-            && Path::new(word).exists()
-            && let Ok(full) = Path::new(word).canonicalize()
-        {
-            args[2] = full.to_string_lossy().into_owned();
-        }
-        return args;
-    }
+    use crate::commands::catalog::Param;
+    let Some(parsed) = crate::commands::resolve::resolve(&args) else { return args };
+    let spec = parsed.spec;
+    let whole = |word: &str| -> Option<String> {
+        let here = std::env::current_dir().ok()?;
+        Path::new(word).is_relative().then(|| here.join(word).to_string_lossy().into_owned())
+    };
     // `source add|test NAME file FILE …`: the file made whole (it may not be there yet).
-    if first("source") && second(&["add", "test"]) && args.get(3).is_some_and(|kind| kind.eq_ignore_ascii_case("file"))
+    if matches!(spec.id, "source.add" | "source.test-address")
+        && args.get(3).is_some_and(|kind| kind.eq_ignore_ascii_case("file"))
     {
         let mut args = args;
-        if let Some(word) = args.get(4)
-            && Path::new(word).is_relative()
-            && let Ok(here) = std::env::current_dir()
-        {
-            args[4] = here.join(word).to_string_lossy().into_owned();
+        if let Some(full) = args.get(4).and_then(|word| whole(word)) {
+            args[4] = full;
         }
         return args;
     }
-    // `songs find --in FOLDER`: each folder made whole.
-    if first("songs") && second(&["find"]) {
-        let mut args = args;
-        for at in 2..args.len() {
-            if args[at - 1] == "--in"
-                && Path::new(&args[at]).is_relative()
-                && let Ok(here) = std::env::current_dir()
-            {
-                args[at] = here.join(&args[at]).to_string_lossy().into_owned();
+    // The files the row takes: after an option's word, or in their place.
+    let files = || spec.params.iter().map(|param| if let Param::Optional(inner) = param { *inner } else { param });
+    let mut keyed: Vec<&str> = Vec::new();
+    let mut placed = false;
+    let mut before: Option<&Param> = None;
+    for param in files() {
+        if let Param::File { key, .. } = param {
+            match before {
+                Some(Param::Flag { word }) if word.starts_with("--") => keyed.push(word),
+                _ if key.starts_with("--") => keyed.push(key),
+                _ => placed = true,
             }
         }
+        before = Some(param);
+    }
+    if keyed.is_empty() && !placed {
         return args;
     }
-    let song_import = first("song") && second(&["import"]);
-    let names_files = song_import
-        || (first("song") && second(&["new", "text"]))
-        || (first("media") && second(&["add"]))
-        // `backdrop set FILE`: a word that is a file here is made whole; a media item's name
-        // (no file of that name in the terminal's folder) stays as typed.
-        || (first("backdrop") && second(&["set"]))
-        || (first("audio") && second(&["add"]))
-        || (first("prop") && second(&["new"]))
-        || (first("media-playlist") && second(&["follow"]));
-    if !names_files {
-        return args;
-    }
+    let from = spec.words.len().max(2);
     let args_were = args.clone();
     args.into_iter()
         .enumerate()
-        .map(|(at, word)| match Path::new(&word) {
-            _ if at >= 2 && song_import && word == "--as-written" => word,
-            // The word after `--as` says how, and is never a file; nor is a name or words given
-            // after an option.
-            _ if at > 2
-                && args_were.get(at - 1).is_some_and(|w| {
-                    matches!(
-                        w.as_str(),
+        .map(|(at, word)| {
+            match Path::new(&word) {
+                _ if at < from => word,
+                _ if at > 0 && keyed.contains(&args_were[at - 1].as_str()) => whole(&word).unwrap_or(word),
+                _ if !placed => word,
+                _ if word == "--as-written" => word,
+                // The word after `--as` says how, and is never a file; nor is a name or words given
+                // after an option.
+                _ if at > 0
+                    && matches!(
+                        args_were[at - 1].as_str(),
                         "--as" | "--words" | "--theme" | "--template" | "--playlist" | "--name" | "--library"
-                    )
-                }) =>
-            {
-                word
+                    ) =>
+                {
+                    word
+                }
+                // `--playlist P at N`: the place is never a file either.
+                _ if at > 3
+                    && args_were[at - 2] == "--playlist"
+                    && word.eq_ignore_ascii_case("at")
+                    && args_were.get(at + 1).is_some_and(|n| n.parse::<usize>().is_ok()) =>
+                {
+                    word
+                }
+                _ if at > 4 && args_were[at - 3] == "--playlist" && args_were[at - 1].eq_ignore_ascii_case("at") => {
+                    word
+                }
+                // A Bible's name SoftPresenter offers is never a file (a folder called "rob" in the
+                // terminal's folder is not the Russian Open Bible).
+                _ if spec.words[0] == "bible" && crate::bible::offered_named(&word).is_some() => word,
+                path if path.exists() => {
+                    path.canonicalize().map_or(word.clone(), |full| full.to_string_lossy().into_owned())
+                }
+                _ => word,
             }
-            // `--playlist P at N`: the place is never a file either.
-            _ if at > 3
-                && args_were[at - 2] == "--playlist"
-                && word.eq_ignore_ascii_case("at")
-                && args_were.get(at + 1).is_some_and(|n| n.parse::<usize>().is_ok()) =>
-            {
-                word
-            }
-            _ if at > 4 && args_were[at - 3] == "--playlist" && args_were[at - 1].eq_ignore_ascii_case("at") => word,
-            path if at >= 2 && path.exists() => {
-                path.canonicalize().map_or(word.clone(), |full| full.to_string_lossy().into_owned())
-            }
-            _ => word,
         })
         .collect()
 }
@@ -2018,100 +1930,14 @@ fn send_request(
     serde_json::from_str(line.trim()).map_err(|e| format!("Could not read SoftPresenter's answer: {e}"))
 }
 
-/// The first words of the commands, so `softpresenter next` can be typed without `ctl`.
-const COMMANDS: &[&str] = &[
-    "help",
-    "status",
-    "songs",
-    "slides",
-    "slide",
-    "playlists",
-    "libraries",
-    "library",
-    "playlist",
-    "media",
-    "backdrop",
-    "media-playlist",
-    "voxlive",
-    "canva",
-    "timelychurch",
-    "mixer",
-    "atem",
-    "deck",
-    "themes",
-    "screens",
-    "timers",
-    "values",
-    "sources",
-    "outputs",
-    "messages",
-    "props",
-    "macros",
-    "audio",
-    "next",
-    "previous",
-    "prev",
-    "back",
-    "first",
-    "last",
-    "go",
-    "select",
-    "clear",
-    "words",
-    "pick",
-    "show-picked",
-    "audience",
-    "stage",
-    "identify",
-    "view",
-    "message",
-    "prop",
-    "timer",
-    "value",
-    "source",
-    "output",
-    "macro",
-    "announce",
-    "bible",
-    "song",
-    "undo",
-    "redo",
-    "job",
-    "until",
-    "search",
-    "group",
-    "hotkey",
-    "continuous",
-    "video",
-    "test",
-    "bibles",
-    "screen",
-    "settings",
-    "keys",
-    "inputs",
-    "ndi",
-    "groups",
-    "displays",
-    "decklink",
-    "theme",
-    "version",
-    "menu",
-    "front",
-    "remote",
-    "room",
-    "mirror",
-    "notices",
-    "reports",
-    "catalog",
-    "songbooks",
-    "songbook",
-    "update",
-];
-
-/// True when `word` starts a command.
+/// Whether `word` starts a command, so `softpresenter next` can be typed without `ctl`: a row's
+/// first word, or a word its handler takes in its place (`prev`, `back`). Not `mcp`, which `sp`
+/// answers itself.
 pub fn is_command(word: &str) -> bool {
     let word = word.to_lowercase();
-    COMMANDS.contains(&word.as_str()) || GENERAL_NAMES.iter().any(|(general, _)| *general == word)
+    (word != "mcp" && crate::commands::catalog::CATALOG.iter().any(|spec| spec.words[0] == word))
+        || crate::commands::resolve::is_alias(&word)
+        || GENERAL_NAMES.iter().any(|(general, _)| *general == word)
 }
 
 /// The commands' general names and the words the app knows them by: a song is one kind of
@@ -6750,9 +6576,9 @@ mod tests {
         assert_eq!(none.data, serde_json::json!({"job": 9, "run": "run-a"}));
     }
 
-    /// Every command, and whether it has the operator's window drawn again once it is done: all
-    /// but those that change nothing the window shows (each carried out by a part of the app that
-    /// takes `&self`). A command not listed here fails this test; until it is decided, it redraws.
+    /// Commands, and whether they have the operator's window drawn again once they are done, as
+    /// their rows say: all but those that change nothing the window shows. A command that is no
+    /// row redraws.
     #[test]
     fn only_a_command_that_changes_nothing_shown_leaves_the_window_as_it_is() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
@@ -6797,7 +6623,8 @@ mod tests {
             ("message", true),
             ("prop", true),
             ("timer", true),
-            ("value", false),
+            // No command alone (its handler says how to use it): as any words that are no row.
+            ("value", true),
             ("source", false),
             ("macro", true),
             ("announce", true),
@@ -6844,9 +6671,6 @@ mod tests {
             ("outputs", false),
             ("output", false),
         ];
-        for word in super::COMMANDS {
-            assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");
-        }
         for (line, redraws) in each {
             assert_eq!(super::redraws_after(&words(line)), *redraws, "{line}");
         }
@@ -6886,7 +6710,7 @@ mod tests {
     }
 
     /// Every first word the app carries out a command for starts a command when typed after
-    /// `sp` (without `ctl`), so a new command can't be left out of COMMANDS again.
+    /// `sp` (without `ctl`): each is a row's first word, or a word its handler takes in its place.
     #[test]
     fn every_command_the_app_knows_can_be_typed_after_sp() {
         let source = include_str!("control.rs");
@@ -6910,7 +6734,7 @@ mod tests {
         for word in &words {
             assert!(
                 is_command(word),
-                "\"{word}\" is carried out but not in COMMANDS, so `sp {word}` would open it as a file"
+                "\"{word}\" is carried out but no row's first word, so `sp {word}` would open it as a file"
             );
         }
     }
@@ -7063,6 +6887,26 @@ mod tests {
             words.extend(pattern.split('|').map(|w| w.trim().trim_matches('"').to_owned()).filter(|w| !w.is_empty()));
         }
         words
+    }
+
+    /// Every change a handler takes after `playlist`, `library` or `slide` is a row of its own,
+    /// so no word it takes falls to the shorter row that reads (`playlist NAME`, `library NAME`,
+    /// `slide SONG N`) and is given that row's reach.
+    #[test]
+    fn every_change_after_a_command_that_reads_is_a_row_of_its_own() {
+        let service = include_str!("service_cli.rs");
+        for (command, start, more) in [
+            ("playlist", "fn ctl_playlist_change", &["open", "add", "list"][..]),
+            ("library", "fn ctl_library_change", &["open", "tidy", "list"]),
+            ("slide", "fn ctl_slide_change", &["text", "style", "frame", "link", "item"]),
+        ] {
+            let taken = arms(service, start, "            _ => return None");
+            assert!(taken.len() > 4, "{command}: {taken:?}");
+            for word in taken.iter().map(String::as_str).chain(more.iter().copied()) {
+                let row = crate::commands::catalog::CATALOG.iter().any(|spec| spec.words == [command, word]);
+                assert!(row, "{command} {word} has no row of its own");
+            }
+        }
     }
 
     #[test]

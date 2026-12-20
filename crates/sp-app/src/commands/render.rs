@@ -8,8 +8,8 @@
 //! (`DB|up|down|off`, `[in PLAYLIST]`, `name=NEW`) more than the params say so far.
 //!
 //! [`json`] gives every row as data: its words, its typed params, what it does for policy, how it
-//! finishes, its examples and its help lines. The roles that may send each, and the codes a
-//! reply can carry, come once the policies and the replies are made from the table.
+//! finishes, its examples and its help lines. `docs/commands.md` is made here too, by a test:
+//! each row with who may send it, as the one decision (`commands::policy`) says.
 
 use serde_json::{Value, json};
 
@@ -321,7 +321,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "media-playlist play NAME | media-playlist stop",
-                &["media-playlist.play", "media-playlist.stop"],
+                &["media-playlist", "media-playlist.play", "media-playlist.stop"],
                 &[],
             ),
             line("message show NAME | message hide [NAME]", &["message.show", "message.hide"], &[]),
@@ -433,7 +433,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off",
-                &["audio.play", "audio.pause", "audio.stop", "audio.volume", "audio.mute"],
+                &["audio.play", "audio.pause", "audio.pause-set", "audio.stop", "audio.volume", "audio.mute"],
                 &[],
             ),
             line(
@@ -1470,7 +1470,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "notices answer N ANSWER",
-                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain"],
+                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain", "notices.answer-reports"],
                 &[
                     "answer question N with one of its answers (outside:reload,",
                     "outside:keep, mirror:allow, mirror:deny, drop:add,",
@@ -1830,11 +1830,136 @@ fn name(value: impl std::fmt::Debug) -> String {
     name
 }
 
+/// `docs/commands.md`: every row, under its part of the window, with its help's words, what it
+/// does, who may send it ([`super::policy`], over its examples) and what it changes. A test holds
+/// the file to this.
+#[cfg(test)]
+pub(crate) fn reference() -> String {
+    use super::catalog::{Access, Undo};
+    let mut text = String::from(REFERENCE_HEAD);
+    // The parts of the window in the order the rows first name them, each with its rows.
+    let mut areas: Vec<String> = Vec::new();
+    for spec in CATALOG {
+        let area = format!("{:?}", spec.area);
+        if !areas.contains(&area) {
+            areas.push(area);
+        }
+    }
+    let cell = |words: &str| words.replace('|', "\\|");
+    for area in areas {
+        text.push_str(&format!(
+            "\n## {area}\n\n| Command | For example | What it does | Who may send it | What it changes |\n|---|---|---|---|---|\n"
+        ));
+        for spec in CATALOG.iter().filter(|spec| format!("{:?}", spec.area) == area) {
+            let changes = match spec.access {
+                Access::Read => "Nothing",
+                Access::Live => "What is on screen or playing",
+                Access::Prepare => "Adds something new",
+                Access::Edit => "Something kept",
+                Access::Setup => "The screens' setup",
+                Access::Remove => "Deletes, or takes out of a list",
+                Access::Configure => "A setting",
+                Access::Secret => "A key, a password or a sign-in",
+                Access::Machine => "The app or the computer",
+            };
+            let undo = match spec.undo {
+                Undo::Undoable => "; undo takes it back",
+                Undo::Irreversible => "; nothing takes it back",
+                Undo::Nothing => "",
+            };
+            text.push_str(&format!(
+                "| `{}` | `{}` | {} | {} | {changes}{undo} |\n",
+                spec.words.join(" "),
+                cell(spec.examples.first().copied().unwrap_or_default()),
+                cell(spec.summary.en),
+                who_may(spec).join(", ")
+            ));
+        }
+    }
+    text
+}
+
+/// The top of `docs/commands.md`.
+#[cfg(test)]
+const REFERENCE_HEAD: &str = "# Commands
+
+<!-- Made from the command catalog by a test in `crates/sp-app/src/commands/render.rs`. Don't edit it by
+hand: run the tests with PC_UPDATE_GOLDEN=1 to write it again. -->
+
+Every command SoftPresenter takes, from `sp`, the remote page, paired devices and AI assistants, one
+row per shape. `sp help` gives the same commands with more on each; [cli.md](cli.md) says how to use
+`sp`, and [remote-api.md](remote-api.md) how a page or a program sends them.
+
+Who may send each:
+
+- **Computer**: `sp` on this computer. It may send every command.
+- **Control**: a remote page signed in with the password, or a device paired with editing allowed.
+- **Admin**: a remote page signed in with the password only, never a paired device or a Stream Deck
+  key.
+- **Buttons**: a device paired to run the show.
+- **Room**: a phone joined to the room by its code.
+- **Read**: a program paired to read.
+- **Assistants**: an AI assistant through `sp mcp`, only in the shapes its tools send, once Settings ›
+  AI assistants lets it in, and after a yes where its tool asks for one.
+
+\"Some shapes\" means the role may send some of the command's shapes and not others: a playlist by
+its number but not its name, say, or a transition with no direction.
+";
+
+/// Who may send a row's command, by its examples: each role its row is open to, marked where only
+/// some of its examples are open to it.
+#[cfg(test)]
+fn who_may(spec: &Spec) -> Vec<String> {
+    use super::policy::{Principal, decide, row_open};
+    use crate::remote::policy::{Role, Via};
+    let examples: Vec<Vec<String>> = spec
+        .examples
+        .iter()
+        .map(|example| {
+            let mut args = super::resolve::tests::received(spec, example);
+            if spec.params.iter().any(|param| matches!(param, Param::Secret { .. })) {
+                args.pop();
+            }
+            args
+        })
+        .collect();
+    let mut who = vec!["Computer".to_owned()];
+    for (role, said) in
+        [(Role::Control, "Control"), (Role::Buttons, "Buttons"), (Role::Room, "Room"), (Role::Read, "Read")]
+    {
+        if !row_open(role, spec) {
+            continue;
+        }
+        let said = if spec.opens.password { "Admin" } else { said };
+        let open = examples.iter().filter(|args| decide(Principal::Page { role, via: Via::Password }, args).is_ok());
+        who.push(if open.count() == examples.len() { said.to_owned() } else { format!("{said} (some shapes)") });
+    }
+    if examples.iter().any(|args| decide(Principal::Assistant, args).is_ok()) {
+        who.push("Assistants".to_owned());
+    }
+    who
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    /// `docs/commands.md` is what the rows make (run with PC_UPDATE_GOLDEN=1 to write it again).
+    #[test]
+    fn the_command_reference_is_made_from_the_rows() {
+        let made = reference();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/commands.md");
+        if std::env::var_os("PC_UPDATE_GOLDEN").is_some() {
+            std::fs::write(path, &made).expect("docs/commands.md written");
+        }
+        let kept = std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(kept == made, "docs/commands.md isn't what the rows make: run the tests with PC_UPDATE_GOLDEN=1");
+        for spec in CATALOG {
+            assert!(made.contains(spec.summary.en.replace('|', "\\|").as_str()), "{}", spec.id);
+        }
+    }
 
     #[test]
     fn the_help_is_control_help_to_the_letter() {

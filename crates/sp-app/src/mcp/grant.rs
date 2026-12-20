@@ -115,6 +115,9 @@ pub enum Never {
     /// The studio's gear set up at the computer: connecting the sound desk or the video
     /// switcher, the limits on what may be sent to them, and a Stream Deck key's picture file.
     Studio,
+    /// Any other shape the catalog keeps at the computer alone (reach `Computer`): a file or a
+    /// folder on it, NDI's state, an outside address.
+    AtComputer,
 }
 
 impl Never {
@@ -130,6 +133,7 @@ impl Never {
             Never::TheApp => "the_app",
             Never::Egress => "egress",
             Never::Studio => "studio_setup",
+            Never::AtComputer => "at_computer",
         }
     }
 
@@ -160,6 +164,9 @@ impl Never {
             Never::Studio => {
                 "The studio's gear is set up at the computer, not by an agent: connecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
             }
+            Never::AtComputer => {
+                "That is done at the computer, not by an agent: it opens files or folders on it, or reaches what only the computer may."
+            }
         }
     }
 }
@@ -176,8 +183,18 @@ pub fn never_for_agents(args: &[String]) -> Option<Refusal> {
 /// agent's (`remote`, `mirror`, `reports`, `agents`, `source`, `output`), only the shapes listed
 /// as open are let by, so a sub-command added later stays refused until it is looked at. Of the
 /// studio's commands (`mixer`, `atem`, `room`, `deck`), the shapes the catalog keeps at the
-/// computer are refused (a test holds the two together).
+/// computer are refused (a test holds the two together). Any other shape the catalog keeps at the
+/// computer alone (reach `Computer`) is too.
 pub fn never_kind(args: &[String]) -> Option<Never> {
+    named_never(args).or_else(|| {
+        crate::commands::resolve::resolve(args)
+            .filter(|parsed| parsed.spec.reach == crate::commands::catalog::Reach::Computer)
+            .map(|_| Never::AtComputer)
+    })
+}
+
+/// The never-list's own shapes, by their words.
+fn named_never(args: &[String]) -> Option<Never> {
     let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
     let (first, second) = (word(0), word(1));
     let count = args.len();
@@ -813,13 +830,18 @@ mod tests {
                 assert_eq!(never_kind(&["menu".to_owned(), label.to_uppercase()]), Some(why), "{label}");
             }
         }
-        for open in ["menu", "menu Bold", "menu ClearAll", "menu NextSlide", "menu Copy", "menu Nothing-such"] {
-            assert_eq!(never(open), None, "{open}");
+        // Any other item is no part of the named list: chosen from the menu bar, it is a row the
+        // catalog keeps at the computer (`menu` alone lists them).
+        assert_eq!(never("menu"), None);
+        for open in ["menu Bold", "menu ClearAll", "menu NextSlide", "menu Copy", "menu Nothing-such"] {
+            assert_eq!(named_never(&words(open)), None, "{open}");
+            assert_eq!(never(open), Some(Never::AtComputer), "{open}");
         }
     }
 
-    /// What Full control is for stays open: running the show, editing, reading, the services'
-    /// other commands, and what only lowers an agent's power.
+    /// What Full control is for is on no part of the named list: running the show, editing,
+    /// reading, the services' other commands, and what only lowers an agent's power. Of these,
+    /// the shapes the catalog keeps at the computer alone are never an agent's all the same.
     #[test]
     fn everything_else_is_left_to_the_tier() {
         for line in [
@@ -870,7 +892,11 @@ mod tests {
             "bible install KJV",
             "",
         ] {
-            assert_eq!(never(line), None, "{line}");
+            let args = words(line);
+            assert_eq!(named_never(&args), None, "{line}");
+            let at_computer = crate::commands::resolve::resolve(&args)
+                .is_some_and(|parsed| parsed.spec.reach == crate::commands::catalog::Reach::Computer);
+            assert_eq!(never_kind(&args), at_computer.then_some(Never::AtComputer), "{line}");
         }
         assert_eq!(never_kind(&[]), None);
     }
@@ -995,6 +1021,29 @@ mod tests {
             }
         }
         assert!(checked > 50, "only {checked} examples");
+    }
+
+    /// Every shape the catalog keeps at the computer alone is on the never-list, whatever its
+    /// command: `ndi status` and `song import … --playlist` among them.
+    #[test]
+    fn every_row_kept_at_the_computer_is_never_an_agents() {
+        use crate::commands::catalog::{CATALOG, Param, Reach};
+        let mut checked = 0;
+        for spec in CATALOG.iter().filter(|spec| spec.reach == Reach::Computer) {
+            for example in spec.examples {
+                let mut args = crate::commands::resolve::tests::received(spec, example);
+                if spec.params.iter().any(|param| matches!(param, Param::Secret { .. })) {
+                    args.pop();
+                }
+                assert!(never_kind(&args).is_some(), "{}: “{example}”", spec.id);
+                checked += 1;
+            }
+        }
+        assert!(checked > 90, "only {checked} examples");
+        for line in ["ndi status", "song import hymns.txt --playlist Sunday at 2"] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert_eq!(never_kind(&args), Some(Never::AtComputer), "{line}");
+        }
     }
 
     #[test]
