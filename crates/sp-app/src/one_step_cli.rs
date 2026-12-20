@@ -92,32 +92,6 @@ pub(crate) fn song_new_title_is_one_word(words: &[String]) -> bool {
 pub(crate) const LONGEST_WORDS: usize = 32 * 1024;
 
 impl crate::App {
-    /// `song words SONG TEXT`: a song's words replaced by song text given in the request (one
-    /// word, quoted, line breaks and all), as Edit Words' Done replaces them: its slides made
-    /// again from the text, keeping their look, the chorus sung after each verse, one step to
-    /// undo. For a page or a script that has the words but no file at the computer.
-    pub(crate) fn song_words(&mut self, words: &[String]) -> Result<crate::control::Reply, String> {
-        let usage = "song words SONG TEXT";
-        let [song, text] = words else { return Err(usage.to_owned()) };
-        if text.len() > LONGEST_WORDS {
-            return Err(format!(
-                "Those words are {} KB; a song's words given in a command are {} KB at most.",
-                text.len().div_ceil(1024),
-                LONGEST_WORDS / 1024
-            ));
-        }
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let mut changed = presentation.reflowed(&sp_model::decode_html_references(text));
-        changed.follow_parts_as_text(&crate::home::chorus_after_name());
-        if changed.slide_count() == 0 {
-            return Err(format!("Those words have no slides in them; {} is unchanged.", presentation.title));
-        }
-        let count = changed.slide_count();
-        self.change_song(at, changed);
-        Ok(crate::control::Reply::done(format!("{} now has the words given: {count} slides.", presentation.title)))
-    }
-
     /// The theme (`None`: the main one) and blank slide's template a new song is made with, as
     /// New Presentation's pickers give them: the template one of that theme's slide templates.
     pub(crate) fn new_song_look(&self, options: &NewOptions) -> Result<(Option<Uuid>, Option<Uuid>), String> {

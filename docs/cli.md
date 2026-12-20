@@ -176,6 +176,21 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     real call puts the new one in first. Sent for real, the command is
     planned again from the playlists as they are then: to hold it to what the dry run saw, send
     it with `--if-rev` or the playlists' `--rev`.
+
+    The song and library changes are planned the same way: `song rename`, `theme`,
+    `transition`, `loop`, `words`, `delete` and `keep`, `song info SONG key=value…`, `song text
+    SONG FILE`, `song arrangement SONG use|set|delete|chorus-after`, `catalog keep-mine`, and
+    `library open`, `new`, `rename`, `delete`, `move`, `add` and `remove`. For a song,
+    `data.plan` has the song as found (`id`, `title`, `rev`) and the change (`to`, `theme`,
+    `transition`, `details`, `loops`, `slides`, `arrangement`, `groups`; for `song delete` the
+    `playlists` that use it, `on_screen` and `yes`). For a library it has the library (`id`,
+    `name`, `number`), `to`, and the `songs` it adds or takes out. `data.changed` names the song
+    with the `rev` it would have, or `removed`, then each playlist whose items would change
+    (the song's new title in them). It names nothing for a change that leaves the song as it is
+    (a theme it has already), nor for a library. A song whose file changed outside SoftPresenter
+    is read again by the real call first, and the change is worked out from what was read.
+    `song arrangement … set` with a new name gives the new arrangement an id of its own each
+    time, so the real call's `rev` differs from the dry run's.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.

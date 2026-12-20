@@ -4754,7 +4754,7 @@ impl<'a> SongFinder<'a> {
         })
     }
 
-    fn with_keys(show: &'a Show, keys: &'a [String], listed: impl FnMut(usize) -> bool) -> Self {
+    pub(crate) fn with_keys(show: &'a Show, keys: &'a [String], listed: impl FnMut(usize) -> bool) -> Self {
         let songs = show.presentations();
         let listed: Vec<bool> = (0..songs.len()).map(listed).collect();
         let mut by_key = HashMap::new();

@@ -493,150 +493,13 @@ impl crate::App {
     }
 
     /// `library new|rename|delete|add|remove …`; `None` for a word that isn't one of them.
-    pub(crate) fn ctl_library_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => self.library_new(&words.join(" ")),
-            "rename" => match split_at_word(words, "to") {
-                (old, Some(new)) => self.library_rename(&old.join(" "), &new),
-                _ => Err("library rename OLD to NEW".to_owned()),
-            },
-            "delete" => self.library_delete(words),
-            "move" => self.library_move(words),
-            "add" => match split_at_word(words, "to") {
-                (songs, Some(library)) if !songs.is_empty() => self.library_add(songs, &library),
-                _ => Err("library add SONG… to LIBRARY   (put a name with spaces in quotes)".to_owned()),
-            },
-            "remove" => match split_at_word(words, "from") {
-                (songs, Some(library)) if !songs.is_empty() => self.library_remove(songs, &library),
-                _ => Err("library remove SONG… from LIBRARY".to_owned()),
-            },
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    fn library_index(&self, typed: &str) -> Result<usize, String> {
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.libraries.iter().map(|l| l.id).collect();
-        find_by_id("library", &names, &ids, typed)
-    }
-
-    /// `library move NAME|NUMBER PLACE|up|down`: a library, among the libraries.
-    fn library_move(&mut self, words: &[String]) -> Result<Reply, String> {
-        let Some((place, name)) = words.split_last().filter(|(_, name)| !name.is_empty()) else {
-            return Err("library move NAME|NUMBER PLACE|up|down".to_owned());
-        };
-        let from = self.library_index(&name.join(" "))?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let (name, count) = (state.libraries[from].name.clone(), state.libraries.len());
-        let to = chooser_destination(from, count, place)?;
-        state.move_library(from, to);
-        Ok(Reply::done(format!("Moved the library {name} to place {}.", to + 1)))
-    }
-
-    fn library_new(&mut self, name: &str) -> Result<Reply, String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("library new NAME".to_owned());
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.libraries.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a library called {name} already."));
-        }
-        state.libraries.push(crate::libraries::Library::new(name.to_owned()));
-        state.libraries_changed = true;
-        Ok(Reply::done(format!("Made the library {name}.")))
-    }
-
-    fn library_rename(&mut self, old: &str, new: &str) -> Result<Reply, String> {
-        let at = self.library_index(old)?;
-        let new = new.trim();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if new.is_empty()
-            || state.libraries.iter().enumerate().any(|(i, l)| i != at && l.name.eq_ignore_ascii_case(new))
-        {
-            return Err(format!("There is a library called {new} already (or no new name was given)."));
-        }
-        let was = std::mem::replace(&mut state.libraries[at].name, new.to_owned());
-        state.libraries_changed = true;
-        Ok(Reply::done(format!("Renamed the library {was} to {new}.")))
-    }
-
-    /// At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-    fn library_delete(&mut self, words: &[String]) -> Result<Reply, String> {
-        let name: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
-        let at = self.library_index(&name.join(" "))?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let (id, title) = (state.libraries[at].id, state.libraries[at].name.clone());
-        state.delete_library(id);
-        Ok(Reply::done(format!("Deleted the library {title}; its presentations stay in All Presentations.")))
-    }
-
-    fn library_add(&mut self, songs: &[String], library: &str) -> Result<Reply, String> {
-        let at = self.library_index(library)?;
-        let mut keys = Vec::new();
-        for typed in songs {
-            let index = self.find_song_as_is(typed)?;
-            let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-            let key = state.song_keys.get(index).cloned().ok_or("That song can't go in a library.")?;
-            keys.push((key, self.show.presentations()[index].title.clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let into = &mut state.libraries[at];
-        let (mut added, mut there) = (Vec::new(), Vec::new());
-        for (key, title) in keys {
-            if into.has(&key) {
-                there.push(title);
-            } else {
-                into.songs.push(key);
-                added.push(title);
-            }
-        }
-        let name = into.name.clone();
-        state.libraries_changed |= !added.is_empty();
-        let mut text = match added.as_slice() {
-            [] => format!("Nothing added to {name}."),
-            many => format!("Added to {name}: {}.", many.join(", ")),
-        };
-        if !there.is_empty() {
-            text.push_str(&format!(" In it already: {}.", there.join(", ")));
-        }
-        if added.is_empty() { Err(text) } else { Ok(Reply::done(text)) }
-    }
-
-    fn library_remove(&mut self, songs: &[String], library: &str) -> Result<Reply, String> {
-        let at = self.library_index(library)?;
-        let mut removed = Vec::new();
-        for typed in songs {
-            let index = self.find_song_as_is(typed)?;
-            let title = self.show.presentations()[index].title.clone();
-            let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-            let key = state.song_keys.get(index).cloned().unwrap_or_default();
-            let from = &mut state.libraries[at];
-            if from.has(&key) {
-                from.songs.retain(|have| *have != key);
-                removed.push(title);
-            } else {
-                return Err(format!("{title} isn't in {}.", from.name));
-            }
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        state.libraries_changed = true;
-        Ok(Reply::done(format!("Took out of {}: {}.", state.libraries[at].name, removed.join(", "))))
-    }
-
-    /// `song rename|duplicate|theme|transition|info …`; `None` for a word that isn't one of them.
+    /// `song duplicate …` and `song info SONG`; `None` for a word that isn't one of them. (`song
+    /// rename|theme|transition|loop|words`, and `song info` with details to set, are carried out
+    /// by plan and apply: `commands::songs`.)
     pub(crate) fn ctl_song_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
-            "rename" => match split_at_word(words, "to") {
-                (song, Some(title)) => self.song_rename(&song.join(" "), &title),
-                _ => Err("song rename SONG to TITLE".to_owned()),
-            },
             "duplicate" => {
                 let mut words = words.to_vec();
                 match crate::one_step_cli::take_import_options(&mut words) {
@@ -648,43 +511,13 @@ impl crate::App {
                     Err(why) => Err(why),
                 }
             }
-            "theme" => match words {
-                [song, theme @ ..] if !theme.is_empty() => self.song_theme(song, &theme.join(" ")),
-                _ => Err("song theme SONG THEME|main".to_owned()),
-            },
-            "transition" => match words {
-                [song, kind @ ..] if !kind.is_empty() => self.song_transition(song, kind),
-                _ => Err("song transition SONG KIND [SECONDS] | none".to_owned()),
-            },
-            "loop" => self.song_loop(words),
-            "words" => self.song_words(words),
             "info" => match words {
-                [song, settings @ ..] => self.song_info(song, settings),
-                [] => Err("song info SONG [artist=… author=… publisher=… year=… ccli=…]".to_owned()),
+                [song] => self.song_info(song),
+                _ => Err("song info SONG [artist=… author=… publisher=… year=… ccli=…]".to_owned()),
             },
             _ => return None,
         };
         Some(result)
-    }
-
-    fn song_rename(&mut self, song: &str, title: &str) -> Result<Reply, String> {
-        let at = self.find_song(song)?;
-        let title = title.trim().to_owned();
-        if title.is_empty() {
-            return Err("song rename SONG to TITLE".to_owned());
-        }
-        let was = self.show.presentations()[at].title.clone();
-        let same = self.listed_songs().iter().any(|(other, have)| *other != at && have.eq_ignore_ascii_case(&title));
-        self.with_state(|state| state.pending_title = Some((at, title.clone())));
-        self.handle_songs();
-        self.save_unsaved();
-        let mut text = format!("Renamed {was} to {title}.");
-        if same {
-            text.push_str(&format!(
-                " Another song is called {title} too; give its number (sp songs) to tell them apart."
-            ));
-        }
-        Ok(Reply::done(text))
     }
 
     /// `song duplicate SONG [as TITLE] [--playlist P [at N]]`: a copy of the song, and with a
@@ -751,92 +584,34 @@ impl crate::App {
         })
     }
 
-    fn song_theme(&mut self, song: &str, theme: &str) -> Result<Reply, String> {
-        let at = self.find_song(song)?;
-        let (id, said) = if theme.eq_ignore_ascii_case("main") || theme.eq_ignore_ascii_case("none") {
-            (None, "the main theme".to_owned())
-        } else {
-            let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-            let ids: Vec<sp_model::Uuid> = self.themes.iter().map(|t| t.id).collect();
-            let index = find_by_id("theme", &names, &ids, theme)?;
-            (Some(self.themes[index].id), format!("the theme {}", names[index]))
-        };
-        let title = self.show.presentations()[at].title.clone();
-        self.with_state(|state| state.song_theme_request = Some((at, id)));
-        self.handle_song_theme();
-        Ok(Reply::done(format!("{title} now uses {said}.")))
-    }
-
-    fn song_transition(&mut self, song: &str, kind: &[String]) -> Result<Reply, String> {
-        let at = self.find_song(song)?;
-        let under = self.running.as_ref().map(|running| running.home_state.transition);
-        let was = self.show.presentations()[at].transition.or(under);
-        let transition = parse_transition(kind, was)?;
-        let title = self.show.presentations()[at].title.clone();
-        self.with_state(|state| state.song_transition_request = Some((at, transition)));
-        self.handle_song_transition();
-        self.save_unsaved();
-        Ok(Reply::done(format!("{title}'s transition: {}.", transition_words(transition.as_ref()))))
-    }
-
-    fn song_info(&mut self, song: &str, settings: &[String]) -> Result<Reply, String> {
+    /// `song info SONG`: its details.
+    fn song_info(&mut self, song: &str) -> Result<Reply, String> {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations()[at].clone();
-        if settings.is_empty() {
-            let theme = match presentation.theme {
-                Some(crate::theme_store::BLANK_THEME_ID) => "Blank",
-                Some(id) => self.themes.iter().find(|t| t.id == id).map_or("the main theme", |t| t.name.as_str()),
-                None => "the main theme",
-            };
-            let c = &presentation.copyright;
-            let lines = [
-                presentation.title.clone(),
-                format!("  slides: {}   groups: {}", presentation.slide_count(), presentation.groups.len()),
-                format!("  theme: {theme}   transition: {}", transition_words(presentation.transition.as_ref())),
-                format!("  artist: {}", c.artist),
-                format!("  author: {}", c.author),
-                format!("  publisher: {}", c.publisher),
-                format!("  year: {}", c.year),
-                format!("  ccli: {}", c.ccli_song),
-                format!("  loops to the first slide: {}", if presentation.loops { "yes" } else { "no" }),
-            ];
-            let data = serde_json::json!({
-                "title": presentation.title, "id": presentation.id, "rev": crate::control::revs::song_rev(&presentation),
-                "slides": presentation.slide_count(),
-                "theme": theme, "transition": presentation.transition, "loops": presentation.loops,
-                "artist": c.artist, "author": c.author, "publisher": c.publisher, "year": c.year, "ccli": c.ccli_song,
-            });
-            return Ok(Reply::with(lines.join("\n"), data));
-        }
-        let mut details = presentation.copyright.clone();
-        let mut said = Vec::new();
-        for setting in settings {
-            let (key, value) = setting.split_once('=').ok_or_else(|| format!("{setting} isn't key=value."))?;
-            let field = match key.to_lowercase().as_str() {
-                "artist" => &mut details.artist,
-                "author" | "writer" | "writers" => &mut details.author,
-                "publisher" | "copyright" => &mut details.publisher,
-                "year" => &mut details.year,
-                "ccli" | "ccli_song" => &mut details.ccli_song,
-                other => return Err(format!("{other} isn't a song detail: artist, author, publisher, year, ccli.")),
-            };
-            let value = value.trim();
-            match key.to_lowercase().as_str() {
-                "year" if !value.is_empty() && !(value.len() == 4 && value.chars().all(|c| c.is_ascii_digit())) => {
-                    return Err(format!("A year is four digits, not {value}."));
-                }
-                "ccli" | "ccli_song" if !value.chars().all(|c| c.is_ascii_digit()) => {
-                    return Err(format!("A CCLI song number is digits only, not {value}."));
-                }
-                _ => {}
-            }
-            *field = value.to_owned();
-            said.push(format!("{key} \u{201c}{value}\u{201d}"));
-        }
-        self.with_state(|state| state.copyright_request = Some((at, details)));
-        self.handle_copyright();
-        self.save_unsaved();
-        Ok(Reply::done(format!("{}: {}.", presentation.title, said.join(", "))))
+        let theme = match presentation.theme {
+            Some(crate::theme_store::BLANK_THEME_ID) => "Blank",
+            Some(id) => self.themes.iter().find(|t| t.id == id).map_or("the main theme", |t| t.name.as_str()),
+            None => "the main theme",
+        };
+        let c = &presentation.copyright;
+        let lines = [
+            presentation.title.clone(),
+            format!("  slides: {}   groups: {}", presentation.slide_count(), presentation.groups.len()),
+            format!("  theme: {theme}   transition: {}", transition_words(presentation.transition.as_ref())),
+            format!("  artist: {}", c.artist),
+            format!("  author: {}", c.author),
+            format!("  publisher: {}", c.publisher),
+            format!("  year: {}", c.year),
+            format!("  ccli: {}", c.ccli_song),
+            format!("  loops to the first slide: {}", if presentation.loops { "yes" } else { "no" }),
+        ];
+        let data = serde_json::json!({
+            "title": presentation.title, "id": presentation.id, "rev": crate::control::revs::song_rev(&presentation),
+            "slides": presentation.slide_count(),
+            "theme": theme, "transition": presentation.transition, "loops": presentation.loops,
+            "artist": c.artist, "author": c.author, "publisher": c.publisher, "year": c.year, "ccli": c.ccli_song,
+        });
+        Ok(Reply::with(lines.join("\n"), data))
     }
 
     /// `slide add|delete|move|duplicate|group|label|enable|disable|notes|hotkey|go-next|

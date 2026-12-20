@@ -871,7 +871,9 @@ fn show_with(desk: &impl Desk, words: &[String]) -> Result<Change, String> {
 }
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
-    let Step::Playlist(planned) = plan.step;
+    let Step::Playlist(planned) = plan.step else {
+        return Err(Refusal::of(format!("{} isn't a playlist command.", plan.id), "playlist"));
+    };
     apply_on(app, planned)
 }
 
@@ -1343,9 +1345,12 @@ mod tests {
             }
             assert_eq!(predicted, real, "{words:?}");
         }
-        let on: std::collections::BTreeSet<&str> =
-            crate::commands::catalog::CATALOG.iter().filter(|spec| spec.run.is_some()).map(|spec| spec.id).collect();
-        assert_eq!(ids, on, "each row on plan and apply is tried here");
+        let on: std::collections::BTreeSet<&str> = crate::commands::catalog::CATALOG
+            .iter()
+            .filter(|spec| spec.run.is_some() && spec.area == crate::commands::catalog::Area::Playlists)
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(ids, on, "each playlist row on plan and apply is tried here");
     }
 
     /// A refusal is the command's own, found before anything is planned, and leaves all as it

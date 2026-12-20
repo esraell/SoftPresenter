@@ -3,7 +3,7 @@
 //! renaming, deleting) and songs' arrangements. Each changes what the window changes, through
 //! its requests where it has them, and says what it did.
 
-use sp_model::{Arrangement, Role, Uuid};
+use sp_model::{Role, Uuid};
 
 use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, numbered};
@@ -1012,86 +1012,14 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), serde_json::json!(data)))
     }
 
+    /// `song arrangement SONG VERB …` for a verb none of its rows has, or too few words: the
+    /// usage, once the song is found. `use`, `set`, `delete` and `chorus-after` are carried out
+    /// by plan and apply (`commands::songs`).
     fn song_arrangement(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
-        let [song, verb, rest @ ..] = words else { return Err(usage.to_owned()) };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations()[at].clone();
-        let mut changed = presentation.as_ref().clone();
-        let names: Vec<String> = changed.arrangements.iter().map(|a| a.name.clone()).collect();
-        let ids: Vec<Uuid> = changed.arrangements.iter().map(|a| a.id).collect();
-        let said = match verb.to_lowercase().as_str() {
-            "use" => {
-                let typed = rest.join(" ");
-                if typed.eq_ignore_ascii_case("none") {
-                    changed.arrangement = None;
-                    "plays its groups in order".to_owned()
-                } else {
-                    let which = find_by_id("arrangement", &names, &ids, &typed)?;
-                    changed.arrangement = Some(changed.arrangements[which].id);
-                    format!("uses the arrangement {}", names[which])
-                }
-            }
-            "set" => {
-                let [name, groups @ ..] = rest else { return Err(usage.to_owned()) };
-                if groups.is_empty() {
-                    return Err(usage.to_owned());
-                }
-                let group_names: Vec<String> = changed.groups.iter().map(|g| g.name.clone()).collect();
-                let group_ids: Vec<Uuid> = changed.groups.iter().map(|g| g.id).collect();
-                let mut order = Vec::new();
-                for typed in groups {
-                    // A name several groups have (a song with two Chorus groups) is the first of them.
-                    let g = group_names
-                        .iter()
-                        .position(|name| name.eq_ignore_ascii_case(typed))
-                        .map_or_else(|| find_by_id("group", &group_names, &group_ids, typed), Ok)
-                        .map_err(|problem| {
-                            format!("{problem} {}'s groups: {}.", changed.title, group_names.join(", "))
-                        })?;
-                    order.push(changed.groups[g].id);
-                }
-                match changed.arrangements.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
-                    // Set by hand, it no longer follows the song's parts.
-                    Some(have) => {
-                        have.groups = order;
-                        have.auto = false;
-                    }
-                    None => {
-                        let made = Arrangement { id: Uuid::new_v4(), name: name.clone(), groups: order, auto: false };
-                        changed.arrangement = Some(made.id);
-                        changed.arrangements.push(made);
-                    }
-                }
-                format!("arrangement {name}: {}", groups.join(", "))
-            }
-            "delete" => {
-                let which = find_by_id("arrangement", &names, &ids, &rest.join(" "))?;
-                let gone = changed.arrangements.remove(which);
-                if changed.arrangement == Some(gone.id) {
-                    changed.arrangement = None;
-                }
-                format!("deleted the arrangement {}", gone.name)
-            }
-            // Chorus After Each Verse in the window's arrangement menu.
-            "chorus-after" if rest.is_empty() => {
-                if !changed.sing_chorus_after_each_verse(&crate::home::chorus_after_name()) {
-                    return Err(format!(
-                        "{} has no verse and chorus to sing that way (its groups: {}).",
-                        presentation.title,
-                        presentation.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>().join(", ")
-                    ));
-                }
-                let made = changed.active_arrangement().ok_or("The arrangement could not be made.")?;
-                let group_name =
-                    |id: &Uuid| changed.groups.iter().find(|g| g.id == *id).map_or("?", |g| g.name.as_str());
-                let order: Vec<&str> = made.groups.iter().map(group_name).collect();
-                format!("sings the chorus after each verse, in the arrangement {}: {}", made.name, order.join(", "))
-            }
-            _ => return Err(usage.to_owned()),
-        };
-        self.change_song(at, changed);
-        Ok(Reply::done(format!("{}: {said}.", presentation.title)))
+        let usage = crate::commands::songs::ARRANGEMENT_USAGE;
+        let [song, _verb, ..] = words else { return Err(usage.to_owned()) };
+        self.find_song(song)?;
+        Err(usage.to_owned())
     }
 }
 

@@ -182,7 +182,7 @@ pub(crate) fn playlists_changed(before: &[crate::service::Service], after: &[cra
 /// The songs made, changed or put back since `before` (a version of the song replaced in the
 /// show is a change), then those removed. `listed` says which places are songs at all (not a
 /// Bible passage the app made).
-fn songs_compared(
+pub(crate) fn songs_compared(
     before: &[Arc<Presentation>],
     removed_before: &[usize],
     after: &[Arc<Presentation>],
