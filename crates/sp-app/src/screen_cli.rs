@@ -72,6 +72,19 @@ fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found)
 
 /// Where a screen goes, in words; a DeckLink output's format with where it comes from ("at
 /// 1080p30, as Desktop Video Setup has it").
+/// How many audience screens there are.
+fn audience_screens(screens: &[Screen]) -> usize {
+    screens.iter().filter(|screen| screen.kind == Kind::Audience).count()
+}
+
+/// The refusal of taking away the only audience screen (`bad_request`: the Screens window greys
+/// its − for it, as "There is always one audience screen").
+fn always_one_audience_screen(name: &str) -> String {
+    let said = format!("There is always one audience screen, and {name} is the only one; add another first.");
+    crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+    said
+}
+
 fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
     match output {
         Output::Automatic => "the first other display (or a window)".to_owned(),
@@ -352,8 +365,10 @@ impl crate::App {
                 let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
                 let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
                 let at = find("screen", &names, &typed)?;
-                if state.screens.len() < 2 {
-                    return Err(format!("{} is the only screen; there is always one.", names[at]));
+                // As the Screens window's −, greyed for the only audience screen: a stage screen
+                // may go, even the last.
+                if state.screens[at].kind == Kind::Audience && audience_screens(&state.screens) <= 1 {
+                    return Err(always_one_audience_screen(&names[at]));
                 }
                 if !yes {
                     return Err(format!("This deletes the screen {}. Add --yes to do it.", names[at]));
@@ -376,9 +391,11 @@ impl crate::App {
             _ => return Err(usage.to_owned()),
         };
         let found = self.decklink_found();
+        // As the Screens window's + adds one: going nowhere until it is told where, so nothing
+        // changes on any display by surprise.
         let (name, output) = match rest.iter().position(|w| w.eq_ignore_ascii_case("on")) {
             Some(at) => (rest[..at].join(" "), parse_output(&rest[at + 1..], &found, None)?),
-            None => (rest.join(" "), Output::Window),
+            None => (rest.join(" "), Output::Off),
         };
         let name = name.trim().to_owned();
         if name.is_empty() {
@@ -400,9 +417,16 @@ impl crate::App {
             ));
         }
         let screen = if stage { Screen::stage(name.clone(), output) } else { Screen::new(name.clone(), output) };
+        let off = screen.output == Output::Off;
         state.screens.push(screen);
         state.screens_changed = true;
-        Ok(Reply::done(format!("Added the {} screen {name}, on {said}.", if stage { "stage" } else { "audience" })))
+        let kind = if stage { "stage" } else { "audience" };
+        if off {
+            return Ok(Reply::done(format!(
+                "Added the {kind} screen {name}. It goes nowhere yet: say where with screen set \"{name}\" output=display:NAME|window|ndi:NAME|decklink:NAME|automatic."
+            )));
+        }
+        Ok(Reply::done(format!("Added the {kind} screen {name}, on {said}.")))
     }
 
     /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
@@ -607,6 +631,13 @@ impl crate::App {
                         "stage" => Kind::Stage,
                         other => return Err(format!("kind is audience or stage, not {other}.")),
                     };
+                    // There is always one audience screen, as in the Screens window.
+                    if screen.kind == Kind::Stage
+                        && state.screens[index].kind == Kind::Audience
+                        && audience_screens(&state.screens) <= 1
+                    {
+                        return Err(always_one_audience_screen(&names[index]));
+                    }
                     said.push(format!(
                         "a{} {value} screen",
                         if value.eq_ignore_ascii_case("audience") { "n" } else { "" }

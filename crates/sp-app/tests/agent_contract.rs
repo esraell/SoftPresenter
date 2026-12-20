@@ -602,6 +602,40 @@ fn message_hide_takes_off_the_message_named_only_as_the_window_does() {
     copy.quit();
 }
 
+/// §1.21: there is always one audience screen, as the Screens window greys its − for the only one
+/// (`bad_request`); a stage screen may go. A screen added goes nowhere until told where, as the
+/// window's + adds one.
+#[test]
+fn screens_keep_one_audience_screen_and_a_new_one_goes_nowhere_as_the_window_does() {
+    let Some(run) = Run::new("screens_keep_one_audience_screen_and_a_new_one_goes_nowhere") else { return };
+    let copy = run.start();
+    let audience = || -> Vec<String> {
+        let screens = copy.ok(&["screens"]);
+        let list = screens.data().as_array().cloned().unwrap_or_default();
+        list.iter()
+            .filter(|one| one["kind"] == "audience")
+            .map(|one| one["name"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let first = audience();
+    assert_eq!(first.len(), 1, "one audience screen to start with: {first:?}");
+    let added = copy.ok(&["screen", "add", "stage", "Band"]);
+    assert!(added.text().contains("goes nowhere yet"), "{added:?}");
+    let on = copy.ok(&["screen", "add", "stage", "Choir", "on", "window"]);
+    assert!(on.text().contains("on a window"), "{on:?}");
+    let refused = copy.sp(&["screen", "delete", &first[0], "--yes"]);
+    assert!(!refused.ok(), "the only audience screen stays: {refused:?}");
+    assert_eq!(refused.reply["code"], "bad_request", "{refused:?}");
+    assert_eq!(refused.exit, Some(2), "{refused:?}");
+    let refused = copy.sp(&["screen", "set", &first[0], "kind=stage"]);
+    assert_eq!(refused.reply["code"], "bad_request", "nor is it made a stage screen: {refused:?}");
+    copy.ok(&["screen", "delete", "Band", "--yes"]);
+    copy.ok(&["screen", "add", "audience", "Lobby", "on", "window"]);
+    copy.ok(&["screen", "delete", &first[0], "--yes"]);
+    assert_eq!(audience(), ["Lobby"], "with another, the first may go");
+    copy.quit();
+}
+
 /// The window lets the main theme be deleted; the command refuses.
 #[test]
 fn today_the_command_refuses_to_delete_the_main_theme() {

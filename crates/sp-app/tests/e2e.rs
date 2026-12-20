@@ -11603,7 +11603,7 @@ fn phone_preview_attempt(run: &Run) -> Result<(), String> {
     // audience screen). The operator's preview looks at it (said whether or not the window is
     // in view), and that screen's picture has been drawn for the preview several times since
     // (it shows the time; the window says so each second it is woken for one).
-    copy.ok(&["screen", "add", "stage", "Band"]);
+    copy.ok(&["screen", "add", "stage", "Band", "on", "window"]);
     let looks_at_stage = || {
         let said = std::fs::read_to_string(&copy.err).unwrap_or_default();
         said.lines().filter_map(|line| line.strip_prefix("preview asks the screens for ")).next_back()
@@ -11738,7 +11738,7 @@ fn stage_preview_attempt(run: &Run, video: &Path) -> Result<(), String> {
         ("SOFTPRESENTER_PREVIEW", "stage"),
     ]);
     let software = draws_in_software(&copy);
-    copy.ok(&["screen", "add", "stage", "Band"]);
+    copy.ok(&["screen", "add", "stage", "Band", "on", "window"]);
     copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
     copy.ok(&["stage", "picture", "Words Only", "main"]);
     copy.ok(&["media", "add", &video.to_string_lossy()]);
