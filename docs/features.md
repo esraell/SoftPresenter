@@ -311,7 +311,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
   end when none is open), and opens there, its slides at the top of the slides, as a file
-  dropped below that item does; nothing goes on screen. `sp song new` makes it in the library only.
+  dropped below that item does; nothing goes on screen. `sp song new` makes it in the library
+  only, unless it is given `--playlist PLAYLIST [at N]` (at its end or at that place, not opened);
+  `--theme` and `--blank --template` are the sheet's Theme and template. `sp song import FILE…
+  --playlist PLAYLIST [at N] --name NAME --theme THEME` does the same for files.
 - **Importing files.** The **Import files** button and File › **Import…** (on a Mac) open the
   same file chooser. Choose songs, songbooks, song packs, presentations, PDFs, pictures or videos
   together and each comes in according to its format. Imported items go into the playlist listed
@@ -1585,7 +1588,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the notice says so once however often it comes round. Next and the `sp audio next` command go
   round to the first track after the last whatever Loop says. The track rows are numbered, with
   a green play mark in place of the number for the track playing. The loaded track shows its
-  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename and Remove.
+  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename and Remove
+  (`sp audio track move|rename|remove`; `sp audio playlist use|rename` for the Playlist row).
   Add tracks… is below the rows. Removing the track that is playing (or deleting its playlist)
   lets it play to its end, its name still shown; then, with Play through on, the playlist goes
   on as it now stands, from the place it had (back to the first only with Loop, if it was the
@@ -4306,7 +4310,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (`prop new NAME [PICTURE]`, `prop delete`), macros (`macro new`, `macro add NAME STEP then
   STEP…` in the slide-action words, `macro step NAME N STEP` to change a step where it is,
   `macro move NAME N to M`, `macro remove`, `macro delete`), audio (`audio add FILE…
-  [to PLAYLIST]`, `audio playlist new|delete`, `audio next|previous`, `audio shuffle|through|loop
+  [to PLAYLIST]`, `audio playlist new|delete|use|rename`, `audio track move|rename|remove`, `audio next|previous`, `audio shuffle|through|loop
   on|off`, `audio crossfade SECONDS`, `audio seek TIME`) and media playlists (`media-playlist new`, `add ITEM… to`,
   `remove ITEM… from`, `items NAME`, `off|on ITEM… in NAME`, `seconds NAME N|usual`,
   `item-seconds ITEM… in NAME N|usual`, `follow NAME FOLDER|off`, `delete`). `stage layouts` lists the stage
@@ -4350,7 +4354,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   macros, announcements, audio, the Bible and songs, and every menu bar item. A quick fix
   needs no editor: `sp slide SONG N` shows a slide's objects and how they look, and
   `sp slide text`, `sp slide style` (one slide or `all`) and `sp slide frame` change an object's
-  words, look or place; `sp song text` reads or replaces a song's words. Each change is saved,
+  words, look or place; `sp song text` reads or replaces a song's words (`sp song words` from
+  words given in the command, as a remote page can), and `sp slide add … --blank|--media ITEM`
+  adds a slide with no words. Each change is saved,
   can be undone, and shows on screen at once. Commands that change something are written to the
   app's log; those that only read (`status`, the lists) aren't, so a page asking every second
   doesn't fill it. Better still, `sp status --wait SECONDS --since TOKEN` answers as soon as

@@ -839,7 +839,9 @@ Refused before they reach the app, with words saying so (read as the app would r
   `media add`, `audio add`, `media-playlist follow FOLDER`, `bible install FILE` (a Bible
   `bibles` offers, by name, is fine), and `song new`, `song text`, `prop new` with more than one
   word after them (send the title as **one** word, spaces and all: `["song", "new", "Morning
-  Hymn"]`, never read as a file); the app refuses them again where each would open a file;
+  Hymn"]`, never read as a file; `song new`'s options, `--words TEXT`, `--blank`, `--theme`,
+  `--template` and `--playlist P [at N]`, are taken out first, as the command reads them); the
+  app refuses them again where each would open a file;
 - **keys, sign-ins and links**: `voxlive connect|disconnect|retry`, `canva
   connect|import|disconnect|retry`, `canva presentation`, and the notices' Try Again on saved
   sign-ins (`notices answer N keychain:try-again`): reading a kept sign-in again may have macOS

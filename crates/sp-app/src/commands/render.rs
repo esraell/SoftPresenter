@@ -435,6 +435,16 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "audio playlist use NAME | audio playlist rename NAME to NEW",
+                &["audio.playlist.use", "audio.playlist.rename"],
+                &["the playlist the Audio tab shows (where Add puts tracks); its name"],
+            ),
+            line(
+                "audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK",
+                &["audio.track.move", "audio.track.rename", "audio.track.remove"],
+                &["a track of the playlist the Audio tab shows (removed: the sound file stays)"],
+            ),
+            line(
                 "media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME",
                 &["media-playlist.new", "media-playlist.add", "media-playlist.remove"],
                 &[],
@@ -833,12 +843,29 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("song new TITLE --blank", &["song.new-blank"], &["a new presentation of one blank slide"]),
             line(
+                "song new TITLE … [--theme THEME] [--blank --template TEMPLATE] [--playlist PLAYLIST [at N]]",
+                &["song.new-into"],
+                &[
+                    "New Presentation's theme and blank slide's template, and a playlist it goes into",
+                    "(at its end, or at N)",
+                ],
+            ),
+            line(
                 "song import FILE… | FOLDER…",
                 &["song.import"],
                 &[
                     "import songs (text, lyric, ChordPro, rich text, Word, .pro,",
                     ".proBundle, OpenLyrics .xml); a folder becomes a library of its name",
                     "--as-written keeps the written layout without pairing languages",
+                ],
+            ),
+            line(
+                "song import FILE… [--playlist PLAYLIST [at N]] [--name NAME] [--theme THEME]",
+                &["song.import-into"],
+                &[
+                    "into a playlist too (at its end, or songs at N); slides made from a",
+                    "presentation file, a PDF or a folder of pictures take New",
+                    "Presentation's name (one file) and theme",
                 ],
             ),
             line(
@@ -935,6 +962,14 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line("song info SONG [artist=… author=… publisher=… year=… ccli=…]", &["song.info", "song.info-set"], &[]),
+            line(
+                "song words SONG TEXT",
+                &["song.words"],
+                &[
+                    "Edit Words' Done: the song's words replaced by song text in one word",
+                    "(quoted, line breaks and all; 32 KB at most)",
+                ],
+            ),
             line(
                 "song loop SONG on|off",
                 &["song.loop"],
@@ -1175,6 +1210,14 @@ pub const SECTIONS: &[Section] = &[
                 &["a new slide (at the end unless after N)"],
             )
             .at(48),
+            line(
+                "slide add SONG [after N] [group NAME] --blank | --media ITEM",
+                &["slide.add-blank", "slide.add-media"],
+                &[
+                    "a new slide with no words: empty, laid out like the one before it, or showing a",
+                    "media bin item (Add to … as a Slide)",
+                ],
+            ),
             line(
                 "slide delete SONG N | slide duplicate SONG N | slide move SONG N to M",
                 &["slide.delete", "slide.duplicate", "slide.move"],
@@ -1755,9 +1798,10 @@ mod tests {
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
-        // upkeep (updates, retries, a new certificate) and 1 for a song's loop, less the one that
-        // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 302, "the help's command lines");
+        // upkeep (updates, retries, a new certificate), 1 for a song's loop and 6 for making things
+        // in one step, less the one that gives the general names (`presentation …`), which names
+        // words, not a shape of its own.
+        assert_eq!(commands, 308, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

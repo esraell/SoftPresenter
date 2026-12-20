@@ -13,7 +13,7 @@ use crate::service::Item;
 /// as the window's drop between two rows does: in the playlist in front, the open item stays open
 /// where it now is, and everything that names an item by its place moves down past it
 /// ([`crate::home::HomeState::item_put_in`]).
-fn put_without_opening(state: &mut crate::home::HomeState, playlist: usize, slot: usize, item: Item) {
+pub(crate) fn put_without_opening(state: &mut crate::home::HomeState, playlist: usize, slot: usize, item: Item) {
     let front = playlist == state.services.front_at();
     if front {
         state.item_picks.check(&state.services);
@@ -755,6 +755,7 @@ impl crate::App {
                 _ => Err("song transition SONG KIND [SECONDS] | none".to_owned()),
             },
             "loop" => self.song_loop(words),
+            "words" => self.song_words(words),
             "info" => match words {
                 [song, settings @ ..] => self.song_info(song, settings),
                 [] => Err("song info SONG [artist=… author=… publisher=… year=… ccli=…]".to_owned()),
@@ -1090,11 +1091,14 @@ impl crate::App {
 
     /// `slide add SONG [after N] [group NAME] WORDS`.
     fn slide_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "slide add SONG [after N] [group NAME] WORDS   (\\n starts a new line)";
+        let usage = "slide add SONG [after N] [group NAME] WORDS | --blank | --media ITEM   (\\n starts a new line)";
         let [song, rest @ ..] = words else { return Err(usage.to_owned()) };
         let mut rest: Vec<String> = rest.to_vec();
         let mut after = None;
         let mut group = None;
+        // `--blank`: an empty slide laid out like the one before it, as Add Slide makes one;
+        // `--media ITEM`: a slide that shows the media bin's item, as Add to … as a Slide does.
+        let (mut blank, mut media) = (false, None);
         loop {
             match rest.first().map(|w| w.to_lowercase()).as_deref() {
                 Some("after") if rest.len() > 1 => {
@@ -1105,13 +1109,29 @@ impl crate::App {
                     group = Some(rest[1].clone());
                     rest.drain(..2);
                 }
+                Some("--blank") if !blank => {
+                    blank = true;
+                    rest.drain(..1);
+                }
+                Some("--media") if rest.len() > 1 && media.is_none() => {
+                    media = Some(rest[1].clone());
+                    rest.drain(..2);
+                }
                 _ => break,
             }
         }
         let text = rest.join(" ").replace("\\n", "\n");
-        if text.trim().is_empty() {
+        let wordless = blank || media.is_some();
+        if (blank && media.is_some()) || wordless == !text.trim().is_empty() {
             return Err(usage.to_owned());
         }
+        let media = match media {
+            Some(typed) => {
+                let item = &self.show.media()[crate::control::find_media(self.show.media(), &typed)?];
+                Some((crate::home::linked_media_slide(item), item.name.clone()))
+            }
+            None => None,
+        };
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let count = presentation.slide_count();
@@ -1123,7 +1143,12 @@ impl crate::App {
         // A new slide at the end, laid out like the one before it, with the words in it; then
         // moved after the slide named, and starting a group if one was named.
         let (mut song, new) = presentation.with_slide_added();
-        song = song.with_slide_text(new, &text, "").ok_or("The slide could not be made.")?;
+        song = match &media {
+            Some((slide, _)) => song.with_slide(new, slide.clone()),
+            None if blank => Some(song),
+            None => song.with_slide_text(new, &text, ""),
+        }
+        .ok_or("The slide could not be made.")?;
         let mut place = new;
         if let Some(after) = after
             && after < count
@@ -1146,7 +1171,8 @@ impl crate::App {
             }
         }
         self.change_song(at, song);
-        Ok(Reply::done(format!("{}: added slide {}.", presentation.title, place + 1)))
+        let shows = media.map_or_else(String::new, |(_, name)| format!(", which shows {name}"));
+        Ok(Reply::done(format!("{}: added slide {}{shows}.", presentation.title, place + 1)))
     }
 
     /// `slide template SONG N NAME|auto`: the song theme's template the slide is drawn with.

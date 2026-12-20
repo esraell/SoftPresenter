@@ -385,7 +385,8 @@ routes! {
         // part: up to 100 %, the window to 150 % (A11).
         AudioRequest::Volume(_) => Media, Command("audio.volume");
         AudioRequest::Mute(_) => Media, Command("audio.mute");
-        AudioRequest::Remove(_) => Media, Missing("`audio remove TRACK [from PLAYLIST]` (A19)");
+        // part: the track's row in the playlist shown, as the command takes it.
+        AudioRequest::Remove(_) => Media, Command("audio.track.remove");
     }
 }
 

@@ -1819,8 +1819,27 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
         .enumerate()
         .map(|(at, word)| match Path::new(&word) {
             _ if at >= 2 && song_import && word == "--as-written" => word,
-            // The word after `--as` says how, and is never a file.
-            _ if at > 2 && args_were.get(at - 1).is_some_and(|w| w == "--as") => word,
+            // The word after `--as` says how, and is never a file; nor is a name or words given
+            // after an option.
+            _ if at > 2
+                && args_were.get(at - 1).is_some_and(|w| {
+                    matches!(
+                        w.as_str(),
+                        "--as" | "--words" | "--theme" | "--template" | "--playlist" | "--name" | "--library"
+                    )
+                }) =>
+            {
+                word
+            }
+            // `--playlist P at N`: the place is never a file either.
+            _ if at > 3
+                && args_were[at - 2] == "--playlist"
+                && word.eq_ignore_ascii_case("at")
+                && args_were.get(at + 1).is_some_and(|n| n.parse::<usize>().is_ok()) =>
+            {
+                word
+            }
+            _ if at > 4 && args_were[at - 3] == "--playlist" && args_were[at - 1].eq_ignore_ascii_case("at") => word,
             path if at >= 2 && path.exists() => {
                 path.canonicalize().map_or(word.clone(), |full| full.to_string_lossy().into_owned())
             }
@@ -2157,6 +2176,10 @@ Layers and controls
   audio loop on|off            after the last track, the first again (Play through off: the same one)
   audio seek TIME              go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused
   audio add FILE… [to PLAYLIST] | audio playlists | audio playlist new NAME | delete NAME
+  audio playlist use NAME | audio playlist rename NAME to NEW
+                               the playlist the Audio tab shows (where Add puts tracks); its name
+  audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK
+                               a track of the playlist the Audio tab shows (removed: the sound file stays)
   media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME
   media-playlist items NAME    what is in it, what is off and how long each item is shown
   media-playlist off ITEM… in NAME | media-playlist on ITEM… in NAME
@@ -2273,9 +2296,16 @@ Presentations (songs among them), libraries and playlists
   song new TITLE [FILE.txt]    a new presentation, its words from a song text file
   song new TITLE --words TEXT  a new presentation, its words given as song text (one word, quoted)
   song new TITLE --blank       a new presentation of one blank slide
+  song new TITLE … [--theme THEME] [--blank --template TEMPLATE] [--playlist PLAYLIST [at N]]
+                               New Presentation's theme and blank slide's template, and a playlist it goes into
+                               (at its end, or at N)
   song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
                                .proBundle, OpenLyrics .xml); a folder becomes a library of its name
                                --as-written keeps the written layout without pairing languages
+  song import FILE… [--playlist PLAYLIST [at N]] [--name NAME] [--theme THEME]
+                               into a playlist too (at its end, or songs at N); slides made from a
+                               presentation file, a PDF or a folder of pictures take New
+                               Presentation's name (one file) and theme
   songs report [--from DATE] [--to DATE] [--csv]
                                show song use totals for inclusive dates (YYYY-MM-DD)
   songs find [--in FOLDER]…    look for songbooks, libraries and song files on this computer
@@ -2312,6 +2342,8 @@ Presentations (songs among them), libraries and playlists
   song rename SONG to TITLE | song duplicate SONG [as TITLE]
   song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none
   song info SONG [artist=… author=… publisher=… year=… ccli=…]
+  song words SONG TEXT         Edit Words' Done: the song's words replaced by song text in one word
+                               (quoted, line breaks and all; 32 KB at most)
   song loop SONG on|off        Loop to First Slide: Next on its last slide goes back to the first
   search WORDS                 songs with those words in their title or slides
   song arrangements SONG | song arrangement SONG use NAME|none
@@ -2393,6 +2425,9 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
   slide frame SONG N|all OBJECT x= y= w= h=
                                where an object sits, in the slide's pixels (reset: the theme's)
   slide add SONG [after N] [group NAME] WORDS   a new slide (at the end unless after N)
+  slide add SONG [after N] [group NAME] --blank | --media ITEM
+                               a new slide with no words: empty, laid out like the one before it, or showing a
+                               media bin item (Add to … as a Slide)
   slide delete SONG N | slide duplicate SONG N | slide move SONG N to M
   slide group SONG N NAME      slide N starts a group of that name (or renames its group)
   slide label SONG N LABEL|none | slide notes SONG N TEXT|none
@@ -5539,21 +5574,14 @@ impl crate::App {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("new") => {
                 // `song new TITLE --words TEXT`: the words given as song text, in one word (an
-                // AI assistant's, a script's), every other word the title.
-                let mut words = args.get(2..).unwrap_or_default().to_vec();
-                let given = match words.iter().position(|w| w == "--words") {
-                    Some(at) => {
-                        let text = words.get(at + 1).cloned().ok_or("song new TITLE --words TEXT")?;
-                        words.drain(at..=at + 1);
-                        Some(text)
-                    }
-                    None => None,
-                };
-                // `song new TITLE --blank`: one blank slide, as the New window's Blank slides.
-                let blank = words.iter().position(|w| w == "--blank").map(|at| words.remove(at)).is_some();
-                if blank && given.is_some() {
-                    return Err("song new TITLE --blank, or song new TITLE --words TEXT".to_owned());
-                }
+                // AI assistant's, a script's), every other word the title. `--blank`: one blank
+                // slide, as the New window's Blank slides (`--template`: its template). `--theme`
+                // and `--playlist P [at N]`: New Presentation's theme, and a playlist it goes
+                // into too. Read once, as the remote page's check reads them.
+                let (words, options) = crate::one_step_cli::song_new_options(args.get(2..).unwrap_or_default())?;
+                let (given, blank) = (options.words.clone(), options.blank);
+                let (theme, template) = self.new_song_look(&options)?;
+                let spot = self.new_song_spot(&options)?;
                 let words = &words[..];
                 // `song new TITLE [FILE.txt]`: the file is the last word when it names a file.
                 // From a remote page every word is the title: the disk is never looked at.
@@ -5585,11 +5613,13 @@ impl crate::App {
                 };
                 let request = crate::home::NewSong {
                     title: title.trim().to_owned(),
-                    theme: None,
+                    theme,
+                    theme_set: theme.is_some(),
+                    template,
                     words,
                     focus: false,
-                    // Into the library only: the window's New Presentation sheet alone puts it in the
-                    // playlist listed too.
+                    // Into the library: a playlist named (`--playlist`) is given it once it is made,
+                    // at the place asked, without opening it.
                     playlist: None,
                     start: if blank { crate::home::NewStart::Blank } else { crate::home::NewStart::Words },
                     ..crate::home::NewSong::default()
@@ -5597,6 +5627,7 @@ impl crate::App {
                 self.with_state(|state| state.new_song_request = Some(request));
                 let new_at = self.show.presentations().len();
                 self.handle_songs();
+                let placed = spot.and_then(|spot| self.put_new_song(new_at, spot));
                 let made = self.show.presentations().get(new_at);
                 let title = made.map_or(title.trim(), |song| song.title.as_str());
                 let same = self.listed_songs().iter().any(|(at, have)| *at != new_at && have.eq_ignore_ascii_case(title));
@@ -5628,6 +5659,10 @@ impl crate::App {
                         "There was already a presentation called {title}; give its number (sp presentations) to tell them apart.",
                         &[("title", title)],
                     ));
+                }
+                if let Some(placed) = &placed {
+                    text.push(' ');
+                    text.push_str(placed);
                 }
                 Ok(match made {
                     Some(song) => {
@@ -5690,9 +5725,15 @@ impl crate::App {
                     deck_as = Some(how.ok_or("--as slides, or --as pictures")?);
                     words.drain(at..=at + 1);
                 }
+                // `--playlist P [at N]`, `--name`, `--theme`: New Presentation › Files' name and
+                // theme, and a playlist the songs go into too.
+                let options = crate::one_step_cli::take_import_options(&mut words)?;
                 let (mut paths, text_mode) = song_import_paths(&words);
                 if paths.is_empty() {
                     return Err("song import FILE…".to_owned());
+                }
+                if options.any() && paths.iter().any(|path| crate::pack::is_pack(path)) {
+                    return Err("--playlist, --name and --theme aren't for song packs: import a pack on its own.".to_owned());
                 }
                 // Packs are opened here, and what came in is said; the rest import as songs.
                 let library = self.running.as_ref().and_then(|r| r.home_state.library_shown);
@@ -5716,7 +5757,12 @@ impl crate::App {
                     let text = said_packs.join("\n");
                     return if any_in { Ok(Reply::done(text)) } else { Err(text) };
                 }
-                let done = self.import_songs_to(&paths, &crate::SongsTo { deck_as, text_mode, ..crate::SongsTo::default() });
+                let to = crate::SongsTo { deck_as, text_mode, ..crate::SongsTo::default() };
+                let (done, placed) = if options.any() {
+                    self.import_into(&paths, &options, to)?
+                } else {
+                    (self.import_songs_to(&paths, &to), None)
+                };
                 let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
                 let mut busy: Vec<String> = Vec::new();
                 if !decks.is_empty() {
@@ -5746,6 +5792,9 @@ impl crate::App {
                         let mut text = busy.join("\n");
                         for problem in problems.iter().take(10) {
                             text.push_str(&format!("\n{problem}"));
+                        }
+                        if let Some(placed) = &placed {
+                            text.push_str(&format!("\n{placed}"));
                         }
                         return Ok(Reply::with(text, data));
                     }
@@ -5790,6 +5839,9 @@ impl crate::App {
                 }
                 for line in busy {
                     text.push_str(&format!("\n{line}"));
+                }
+                if let Some(placed) = placed {
+                    text.push_str(&format!("\n{placed}"));
                 }
                 Ok(Reply::with(text, data))
             }

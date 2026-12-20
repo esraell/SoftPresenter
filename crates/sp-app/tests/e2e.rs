@@ -4471,6 +4471,169 @@ fn the_upkeep_keys_run_from_the_command_line_only_while_the_window_offers_them()
     copy.quit().assert_clean(&run);
 }
 
+/// Making things in one step, as the window's sheets and rows do: New Presentation with its
+/// theme, a blank slide's template and a place in a playlist (at its end, at 1, after the last;
+/// in front or not); a song's words given in the command; a slide with no words, empty or
+/// showing a media bin item; and the Audio tab's Playlist choice, Rename and track rows.
+#[test]
+fn new_presentations_words_slides_and_audio_tracks_are_made_in_one_step() {
+    let Some(run) = Run::new("making_things_in_one_step") else { return };
+    let picture = run.file("Welcome.png");
+    write_png(&picture, [20, 90, 200]);
+    let (prelude, organ) = (run.file("Prelude.wav"), run.file("Organ.wav"));
+    write_wav(&prelude, 1);
+    write_wav(&organ, 1);
+    let copy = run.start(&[]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["playlist", "new", "Morning"]);
+    copy.ok(&["playlist", "new", "Night"]);
+    let titles = |list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+
+    // New Presentation in one step.
+    let made = copy.ok(&[
+        "song",
+        "new",
+        "Hill Road",
+        "--words",
+        "[Verse 1]\nMorning light",
+        "--theme",
+        "Evening",
+        "--playlist",
+        "Morning",
+    ]);
+    assert!(made.text.contains("Put it at place 1 in Morning"), "{}", made.text);
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nDown by the river", "--playlist", "Morning", "at", "1"]);
+    copy.ok(&[
+        "song",
+        "new",
+        "Welcome",
+        "--blank",
+        "--theme",
+        "Evening",
+        "--template",
+        "One language",
+        "--playlist",
+        "Morning",
+        "at",
+        "3",
+    ]);
+    assert_eq!(titles("Morning"), ["River", "Hill Road", "Welcome"]);
+    copy.ok(&["song", "new", "Night Song", "--playlist", "Night", "at", "1"]);
+    copy.ok(&["song", "new", "Late Song", "--playlist", "Night"]);
+    assert_eq!(titles("Night"), ["Night Song", "Late Song"]);
+    assert!(copy.ok(&["song", "info", "Hill Road"]).text.contains("theme: Evening"));
+    // A place, theme or template that isn't there makes nothing.
+    copy.refused(&["song", "new", "Nowhere", "--playlist", "Morning", "at", "5"], "can go at 1 to 4");
+    copy.refused(&["song", "new", "Nowhere", "--theme", "Gone"], "theme");
+    copy.refused(&["song", "new", "Nowhere", "--template", "Bible"], "--blank");
+    copy.refused(&["song", "new", "Nowhere", "--blank", "--template", "Gone"], "One language");
+    copy.refused(&["song", "new", "Nowhere", "--theme", "Evening", "--theme", "Built-in"], "once");
+    assert!(!copy.ok(&["songs"]).text.contains("Nowhere"), "nothing was made");
+
+    // An import that puts its songs into a playlist, at a place, in order.
+    let (brook, meadow) = (run.file("Brook.txt"), run.file("Meadow.txt"));
+    std::fs::write(&brook, song_text(&[("Verse 1", "By the brook")])).expect("a song's file");
+    std::fs::write(&meadow, song_text(&[("Verse 1", "In the meadow")])).expect("a song's file");
+    let (brook, meadow) = (brook.to_string_lossy().into_owned(), meadow.to_string_lossy().into_owned());
+    let imported = copy.ok(&["song", "import", &brook, &meadow, "--playlist", "Night", "at", "2"]);
+    assert!(imported.text.contains("Put 2 at place 2 in Night"), "{}", imported.text);
+    assert_eq!(titles("Night"), ["Night Song", "Brook", "Meadow", "Late Song"]);
+    copy.refused(&["song", "import", &brook, "--name", "Creek"], "--name and --theme are for slides");
+    copy.refused(&["song", "import", &brook, "--playlist", "Night", "at", "9"], "can go at 1 to 5");
+    let pack = run.file("Hymns.sppack");
+    std::fs::write(&pack, b"not a pack").expect("a file");
+    copy.refused(&["song", "import", &pack.to_string_lossy(), "--playlist", "Night"], "aren't for song packs");
+
+    // Slides made from a folder of pictures: New Presentation's name and theme, at the
+    // playlist's end once made; a place is refused for them.
+    let pictures = run.file("Walk-in pictures");
+    std::fs::create_dir_all(&pictures).expect("a folder");
+    write_png(&pictures.join("1.png"), [200, 40, 40]);
+    write_png(&pictures.join("2.png"), [40, 200, 40]);
+    let pictures = pictures.to_string_lossy().into_owned();
+    copy.refused(&["song", "import", &pictures, "--playlist", "Night", "at", "1"], "at N is for song files");
+    let made = copy.ok(&[
+        "song",
+        "import",
+        &pictures,
+        "--name",
+        "Opening slides",
+        "--theme",
+        "Evening",
+        "--playlist",
+        "Night",
+    ]);
+    assert!(made.text.contains("go into Night, at its end"), "{}", made.text);
+    let mut made_in = false;
+    for _ in 0..100 {
+        if titles("Night").last().map(String::as_str) == Some("Opening slides") {
+            made_in = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(made_in, "the slides went in at Night's end: {:?}", titles("Night"));
+    assert!(copy.ok(&["song", "info", "Opening slides"]).text.contains("theme: Evening"));
+
+    // A song's words given in the command, undone as one step; too many refused.
+    let changed = copy.ok(&["song", "words", "River", "[Verse 1]\nDown by the river\n\n[Chorus]\nFlow on"]);
+    assert!(changed.text.contains("River now has the words given"), "{}", changed.text);
+    assert!(copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
+    copy.ok(&["undo"]);
+    assert!(!copy.ok(&["song", "text", "River"]).text.contains("Flow on"));
+    copy.refused(&["song", "words", "River", &"la ".repeat(12 * 1024)], "32 KB at most");
+
+    // A slide with no words: empty, or showing a media bin item.
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    assert!(copy.ok(&["slide", "add", "Hill Road", "--blank"]).text.contains("added slide 2."));
+    let shows = copy.ok(&["slide", "add", "Hill Road", "after", "1", "--media", "Welcome.png"]);
+    assert!(shows.text.contains("added slide 2, which shows Welcome"), "{}", shows.text);
+    copy.refused(&["slide", "add", "Hill Road", "--blank", "more words"], "slide add SONG");
+    copy.refused(&["slide", "add", "Hill Road", "--blank", "--media", "Welcome.png"], "slide add SONG");
+
+    // The Audio tab's Playlist choice, Rename and track rows.
+    copy.ok(&["audio", "playlist", "new", "Walk-in"]);
+    assert!(copy.ok(&["audio", "playlist", "use", "Walk-in"]).text.contains("shows Walk-in"));
+    copy.ok(&["audio", "add", &prelude.to_string_lossy(), &organ.to_string_lossy()]);
+    assert!(copy.ok(&["audio", "playlists"]).text.contains("Walk-in (2 tracks)"));
+    assert!(
+        copy.ok(&["audio", "track", "move", "Organ", "to", "1"]).text.contains("Moved Organ to place 1 in Walk-in")
+    );
+    copy.refused(&["audio", "track", "move", "Organ", "to", "3"], "can go at 1 to 2");
+    copy.ok(&["audio", "track", "rename", "Organ", "to", "Pipe organ"]);
+    assert!(copy.ok(&["audio", "track", "remove", "Prelude"]).text.contains("the sound file stays"));
+    copy.refused(&["audio", "track", "remove", "Prelude"], "Walk-in");
+    copy.ok(&["audio", "playlist", "rename", "Walk-in", "to", "Walk-in music"]);
+    assert!(copy.ok(&["audio", "playlists"]).text.contains("Walk-in music (1 tracks)"));
+    copy.refused(&["audio", "track", "shuffle"], "audio track move TRACK to N");
+    copy.quit().assert_clean(&run);
+    let saved = std::fs::read_to_string(run.data.join("audio.json")).unwrap_or_default();
+    assert!(saved.contains("Pipe organ") && saved.contains("Walk-in music"), "{saved}");
+    assert!(!saved.contains("Prelude"), "the track taken out isn't kept: {saved}");
+    // What went into the playlists is there at the next start.
+    let copy = run.start(&[]);
+    let kept = |list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(kept("Morning"), ["River", "Hill Road", "Welcome"]);
+    assert_eq!(kept("Night"), ["Night Song", "Brook", "Meadow", "Late Song", "Opening slides"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// The settings the window keeps beyond its own page, as commands: a moving transition's
 /// direction (kept when another kind is chosen), the main theme's end of song look, the church's
 /// languages and a song's Loop to First Slide, each said by `sp settings` or `sp song info`, and

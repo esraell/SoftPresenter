@@ -736,7 +736,11 @@ impl crate::App {
                     None => Err("audio crossfade SECONDS   (0 to 12)".to_owned()),
                 }
             }
-            "playlist" => self.audio_playlist(words),
+            "playlist" => match self.audio_playlist_more(words) {
+                Some(done) => done,
+                None => self.audio_playlist(words),
+            },
+            "track" => self.audio_track(words),
             "playlists" => {
                 let state = self.running.as_ref().map(|r| &r.home_state);
                 let names: Vec<String> = state
@@ -833,7 +837,7 @@ impl crate::App {
     }
 
     fn audio_playlist(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "audio playlist new NAME | audio playlist delete NAME";
+        let usage = "audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW";
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         match words.first().map(|w| w.to_lowercase()).as_deref() {
             Some("new") => {

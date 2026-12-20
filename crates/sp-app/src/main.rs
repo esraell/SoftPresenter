@@ -82,6 +82,7 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+mod one_step_cli;
 // The sound desk. The app holds it in `gear`; the window and the triggers table don't use it
 // yet, so some of it (the live values, the steps of macros and slides) isn't called.
 #[allow(dead_code)]

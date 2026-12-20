@@ -1408,6 +1408,33 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Delete an audio playlist.")
         .ex(&["audio playlist delete Walk-in"]),
+    // The Audio tab's own controls: its Playlist choice and Rename, and a track's row (dragged,
+    // renamed, taken out), always in the playlist the tab shows.
+    row("audio.playlist.use", Media, &["audio", "playlist", "use"], Prepare, NotButtons)
+        .params(&[AUDIO_PLAYLIST])
+        .since(UNRELEASED)
+        .says("The audio playlist the Audio tab shows, where Add puts tracks.")
+        .ex(&["audio playlist use Walk-in"]),
+    row("audio.playlist.rename", Media, &["audio", "playlist", "rename"], Edit, NotButtons)
+        .params(&[AUDIO_PLAYLIST, Param::Words { key: "to", most: usize::MAX }])
+        .since(UNRELEASED)
+        .says("Rename an audio playlist.")
+        .ex(&["audio playlist rename Walk-in to \"Walk-in music\""]),
+    row("audio.track.move", Media, &["audio", "track", "move"], Edit, NotButtons)
+        .params(&[Param::Name { key: "track", of: Kind::Track }, PLACE])
+        .since(UNRELEASED)
+        .says("Move a track of the audio playlist shown to another place.")
+        .ex(&["audio track move Prelude to 1"]),
+    row("audio.track.rename", Media, &["audio", "track", "rename"], Edit, NotButtons)
+        .params(&[Param::Name { key: "track", of: Kind::Track }, Param::Words { key: "to", most: usize::MAX }])
+        .since(UNRELEASED)
+        .says("Rename a track of the audio playlist shown.")
+        .ex(&["audio track rename Prelude to \"Prelude in G\""]),
+    row("audio.track.remove", Media, &["audio", "track", "remove"], Remove, NotButtons)
+        .params(&[Param::Name { key: "track", of: Kind::Track }])
+        .since(UNRELEASED)
+        .says("Take a track out of the audio playlist shown (the sound file stays).")
+        .ex(&["audio track remove Prelude"]),
     row("media-playlist.new", Media, &["media-playlist", "new"], Prepare, NotButtons)
         .params(&[MEDIA_PLAYLIST])
         .says("A new media playlist.")
@@ -2006,10 +2033,40 @@ pub const CATALOG: &[Spec] = &[
         .params(&[TITLE, Param::Flag { word: "--blank" }])
         .says("A new presentation of one blank slide.")
         .ex(&["song new \"Morning Song\" --blank"]),
+    // New Presentation in one step: its theme, a blank slide's template, the playlist it goes into.
+    row("song.new-into", Songs, &["song", "new"], Prepare, NotButtons)
+        .params(&[
+            TITLE,
+            Param::Optional(&Param::Name { key: "--theme", of: Kind::Theme }),
+            Param::Optional(&Param::Name { key: "--template", of: Kind::Template }),
+            Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
+            AT,
+        ])
+        .since(UNRELEASED)
+        .says("A new presentation with its theme, a blank slide's template, and a playlist it goes into, at a place.")
+        .ex(&[
+            "song new \"Morning Song\" --words \"Wake up\" --theme Hymns --playlist Sunday at 2",
+            "song new Welcome --blank --template Title --playlist Sunday",
+        ]),
     row("song.import", Import, &["song", "import"], Prepare, Computer)
         .params(&[Param::File { key: "files", exists: true }, Param::Optional(&Param::Flag { word: "--as-written" })])
         .says("Import songs from files, or folders as libraries.")
         .ex(&["song import hymns.txt", "song import hymns"]),
+    // New Presentation › Files and a drop on a playlist, in one step.
+    row("song.import-into", Import, &["song", "import"], Prepare, Computer)
+        .params(&[
+            Param::File { key: "files", exists: true },
+            Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
+            AT,
+            Param::Optional(&Param::Words { key: "--name", most: 1 }),
+            Param::Optional(&Param::Name { key: "--theme", of: Kind::Theme }),
+        ])
+        .since(UNRELEASED)
+        .says("Import into a playlist too, at a place; slides made from a file with a name and theme.")
+        .ex(&[
+            "song import hymns.txt --playlist Sunday at 2",
+            "song import talk.pdf --name \"Sermon slides\" --theme Evening --playlist Sunday",
+        ]),
     row("songs.report", Import, &["songs", "report"], Read, Everyone)
         .params(&[
             Param::Optional(&Param::Words { key: "--from", most: 1 }),
@@ -2188,6 +2245,13 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Set a song's details.")
         .ex(&["song info \"Amazing Grace\" author=Newton year=1779"]),
+    // Edit Words' Done, with the words given in the request rather than a file at the computer.
+    row("song.words", Songs, &["song", "words"], Edit, NotButtons)
+        .params(&[SONG, Param::Words { key: "words", most: 1 }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Replace a song's words with song text given in the request (32 KB at most).")
+        .ex(&["song words \"Amazing Grace\" \"[Verse 1]\\nAmazing grace, how sweet the sound\""]),
     row("song.loop", Songs, &["song", "loop"], Edit, NotButtons)
         .params(&[SONG, ON_OFF])
         .undo(Undoable)
@@ -2454,6 +2518,30 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("A new slide, at the end unless after another.")
         .ex(&["slide add \"Amazing Grace\" \"New words\"", "slide add \"Amazing Grace\" after 2 \"New words\""]),
+    // A slide with no words: empty, laid out like the one before it (Add Slide), or showing a
+    // media bin item (Add to … as a Slide).
+    row("slide.add-blank", Slides, &["slide", "add"], Edit, NotButtons)
+        .params(&[
+            SONG,
+            Param::Optional(&Param::Number { key: "after", min: 1.0, max: f64::MAX, unit: Unit::Place }),
+            Param::Optional(&Param::Name { key: "group", of: Kind::Group }),
+            Param::Flag { word: "--blank" },
+        ])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A new empty slide, laid out like the one before it.")
+        .ex(&["slide add \"Amazing Grace\" after 2 --blank"]),
+    row("slide.add-media", Slides, &["slide", "add"], Edit, NotButtons)
+        .params(&[
+            SONG,
+            Param::Optional(&Param::Number { key: "after", min: 1.0, max: f64::MAX, unit: Unit::Place }),
+            Param::Optional(&Param::Name { key: "group", of: Kind::Group }),
+            Param::Name { key: "--media", of: Kind::Media },
+        ])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A new slide that shows a picture or video from the media bin.")
+        .ex(&["slide add Announcements --media \"Welcome.png\""]),
     row("slide.delete", Slides, &["slide", "delete"], Remove, NotButtons)
         .params(&[SONG, SLIDE])
         .undo(Undoable)
@@ -2895,8 +2983,6 @@ const TIMELYCHURCH_CLOSED: &str = "only reads, but `timelychurch` is closed to p
      (the audit's D3)";
 const TIMELYCHURCH_CHOICE: &str = "closed with the whole of `timelychurch` (CLOSED), while `catalog use-newer|keep-mine`, \
      the same choice for the catalog's songs, is open to Control";
-const ONE_WORD_SONG_NEW: &str = "control_refusal refuses a `song new` with more than a title, as it could end in a file; \
-     --words and --blank name none (and an assistant may send --words)";
 const SP_ITSELF: &str = "answered by `sp` itself, without the app, so the app's lists don't know it";
 const SOURCE_TEST_LOGGED: &str = "changes nothing (its help says so), but reads whatever address the source has or is \
      given, so only_reads logs it; the table has no access for a read that reaches out, which the log must keep once \
@@ -2921,8 +3007,6 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ),
     // What a page with Control may send.
     ("backdrop", "remote_control", BACKDROP_CLOSED),
-    ("song.new-blank", "remote_control", ONE_WORD_SONG_NEW),
-    ("song.new-words", "remote_control", ONE_WORD_SONG_NEW),
     ("timelychurch", "remote_control", TIMELYCHURCH_CLOSED),
     ("timelychurch.keep-mine", "remote_control", TIMELYCHURCH_CHOICE),
     ("timelychurch.newer", "remote_control", TIMELYCHURCH_CLOSED),
