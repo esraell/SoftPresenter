@@ -236,21 +236,34 @@ impl crate::App {
 
     /// `hotkey KEY`: the slide with that hot key on screen, as pressing the key does.
     pub(crate) fn ctl_hotkey(&mut self, args: &[String]) -> Result<Reply, String> {
+        let found = self.hotkey_slide(args)?;
+        Ok(self.show_slide(found))
+    }
+
+    /// The slide `hotkey KEY` puts on screen, found as pressing the key finds it.
+    pub(crate) fn hotkey_slide(&self, args: &[String]) -> Result<SlideRef, String> {
         let key = args.get(1).filter(|k| k.chars().count() == 1).ok_or("hotkey KEY   (one letter or digit)")?;
         let letter = key.chars().next().unwrap_or(' ').to_ascii_uppercase();
-        let found = self
-            .show
-            .hot_key_slide(letter)
-            .ok_or_else(|| format!("No slide of the song shown has the hot key {letter}."))?;
-        self.apply(vec![Command::GoTo(found)]);
-        Ok(Reply::done(self.live_words()))
+        self.show.hot_key_slide(letter).ok_or_else(|| format!("No slide of the song shown has the hot key {letter}."))
+    }
+
+    /// A slide of the song on screen (or shown) put on screen, as a hot key puts it: the reply
+    /// says what is on screen after.
+    pub(crate) fn show_slide(&mut self, at: SlideRef) -> Reply {
+        self.apply(vec![Command::GoTo(at)]);
+        Reply::done(self.live_words())
     }
 
     /// `continuous on|off`: whether the playlist goes on to its next item after a song's last slide.
     pub(crate) fn ctl_continuous(&mut self, args: &[String]) -> Result<Reply, String> {
         let on = on_off(args.get(1))?;
+        Ok(self.set_continuous(on))
+    }
+
+    /// `continuous on|off` carried out, and its reply.
+    pub(crate) fn set_continuous(&mut self, on: bool) -> Reply {
         self.with_state(|state| state.continuous = on);
-        Ok(Reply::done(format!(
+        Reply::done(format!(
             "Continuous {}: {}.",
             if on { "on" } else { "off" },
             if on {
@@ -258,7 +271,7 @@ impl crate::App {
             } else {
                 "Next stops at a song's last slide"
             }
-        )))
+        ))
     }
 
     /// Query or control the video behind the words.

@@ -55,6 +55,7 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub enum Step {
     Playlist(super::playlists::Planned),
+    Show(super::show::Planned),
 }
 
 impl Plan {
@@ -64,6 +65,7 @@ impl Plan {
     pub fn words(&self) -> String {
         match &self.step {
             Step::Playlist(planned) => planned.words(),
+            Step::Show(planned) => planned.words(),
         }
     }
 
@@ -71,6 +73,7 @@ impl Plan {
     pub fn data(&self) -> Value {
         match &self.step {
             Step::Playlist(planned) => planned.data(),
+            Step::Show(planned) => planned.data(),
         }
     }
 
@@ -82,6 +85,8 @@ impl Plan {
             Step::Playlist(planned) => {
                 app.running.as_ref().map(|running| planned.changed(&running.home_state.services)).unwrap_or_default()
             }
+            // A live move keeps nothing (`data.changed` names no song, playlist or screen).
+            Step::Show(_) => Vec::new(),
         }
     }
 }
@@ -165,6 +170,22 @@ mod tests {
 
     /// The rows on plan and apply, in the catalog's order.
     const ON_PLAN: &[&str] = &[
+        "next",
+        "previous",
+        "first",
+        "last",
+        "next.aim",
+        "previous.aim",
+        "words.hide",
+        "hotkey",
+        "continuous",
+        "go",
+        "select",
+        "clear",
+        "audience",
+        "stage",
+        "view",
+        "announce.stop",
         "playlist.open",
         "playlist.add",
         "playlist.new",
@@ -187,7 +208,16 @@ mod tests {
     /// and apply lowers it. (Rows that only read have nothing to plan; they are counted, not
     /// held.)
     const NOT_YET: &[(Area, usize)] = &[
-        (Area::Show, 29),
+        // `go --aim` and `playlist go`: a passage is opened through the Bible shelf (`&mut`) to
+        // find its slide. `words show`: Show Again forgets a slide the last clear took off that
+        // can't come back, and only then refuses; a plan refused before it would keep it.
+        // `show-picked`: its refusal comes after Enter is carried out (the slide picked taken).
+        // `group LETTER`: its song is shown in the window before the letter is looked for, even
+        // when it then refuses. `pick SLIDE` sets the pick, then takes it back when it doesn't
+        // hold; `pick next|previous` moves it as it finds where to (`&mut`). `announce SONG|
+        // media|media-playlist` and `voxlive show`: whether they refuse is known only once they
+        // are tried. `undo` and `redo` take back the window's own changes, through the editors.
+        (Area::Show, 13),
         (Area::Songs, 29),
         (Area::Slides, 36),
         // `playlist passage`: a passage is read through the Bible shelf, which loads each
@@ -263,9 +293,14 @@ mod tests {
         let on: std::collections::BTreeSet<&str> = ON_PLAN.iter().copied().collect();
         assert_eq!(found, on, "every row on plan and apply has an example");
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<String>>();
-        for line in ["value set Offering 1200", "next", "playlist go 2", "playlist Sunday --rev 0"] {
+        for line in ["value set Offering 1200", "go --aim 2", "playlist go 2", "playlist Sunday --rev 0"] {
             assert!(super::planned(&words(line)).is_none(), "{line}");
         }
         assert!(super::planned(&words("PLAYLIST NEW Easter --rev 0")).is_some(), "the first word in capitals");
+        // `prev` and `back` are Previous, as typed; words that are no row's shape go to the
+        // handler, which says how its command is used.
+        for (line, id) in [("prev", Some("previous")), ("BACK --aim 2", Some("previous.aim")), ("next zzz", None)] {
+            assert_eq!(super::planned(&words(line)).map(|parsed| parsed.spec.id), id, "{line}");
+        }
     }
 }

@@ -1034,9 +1034,9 @@ fn a_request_id_is_echoed_back() {
 /// §4.5, the policy kind: `sp --dry-run` answers which command it is, what it changes and
 /// whether undo takes it back, and changes nothing; a refusal in a dry run (a name that isn't
 /// there) is the real call's, with the same code and exit. What exactly a change would make
-/// needs the change planned apart from made, built so far for the playlist changes alone (the
-/// plan kind, below); any other command's reply says which kind of dry run it was:
-/// `"dry_run": "policy"`.
+/// needs the change planned apart from made, built so far for the playlist changes and the
+/// show's live moves (the plan kind, below); any other command's reply says which kind of dry
+/// run it was: `"dry_run": "policy"`.
 #[test]
 fn dry_run_says_what_would_change_and_changes_nothing() {
     let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };
@@ -1062,8 +1062,8 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
     let given = copy.sp(&["--dry-run", "song", "delete", "Delta", "--yes"]);
     assert_eq!((given.ok(), &given.data()["asks_first"]), (true, &json!(false)), "{given:?}");
     assert!(song_titles(&copy).iter().any(|title| title == "Delta"), "§4.5: nothing was deleted");
-    let refused = copy.sp(&["--dry-run", "go", "No Such Song"]);
-    let real = copy.sp(&["go", "No Such Song"]);
+    let refused = copy.sp(&["--dry-run", "announce", "No Such Song"]);
+    let real = copy.sp(&["announce", "No Such Song"]);
     assert_eq!(refused.reply["code"], "not_found", "§4.5: the refusal has its code: {}", refused.reply);
     assert_eq!(refused.data()["dry_run"], "policy", "§4.5: a dry run's refusal says so: {}", refused.reply);
     assert_eq!(
@@ -1201,10 +1201,10 @@ fn a_playlist_changes_dry_run_names_what_the_real_call_then_names() {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["dry_run"] == "plan")
+        .filter(|row| row["dry_run"] == "plan" && row["area"] == "playlists")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(tried, planned, "each row a dry run plans is compared here");
+    assert_eq!(tried, planned, "each playlist row a dry run plans is compared here");
     copy.quit();
 }
 
@@ -1234,7 +1234,7 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     assert_eq!(unknown["code"], "unknown_command", "{unknown}");
     let neither = copy.raw(&json!({"v": 3, "id": 9}));
     assert_eq!(neither["code"], "bad_request", "neither args nor cmd: {neither}");
-    let not_there = copy.raw(&json!({"v": 4, "cmd": "go", "params": {"song": "No Such Song"}, "dry_run": true}));
+    let not_there = copy.raw(&json!({"v": 4, "cmd": "announce", "params": {"song": "No Such Song"}, "dry_run": true}));
     assert_eq!((&not_there["code"], &not_there["data"]["dry_run"]), (&json!("not_found"), &json!("policy")));
     let older = copy.raw(&json!({"v": 3, "cmd": "playlist.new", "params": {"title": "Noon"}, "dry_run": true}));
     assert_eq!(older["code"], "bad_request", "a dry run comes with version 4: {older}");

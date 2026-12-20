@@ -1,0 +1,863 @@
+//! The show's live moves on plan and apply (`commands::perform`): `next` and `previous` (with
+//! `--aim ITEM` too), `first`, `last`, `go`, `select`, `hotkey`, `words hide`, `clear`,
+//! `audience`, `stage`, `continuous`, `view` and `announce stop`.
+//!
+//! Each plan reads its words as their handler always did, with the same refusals, and says what
+//! the screens would show after the move; it changes nothing. Next and Previous are decided where
+//! the keys decide them (`App::decide_step`), and the slide a move puts on is read from the show
+//! (`Show::next_on_screen` and its kin), so a plan never says other than the key does. Carrying
+//! it out makes just that move, through the functions its command always used, and answers in
+//! the words it always did. A plan carried out once what it was found against has moved (what is
+//! on screen and where the show stands, the open item and the playlist in front, or the song it
+//! names) is refused (`changed`), never carried out from wherever the show is now.
+//!
+//! The rest of the show's moves aren't on plan and apply yet; `perform`'s table says why.
+
+use serde_json::{Value, json};
+use sp_engine::{Command, Show, SlideRef};
+use sp_model::Uuid;
+
+use super::codes::Code;
+use super::perform::{Outcome, Plan, Refusal, Run, Step};
+use super::resolve::Parsed;
+use crate::control::{Clearing, Reply, VIEWS, aim_words, clearing, go_words, on_off, view_numbered};
+use crate::home::HomeState;
+use crate::i18n::{t, tf};
+use crate::key_table::KeyAction;
+use crate::running::{Do, End, Stop};
+
+/// The show rows' two halves.
+pub const RUN: Run = Run { plan, apply };
+
+/// A show row's plan: the move, what it was found against, and what it does on screen.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    change: Change,
+    against: Against,
+    does: Does,
+    /// The slide on screen after it, as `status` names it in `live`.
+    after: After,
+}
+
+/// What a show row does, all of it found.
+#[derive(Clone, Debug)]
+enum Change {
+    /// Next (`forward`) or Previous, as `App::decide_step` decided it (`None`: the app isn't
+    /// ready), with the item of the playlist in front it is aimed at.
+    Step {
+        forward: bool,
+        aim: Option<usize>,
+        decided: Option<Do>,
+    },
+    /// First, or Last.
+    Edge {
+        last: bool,
+    },
+    /// The song at `song` shown in the window, its slide `slide` on screen; `word` is the slide
+    /// as typed, found again in the song if its file is read again first.
+    Go {
+        song: usize,
+        word: Option<String>,
+        slide: usize,
+    },
+    Select {
+        song: usize,
+    },
+    HotKey {
+        at: SlideRef,
+    },
+    /// Hide the Words; `already` when they are hidden, which changes nothing.
+    HideWords {
+        already: bool,
+    },
+    /// What `clear` takes off, and its word as typed, which the reply names.
+    Clear {
+        clearing: Clearing,
+        what: String,
+    },
+    Audience(bool),
+    Stage(bool),
+    Continuous(bool),
+    View(usize),
+    AnnounceStop,
+}
+
+/// What a plan was found against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Against {
+    /// Nothing: the switches, and the clears, do the same whatever the show is doing.
+    Nothing,
+    /// Where the show stands, and the window as the keys read it.
+    Position(Position),
+    /// The song named, by its place among the presentations and its id, and its title.
+    Song { at: usize, id: Uuid, title: String },
+}
+
+/// Where the show stands, and what the keys that run it read from the window: a step decided
+/// from it is decided again the same from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Position {
+    live: Option<SlideRef>,
+    cursor: Option<SlideRef>,
+    step: Option<usize>,
+    build_step: usize,
+    words_hidden: bool,
+    selected: usize,
+    live_media: Option<usize>,
+    /// The songs as they are (`Show::version`).
+    version: u64,
+    window: Option<Window>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Window {
+    /// The playlist in front, by its place, and its items, by their ids.
+    playlist: usize,
+    items: Vec<Uuid>,
+    /// The open item, whether the playlist is listed, the Bible page, Continuous, an editor.
+    open: Option<usize>,
+    listed: bool,
+    bible: bool,
+    continuous: bool,
+    editing: bool,
+    picked: Option<SlideRef>,
+}
+
+impl Position {
+    fn of(show: &Show, state: Option<&HomeState>) -> Position {
+        Position {
+            live: show.live(),
+            cursor: show.cursor(),
+            step: show.step(),
+            build_step: show.build_step(),
+            words_hidden: show.words_hidden(),
+            selected: show.selected(),
+            live_media: show.live_media(),
+            version: show.version(),
+            window: state.map(|state| Window {
+                playlist: state.services.current,
+                items: if state.services.list.is_empty() { Vec::new() } else { state.services.front().uids() },
+                open: state.services.chosen,
+                listed: state.playlist_open,
+                bible: state.bible_open,
+                continuous: state.continuous,
+                editing: state.edit_kind().is_some(),
+                picked: state.pick(show),
+            }),
+        }
+    }
+}
+
+/// A slide, named as `status` names the one on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shown {
+    song: String,
+    /// From 1.
+    slide: usize,
+    slides: usize,
+    group: Option<String>,
+    kind: &'static str,
+    id: Option<Uuid>,
+}
+
+impl Shown {
+    fn of(app: &crate::App, at: SlideRef) -> Option<Shown> {
+        let song = app.show.presentations().get(at.presentation)?;
+        Some(Shown {
+            song: song.title.clone(),
+            slide: at.slide + 1,
+            slides: song.slide_count(),
+            group: song.slide(at.slide).map(|(group, _)| group.name.clone()).filter(|name| !name.is_empty()),
+            kind: app.kind_of(at.presentation),
+            id: (!app.app_made(at.presentation)).then_some(song.id),
+        })
+    }
+
+    /// The song, and the slide's group after it, as `live_words` names them: "Amazing Grace
+    /// (Chorus)".
+    fn named(&self) -> String {
+        match &self.group {
+            Some(group) => format!("{} ({group})", self.song),
+            None => self.song.clone(),
+        }
+    }
+
+    fn put_on(&self) -> String {
+        tf(
+            "control.plan.show.slide",
+            "Show slide {slide} of {song} on the audience screens.",
+            &[("slide", &self.slide.to_string()), ("song", &self.named())],
+        )
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "song": self.song,
+            "slide": self.slide,
+            "slides": self.slides,
+            "group": self.group,
+            "kind": self.kind,
+            "id": self.id,
+        })
+    }
+}
+
+/// What a move does on screen, for the plan's words and data.
+#[derive(Clone, Debug)]
+enum Does {
+    /// This slide on screen (or back on, its words with it).
+    Slide(Shown),
+    /// The slide on screen's next build set going (`forward`), or its last taken back.
+    Build {
+        forward: bool,
+    },
+    /// An item of the playlist in front started: its place from 0 and title, whether it plays on
+    /// the Announcements layer, and the slide it puts on when that is known before it starts.
+    Start {
+        item: usize,
+        title: String,
+        announced: bool,
+        slide: Option<Shown>,
+    },
+    /// Nothing changes on screen.
+    Nothing,
+    /// Nothing changes on screen, and the window says this.
+    Say(String),
+    /// Nothing changes: the show is at an end of what it steps through.
+    Stay(End),
+    /// The words taken off this slide, its background and media left.
+    HideWords(Shown),
+    HiddenAlready,
+    /// This song's slides shown in the window.
+    Select(String),
+    Clear(Clearing),
+    Audience(bool),
+    Stage(bool),
+    Continuous(bool),
+    View(usize),
+}
+
+/// The slide on screen after a move: `Known(None)` when nothing is; `Unknown` for a passage,
+/// made into slides only as it starts, and a media playlist.
+#[derive(Clone, Debug)]
+enum After {
+    Known(Option<Shown>),
+    Unknown,
+}
+
+impl Planned {
+    pub fn words(&self) -> String {
+        match &self.does {
+            Does::Slide(shown) => shown.put_on(),
+            Does::Build { forward: true } => {
+                t("control.plan.show.build_next", "Set the next build of the slide on screen going.").to_owned()
+            }
+            Does::Build { forward: false } => {
+                t("control.plan.show.build_back", "Take back the last build of the slide on screen.").to_owned()
+            }
+            Does::Start { item, title, announced, slide } => {
+                let number = (item + 1).to_string();
+                let started = if *announced {
+                    tf(
+                        "control.plan.show.start_announced",
+                        "Start item {number}, {title}, on the Announcements layer.",
+                        &[("number", &number), ("title", title)],
+                    )
+                } else {
+                    tf(
+                        "control.plan.show.start",
+                        "Start item {number}, {title}.",
+                        &[("number", &number), ("title", title)],
+                    )
+                };
+                match slide {
+                    Some(shown) => format!("{started} {}", shown.put_on()),
+                    None => started,
+                }
+            }
+            Does::Nothing => t("control.plan.show.nothing", "Change nothing on screen.").to_owned(),
+            Does::Say(words) => {
+                tf("control.plan.show.say", "Change nothing on screen, and say: {words}", &[("words", words)])
+            }
+            Does::Stay(end) => {
+                tf("control.plan.show.stay", "Change nothing on screen: {why}", &[("why", &end.words())])
+            }
+            Does::HideWords(shown) => tf(
+                "control.plan.show.hide_words",
+                "Take the words off slide {slide} of {song}; its background and media stay.",
+                &[("slide", &shown.slide.to_string()), ("song", &shown.named())],
+            ),
+            Does::HiddenAlready => {
+                t("control.plan.show.hidden_already", "The words are hidden already; change nothing on screen.")
+                    .to_owned()
+            }
+            Does::Select(song) => tf(
+                "control.plan.show.select",
+                "Show {song}'s slides in the window; nothing changes on screen.",
+                &[("song", song)],
+            ),
+            Does::Clear(Clearing::All) => {
+                t("control.plan.show.clear_all", "Take everything off the screens.").to_owned()
+            }
+            Does::Clear(Clearing::Layer(layer)) => tf(
+                "control.plan.show.clear_layer",
+                "Take the {layer} layer off the screens.",
+                &[("layer", &layer_word(*layer))],
+            ),
+            Does::Clear(Clearing::Announcements) => {
+                t("control.plan.show.clear_announcements", "Take the Announcements layer off the screens.").to_owned()
+            }
+            Does::Audience(true) => t("control.plan.show.audience_on", "Switch the audience screens on.").to_owned(),
+            Does::Audience(false) => t("control.plan.show.audience_off", "Switch the audience screens off.").to_owned(),
+            Does::Stage(true) => t("control.plan.show.stage_on", "Switch the stage screens on.").to_owned(),
+            Does::Stage(false) => t("control.plan.show.stage_off", "Switch the stage screens off.").to_owned(),
+            Does::Continuous(true) => t(
+                "control.plan.show.continuous_on",
+                "Switch Continuous on: after a song's last slide, Next goes on to the playlist's next item.",
+            )
+            .to_owned(),
+            Does::Continuous(false) => {
+                t("control.plan.show.continuous_off", "Switch Continuous off: Next stops at a song's last slide.")
+                    .to_owned()
+            }
+            Does::View(at) => {
+                tf("control.plan.show.view", "Switch the window to the {view} view.", &[("view", VIEWS[*at])])
+            }
+        }
+    }
+
+    /// What it does (`does`), and the slide on screen after it (`live`, as `status` names it;
+    /// `null` when nothing is, and left out when it can't be known before: a passage, made into
+    /// slides as it starts); with an item it starts (`item`, its number from 1 and title), an end
+    /// it stays at (`at_end`), what it clears (`layer`), what it switches (`on`) or the view.
+    pub fn data(&self) -> Value {
+        let mut data = json!({ "does": self.does_word() });
+        if let After::Known(live) = &self.after {
+            data["live"] = live.as_ref().map_or(Value::Null, Shown::json);
+        }
+        match &self.does {
+            Does::Start { item, title, announced, .. } => {
+                data["item"] = json!({ "number": item + 1, "title": title });
+                data["announced"] = json!(announced);
+            }
+            Does::Stay(_) => data["at_end"] = json!(true),
+            Does::Clear(clearing) => data["layer"] = json!(clearing_word(*clearing)),
+            Does::Audience(on) | Does::Stage(on) | Does::Continuous(on) => data["on"] = json!(on),
+            Does::View(at) => data["view"] = json!(VIEWS[*at].to_lowercase()),
+            _ => {}
+        }
+        data
+    }
+
+    fn does_word(&self) -> &'static str {
+        match self.does {
+            Does::Slide(_) => "slide",
+            Does::Build { forward: true } => "build_next",
+            Does::Build { forward: false } => "build_back",
+            Does::Start { .. } => "start",
+            Does::Nothing | Does::HiddenAlready => "nothing",
+            Does::Say(_) => "say",
+            Does::Stay(_) => "stay",
+            Does::HideWords(_) => "hide_words",
+            Does::Select(_) => "select",
+            Does::Clear(_) => "clear",
+            Does::Audience(_) => "audience",
+            Does::Stage(_) => "stage",
+            Does::Continuous(_) => "continuous",
+            Does::View(_) => "view",
+        }
+    }
+}
+
+/// A layer as `clear` names it.
+fn layer_word(layer: sp_engine::Layer) -> String {
+    format!("{layer:?}").to_lowercase()
+}
+
+fn clearing_word(clearing: Clearing) -> String {
+    match clearing {
+        Clearing::All => "all".to_owned(),
+        Clearing::Layer(layer) => layer_word(layer),
+        Clearing::Announcements => "announcements".to_owned(),
+    }
+}
+
+fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
+    let id = parsed.spec.id;
+    // The command's first word as typed (`prev`, `back`), as its usage line starts with it.
+    let word = parsed.words.first().map(|word| word.to_lowercase()).unwrap_or_default();
+    let refuse = |text: String| Refusal::of(text, &word);
+    let switch = |change: Change, does: Does| Planned {
+        change,
+        against: Against::Nothing,
+        does,
+        after: After::Known(app.show.live().and_then(|at| Shown::of(app, at))),
+    };
+    let planned = match id {
+        "next" | "next.aim" | "previous" | "previous.aim" => {
+            let forward = id.starts_with("next");
+            let (words, aim) = aim_words(parsed.rest()).map_err(refuse)?;
+            if !words.is_empty() {
+                return Err(refuse(format!("{word} [--aim ITEM [--rev REV]]")));
+            }
+            let aim = aim.map(|aim| app.aimed_item(&aim)).transpose().map_err(refuse)?;
+            let decided = app.decide_step(forward, aim);
+            let (does, after) = foreseen_step(app, decided.as_ref());
+            let against = Against::Position(Position::of(&app.show, state(app)));
+            Planned { change: Change::Step { forward, aim, decided }, against, does, after }
+        }
+        "first" | "last" => {
+            let last = id == "last";
+            let (does, after) = foreseen(app, if last { Command::Last } else { Command::First });
+            Planned {
+                change: Change::Edge { last },
+                against: Against::Position(Position::of(&app.show, state(app))),
+                does,
+                after,
+            }
+        }
+        "go" => {
+            // `--rev` without `--aim` is refused before the song is looked for, as `control()`
+            // refuses it (`--aim` is `go.aim`'s).
+            aim_words(parsed.rest()).map_err(refuse)?;
+            let (song_words, slide_word) = go_words(&parsed.words);
+            let at = app.find_song_as_is(&song_words).map_err(refuse)?;
+            let slide = app.go_slide(at, slide_word.as_deref()).map_err(refuse)?;
+            let (does, after) = foreseen(app, Command::GoTo(SlideRef { presentation: at, slide }));
+            Planned {
+                change: Change::Go { song: at, word: slide_word, slide },
+                against: song_against(app, at),
+                does,
+                after,
+            }
+        }
+        "select" => {
+            let typed = parsed.rest().join(" ");
+            let at = app.find_song_as_is(&typed).map_err(refuse)?;
+            let title = app.show.presentations().get(at).map(|song| song.title.clone()).unwrap_or_default();
+            let after = After::Known(app.show.live().and_then(|at| Shown::of(app, at)));
+            Planned {
+                change: Change::Select { song: at },
+                against: song_against(app, at),
+                does: Does::Select(title),
+                after,
+            }
+        }
+        "hotkey" => {
+            let at = app.hotkey_slide(&parsed.words).map_err(refuse)?;
+            let (does, after) = foreseen(app, Command::GoTo(at));
+            let against = Against::Position(Position::of(&app.show, state(app)));
+            Planned { change: Change::HotKey { at }, against, does, after }
+        }
+        "words.hide" => {
+            let Some(live) = app.show.live() else {
+                return Err(refuse("Nothing is on screen: there are no words to hide.".to_owned()));
+            };
+            let already = app.show.words_hidden();
+            let shown = Shown::of(app, live);
+            let does = match (&shown, already) {
+                (Some(shown), false) => Does::HideWords(shown.clone()),
+                _ => Does::HiddenAlready,
+            };
+            let against = Against::Position(Position::of(&app.show, state(app)));
+            Planned { change: Change::HideWords { already }, against, does, after: After::Known(shown) }
+        }
+        "clear" => {
+            let what = parsed.rest().first().cloned().unwrap_or_else(|| "all".to_owned());
+            let clearing = clearing(&what).map_err(refuse)?;
+            let slides_off = matches!(clearing, Clearing::All | Clearing::Layer(sp_engine::Layer::Slides));
+            let after = After::Known(app.show.live().filter(|_| !slides_off).and_then(|at| Shown::of(app, at)));
+            Planned {
+                change: Change::Clear { clearing, what },
+                against: Against::Nothing,
+                does: Does::Clear(clearing),
+                after,
+            }
+        }
+        "audience" => {
+            let on = on_off(parsed.rest().first()).map_err(refuse)?;
+            switch(Change::Audience(on), Does::Audience(on))
+        }
+        "stage" => {
+            let on = on_off(parsed.rest().first()).map_err(refuse)?;
+            switch(Change::Stage(on), Does::Stage(on))
+        }
+        "continuous" => {
+            let on = on_off(parsed.rest().first()).map_err(refuse)?;
+            switch(Change::Continuous(on), Does::Continuous(on))
+        }
+        "view" => {
+            let at = view_numbered(parsed.rest().first().map(String::as_str).unwrap_or("")).map_err(refuse)?;
+            switch(Change::View(at), Does::View(at))
+        }
+        "announce.stop" => switch(Change::AnnounceStop, Does::Clear(Clearing::Announcements)),
+        other => return Err(Refusal(Reply::failed(format!("{other} has no plan in the show's rows.")))),
+    };
+    Ok(Plan { id, step: Step::Show(planned) })
+}
+
+fn state(app: &crate::App) -> Option<&HomeState> {
+    app.running.as_ref().map(|running| &running.home_state)
+}
+
+fn song_against(app: &crate::App, at: usize) -> Against {
+    match app.show.presentations().get(at) {
+        Some(song) => Against::Song { at, id: song.id, title: song.title.clone() },
+        None => Against::Nothing,
+    }
+}
+
+/// What a step `App::decide_step` decided does on screen when it is carried out
+/// (`App::carry_out_step`), and the slide on screen after it.
+fn foreseen_step(app: &crate::App, decided: Option<&Do>) -> (Does, After) {
+    let live = || After::Known(app.show.live().and_then(|at| Shown::of(app, at)));
+    let Some(decided) = decided else { return (Does::Nothing, live()) };
+    match decided {
+        // With Continuous on, the show's own Next at the end of a song goes on into the next
+        // item (`App::continue_playlist`, which `App::apply` asks).
+        Do::Show(Command::Next) => match app.goes_on_into() {
+            // As `App::start_commands` starts it; for anything else it starts nothing, and Next
+            // steps as ever.
+            Some((item, stops))
+                if match stops.get(item) {
+                    Some(Stop::Song { at, .. }) => crate::start_step(&app.show, *at, false).is_some(),
+                    Some(Stop::Passage | Stop::Media(Some(_))) => true,
+                    _ => false,
+                } =>
+            {
+                started(app, item, false, &stops, false)
+            }
+            _ => foreseen(app, Command::Next),
+        },
+        Do::Show(command) => foreseen(app, *command),
+        Do::Start { item, last } => started(app, *item, *last, &app.playlist_stops().0, true),
+        Do::Say(words) => (Does::Say(words.clone()), live()),
+        Do::Stay(end) => (Does::Stay(end.clone()), live()),
+    }
+}
+
+/// What a command given to the show does on screen ([`moves`]), and the slide on screen after.
+fn foreseen(app: &crate::App, command: Command) -> (Does, After) {
+    let live = || After::Known(app.show.live().and_then(|at| Shown::of(app, at)));
+    match moves(&app.show, command) {
+        Moves::Slide(at) => match Shown::of(app, at) {
+            Some(shown) => (Does::Slide(shown.clone()), After::Known(Some(shown))),
+            None => (Does::Nothing, live()),
+        },
+        Moves::Build { forward } => (Does::Build { forward }, live()),
+        Moves::Nothing => (Does::Nothing, live()),
+    }
+}
+
+/// What a command does on screen, as `Show::apply` does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moves {
+    /// This slide on screen (or back on, its words with it).
+    Slide(SlideRef),
+    /// The slide on screen's next build set going (`forward`), or its last taken back.
+    Build { forward: bool },
+    /// No slide put on: nowhere to go, or nothing that can be shown.
+    Nothing,
+}
+
+/// What `command` does on screen, read from the show as it is, as `Show::apply` then does it.
+/// The moves a live row makes (Next, Previous, First, Last, a slide or a step of a song's
+/// order); `Nothing` for any other.
+fn moves(show: &Show, command: Command) -> Moves {
+    let slide = |at: Option<SlideRef>| at.filter(|at| show.can_show(*at)).map_or(Moves::Nothing, Moves::Slide);
+    match command {
+        Command::Next if show.builds_left() => Moves::Build { forward: true },
+        Command::Next => slide(show.next_on_screen()),
+        Command::Previous if show.live().is_some() && show.build_step() > 0 => Moves::Build { forward: false },
+        Command::Previous => slide(show.previous_on_screen()),
+        Command::First => slide(show.edge_on_screen(false)),
+        Command::Last => slide(show.edge_on_screen(true)),
+        Command::GoTo(at) => slide(Some(at)),
+        Command::GoToStep { presentation, step } => {
+            let at = show.presentations().get(presentation).and_then(|song| song.order().get(step).copied());
+            slide(at.map(|slide| SlideRef { presentation, slide }))
+        }
+        _ => Moves::Nothing,
+    }
+}
+
+/// An item of the playlist in front started, as `App::start_item_as` starts it (`whole`), or as
+/// Next going on into it starts it (`App::continue_playlist`, which plays nothing on the
+/// Announcements layer): what it does on screen, and the slide on screen after.
+fn started(app: &crate::App, item: usize, last: bool, stops: &[Stop], whole: bool) -> (Does, After) {
+    let title = state(app)
+        .and_then(|state| state.services.front().items.get(item).map(|item| item.title().to_owned()))
+        .unwrap_or_default();
+    let live = || After::Known(app.show.live().and_then(|at| Shown::of(app, at)));
+    let start = |announced: bool, slide: Option<Shown>| Does::Start { item, title: title.clone(), announced, slide };
+    if whole && app.announced_item(item, stops).is_some() {
+        return (start(true, None), live());
+    }
+    match stops.get(item) {
+        Some(Stop::Song { at, .. }) => {
+            let slide = crate::start_step(&app.show, *at, last).and_then(|step| {
+                let slide = app.show.presentations().get(*at)?.order().get(step).copied()?;
+                Shown::of(app, SlideRef { presentation: *at, slide })
+            });
+            match slide {
+                Some(shown) => (start(false, Some(shown.clone())), After::Known(Some(shown))),
+                None => (Does::Nothing, live()),
+            }
+        }
+        Some(Stop::Media(Some(_))) => (start(false, None), live()),
+        Some(Stop::Passage) => (start(false, None), After::Unknown),
+        Some(Stop::MediaPlaylist(true)) if whole => (start(false, None), After::Unknown),
+        _ => (Does::Nothing, live()),
+    }
+}
+
+/// Whether what a plan was found against has moved since: its refusal, `changed`, naming what
+/// moved (`data.moved`).
+fn moved(show: &Show, state: Option<&HomeState>, against: &Against) -> Option<Refusal> {
+    let (part, what) = match against {
+        Against::Nothing => return None,
+        Against::Position(was) => {
+            if Position::of(show, state) == *was {
+                return None;
+            }
+            ("show", t("control.plan.show.on_screen", "What is on screen").to_owned())
+        }
+        Against::Song { at, id, title } => {
+            if show.presentations().get(*at).map(|song| song.id) == Some(*id) {
+                return None;
+            }
+            ("song", title.clone())
+        }
+    };
+    let text = tf(
+        "control.plan.moved",
+        "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
+        &[("what", &what)],
+    );
+    let mut reply = Reply::refused(Code::Changed, text);
+    reply.put("moved", json!([part]));
+    Some(Refusal(reply))
+}
+
+fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
+    let Step::Show(planned) = plan.step else {
+        return Err(Refusal(Reply::failed(format!("{} isn't one of the show's rows.", plan.id))));
+    };
+    if let Some(refused) = moved(&app.show, state(app), &planned.against) {
+        return Err(refused);
+    }
+    Ok(match planned.change {
+        Change::Step { aim, decided, .. } => {
+            let said = decided.and_then(|decided| app.carry_out_step(decided, aim));
+            // Staying at an end is marked in the data, so a page can leave it unsaid as the
+            // window does.
+            match said {
+                Some(said) if said.at_end => {
+                    Reply::with(format!("{} {}", said.words, app.live_words()), json!({ "at_end": true }))
+                }
+                Some(said) => Reply::done(format!("{} {}", said.words, app.live_words())),
+                None => Reply::done(app.live_words()),
+            }
+        }
+        Change::Edge { last } => {
+            app.apply(vec![if last { Command::Last } else { Command::First }]);
+            Reply::done(app.live_words())
+        }
+        Change::Go { song, word, slide } => {
+            // Its file read again first if it changed outside, as finding it by name always did;
+            // the slide is then found again in the song as read.
+            let slide = if app.freshen(song, false) {
+                app.go_slide(song, word.as_deref()).map_err(|text| Refusal::of(text, "go"))?
+            } else {
+                slide
+            };
+            app.go_song(song, slide)
+        }
+        Change::Select { song } => {
+            app.freshen(song, false);
+            app.select_song(song)
+        }
+        Change::HotKey { at } => app.show_slide(at),
+        Change::HideWords { already: true } => {
+            Reply::done(format!("The words are hidden already. {}", app.live_words()))
+        }
+        Change::HideWords { already: false } => {
+            app.key_action(KeyAction::HideWords);
+            if !app.show.words_hidden() {
+                return Err(Refusal::of("The words could not be hidden.".to_owned(), "words"));
+            }
+            Reply::done(format!("The words are hidden; the background and media stay. {}", app.live_words()))
+        }
+        Change::Clear { clearing, what } => app.clear(clearing, &what),
+        Change::Audience(on) => app.audience_on(on),
+        Change::Stage(on) => app.stage_on(on),
+        Change::Continuous(on) => app.set_continuous(on),
+        Change::View(at) => app.switch_view(at),
+        Change::AnnounceStop => app.announce_stop(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sp_model::parse_song_text;
+
+    use super::*;
+
+    fn a_show() -> Show {
+        Show::new(vec![
+            Arc::new(parse_song_text("One", "[Verse 1]\nA\n\n[Chorus]\nB\n\n[Ending]\nC\n")),
+            Arc::new(parse_song_text("Two", "[Verse 1]\nD\n\n[Ending]\nE\n")),
+        ])
+    }
+
+    fn at(presentation: usize, slide: usize) -> SlideRef {
+        SlideRef { presentation, slide }
+    }
+
+    /// A plan found against where the show stands is carried out while it still stands there,
+    /// and refused (`changed`, naming the show) once anything a step is decided from has moved:
+    /// the slide on screen, a build, the words hidden, the song shown, a song changed, or in the
+    /// window the open item, the playlist listed or in front, the Bible page, Continuous or the
+    /// pick. Nothing is carried out from wherever the show is now.
+    #[test]
+    fn a_plan_carried_out_after_the_show_moved_is_refused() {
+        let mut show = a_show();
+        show.apply(Command::GoTo(at(0, 1)));
+        let mut state = HomeState::default();
+        let against = Against::Position(Position::of(&show, Some(&state)));
+        assert!(moved(&show, Some(&state), &against).is_none(), "nothing moved");
+        type Moves = fn(&mut Show, &mut HomeState);
+        let changes: [(&str, Moves); 9] = [
+            ("the next slide", |show, _| _ = show.apply(Command::Next)),
+            ("a clear", |show, _| _ = show.apply(Command::Clear(sp_engine::Layer::Slides))),
+            ("the words hidden", |show, _| _ = show.apply(Command::HideWords)),
+            ("another song shown", |show, _| _ = show.apply(Command::Select(1))),
+            ("a song changed", |show, _| _ = show.replace_presentation(1, Arc::new(parse_song_text("Two", "F\n")))),
+            ("the open item", |_, state| state.services.chosen = Some(0)),
+            ("the playlist listed", |_, state| state.playlist_open = !state.playlist_open),
+            ("the Bible page", |_, state| state.bible_open = !state.bible_open),
+            ("Continuous", |_, state| state.continuous = !state.continuous),
+        ];
+        for (what, change) in changes {
+            let (mut show, mut state) = (a_show(), HomeState::default());
+            show.apply(Command::GoTo(at(0, 1)));
+            let against = Against::Position(Position::of(&show, Some(&state)));
+            change(&mut show, &mut state);
+            let Some(Refusal(refused)) = moved(&show, Some(&state), &against) else { panic!("{what}: not refused") };
+            assert_eq!(refused.code.as_deref(), Some("changed"), "{what}");
+            assert_eq!(refused.data["moved"], json!(["show"]), "{what}");
+            assert!(
+                refused.text.starts_with("What is on screen changed since this was planned"),
+                "{what}: {}",
+                refused.text
+            );
+        }
+        // A song named is found again by its id: moved, or another in its place, is refused.
+        let against = Against::Song { at: 1, id: show.presentations()[1].id, title: "Two".to_owned() };
+        assert!(moved(&show, Some(&state), &against).is_none());
+        show.replace_presentation(1, Arc::new(parse_song_text("Two", "D\n")));
+        let Some(Refusal(refused)) = moved(&show, Some(&state), &against) else { panic!("another song in its place") };
+        assert_eq!((refused.code.as_deref(), &refused.data["moved"]), (Some("changed"), &json!(["song"])));
+        // A switch, or a clear, does the same whatever the show is doing.
+        state.continuous = !state.continuous;
+        assert!(moved(&show, Some(&state), &Against::Nothing).is_none());
+    }
+
+    /// What each move is said to put on screen is what `Show::apply` then puts there, from each
+    /// place a show can stand: in a song, at either end, after a clear, with the words hidden,
+    /// with a build to set going or take back, past a switched-off slide, and a slide or step
+    /// that isn't there.
+    #[test]
+    fn each_move_puts_on_screen_what_it_said_it_would() {
+        fn check(show: &mut Show, command: Command, why: &str) {
+            let said = moves(show, command);
+            let before = show.live();
+            let changes = show.apply(command);
+            match said {
+                Moves::Slide(at) => assert_eq!(show.live(), Some(at), "{why}: {command:?}"),
+                Moves::Build { .. } => {
+                    assert!(changes.builds, "{why}: {command:?} set no build going");
+                    assert_eq!(show.live(), before, "{why}: {command:?}");
+                }
+                Moves::Nothing => {
+                    assert_eq!(show.live(), before, "{why}: {command:?}");
+                    assert!(!changes.builds, "{why}: {command:?}");
+                }
+            }
+        }
+        let every = [
+            Command::Next,
+            Command::Previous,
+            Command::First,
+            Command::Last,
+            Command::GoTo(at(0, 1)),
+            Command::GoTo(at(1, 1)),
+            Command::GoTo(at(0, 9)),
+            Command::GoTo(at(5, 0)),
+            Command::GoToStep { presentation: 0, step: 2 },
+            Command::GoToStep { presentation: 1, step: 7 },
+        ];
+        // Each move from each place.
+        type Place = fn(&mut Show);
+        let places: [(&str, Place); 7] = [
+            ("nothing shown yet", |_| {}),
+            ("in a song", |show| _ = show.apply(Command::GoTo(at(0, 1)))),
+            ("at its end", |show| _ = show.apply(Command::GoTo(at(0, 2)))),
+            ("at its start", |show| _ = show.apply(Command::GoTo(at(0, 0)))),
+            ("cleared at its end", |show| {
+                show.apply(Command::GoTo(at(0, 2)));
+                show.apply(Command::Clear(sp_engine::Layer::Slides));
+            }),
+            ("its words hidden at its end", |show| {
+                show.apply(Command::GoTo(at(0, 2)));
+                show.apply(Command::HideWords);
+            }),
+            ("another song shown", |show| {
+                show.apply(Command::GoTo(at(0, 1)));
+                show.apply(Command::Select(1));
+            }),
+        ];
+        for (why, place) in places {
+            for command in every {
+                let mut show = a_show();
+                place(&mut show);
+                check(&mut show, command, why);
+            }
+        }
+        // A switched-off slide is passed over, and goes on nowhere itself.
+        let mut song = parse_song_text("Off", "[Verse 1]\nA\n\n[Verse 2]\nB\n\n[Ending]\nC\n");
+        song.groups[1].slides[0].enabled = false;
+        for command in every.into_iter().chain([Command::GoTo(at(0, 1))]) {
+            let mut show = Show::new(vec![Arc::new(song.clone())]);
+            show.apply(Command::GoTo(at(0, 0)));
+            check(&mut show, command, "a switched-off slide");
+        }
+        // A click build: Next sets it going, Previous takes it back.
+        let mut song = parse_song_text("Song", "A\n\nB\n");
+        let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        song.groups[0].slides[0].objects[0].build_in = Some(click);
+        let mut show = Show::new(vec![Arc::new(song)]);
+        show.apply(Command::GoTo(at(0, 0)));
+        assert_eq!(moves(&show, Command::Next), Moves::Build { forward: true });
+        check(&mut show, Command::Next, "a build left");
+        assert_eq!(moves(&show, Command::Previous), Moves::Build { forward: false });
+        check(&mut show, Command::Previous, "a build to take back");
+        check(&mut show, Command::Next, "the build again");
+        check(&mut show, Command::Next, "then the slide after");
+    }
+
+    /// Working out a plan's position reads the show and the window and changes neither.
+    #[test]
+    fn finding_where_the_show_stands_changes_nothing() {
+        let mut show = a_show();
+        show.apply(Command::GoTo(at(0, 2)));
+        show.apply(Command::HideWords);
+        let state = HomeState::default();
+        let before = (show.live(), show.cursor(), show.step(), show.words_hidden(), show.version());
+        let first = Position::of(&show, Some(&state));
+        assert_eq!(Position::of(&show, Some(&state)), first, "the same each time");
+        assert_eq!((show.live(), show.cursor(), show.step(), show.words_hidden(), show.version()), before);
+    }
+}

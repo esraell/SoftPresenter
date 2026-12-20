@@ -1719,6 +1719,8 @@ mod tests {
             ("control.rs", "aimed_item", &[]),
             ("control.rs", "go_aimed", &[]),
             ("control.rs", "ctl_go", &[]),
+            ("control.rs", "go_words", &[]),
+            ("control.rs", "go_slide", &[]),
             ("control.rs", "ctl_select", &[]),
             ("control.rs", "ctl_announce", &["media", "media-playlist", "stop"]),
             ("control.rs", "find_media", &[]),
@@ -1726,6 +1728,7 @@ mod tests {
             ("control.rs", "find_song_as_is", &[]),
             ("show_cli.rs", "ctl_group", &["in"]),
             ("show_cli.rs", "ctl_hotkey", &[]),
+            ("show_cli.rs", "hotkey_slide", &[]),
             ("service_cli.rs", "ctl_search", &[]),
             // `song` is the fact left out of each slide's facts, not a word typed.
             ("slide_cli.rs", "ctl_slides", &["--full", "--json", "song"]),

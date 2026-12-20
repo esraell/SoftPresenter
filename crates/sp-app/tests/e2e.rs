@@ -4741,6 +4741,8 @@ fn the_live_moves_answer_as_they_always_have() {
         &["hotkey", "QQ"],
         &["go", "No Such Song"],
         &["go", "Alpha Hymn", "9"],
+        &["go", "Alpha Hymn", "--rev", "00"],
+        &["go", "Alpha Hymn", "--rev"],
         &["go", "Alpha Hymn", "2"],
         &["next"],
         &["next"],
@@ -4840,6 +4842,8 @@ fn the_live_moves_answer_as_they_always_have() {
         "hotkey QQ => usage: hotkey KEY   (one letter or digit) | on screen: nothing",
         "go No Such Song => not_found: No song called “No Such Song”. | on screen: nothing",
         "go Alpha Hymn 9 => failed: Alpha Hymn has 3 slides; there is no slide 9. | on screen: nothing",
+        "go Alpha Hymn --rev 00 => failed: --rev goes with --aim ITEM. | on screen: nothing",
+        "go Alpha Hymn --rev => failed: --rev REV: the playlist's rev as last seen | on screen: nothing",
         "go Alpha Hymn 2 => ok: On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
         "next => ok: On screen: Alpha Hymn, slide 3 of 3 (Ending). | on screen: Alpha Hymn 3",
         "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. On screen: Alpha Hymn, slide 3 of 3 (Ending). [at end] | on screen: Alpha Hymn 3",
@@ -4894,6 +4898,97 @@ fn the_live_moves_answer_as_they_always_have() {
     if said != expected {
         let lines: Vec<String> = said.iter().map(|line| format!("        {line:?},")).collect();
         panic!("the live moves answered:\n{}{}", lines.join("\n"), run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A dry run of a live move says what the screens would show after it and shows nothing; the
+/// real call then shows just that. Each move in turn: the dry run is a plan (`"dry_run":
+/// "plan"`), `status` is as it was after it, and the slide it names in `data.plan.live` is the
+/// one on screen after the real call (`null`: nothing). A move refused is refused alike by both,
+/// and neither names anything kept as changed.
+#[test]
+fn a_live_moves_dry_run_shows_nothing_and_the_real_call_shows_what_it_said() {
+    let Some(run) = Run::new("a_live_moves_dry_run_shows_nothing_and_the_real_call_shows_what_it_said") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    let alpha = song_text(&[("Verse 1", "Alpha one"), ("Bridge", "Alpha bridge"), ("Ending", "Alpha end")]);
+    copy.ok(&["song", "new", "Alpha Hymn", "--words", &alpha]);
+    let beta = song_text(&[("Verse 1", "Beta one"), ("Ending", "Beta end")]);
+    copy.ok(&["song", "new", "Beta Song", "--words", &beta]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha Hymn", "to", "Sunday"]);
+    copy.ok(&["playlist", "header", "Welcome", "in", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta Song", "to", "Sunday"]);
+    copy.ok(&["slide", "hotkey", "Alpha Hymn", "3", "A"]);
+    copy.ok(&["go", "Alpha Hymn", "1"]);
+    // The words of a plan, as a person reads them.
+    let dry = copy.sp(&["--dry-run", "next"]);
+    assert_eq!(dry.data["plan"]["words"], "Show slide 2 of Alpha Hymn (Bridge) on the audience screens.", "{dry:?}");
+    let moves: &[&[&str]] = &[
+        &["next"],
+        &["next"],
+        &["next"],
+        &["previous"],
+        &["words", "hide"],
+        &["words", "hide"],
+        &["next"],
+        &["first"],
+        &["hotkey", "Q"],
+        &["hotkey", "a"],
+        &["first"],
+        &["last"],
+        &["clear", "slide"],
+        &["next"],
+        &["last"],
+        &["continuous", "on"],
+        &["next"],
+        &["prev"],
+        &["back"],
+        &["next", "--aim", "3"],
+        &["previous", "--aim", "1"],
+        &["next", "--aim", "9"],
+        &["go", "Beta Song"],
+        &["go", "Alpha Hymn", "3"],
+        &["go", "Alpha Hymn", "7"],
+        &["select", "Beta Song"],
+        &["first"],
+        &["clear", "media"],
+        &["audience", "off"],
+        &["audience", "on"],
+        &["stage", "off"],
+        &["stage", "on"],
+        &["view", "bible"],
+        &["view", "service"],
+        &["continuous", "off"],
+        &["announce", "stop"],
+        &["clear"],
+        &["next"],
+        &["previous"],
+    ];
+    let held = |status: &Value| {
+        ["live", "words_hidden", "next_slide", "audience_on", "stage_on", "continuous", "playlist", "selected_song"]
+            .map(|fact| status[fact].clone())
+    };
+    for words in moves {
+        let before = copy.status();
+        let dry = copy.sp(&[&["--dry-run"][..], words].concat());
+        assert_eq!(held(&copy.status()), held(&before), "{words:?}: the dry run showed nothing{}", run.context());
+        let real = copy.sp(words);
+        let after = copy.status();
+        assert_eq!(dry.data["dry_run"], "plan", "{words:?}: {dry:?}");
+        assert_eq!((dry.ok, &dry.code), (real.ok, &real.code), "{words:?}: {dry:?} / {real:?}");
+        assert!(dry.data.get("changed").is_none() && real.data.get("changed").is_none(), "{dry:?} / {real:?}");
+        if !dry.ok {
+            assert_eq!(dry.text, real.text, "{words:?}: the dry run's refusal is the real call's");
+            continue;
+        }
+        let said = &dry.data["plan"]["live"];
+        let shown = &after["live"];
+        let named = |live: &Value| live.is_object().then(|| (live["song"].clone(), live["slide"].clone()));
+        assert_eq!(named(said), named(shown), "{words:?}: the plan {} / then on screen {shown}", dry.data["plan"]);
     }
     copy.quit().assert_clean(&run);
 }

@@ -377,6 +377,9 @@ const REDRAW: &[Part] = &[Part::Redraw];
 /// The playlist rows on plan and apply.
 const PLAYLISTS: super::perform::Run = super::playlists::RUN;
 
+/// The show's live moves on plan and apply.
+const SHOW: super::perform::Run = super::show::RUN;
+
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
 const fn row(id: &'static str, area: Area, words: &'static [&'static str], access: Access, reach: Reach) -> Spec {
@@ -921,11 +924,12 @@ pub const CATALOG: &[Spec] = &[
         .says("Every slide of a song with its objects and looks, in one go.")
         .ex(&["slides \"Amazing Grace\" --full"]),
     // Running the show.
-    row("next", Show, &["next"], Live, Everyone).room().says("The next slide on screen.").ex(&["next"]),
-    row("previous", Show, &["previous"], Live, Everyone).room().says("The slide before on screen.").ex(&["previous"]),
-    row("first", Show, &["first"], Live, Everyone).room().says("The open item's first slide on screen.").ex(&["first"]),
-    row("last", Show, &["last"], Live, Everyone).room().says("The open item's last slide on screen.").ex(&["last"]),
+    row("next", Show, &["next"], Live, Everyone).runs(&SHOW).room().says("The next slide on screen.").ex(&["next"]),
+    row("previous", Show, &["previous"], Live, Everyone).runs(&SHOW).room().says("The slide before on screen.").ex(&["previous"]),
+    row("first", Show, &["first"], Live, Everyone).runs(&SHOW).room().says("The open item's first slide on screen.").ex(&["first"]),
+    row("last", Show, &["last"], Live, Everyone).runs(&SHOW).room().says("The open item's last slide on screen.").ex(&["last"]),
     row("next.aim", Show, &["next"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
@@ -934,6 +938,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Next, as if that item of the playlist in front were the open one.")
         .ex(&["next --aim 2", "next --aim 2 --rev 0123456789abcdef"]),
     row("previous.aim", Show, &["previous"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
@@ -952,6 +957,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["go --aim 2", "go --aim 2 3"]),
     // The window's Hide the Words and Show Again keys, carried out as the keys are.
     row("words.hide", Show, &["words", "hide"], Live, Everyone)
+        .runs(&SHOW)
         .since(UNRELEASED)
         .says("The words off the slide on screen; its background and media stay.")
         .ex(&["words hide"]),
@@ -988,6 +994,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A group's first slide on screen.")
         .ex(&["group C", "group Chorus in \"Amazing Grace\""]),
     row("hotkey", Show, &["hotkey"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[Param::Words { key: "key", most: 1 }])
         .says("The slide with that hot key on screen.")
@@ -998,6 +1005,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Open a playlist's item as a click does, and a slide of it on screen.")
         .ex(&["playlist go 2", "playlist go 2 3 in Sunday"]),
     row("continuous", Show, &["continuous"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[ON_OFF])
         .says("After a song's last slide, go on to the playlist's next item, or not.")
@@ -1156,16 +1164,19 @@ pub const CATALOG: &[Spec] = &[
         .says("A test pattern on the audience screens, or none.")
         .ex(&["test bars", "test off"]),
     row("go", Show, &["go"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[SONG, OPT_SLIDE])
         .says("Put a song's slide on screen.")
         .ex(&["go \"Amazing Grace\"", "go \"Amazing Grace\" 2"]),
     row("select", Show, &["select"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[SONG])
         .says("Show a song's slides in the window without putting anything on screen.")
         .ex(&["select \"Amazing Grace\""]),
     row("clear", Show, &["clear"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[Param::Optional(&Param::Choice {
             key: "layer",
@@ -1185,11 +1196,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Take everything off the screens, or one layer.")
         .ex(&["clear", "clear all", "clear slide"]),
     row("audience", Show, &["audience"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[ON_OFF])
         .says("Switch the audience screens on or off.")
         .ex(&["audience on"]),
     row("stage", Show, &["stage"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[ON_OFF])
         .says("Switch the stage screens on or off.")
@@ -1200,6 +1213,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Show each screen's name on it, or stop.")
         .ex(&["identify on"]),
     row("view", Show, &["view"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .params(&[Param::Choice { key: "view", values: &["service", "bible", "edit", "themes", "show"] }])
         .says("Which view the operator's window shows.")
@@ -1720,6 +1734,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Play a media playlist on the Announcements layer.")
         .ex(&["announce media-playlist Loop"]),
     row("announce.stop", Show, &["announce", "stop"], Live, Everyone)
+        .runs(&SHOW)
         .room()
         .says("Stop what plays on the Announcements layer.")
         .ex(&["announce stop"]),

@@ -412,6 +412,15 @@ const MAX_ACTION_CHAIN: u8 = 3;
 /// The slide on screen as the screens are sent it (`Frame::slide`): as it is, words and all,
 /// for the stage screens keep them while they are hidden. The audience screens and the Program
 /// preview draw it without them then (`Frame::words_hidden`, `output::drawn_slide`).
+/// The step of its play order a song of the playlist starts at: its first slide that isn't
+/// switched off, or its last when `last` (Previous going back into it).
+pub(crate) fn start_step(show: &Show, at: usize, last: bool) -> Option<usize> {
+    let song = show.presentations().get(at)?;
+    let order = song.order();
+    let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
+    if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }
+}
+
 fn frame_slide(show: &Show) -> Option<Arc<Slide>> {
     show.live_slide().map(|(_, slide)| Arc::new(slide.clone()))
 }
@@ -7665,7 +7674,15 @@ impl App {
     /// keeps its own open item and picks and must not move the window's. An item it starts goes
     /// on screen without becoming the window's open item.
     pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Option<running::Said> {
-        match self.decide_step(forward, aim)? {
+        let decided = self.decide_step(forward, aim)?;
+        self.carry_out_step(decided, aim)
+    }
+
+    /// A step `decide_step` decided (with `aim`, for a remote page), carried out: the one place
+    /// Next and Previous are, for the keys (`step_aimed`) and for a plan of `next` or `previous`
+    /// carried out (`commands::show`). What was said instead, if anything was.
+    pub(crate) fn carry_out_step(&mut self, decided: running::Do, aim: Option<usize>) -> Option<running::Said> {
+        match decided {
             running::Do::Show(command) => self.apply(vec![command]),
             running::Do::Start { item, last } => self.start_item_as(item, last, aim.is_none()),
             running::Do::Say(words) => {
@@ -8079,11 +8096,7 @@ impl App {
     ) -> Option<Vec<Command>> {
         let commands = match stops.get(item)? {
             running::Stop::Song { at, .. } => {
-                let song = self.show.presentations().get(*at)?;
-                let order = song.order();
-                let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
-                let step = if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }?;
-                vec![Command::GoToStep { presentation: *at, step }]
+                vec![Command::GoToStep { presentation: *at, step: start_step(&self.show, *at, last)? }]
             }
             running::Stop::Passage => vec![Command::GoTo(self.open_passage_now(item, last)?)],
             running::Stop::Media(Some(at)) => vec![Command::ShowMedia(*at)],

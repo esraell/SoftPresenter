@@ -2987,7 +2987,7 @@ pub struct Aim {
 }
 
 /// Takes `--aim ITEM` and `--rev REV` out of a command's words: the words left, and the aim.
-fn aim_words(words: &[String]) -> Result<(Vec<String>, Option<Aim>), String> {
+pub(crate) fn aim_words(words: &[String]) -> Result<(Vec<String>, Option<Aim>), String> {
     let mut left = Vec::new();
     let (mut item, mut rev) = (None, None);
     let mut words = words.iter();
@@ -3007,12 +3007,61 @@ fn aim_words(words: &[String]) -> Result<(Vec<String>, Option<Aim>), String> {
     }
 }
 
-fn on_off(word: Option<&String>) -> Result<bool, String> {
+pub(crate) fn on_off(word: Option<&String>) -> Result<bool, String> {
     match word.map(|w| w.to_lowercase()).as_deref() {
         Some("on") => Ok(true),
         Some("off") => Ok(false),
         _ => Err("Say on or off.".to_owned()),
     }
+}
+
+/// `go SONG [SLIDE]`'s words: the song's, and the slide's, when the last word is a slide's
+/// number (or its id, `#3f2a`) and there is a song before it.
+pub(crate) fn go_words(args: &[String]) -> (String, Option<String>) {
+    let last = args.last().filter(|word| {
+        args.len() > 2 && (word.parse::<usize>().is_ok() || crate::commands::ids::id_typed(word).is_some())
+    });
+    match last {
+        Some(word) => (rest(&args[..args.len() - 1], 1), Some(word.clone())),
+        None => (rest(args, 1), None),
+    }
+}
+
+/// What `clear WHAT` takes off the screens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Clearing {
+    All,
+    Layer(Layer),
+    Announcements,
+}
+
+/// What `clear WHAT` takes off, as typed in any case; refused when it names no layer.
+pub(crate) fn clearing(what: &str) -> Result<Clearing, String> {
+    Ok(match what.to_lowercase().as_str() {
+        "all" => Clearing::All,
+        "slide" | "slides" => Clearing::Layer(Layer::Slides),
+        "media" => Clearing::Layer(Layer::Media),
+        "props" => Clearing::Layer(Layer::Props),
+        "messages" | "message" => Clearing::Layer(Layer::Messages),
+        "audio" => Clearing::Layer(Layer::Audio),
+        "announcements" | "announcement" => Clearing::Announcements,
+        other => return Err(format!("Clear what? \u{201c}{other}\u{201d} isn't a layer.")),
+    })
+}
+
+/// The window's views, by their numbers (`HomeState::view_request`).
+pub(crate) const VIEWS: [&str; 4] = ["Service", "Edit", "Bible", "Themes"];
+
+/// The number of the view `view WHICH` names, as typed in any case.
+pub(crate) fn view_numbered(which: &str) -> Result<usize, String> {
+    Ok(match which.to_lowercase().as_str() {
+        // "show" is the Service view's old name, kept for scripts written with it.
+        "service" | "show" => 0,
+        "edit" => 1,
+        "bible" => 2,
+        "themes" => 3,
+        _ => return Err("Which view: service, bible, edit or themes?".to_owned()),
+    })
 }
 
 /// A playlist place can be sent with the order revision as last seen. Item aims use their
@@ -3209,20 +3258,14 @@ impl crate::App {
             },
             "select" => self.ctl_select(&rest(args, 1)),
             "clear" => self.ctl_clear(args.get(1).map(String::as_str).unwrap_or("all")),
-            "audience" => on_off(args.get(1)).map(|on| {
-                self.apply(vec![Command::SetOutputEnabled(on)]);
-                Reply::done(format!("The audience screens are {}.", if on { "on" } else { "off" }))
-            }),
+            "audience" => on_off(args.get(1)).map(|on| self.audience_on(on)),
             "stage" if self.ctl_stage_more_applies(args) => self.ctl_stage_more(args).unwrap_or_else(|| {
                 Err("stage on|off | stage message TEXT|clear | stage layout SCREEN LAYOUT | stage objects LAYOUT | \
                      stage picture LAYOUT main|SCREEN|off | stage frame LAYOUT OBJECT x= y= w= h= | \
                      stage layout new|duplicate|delete|rename|move …"
                     .to_owned())
             }),
-            "stage" => on_off(args.get(1)).map(|on| {
-                self.with_state(|state| state.stage_on = on);
-                Reply::done(format!("The stage screens are {}.", if on { "on" } else { "off" }))
-            }),
+            "stage" => on_off(args.get(1)).map(|on| self.stage_on(on)),
             "identify" => on_off(args.get(1)).map(|on| {
                 self.with_state(|state| state.identify = on);
                 Reply::done(if on { "Identifying the screens." } else { "Stopped identifying the screens." })
@@ -4283,36 +4326,52 @@ impl crate::App {
     }
 
     fn ctl_go(&mut self, args: &[String]) -> Result<Reply, String> {
-        // The last word is the slide's number (or its id, `#3f2a`), when it is one and there is a
-        // song before it.
-        let last = args.last().filter(|word| {
-            args.len() > 2 && (word.parse::<usize>().is_ok() || crate::commands::ids::id_typed(word).is_some())
-        });
-        let (song_words, slide) = match last {
-            Some(word) => (rest(&args[..args.len() - 1], 1), Some(word.clone())),
-            None => (rest(args, 1), None),
-        };
+        let (song_words, slide) = go_words(args);
         let at = self.find_song(&song_words)?;
-        let song = self.show.presentations().get(at).ok_or("That song is gone.")?.clone();
+        let slide = self.go_slide(at, slide.as_deref())?;
+        Ok(self.go_song(at, slide))
+    }
+
+    /// The slide of the song at `at` that `go SONG [SLIDE]` puts on screen: the one of that
+    /// number or id, else its first in the order sung that isn't switched off.
+    pub(crate) fn go_slide(&self, at: usize, slide: Option<&str>) -> Result<usize, String> {
+        let song = self.show.presentations().get(at).ok_or("That song is gone.")?;
         if song.slide_count() == 0 {
             return Err(format!("{} has no slides.", song.title));
         }
-        let slide = match slide {
-            Some(word) => match (crate::slide_cli::slide_by_id(&song, &word)?, word.parse::<usize>()) {
+        Ok(match slide {
+            Some(word) => match (crate::slide_cli::slide_by_id(song, word)?, word.parse::<usize>()) {
                 (Some(index), _) => index,
                 (None, Ok(number)) if (1..=song.slide_count()).contains(&number) => number - 1,
-                (None, _) => return Err(no_such_slide(&song.title, song.slide_count(), &word)),
+                (None, _) => return Err(no_such_slide(&song.title, song.slide_count(), word)),
             },
             None => song.order().into_iter().find(|s| song.slide(*s).is_some_and(|(_, sl)| sl.enabled)).unwrap_or(0),
-        };
+        })
+    }
+
+    /// `go SONG [SLIDE]` carried out, once both are found: the song shown in the window, and the
+    /// slide on screen. Its reply.
+    pub(crate) fn go_song(&mut self, at: usize, slide: usize) -> Reply {
         self.with_state(|state| state.show_from_item(None));
         self.apply(vec![Command::Select(at), Command::GoTo(SlideRef { presentation: at, slide })]);
-        Ok(Reply::done(self.live_words()))
+        Reply::done(self.live_words())
+    }
+
+    /// `audience on|off` carried out, and its reply.
+    pub(crate) fn audience_on(&mut self, on: bool) -> Reply {
+        self.apply(vec![Command::SetOutputEnabled(on)]);
+        Reply::done(format!("The audience screens are {}.", if on { "on" } else { "off" }))
+    }
+
+    /// `stage on|off` carried out, and its reply.
+    pub(crate) fn stage_on(&mut self, on: bool) -> Reply {
+        self.with_state(|state| state.stage_on = on);
+        Reply::done(format!("The stage screens are {}.", if on { "on" } else { "off" }))
     }
 
     /// The place in the playlist in front of the item an aim names, if the playlist is as the
     /// aim last saw it.
-    fn aimed_item(&self, aim: &Aim) -> Result<usize, String> {
+    pub(crate) fn aimed_item(&self, aim: &Aim) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let list = state.services.front();
         // An item's `uid` names it exactly, wherever it has been moved to since: no `--rev` needed.
@@ -4473,44 +4532,61 @@ impl crate::App {
 
     fn ctl_select(&mut self, typed: &str) -> Result<Reply, String> {
         let at = self.find_song(typed)?;
+        Ok(self.select_song(at))
+    }
+
+    /// `select SONG` carried out, once the song is found: its slides shown in the window, the
+    /// playlist's open item and the Bible page left. Its reply.
+    pub(crate) fn select_song(&mut self, at: usize) -> Reply {
         self.apply(vec![Command::Select(at)]);
         self.with_state(|state| {
             state.bible_open = false;
             state.services.chosen = None;
         });
         let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
-        Ok(Reply::done(format!("Showing {title}'s slides.")))
+        Reply::done(format!("Showing {title}'s slides."))
     }
 
     fn ctl_clear(&mut self, what: &str) -> Result<Reply, String> {
-        match what.to_lowercase().as_str() {
-            "all" => self.apply(vec![Command::ClearAll]),
-            "slide" | "slides" => self.apply(vec![Command::Clear(Layer::Slides)]),
-            "media" => self.apply(vec![Command::Clear(Layer::Media)]),
-            "props" => self.apply(vec![Command::Clear(Layer::Props)]),
-            "messages" | "message" => self.apply(vec![Command::Clear(Layer::Messages)]),
-            "audio" => self.apply(vec![Command::Clear(Layer::Audio)]),
-            "announcements" | "announcement" => {
-                self.with_state(|state| state.announcement_request = Some(None));
-                self.handle_announcement();
-            }
-            other => return Err(format!("Clear what? \u{201c}{other}\u{201d} isn't a layer.")),
+        let clearing = clearing(what)?;
+        Ok(self.clear(clearing, what))
+    }
+
+    /// `clear WHAT` carried out, once what it takes off is found; the reply names it `what`, as
+    /// typed.
+    pub(crate) fn clear(&mut self, clearing: Clearing, what: &str) -> Reply {
+        match clearing {
+            Clearing::All => self.apply(vec![Command::ClearAll]),
+            Clearing::Layer(layer) => self.apply(vec![Command::Clear(layer)]),
+            Clearing::Announcements => self.stop_announcements(),
         }
-        Ok(Reply::done(format!("Cleared {what}.")))
+        Reply::done(format!("Cleared {what}."))
+    }
+
+    /// The Announcements layer taken off, as its Stop does: for `clear announcements` and
+    /// `announce stop`.
+    pub(crate) fn stop_announcements(&mut self) {
+        self.with_state(|state| state.announcement_request = Some(None));
+        self.handle_announcement();
+    }
+
+    /// `announce stop` carried out, and its reply.
+    pub(crate) fn announce_stop(&mut self) -> Reply {
+        self.stop_announcements();
+        Reply::done("The Announcements layer is clear.")
     }
 
     fn ctl_view(&mut self, which: &str) -> Result<Reply, String> {
-        let at = match which.to_lowercase().as_str() {
-            // "show" is the Service view's old name, kept for scripts written with it.
-            "service" | "show" => 0,
-            "edit" => 1,
-            "bible" => 2,
-            "themes" => 3,
-            _ => return Err("Which view: service, bible, edit or themes?".to_owned()),
-        };
+        let at = view_numbered(which)?;
+        Ok(self.switch_view(at))
+    }
+
+    /// `view WHICH` carried out, once the view is found by its number (`view_numbered`). Its
+    /// reply.
+    pub(crate) fn switch_view(&mut self, at: usize) -> Reply {
         self.with_state(|state| state.view_request = Some(at));
-        let name = ["Service", "Edit", "Bible", "Themes"][at];
-        Ok(Reply::done(format!("Switching to the {name} view.")))
+        let name = VIEWS[at];
+        Reply::done(format!("Switching to the {name} view."))
     }
 
     /// Each screen, and what it is doing: filling a display, in a window, sending over NDI, or
@@ -5632,9 +5708,7 @@ impl crate::App {
         use crate::announcements::Announce;
         let typed = rest(args, 1);
         if typed.eq_ignore_ascii_case("stop") || typed.trim().is_empty() {
-            self.with_state(|state| state.announcement_request = Some(None));
-            self.handle_announcement();
-            return Ok(Reply::done("The Announcements layer is clear."));
+            return Ok(self.announce_stop());
         }
         let (what, name) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("media") if args.len() > 2 => {
