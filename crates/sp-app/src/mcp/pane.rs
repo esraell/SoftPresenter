@@ -10,8 +10,11 @@ use std::sync::mpsc::Receiver;
 
 use egui::{Rect, Sense, pos2, vec2};
 
+use std::time::Instant;
+
 use super::Switches;
 use super::connect::{self, App, Company, Done, Place, Stands};
+use super::grant::{Holder, Refusal, Token, Who};
 use crate::cli_install::Tone;
 use crate::home::settings::parts::{self, Pick, Picture};
 use crate::i18n::{t, tf};
@@ -50,6 +53,11 @@ pub struct View {
     /// draws ([`View::give_full_control`]): no command, page, assistant or saved file reaches it,
     /// and it is over when the app quits.
     grants: super::grant::Grants,
+    /// Hold: changes to the screens from every assistant refused (`sp agents hold on|off`), in
+    /// memory only.
+    hold: super::grant::Hold,
+    /// The sessions the window has been told hold Full control, by id, since it was chosen.
+    told_sessions: Vec<String>,
     /// The question that chooses Full control is open, in the card.
     asking: bool,
     /// The words of the notices that say an assistant has full control, raised since it was
@@ -86,6 +94,9 @@ pub fn staged_notice() -> String {
 
 /// The most assistants kept by name; more connect without being listed.
 const MOST_HEARD: usize = 16;
+
+/// The most sessions remembered as named in the window under Full control.
+const MOST_TOLD: usize = 64;
 
 /// A look of the card a capture run draws, for a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +167,24 @@ enum Click {
 impl View {
     /// The switches as last saved, both off when nothing was.
     pub fn load() -> View {
-        View { switches: Switches::load(), ..View::default() }
+        let mut view = View { switches: Switches::load(), ..View::default() };
+        #[cfg(debug_assertions)]
+        view.answer_for_a_test_copy();
+        view
+    }
+
+    /// The question that chooses Full control, answered Give full control as the copy starts, in
+    /// a test copy with `SOFTPRESENTER_FULL_CONTROL_TEST` set, for the agent contract's tests of
+    /// what a session under Full control may do (a test has no pointer to click with). Only in a
+    /// build with debug assertions (what `cargo test` builds; never a release, a development
+    /// build or a pre-release), and only in a test copy (`testing_aids::set` asks for
+    /// `SOFTPRESENTER_DATA` first). Everywhere else the question's key, clicked, is the one way.
+    #[cfg(debug_assertions)]
+    fn answer_for_a_test_copy(&mut self) {
+        if crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
+            crate::applog::event("mcp", "Testing aid: Full control chosen as the test copy started");
+            self.give_full_control();
+        }
     }
 
     /// Whether Full control is the choice now: what the policy asks before every request from an
@@ -180,6 +208,7 @@ impl View {
         for heard in &mut self.heard {
             heard.told_full = false;
         }
+        self.told_sessions.clear();
         crate::applog::event("mcp", "Full control chosen in the window");
     }
 
@@ -189,6 +218,7 @@ impl View {
         let was = self.grants.offered();
         self.grants.revoke_all();
         self.grants.set_offered(false);
+        self.told_sessions.clear();
         self.asking = false;
         // The notices that said who had it are taken out: they are no longer so.
         self.withdrawn.append(&mut self.full_notices);
@@ -269,6 +299,119 @@ impl View {
             }
             None => None,
         }
+    }
+
+    /// A new session, for an `sp mcp` that said hello while assistants are let in (the caller
+    /// asks the switches): its token, for that process alone, and who it is.
+    pub fn hello(&mut self, name: &str, now: Instant) -> Result<(Token, Who), Refusal> {
+        self.grants.grant_session(name, super::grant::LONGEST_GRANT, now)
+    }
+
+    /// The session a request's token names, at any level: who sent it. Never what the request
+    /// says of itself.
+    pub fn session(&mut self, token: Option<&str>, now: Instant) -> Option<Who> {
+        self.grants.session(token, now)
+    }
+
+    /// Whether a request from a session may go on under Full control, right before it is carried
+    /// out: the grant, the never-list, then Hold and the session's rate for a change to the
+    /// screens (`live`); `count` false for a check, which takes nothing from the rate.
+    pub fn admit(
+        &mut self,
+        token: &str,
+        args: &[String],
+        live: bool,
+        count: bool,
+        now: Instant,
+    ) -> Result<Who, Refusal> {
+        self.grants.admit(super::grant::Caller::Session(token), args, live, count, &self.hold, now)
+    }
+
+    /// Hold's refusal of a change to the screens, while Hold is on: for an assistant at every
+    /// level.
+    pub fn hold_refusal(&self) -> Option<Refusal> {
+        self.hold.refusal()
+    }
+
+    /// Turns Hold on or off (`sp agents hold on|off`, at the computer). Whether it changed.
+    pub fn set_hold(&mut self, on: bool, now: Instant) -> bool {
+        let was = self.hold.since().is_some();
+        if on {
+            self.hold.hold(now);
+        } else {
+            self.hold.release();
+        }
+        if was != on {
+            crate::applog::event("mcp", if on { "Agents put on hold" } else { "Agents' hold released" });
+        }
+        was != on
+    }
+
+    /// Whether Hold is on, and since when.
+    pub fn held_since(&self) -> Option<Instant> {
+        self.hold.since()
+    }
+
+    /// The sessions held now, with the time each has left (`sp agents status`).
+    pub fn sessions(&mut self, now: Instant) -> Vec<Holder> {
+        self.grants.holders(now)
+    }
+
+    /// A session said hello, or sent a request: the notice to raise in the window, if this is
+    /// news. Under Full control each session is named once, and a second session under a name
+    /// already named is said too, as another: any program on the computer can say a hello of its
+    /// own, and the window is where the person sees how many hold Full control. Below it, an
+    /// assistant is named once by its name, as [`View::heard_from`] does.
+    pub fn heard_from_session(&mut self, who: &Who) -> Option<Connected> {
+        // Cleaned already, when the session was made (`shown_tool`, which names none so).
+        let name = Some(who.client.trim()).filter(|name| !name.is_empty() && *name != "(unnamed)").map(str::to_owned);
+        if !self.full_control() {
+            return self.heard_from(name.as_deref());
+        }
+        if self.told_sessions.contains(&who.id) {
+            return None;
+        }
+        if self.told_sessions.len() >= MOST_TOLD {
+            self.told_sessions.remove(0);
+        }
+        self.told_sessions.push(who.id.clone());
+        let quoted = |name: &str| format!("\u{201c}{name}\u{201d}");
+        let again = match &name {
+            Some(name) => self.heard.iter().any(|heard| heard.name == *name && heard.told_full),
+            None => self.heard.iter().any(|heard| heard.told_full),
+        };
+        let listed = self.heard.iter().position(|heard| Some(&heard.name) == name.as_ref());
+        match listed {
+            Some(at) => self.heard[at].told_full = true,
+            None if self.heard.len() < MOST_HEARD => {
+                self.heard.push(Heard { name: name.clone().unwrap_or_default(), told_full: true });
+            }
+            None => {}
+        }
+        let words = match (name, again) {
+            (Some(name), false) => tf(
+                "mcp.notice.full",
+                "{name} is connected as an AI assistant with full control of SoftPresenter. To end it, press Stop assistants.",
+                &[("name", &quoted(&name))],
+            ),
+            (Some(name), true) => tf(
+                "mcp.notice.full.again",
+                "Another session of {name} has full control of SoftPresenter. To end it, press Stop assistants.",
+                &[("name", &quoted(&name))],
+            ),
+            (None, false) => t(
+                "mcp.notice.full.unnamed",
+                "An AI assistant has full control of SoftPresenter. To end it, press Stop assistants.",
+            )
+            .to_owned(),
+            (None, true) => t(
+                "mcp.notice.full.again.unnamed",
+                "Another AI assistant session has full control of SoftPresenter. To end it, press Stop assistants.",
+            )
+            .to_owned(),
+        };
+        self.full_notices.push(words.clone());
+        Some(Connected { full: true, words })
     }
 
     /// The notices to take out of the window's list: those that said an assistant has full
@@ -1209,12 +1352,24 @@ mod tests {
         let code = |file: &'static str| file.split("#[cfg(test)]").next().unwrap_or_default();
         let pane = code(include_str!("pane.rs"));
         assert_eq!(pane.matches("set_offered(true)").count(), 1, "switched on once");
-        assert_eq!(pane.matches("give_full_control()").count(), 1, "by one call");
+        assert_eq!(pane.matches("give_full_control()").count(), 2, "by the question's call, and a test copy's answer");
         let call = pane.find("view.give_full_control()").expect("the question's call");
         let before = &pane[..call];
         assert!(before.rfind("fn question(").is_some_and(|at| !before[at..].contains("\nfn ")), "inside the question");
         let lead = &before[before.len().saturating_sub(120)..];
         assert!(lead.contains("clicked_by_pointer(&given)"), "by the pointer's click on its key: {lead}");
+        // The other: the question answered as a test copy starts, behind its switch, in a build
+        // with debug assertions only (never a release), asked once, as the card is loaded.
+        let answer = pane.find("self.give_full_control()").expect("a test copy's answer");
+        let before = &pane[..answer];
+        let at = before.rfind("fn answer_for_a_test_copy(").expect("in its own function");
+        assert!(!before[at..].contains("\n    fn "), "inside it");
+        assert!(before[at..].contains("testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"), "behind the switch");
+        assert!(before[..at].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
+        assert_eq!(pane.matches("answer_for_a_test_copy()").count(), 1, "asked from one place");
+        let asked = pane.find("view.answer_for_a_test_copy()").expect("asked as the card is loaded");
+        assert!(pane[..asked].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
+        assert!(crate::testing_aids::TEST_COPY_ONLY.contains(&"SOFTPRESENTER_FULL_CONTROL_TEST"));
         for (name, file) in [
             ("mcp.rs", include_str!("../mcp.rs")),
             ("policy.rs", include_str!("policy.rs")),
@@ -1288,6 +1443,63 @@ mod tests {
             view.heard_from(Some(&format!("made-up-{n}")));
         }
         assert!(view.heard.len() <= MOST_HEARD);
+    }
+
+    /// Under Full control each session is named once, and a second session under a name already
+    /// named is said as another, so the person sees how many hold it; below it, a name once.
+    #[test]
+    fn each_session_with_full_control_is_named_and_a_second_one_is_said_as_another() {
+        let who = |id: &str, name: &str| Who {
+            kind: super::super::grant::WhoKind::Assistant,
+            id: id.to_owned(),
+            client: super::super::shown_tool(name),
+        };
+        let mut view = View::default();
+        assert_eq!(view.heard_from_session(&who("a0", "")), None, "below Full control, no name says nothing");
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named");
+        assert!(!said.full && said.words.contains("connected to SoftPresenter as an AI assistant"), "{}", said.words);
+        assert_eq!(view.heard_from_session(&who("a2", "claude-code")), None, "below Full control, a name once");
+        view.give_full_control();
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named with full control");
+        assert!(said.full && said.words.starts_with("\u{201c}claude-code\u{201d} is connected"), "{}", said.words);
+        assert_eq!(view.heard_from_session(&who("a1", "claude-code")), None, "once");
+        let said = view.heard_from_session(&who("a2", "claude-code")).expect("another");
+        assert!(
+            said.full && said.words.starts_with("Another session of \u{201c}claude-code\u{201d}"),
+            "{}",
+            said.words
+        );
+        let said = view.heard_from_session(&who("a3", "")).expect("unnamed");
+        assert!(said.words.starts_with("Another AI assistant session"), "{}", said.words);
+        // Each is a warning Stop takes out; given again, each is named again.
+        assert_eq!(view.full_notices.len(), 3);
+        view.stop();
+        assert_eq!(view.take_withdrawn().len(), 3);
+        view.give_full_control();
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named again");
+        assert!(said.words.starts_with("\u{201c}claude-code\u{201d} is connected"), "{}", said.words);
+        for n in 0..200 {
+            view.heard_from_session(&who(&format!("s{n}"), "x"));
+        }
+        assert!(view.told_sessions.len() <= MOST_TOLD);
+    }
+
+    /// Hold is the computer's: on and off, and said once each.
+    #[test]
+    fn hold_refuses_changes_to_the_screens_until_released() {
+        let mut view = View::default();
+        let now = Instant::now();
+        assert!(view.hold_refusal().is_none() && view.held_since().is_none());
+        assert!(view.set_hold(true, now));
+        assert!(!view.set_hold(true, now), "on already");
+        assert_eq!(view.hold_refusal().map(|refusal| refusal.code), Some(crate::commands::codes::Code::Held));
+        assert_eq!(view.held_since(), Some(now));
+        // Stop assistants leaves Hold as it is: it is the operator's, until released.
+        view.stop();
+        assert!(view.hold_refusal().is_some());
+        assert!(view.set_hold(false, now));
+        assert!(!view.set_hold(false, now));
+        assert!(view.hold_refusal().is_none());
     }
 
     #[test]

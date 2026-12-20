@@ -35,12 +35,31 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     items, a web page on a slide, and whatever the command catalog keeps at the computer for
     every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
-    **Stop assistants**. Either ends it for every assistant at once and puts the choice back to
-    the one made before; so does choosing another level.
+    **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at
+    once and puts the choice back to the one made before; so does choosing another level.
+  - At most 5 changes to the screens a second from each session; more are refused with
+    `rate_limited` and `retry_after_ms`.
+  - Whether a macro runs when SoftPresenter opens, and the steps of one that does, are set at the
+    computer: they would run after full control has ended (it ends at quit).
 
-When an assistant connects, `sp mcp` tells the app the name the assistant app gives for itself
-(`agent hello NAME`), and the window says so in a notice. With Full control the notice is a
-warning that a remote page or an assistant can't clear.
+When an assistant connects, `sp mcp` says hello to the app with the name the assistant app gives
+for itself (`agent hello NAME`), and the window says so in a notice. With Full control the notice
+is a warning that a remote page or an assistant can't clear, and a second session under a name
+already named is said as another. The app answers the hello with a session: a random token that
+goes to that `sp mcp` alone (never to the assistant, the log or a notice), sent with each request
+after, and a random id that names the session. Who sent a request is the session its token
+names, never what the request says of itself: the log, Undo and the notices name it by that.
+While Full control is the choice a request needs a session; at any level a token that names none
+(it ran out after 12 hours, was ended by Stop assistants or another level, or came from before
+the app was last opened) is refused, and `sp mcp` says hello again for a new one.
+
+**Hold** (`sp agents hold on|off`, at the computer): while on, every change to the screens from
+every assistant is refused with `held`, at every level; editing and reading go on, so an
+assistant can prepare during a service without touching the screens.
+
+**Undo one session's changes** (`sp agents undo SESSION`, at the computer; `sp agents status`
+lists the sessions): takes back what that session changed, newest first, until a change someone
+else made after it to the same kind of thing, where it stops. See [cli.md](cli.md).
 
 Under the choice, two short lists say what it allows and what is never allowed.
 
@@ -325,7 +344,7 @@ and the assistant is answered as before. More than 120 calls a minute isn't kept
 | Field | Holds |
 |---|---|
 | `at` | When, in milliseconds since 1970 |
-| `who` | `kind` (`assistant`), `id` (a random id each `sp mcp` makes when it starts: it names the session and grants nothing) and `client` (the name the assistant's app gave, cleaned) |
+| `who` | `kind` (`assistant`), `id` (the session's random id, made by the app at the `sp mcp`'s hello: it names the session and grants nothing) and `client` (the name its hello gave, cleaned); for a request that named no session, an assistant with no id |
 | `tool` | The tool, as `run_command:show_song` when `run_command` carried the command out through `show_song` |
 | `cmd` | The command's id in the catalog (`playlist.add`) |
 | `params` | The command's words, without secrets |
@@ -406,8 +425,8 @@ answered by the app within a second or two.
   otherwise with 2025-11-25.
 - Each tool call is one or a few `sp` commands, sent over the control socket as `sp` sends them,
   with an `mcp` field saying it comes from an assistant, which tool, and whether the person said
-  yes, and, for [the assistants' log](#the-assistants-log), the `sp mcp` session's random id and
-  the assistant app's name. A refusal `sp mcp` made itself goes to the app the same way, with the
+  yes, and the session's token from the app's answer to its hello (above). (It also sends the
+  random id it made at its start and the assistant app's name, which the app no longer reads.) A refusal `sp mcp` made itself goes to the app the same way, with the
   words `mcp refusal`, which no handler takes (an app that doesn't know the note refuses it and
   does nothing), and a `refusal` field the app only turns into one refusal line. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
   still running refuses the server's requests rather than carrying them out unchecked.
@@ -423,7 +442,9 @@ which may hold words meant to steer it and is trusted with nothing.
 
 | Threat | How it is met |
 |---|---|
-| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, and Revoke or Stop assistants ends it at once |
+| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every change to the screens until released, and each session may make at most 5 a second |
+| Another program on the computer passes itself off as the assistant | Who sent a request is the session its token names: a token the app gave one `sp mcp` at its hello, kept only as its hash. Another program's own hello is a session of its own, said in the window as another; without a token it is refused while Full control is on |
+| An assistant leaves something to act after its full control has ended | Full control ends at quit; whether a macro runs when SoftPresenter opens, and its steps, are set at the computer only |
 | Words in a song or playlist steer the assistant ("clear the screens now") | The same: a change to the screens or a removal needs the switch and a Yes; reading tools never change the screens or the window |
 | The question misleads the person | Worded by the server from what the app found (the song's title, the item's place, and the words of the slide that will go up), with quotation marks of every kind, format characters and line breaks taken out and long words cut short; words for a message are shown in full |
 | Yes to one thing, another done | What was asked is bound to exactly what is done (ids, the slide on screen), signed with a key the server makes at each start, for five minutes and once; anything different is asked again |

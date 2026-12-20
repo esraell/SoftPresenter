@@ -1834,7 +1834,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
-        heading: "AI assistants (answered by sp itself, without the app; docs/mcp.md)",
+        heading: "AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the app)",
         lines: &[
             line("mcp", &["mcp"], &["the MCP server an assistant starts; not for typing"]),
             line(
@@ -1862,6 +1862,29 @@ pub const SECTIONS: &[Section] = &[
                 &[
                     "what assistants changed, and what they were refused, from",
                     "agent-actions.jsonl in the data folder (the last 20 unless N)",
+                ],
+            ),
+            line(
+                "agents [status]",
+                &["agents"],
+                &["the level, Hold, the assistant sessions now, and whose changes", "the history keeps"],
+            ),
+            line(
+                "agents hold on|off",
+                &["agents.hold"],
+                &["refuse every change to the screens from AI assistants, or not;", "editing and reading go on"],
+            ),
+            line(
+                "agents stop",
+                &["agents.stop"],
+                &["what Stop assistants does: full control ends for every assistant"],
+            ),
+            line(
+                "agents undo SESSION",
+                &["agents.undo"],
+                &[
+                    "take back one session's changes (its id, or the start of it),",
+                    "newest first, as far as nobody changed the same things since",
                 ],
             ),
         ],
@@ -2178,9 +2201,10 @@ mod tests {
         // layouts and 2 for props, 1 for the lists with revisions, 1 for `until`, 1 for `agents
         // log`, 1 for the lists with each thing's id (`media --ids`…) and 3 for live values on a
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
-        // `atem audio`), less the one that gives the general names (`presentation …`), which
-        // names words, not a shape of its own.
-        assert_eq!(commands, 345, "the help's command lines");
+        // `atem audio`), and 4 for the assistants' own controls (`agents`, `agents hold|stop|undo`),
+        // less the one that gives the general names (`presentation …`), which names words, not a
+        // shape of its own.
+        assert_eq!(commands, 349, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

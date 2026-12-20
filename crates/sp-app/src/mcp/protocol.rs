@@ -256,8 +256,11 @@ impl<A: App> Server<A> {
 
     /// Tells the app who connected, once it can be reached: `agent hello NAME`, with the name
     /// the assistant app gave for itself (`clientInfo`, at `initialize` or in the request's
-    /// `_meta`). The window then names the assistant in a notice. It asks for nothing and is
-    /// given nothing; the app decides every request as before.
+    /// `_meta`). The window then names the assistant in a notice, and the app answers with this
+    /// session's token, sent with every request after (`tools::take_session`): who sent a request
+    /// is the session it names. The app decides every request as before; while Full control is
+    /// the choice, a request needs the token. One the app no longer knows is replaced by saying
+    /// hello again (`tools::with_session`).
     fn greet(&mut self, params: &Value) {
         if self.greeted {
             return;
@@ -266,13 +269,14 @@ impl<A: App> Server<A> {
             .pointer("/_meta/io.modelcontextprotocol~1clientInfo/name")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .or_else(|| self.client.clone())
-            .unwrap_or_default();
-        let call = crate::control::McpCall { tool: "hello".to_owned(), ..Default::default() };
-        let words = ["agent".to_owned(), "hello".to_owned(), named];
+            .or_else(|| self.client.clone());
+        let words = tools::hello_words(named.as_deref());
         // Refused while assistants are switched off: said again with the next request, so one
-        // that connected before a level was chosen is still named.
-        self.greeted = self.app.send(&words, &call).is_ok_and(|reply| reply.ok);
+        // that connected before a level was chosen is still named, and given its token.
+        self.greeted = self.app.send(&words, &tools::hello_call()).is_ok_and(|reply| {
+            tools::take_session(&reply);
+            reply.ok
+        });
     }
 
     /// Reads and answers messages until the client's stream ends.

@@ -331,7 +331,7 @@ impl Who {
         match by {
             crate::By::Computer => Who::Computer,
             crate::By::CommandLine => Who::Program,
-            crate::By::Assistant => Who::Assistant,
+            crate::By::Assistant { .. } => Who::Assistant,
             crate::By::Page(_) => Who::Page { device: device.map(str::to_owned) },
         }
     }
@@ -732,7 +732,8 @@ mod tests {
             assert_eq!(acting(), Who::Page { device: Some("dev1".to_owned()) });
         }
         assert_eq!(acting(), Who::Computer);
-        assert_eq!(Who::of(&crate::By::Assistant, None).json(), json!({"kind": "assistant"}));
+        let assistant = crate::By::Assistant { session: "0a1b2c3d4e5f6071".to_owned(), name: "Claude Code".to_owned() };
+        assert_eq!(Who::of(&assistant, None).json(), json!({"kind": "assistant"}));
     }
 
     #[test]

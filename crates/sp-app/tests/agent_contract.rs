@@ -165,11 +165,20 @@ impl Run {
 
     /// Starts a copy and waits until it answers.
     fn start(&self) -> Copy<'_> {
+        self.start_with(&[])
+    }
+
+    /// Starts a copy with these variables set too (a test copy's switches), and waits until it
+    /// answers.
+    fn start_with(&self, set: &[(&str, &str)]) -> Copy<'_> {
         let number = self.started.fetch_add(1, Ordering::Relaxed);
         let out = self.root.join(format!("app-{number}.out"));
         let err = self.root.join(format!("app-{number}.err"));
-        let child = self
-            .program()
+        let mut program = self.program();
+        for (name, value) in set {
+            program.env(name, value);
+        }
+        let child = program
             .stdout(std::fs::File::create(&out).expect("the copy's output file"))
             .stderr(std::fs::File::create(&err).expect("the copy's error file"))
             .spawn()
@@ -1145,7 +1154,10 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     std::fs::write(run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": false}"#)
         .expect("the switches");
     let copy = run.start();
-    let mcp = |tool: &str, asked: bool| json!({"tool": tool, "asked": asked, "session_id": "0a1b2c3d4e5f6071", "client": "Test\u{202e} Client"});
+    // Named by the session its hello was given; the id and name a request says of itself are
+    // not read.
+    let (token, id) = hello(&copy, "Test\u{202e} Client");
+    let mcp = |tool: &str, asked: bool| json!({"tool": tool, "asked": asked, "session": token, "session_id": "0a1b2c3d4e5f6071", "client": "Forged"});
     let made = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Sunday"], "mcp": mcp("create_playlist", false)}));
     assert_eq!(made["ok"], true, "{made}{}", run.context());
     let read = copy.raw(&json!({"v": 2, "args": ["songs"], "mcp": mcp("search_songs", false)}));
@@ -1183,8 +1195,10 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     let kept: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
     let kept = kept.as_array().expect("a list of the records");
     assert_eq!(kept.len(), 4, "a change and three refusals, not the reading: {kept:#?}");
-    let who = json!({"kind": "assistant", "id": "0a1b2c3d4e5f6071", "client": "Test Client"});
+    let who = json!({"kind": "assistant", "id": id, "client": "Test Client"});
     assert_eq!(kept[0]["who"], who);
+    assert!(kept.iter().all(|record| record["who"] == who), "every line names the session: {kept:#?}");
+    assert!(!stdout.contains(&token), "the token is never in the log");
     assert_eq!(
         (&kept[0]["tool"], &kept[0]["cmd"], &kept[0]["code"]),
         (&json!("create_playlist"), &json!("playlist.new"), &json!("ok"))
@@ -1218,12 +1232,9 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     let (status, stdout, _) = run_to_end(command, COMMAND_WITHIN);
     assert_eq!(status.and_then(|status| status.code()), Some(0));
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    assert!(
-        stdout.contains(
-            "Test Client 0a1b2c3d  run_command  playlist new \"Kept Out\"  nothing_done: The person said no."
-        ),
-        "{stdout}"
-    );
+    let line =
+        format!("Test Client {}  run_command  playlist new \"Kept Out\"  nothing_done: The person said no.", &id[..8]);
+    assert!(stdout.contains(&line), "{stdout}");
     let mut command = run.program();
     command.args(["agents", "log", "--last", "0"]);
     assert_eq!(run_to_end(command, COMMAND_WITHIN).0.and_then(|status| status.code()), Some(2), "a usage mistake");
@@ -1251,7 +1262,8 @@ fn full_control_is_chosen_in_the_window_and_by_nothing_sent() {
         assert_eq!(unasked["ok"], false, "{when}: a change to the screens with no yes went through: {unasked}");
         assert_eq!(unasked["code"], "refused_assistant", "{when}: {unasked}");
         assert!(unasked["text"].as_str().unwrap_or_default().contains("needs a yes"), "{when}: {unasked}");
-        let hello = assistant(&["agent", "hello", "claude-code"], false);
+        let hello =
+            copy.raw(&json!({"v": 3, "id": "h", "args": ["agent", "hello", "claude-code"], "mcp": {"tool": "hello"}}));
         assert_eq!(hello["data"]["level"], "run", "{when}: {hello}");
     };
     still_asks("a saved file claims Full control");
@@ -1282,5 +1294,300 @@ fn full_control_is_chosen_in_the_window_and_by_nothing_sent() {
     // The window says who connected.
     let notices = copy.ok(&["notices"]);
     assert!(notices.text().contains("\u{201c}claude-code\u{201d} connected"), "the notice names it: {notices:?}");
+    copy.quit();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assistants' sessions, Hold and the rate, start-up macros and undo by session (§5.2, §5.5, §5.6)
+
+/// The test copy's switch that answers the window's Full control question as the copy starts (a
+/// test has no pointer to click with): honoured only in a test copy built with debug assertions.
+const FULL_CONTROL_TEST: (&str, &str) = ("SOFTPRESENTER_FULL_CONTROL_TEST", "1");
+
+/// A copy with Full control chosen by the test copy's switch, or `None`, said, when the program
+/// tested doesn't honour it (`SOFTPRESENTER_E2E_APP` naming a build without debug assertions).
+fn with_full_control(run: &Run) -> Option<Copy<'_>> {
+    let copy = run.start_with(&[FULL_CONTROL_TEST]);
+    let level = copy.ok(&["agents"]).data()["level"].clone();
+    if level == "full" {
+        return Some(copy);
+    }
+    assert!(
+        std::env::var_os("SOFTPRESENTER_E2E_APP").is_some(),
+        "the test copy's switch didn't choose Full control (level {level}){}",
+        run.context()
+    );
+    let _ = writeln!(
+        std::io::stderr(),
+        "agent_contract: {}: skipped: {} doesn't honour {}",
+        run.name,
+        *APP,
+        FULL_CONTROL_TEST.0
+    );
+    copy.quit();
+    None
+}
+
+/// Lets assistants in, with the screens switch on, as Settings › AI assistants does.
+fn assistants_let_in(run: &Run) {
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": true}"#).expect("the switches");
+}
+
+/// Says hello as `sp mcp` does when an assistant connects (`agent hello NAME`, from the tool
+/// `hello`): the session's token and its id. The token is never in the reply's words.
+fn hello(copy: &Copy<'_>, name: &str) -> (String, String) {
+    let reply = copy.raw(&json!({"v": 3, "id": "hello", "args": ["agent", "hello", name], "mcp": {"tool": "hello"}}));
+    assert_eq!(reply["ok"], true, "the hello: {reply}{}", copy.run.context());
+    let token = reply["data"]["session"].as_str().expect("a token").to_owned();
+    let id = reply["data"]["id"].as_str().expect("an id").to_owned();
+    assert!(token.len() >= 43 && id.len() == 16 && token != id, "{reply}");
+    assert!(!reply["text"].as_str().unwrap_or_default().contains(&token), "{reply}");
+    (token, id)
+}
+
+/// A request from an assistant's `sp mcp`, with the person's yes, and this session's token
+/// (`None`: none).
+fn assistant(copy: &Copy<'_>, token: Option<&str>, tool: &str, args: &[&str]) -> Value {
+    let mut mcp = json!({"tool": tool, "asked": true});
+    if let Some(token) = token {
+        mcp["session"] = json!(token);
+    }
+    copy.raw(&json!({"v": 3, "id": "a", "args": args, "mcp": mcp}))
+}
+
+/// The names a list gives (`timers`, `messages`, `playlists`).
+fn names(copy: &Copy<'_>, list: &str) -> Vec<String> {
+    let listed = copy.ok(&[list]);
+    let named = |one: &Value| one.as_str().or_else(|| one["name"].as_str()).map(str::to_owned);
+    listed.data().as_array().into_iter().flatten().filter_map(named).collect()
+}
+
+/// Whether the reply is the refusal of a request that names no session, which tells `sp mcp` to
+/// say hello again.
+fn names_no_session(reply: &Value) -> bool {
+    reply["ok"] == false && reply["code"] == "refused_assistant" && reply["data"]["session"] == "needed"
+}
+
+/// §5.2: who sent an assistant's request is the session the app gave its `sp mcp` at the hello,
+/// by the token it sends with each request, never what a request says of itself. Under Full
+/// control a request with no token, or one the app never gave, is refused, and `sp mcp` is told
+/// to say hello again; another program's hello under the same name is a session of its own, said
+/// in the window as another, which can't act as the first; Stop assistants ends every session.
+#[test]
+fn an_assistants_session_is_its_token_and_a_forged_hello_is_another() {
+    let Some(run) = Run::new("an_assistants_session_is_its_token_and_a_forged_hello_is_another") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, id) = hello(&copy, "claude-code");
+    // No token, a made-up one, the session's id, or the id and name said in the request: refused.
+    let posing = copy.raw(&json!({"v": 3, "id": "p", "args": ["playlist", "new", "NoToken"],
+        "mcp": {"tool": "create_playlist", "session_id": id, "client": "claude-code"}}));
+    assert!(names_no_session(&posing), "{posing}");
+    for wrong in [None, Some("fake-token-made-up"), Some(id.as_str())] {
+        let refused = assistant(&copy, wrong, "create_playlist", &["playlist", "new", "NoToken"]);
+        assert!(names_no_session(&refused), "{wrong:?}: {refused}");
+    }
+    assert!(!names(&copy, "playlists").contains(&"NoToken".to_owned()), "nothing made");
+    let made = assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Sunday"]);
+    assert_eq!(made["ok"], true, "{made}{}", run.context());
+    // Another program's hello under the same name: its own session, said in the window as another.
+    let (forged, forged_id) = hello(&copy, "claude-code");
+    assert!(forged != token && forged_id != id);
+    let notices = copy.ok(&["notices"]);
+    assert!(
+        notices.text().contains("Another session of \u{201c}claude-code\u{201d} has full control"),
+        "the window says a second session has it: {notices:?}"
+    );
+    let status = copy.ok(&["agents"]);
+    let held: Vec<&str> =
+        status.data()["sessions"].as_array().into_iter().flatten().filter_map(|one| one["id"].as_str()).collect();
+    assert!(held.contains(&id.as_str()) && held.contains(&forged_id.as_str()), "{status:?}");
+    // `agent hello` through any other tool is no hello: no session is made, none is answered.
+    let posing = assistant(&copy, Some(&token), "run_command", &["agent", "hello", "claude-code"]);
+    assert_eq!(posing["ok"], false, "{posing}");
+    assert!(posing["data"]["session"].as_str().is_none_or(|word| word == "needed"), "{posing}");
+    // Stop assistants: every session ends; a new hello is given the level chosen before.
+    assert_eq!(copy.ok(&["agents", "stop"]).data()["ended"], true);
+    assert!(names_no_session(&assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Late"])));
+    let again =
+        copy.raw(&json!({"v": 3, "id": "h", "args": ["agent", "hello", "claude-code"], "mcp": {"tool": "hello"}}));
+    assert_eq!(again["data"]["level"], "run", "{again}");
+    copy.quit();
+    // The log names each line by its session: the request that named none, by no one.
+    let mut command = run.program();
+    command.args(["agents", "log", "--json"]);
+    let (_, stdout, _) = run_to_end(command, COMMAND_WITHIN);
+    let kept: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let kept = kept.as_array().expect("the records");
+    let sunday = kept.iter().find(|record| record["params"] == json!(["playlist", "new", "Sunday"])).expect("Sunday");
+    assert_eq!(sunday["who"], json!({"kind": "assistant", "id": id, "client": "claude-code"}));
+    let anonymous = kept.iter().filter(|record| record["params"] == json!(["playlist", "new", "NoToken"]));
+    assert!(
+        anonymous.clone().count() >= 3 && anonymous.into_iter().all(|record| record["who"]["id"] == ""),
+        "{kept:#?}"
+    );
+    assert!(!stdout.contains(&token) && !stdout.contains(&forged), "no token in the log");
+}
+
+/// §5.6: Hold, set at the computer, refuses every change to the screens from every assistant at
+/// every level while editing goes on; and under Full control one session may make at most 5 a
+/// second, the next refused with how long to wait.
+#[test]
+fn hold_and_the_rate_bound_an_assistants_changes_to_the_screens() {
+    let Some(run) = Run::new("hold_and_the_rate_bound_an_assistants_changes_to_the_screens") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let began = Instant::now();
+    let mut through = 0;
+    let limited = loop {
+        let reply = assistant(&copy, Some(&token), "run_command:clear_screens", &["clear", "slide"]);
+        if reply["code"] == "rate_limited" {
+            break reply;
+        }
+        assert_eq!(reply["ok"], true, "{reply}{}", run.context());
+        through += 1;
+        assert!(through < 60, "never limited, {through} in {:?}", began.elapsed());
+    };
+    assert!(through >= 5, "only {through} let through before the limit");
+    let wait = limited["retry_after_ms"].as_u64().expect("how long to wait");
+    assert!((1..=1000).contains(&wait), "{limited}");
+    std::thread::sleep(Duration::from_millis(1100));
+    // Hold: the screens are refused, a check is told so, and editing goes on.
+    assert_eq!(copy.ok(&["agents", "hold", "on"]).data()["hold"], true);
+    let held = assistant(&copy, Some(&token), "run_command:clear_screens", &["clear", "slide"]);
+    assert_eq!((&held["ok"], &held["code"]), (&json!(false), &json!("held")), "{held}");
+    let checked = copy.raw(&json!({"v": 3, "id": "c", "args": ["clear", "slide"],
+        "mcp": {"tool": "run_command", "check": true, "session": token}}));
+    assert_eq!(checked["code"], "held", "{checked}");
+    let made = assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Sunday"]);
+    assert_eq!(made["ok"], true, "{made}");
+    // Below Full control too, until it is released at the computer.
+    copy.ok(&["agents", "stop"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let held = assistant(&copy, Some(&token), "clear_screens", &["clear", "slide"]);
+    assert_eq!(held["code"], "held", "{held}");
+    // Hold off, Stop and undo by session are the computer's alone.
+    for words in [&["agents", "hold", "off"][..], &["agents", "stop"], &["agents", "undo", "0a1b2c3d"]] {
+        let refused = assistant(&copy, Some(&token), "run_command", words);
+        assert_eq!(refused["ok"], false, "{words:?}: {refused}");
+    }
+    assert_eq!(copy.ok(&["agents", "hold", "off"]).data()["changed"], true);
+    let cleared = assistant(&copy, Some(&token), "clear_screens", &["clear", "slide"]);
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    copy.quit();
+}
+
+/// §5.2: what SoftPresenter does by itself when it opens would act after an assistant's full
+/// control has ended (it ends at quit), so it is set at the computer: an assistant can't make a
+/// macro run then, nor change the steps of one that does; after a restart full control is off
+/// and the start-up macro is as the person left it.
+#[test]
+fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant() {
+    let Some(run) = Run::new("what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["macro", "new", "Start"]);
+    copy.ok(&["macro", "add", "Start", "clear", "slide"]);
+    copy.ok(&["macro", "startup", "Start", "on"]);
+    copy.ok(&["macro", "new", "Other"]);
+    let (token, _) = hello(&copy, "claude-code");
+    for words in [
+        &["macro", "startup", "Other", "on"][..],
+        &["macro", "startup", "Start", "off"],
+        &["macro", "add", "Start", "clear", "all"],
+        &["macro", "step", "Start", "1", "clear", "all"],
+        &["macro", "remove", "Start", "1"],
+    ] {
+        let refused = assistant(&copy, Some(&token), "run_command", words);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_here")), "{words:?}: {refused}");
+    }
+    let added = assistant(&copy, Some(&token), "run_command", &["macro", "add", "Other", "clear", "all"]);
+    assert_eq!(added["ok"], true, "a macro that doesn't run at the start is the assistant's to change: {added}");
+    copy.quit();
+    let copy = run.start();
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "full control ended at quit");
+    let macros = copy.ok(&["macros"]);
+    let macro_named = |name: &str| {
+        macros.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned().expect(name)
+    };
+    let (start, other) = (macro_named("Start"), macro_named("Other"));
+    assert_eq!(
+        (&start["runs_when_opening"], start["steps"].as_array().map(Vec::len)),
+        (&json!(true), Some(1)),
+        "{start}"
+    );
+    assert_eq!(
+        (&other["runs_when_opening"], other["steps"].as_array().map(Vec::len)),
+        (&json!(false), Some(1)),
+        "{other}"
+    );
+    copy.quit();
+}
+
+/// §5.5: `sp agents undo SESSION` takes back that session's changes, newest first, and leaves a
+/// person's and another session's alone; it stops at the first of its changes that someone else
+/// changed the same kind of thing after, and no assistant may send it.
+#[test]
+fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() {
+    let Some(run) = Run::new("undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    for timer in ["T1", "T2", "T3"] {
+        copy.ok(&["timer", "new", timer, "countdown", "5:00"]);
+    }
+    copy.ok(&["message", "new", "M1", "Hello"]);
+    copy.ok(&["playlist", "new", "P1"]);
+    copy.ok(&["playlist", "new", "P2"]);
+    let (a, id_a) = hello(&copy, "claude-code");
+    let (b, id_b) = hello(&copy, "codex");
+    let done = |token: &str, words: &[&str]| {
+        let reply = assistant(&copy, Some(token), "run_command", words);
+        assert_eq!(reply["ok"], true, "{words:?}: {reply}{}", run.context());
+    };
+    done(&a, &["timer", "delete", "T1"]);
+    copy.ok(&["message", "delete", "M1"]);
+    done(&b, &["playlist", "delete", "P2"]);
+    done(&a, &["playlist", "delete", "P1"]);
+    let status = copy.ok(&["agents"]);
+    let steps = |id: &str| {
+        status.data()["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|one| one["session"] == id)
+            .map(|one| one["steps"].clone())
+    };
+    assert_eq!((steps(&id_a), steps(&id_b)), (Some(json!(2)), Some(json!(1))), "{status:?}");
+    let undone = copy.ok(&["agents", "undo", &id_a[..6]]);
+    assert_eq!(undone.data()["session"], id_a.as_str());
+    assert_eq!(undone.data()["undone"].as_array().map(Vec::len), Some(2), "{undone:?}");
+    assert!(names(&copy, "timers").contains(&"T1".to_owned()), "A's deletion taken back");
+    let playlists = names(&copy, "playlists");
+    assert!(playlists.contains(&"P1".to_owned()) && !playlists.contains(&"P2".to_owned()), "B's left: {playlists:?}");
+    assert!(!names(&copy, "messages").contains(&"M1".to_owned()), "the person's left");
+    // Stopped where a person changed the same kind of thing after: nothing taken back.
+    done(&a, &["timer", "delete", "T2"]);
+    copy.ok(&["timer", "delete", "T3"]);
+    let stopped = copy.sp(&["agents", "undo", &id_a]);
+    assert_eq!(
+        (stopped.ok(), stopped.exit, &stopped.reply["code"]),
+        (false, Some(5), &json!("nothing_done")),
+        "{stopped:?}"
+    );
+    assert!(stopped.data()["stopped"].as_str().is_some_and(|at| at.contains("T2")), "{stopped:?}");
+    let timers = names(&copy, "timers");
+    assert!(!timers.contains(&"T2".to_owned()) && !timers.contains(&"T3".to_owned()), "{timers:?}");
+    // No assistant may send it, under Full control either.
+    let refused = assistant(&copy, Some(&a), "run_command", &["agents", "undo", &id_b]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    // B's own is still there to take back.
+    copy.ok(&["agents", "undo", &id_b]);
+    assert!(names(&copy, "playlists").contains(&"P2".to_owned()));
     copy.quit();
 }

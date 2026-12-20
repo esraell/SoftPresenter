@@ -441,6 +441,25 @@ mod tests {
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
     }
 
+    /// Hold and the rate are asked of every change to the screens by its kind: each row the
+    /// catalog says changes them is, under Full control, `Kind::Live` or refused, never a kind
+    /// that would slip past them.
+    #[test]
+    fn every_change_to_the_screens_is_live_under_full_control() {
+        use crate::commands::catalog::{Access, CATALOG};
+        let mut live = 0;
+        for row in CATALOG.iter().filter(|row| row.access == Access::Live) {
+            for example in row.examples {
+                let args = crate::commands::resolve::tests::received(row, example);
+                if let Ok(kind) = decide_full(&args) {
+                    assert_eq!(kind, Kind::Live, "{}: {example}", row.id);
+                    live += 1;
+                }
+            }
+        }
+        assert!(live > 20, "only {live} changes to the screens open under Full control");
+    }
+
     #[test]
     fn nothing_is_open_while_assistants_are_switched_off() {
         let off = Switches { allowed: false, screens: true };

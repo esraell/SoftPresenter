@@ -87,6 +87,8 @@
   "mcp.full.revoked": "Se ha retirado el control total. Ningún asistente de IA lo tiene ahora.",
   "mcp.notice.full": "{name} está conectado como asistente de IA con control total de SoftPresenter. Para terminarlo, pulsa Parar asistentes.",
   "mcp.notice.full.unnamed": "Un asistente de IA tiene control total de SoftPresenter. Para terminarlo, pulsa Parar asistentes.",
+  "mcp.notice.full.again": "Otra sesión de {name} tiene control total de SoftPresenter. Para terminarla, pulsa Parar asistentes.",
+  "mcp.notice.full.again.unnamed": "Otra sesión de un asistente de IA tiene control total de SoftPresenter. Para terminarla, pulsa Parar asistentes.",
   "mcp.notice.connected": "{name} se ha conectado a SoftPresenter como asistente de IA.",
   "mcp.connect.title": "Conecta uno",
   "mcp.connect.about": "Añádelo en este ordenador, o copia un mensaje para pegarlo",

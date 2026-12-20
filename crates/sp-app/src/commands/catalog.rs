@@ -3804,6 +3804,28 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("What AI assistants changed, and what they were refused, from the data folder's log.")
         .ex(&["agents log", "agents log --last 50"]),
+    // The assistants' own controls, at the computer (`agents_cli`).
+    row("agents", Settings, &["agents"], Read, Computer)
+        .since(UNRELEASED)
+        .says("AI assistants: the level, Hold, the sessions now, and whose changes the history keeps.")
+        .ex(&["agents", "agents status"]),
+    row("agents.hold", Settings, &["agents", "hold"], Configure, Computer)
+        .since(UNRELEASED)
+        .params(&[ON_OFF])
+        .says("Refuse every change to the screens from AI assistants, or let them again.")
+        .ex(&["agents hold on", "agents hold off"]),
+    row("agents.stop", Settings, &["agents", "stop"], Configure, Computer)
+        .since(UNRELEASED)
+        .says("End full control for every AI assistant, as Stop assistants does.")
+        .ex(&["agents stop"]),
+    row("agents.undo", Settings, &["agents", "undo"], Edit, Computer)
+        .since(UNRELEASED)
+        .params(&[Param::Words { key: "session", most: 1 }])
+        .undo(Irreversible)
+        .says(
+            "Take back one assistant session's changes, newest first, as far as nobody changed the same things since.",
+        )
+        .ex(&["agents undo 0a1b2c3d4e5f6071", "agents undo 0a1b"]),
 ];
 
 #[cfg(test)]

@@ -230,7 +230,7 @@ fn with_id(reply: Reply, id: &Option<serde_json::Value>) -> Reply {
 
 /// What `sp mcp` says about a request it sends: which of its tools sent it, whether the person
 /// said yes to its question, and whether the app is only to say if it would allow it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpCall {
     /// The tool (or `resource …`, `tasks/get`), for the log.
     pub tool: String,
@@ -244,21 +244,43 @@ pub struct McpCall {
     /// The screen and changes as they were when the setup question was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_setup: Option<String>,
-    /// Which `sp mcp` sent it: a random id that process makes when it starts, for the assistants'
-    /// log (`agent-actions.jsonl`). It names; it grants nothing and is no secret (any program
-    /// running as the user could send another), so it never stands in for a grant's token.
+    /// Which `sp mcp` sent it: a random id that process makes when it starts. Any program running
+    /// as the user could send another, so the app no longer reads it: who sent a request is the
+    /// session its token names ([`McpCall::session`]). Still sent, for an app from before that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The assistant app's own name for itself, as its client said it (`clientInfo`), for the
-    /// same log: words from another program, cleaned before they are kept.
+    /// The assistant app's own name for itself, as its client said it (`clientInfo`). Read as
+    /// `session_id` is: the name that counts is the one its hello gave, kept with its session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// The token the app gave this `sp mcp` at its hello (`agent hello NAME`), sent with every
+    /// request after: the session it names is who sent the request (`mcp::grant::Grants`). Needed
+    /// while Full control is the choice; one that names no session is refused at any level, and
+    /// `sp mcp` says hello again. Never logged, never shown to the assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// A refusal `sp mcp` made itself (the person's No, a client that can't ask, `run_command`'s
     /// own), for the assistants' log only: sent with the words [`McpRefusal::ARGS`], which no
     /// handler takes, so an app that doesn't know this field refuses the request and carries out
     /// nothing; the app that does only adds one refusal line (`mcp::audit::refusal_record`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<McpRefusal>,
+}
+
+/// Shown without its session's token, wherever it is printed.
+impl std::fmt::Debug for McpCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpCall")
+            .field("tool", &self.tool)
+            .field("asked", &self.asked)
+            .field("check", &self.check)
+            .field("screen_setup", &self.screen_setup)
+            .field("session_id", &self.session_id)
+            .field("client", &self.client)
+            .field("session", &self.session.as_ref().map(|_| "…"))
+            .field("refusal", &self.refusal)
+            .finish()
+    }
 }
 
 /// A refusal made in `sp mcp`, told to the app for its log of what assistants do.
@@ -1975,9 +1997,10 @@ pub fn is_command(word: &str) -> bool {
         || GENERAL_NAMES.iter().any(|(general, _)| *general == word)
 }
 
-/// The catalog's commands `sp` answers itself, without the app (`sp mcp …`, `sp agents log`):
-/// the app takes none of them.
-const ANSWERED_BY_SP: &[&str] = &["mcp", "agents"];
+/// The catalog's commands `sp` answers itself, without the app (`sp mcp …`): the app takes none
+/// of them. (`sp agents log` is answered by `sp` too, before the words reach here; the app takes
+/// the other `agents` commands.)
+const ANSWERED_BY_SP: &[&str] = &["mcp"];
 
 /// The commands' general names and the words the app knows them by: a song is one kind of
 /// presentation, so `sp presentation new` is `sp song new` and `sp presentations` is
@@ -2614,7 +2637,7 @@ AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial
   mirror allow [ID] | mirror deny [ID]   answer a device that is waiting
   mirror stop                  end the screen being shown now
 
-AI assistants (answered by sp itself, without the app; docs/mcp.md)
+AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the app)
   mcp                          the MCP server an assistant starts; not for typing
   mcp status                   the two switches, and whether each assistant app found here has
                                SoftPresenter (Claude Desktop, Claude Code, ChatGPT / Codex,
@@ -2626,6 +2649,13 @@ AI assistants (answered by sp itself, without the app; docs/mcp.md)
   agents log [--last N] [--json]
                                what assistants changed, and what they were refused, from
                                agent-actions.jsonl in the data folder (the last 20 unless N)
+  agents [status]              the level, Hold, the assistant sessions now, and whose changes
+                               the history keeps
+  agents hold on|off           refuse every change to the screens from AI assistants, or not;
+                               editing and reading go on
+  agents stop                  what Stop assistants does: full control ends for every assistant
+  agents undo SESSION          take back one session's changes (its id, or the start of it),
+                               newest first, as far as nobody changed the same things since
 
 Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several
 things lists them instead of guessing. Numbers are as the lists show them, from 1. A thing can
@@ -3119,6 +3149,8 @@ impl crate::App {
             "version" => self.ctl_version(args),
             "undo" => self.ctl_undo(el, false),
             "redo" => self.ctl_undo(el, true),
+            // The assistants' own commands, at the computer (`agents_cli`).
+            "agents" => self.ctl_agents(args),
             "menu" => self.ctl_menu(el, args),
             "front" => self.ctl_front(args),
             "remote" => self.ctl_remote(args),

@@ -87,6 +87,8 @@
   "mcp.full.revoked": "Die volle Kontrolle wurde zurückgenommen. Kein KI-Assistent hat sie jetzt.",
   "mcp.notice.full": "{name} ist als KI-Assistent mit voller Kontrolle über SoftPresenter verbunden. Zum Beenden „KI stoppen“ drücken.",
   "mcp.notice.full.unnamed": "Ein KI-Assistent hat volle Kontrolle über SoftPresenter. Zum Beenden „KI stoppen“ drücken.",
+  "mcp.notice.full.again": "Eine weitere Sitzung von {name} hat volle Kontrolle über SoftPresenter. Zum Beenden „KI stoppen“ drücken.",
+  "mcp.notice.full.again.unnamed": "Eine weitere KI-Assistenten-Sitzung hat volle Kontrolle über SoftPresenter. Zum Beenden „KI stoppen“ drücken.",
   "mcp.notice.connected": "{name} hat sich als KI-Assistent mit SoftPresenter verbunden.",
   "mcp.connect.title": "Assistent verbinden",
   "mcp.connect.about": "Füge ihn auf diesem Computer hinzu oder kopiere eine Nachricht zum Einfügen",

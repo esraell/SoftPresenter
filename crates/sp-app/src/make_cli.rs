@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use sp_model::{ClearWhat, ShowAction, TimerDo};
 
 use crate::clock::TimeForm;
+use crate::commands::codes::Code;
 use crate::commands::ids::find as find_by_id;
 use crate::control::Reply;
 
@@ -739,6 +740,9 @@ impl crate::App {
                         let at = self.with_named("macro", &name.join(" "), |state| {
                             state.macros.iter().map(|m| m.name.clone()).collect()
                         })?;
+                        if let Some(kept) = self.startup_macro_kept(at) {
+                            return Ok(kept);
+                        }
                         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
                         let place = step_place(&state.macros[at].name, state.macros[at].actions.len(), number)?;
                         state.macros[at].actions.remove(place);
@@ -763,6 +767,24 @@ impl crate::App {
         Some(result)
     }
 
+    /// An AI assistant's change to the steps of a macro that runs when SoftPresenter opens, refused:
+    /// those steps would run at the next start, after the assistant's grant has ended, with no
+    /// Hold or rate to stop them (as `macro startup` is on agents' never-list, `mcp::grant`). The
+    /// person sets them at the computer; an assistant may still delete such a macro (Undo puts it
+    /// back), or change one that doesn't run then.
+    fn startup_macro_kept(&self, at: usize) -> Option<Reply> {
+        let made = self.running.as_ref()?.home_state.macros.get(at)?;
+        (self.mcp_call && made.on_startup).then(|| {
+            Reply::refused(
+                Code::RefusedHere,
+                format!(
+                    "{} runs when SoftPresenter opens, so its steps are set at the computer, not by an AI assistant: they would run after its full control has ended.",
+                    made.name
+                ),
+            )
+        })
+    }
+
     /// The macros' names, in order.
     fn macro_names(&self) -> Vec<String> {
         self.running.as_ref().map(|r| r.home_state.macros.iter().map(|m| m.name.clone()).collect()).unwrap_or_default()
@@ -775,6 +797,9 @@ impl crate::App {
         let names = self.macro_names();
         let at = steps_start(words, &names, false).ok_or(usage)?;
         let index = self.with_named("macro", &words[..at].join(" "), |_| names.clone())?;
+        if let Some(kept) = self.startup_macro_kept(index) {
+            return Ok(kept);
+        }
         let actions =
             step_texts(&words[at..]).iter().map(|step| self.parse_step(step)).collect::<Result<Vec<_>, _>>()?;
         if actions.is_empty() {
@@ -795,6 +820,9 @@ impl crate::App {
         let at = steps_start(words, &names, true).ok_or(usage)?;
         let number = words[at - 1].parse::<usize>().map_err(|_| usage.to_owned())?;
         let index = self.with_named("macro", &words[..at - 1].join(" "), |_| names.clone())?;
+        if let Some(kept) = self.startup_macro_kept(index) {
+            return Ok(kept);
+        }
         let place = {
             let made = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.macros[index];
             step_place(&made.name, made.actions.len(), number)?
@@ -816,6 +844,9 @@ impl crate::App {
     /// `macro move NAME N to M`: step N of the macro becomes step M, the steps between closing up.
     fn macro_move(&mut self, name: &str, from: usize, to: usize) -> Result<Reply, String> {
         let index = self.with_named("macro", name, |_| self.macro_names())?;
+        if let Some(kept) = self.startup_macro_kept(index) {
+            return Ok(kept);
+        }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let made = &mut state.macros[index];
         let (count, name) = (made.actions.len(), made.name.clone());

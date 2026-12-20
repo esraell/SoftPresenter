@@ -2382,6 +2382,19 @@ are (only when typed; never by an assistant or a remote page):
     2026-12-20 09:41:07  Claude Code 3f9a1c22  create_playlist  playlist new Sunday  ok: Made the playlist Sunday.
     2026-12-20 09:42:30  Claude Code 3f9a1c22  run_command  remote password …  refused_assistant: Remote Control and its password are set at the computer, never by an AI assistant.
 
+These are answered by the app, at the computer only (never by an assistant or a remote page,
+at any level):
+
+| Command | Does |
+|---|---|
+| `sp agents [status]` | The level chosen in Settings › AI assistants, whether Hold is on, each assistant session now (its id, the name its hello gave, the time it has left), and the sessions whose changes the history keeps, with how many. With `--json`: `level`, `hold`, `sessions` (`id`, `kind`, `name`, `left_s`) and `history` (`session`, `name`, `steps`) |
+| `sp agents hold on\|off` | Hold: while on, every change to the screens from every AI assistant is refused with `held`, at every level; editing and reading go on. Kept until turned off or the app quits |
+| `sp agents stop` | What Stop assistants does: full control ends for every assistant, the level goes back to the one chosen before it, and every session ends (each `sp mcp` says hello again for a new one) |
+| `sp agents undo SESSION` | Takes back one assistant session's changes (by its id, or a start of it of 4 characters or more that names one alone), newest first, each as Undo would, until one whose thing someone else (a person, a page or another session) changed after it: that one and older ones stay. Only what Undo can take back is taken: changes to songs, deletions, objects. Settings, screen setup and new things aren't. Redo is emptied after it. `nothing_done` when nothing could be taken back; `editing_at_computer` while a song is open in the Edit view |
+
+    $ sp agents undo 3f9a
+    Undid 2 changes of session 3f9a1c22d0e4b517: the playlist Sunday deleted; a change to River.
+
 Or by hand:
 
     claude mcp add --scope user softpresenter -- ~/.local/bin/sp mcp

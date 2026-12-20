@@ -122,6 +122,9 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_REGION",
     "SOFTPRESENTER_UPDATES_SHOW",
     "SOFTPRESENTER_UPDATES_AGREE",
+    // The question that chooses Full control for AI assistants, answered as the copy starts (in a
+    // build with debug assertions only: `mcp::pane`).
+    "SOFTPRESENTER_FULL_CONTROL_TEST",
     "SOFTPRESENTER_END_LOOK",
     "SOFTPRESENTER_KEYS_F_ROWS",
     // The screen mirroring helper's (taken out of its environment outside a test copy).

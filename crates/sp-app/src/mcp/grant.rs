@@ -1,15 +1,18 @@
-//! Full control for agents: the parts that decide, as plain code. Called so far: whether Full
-//! control is the choice ([`Grants::set_offered`], [`Grants::offered`]; `pane`), Stop
-//! ([`Grants::revoke_all`]) and the never-list ([`never_for_agents`]; `policy::decide_full`). The
-//! rest (a token for each session, the rate, Hold, the log) is not called yet. Settings ›
-//! AI assistants gains a fourth choice, Full control, beside Off, Prepare and Prepare and run the
-//! screens; an agent that holds it may use every command but those on the never-list below, with
-//! the operator able to see, hold, limit and take back what it does.
+//! Full control for agents: the parts that decide, as plain code, held by Settings › AI
+//! assistants (`pane`) and asked by `App::mcp_control` for every request from an assistant.
+//! Settings › AI assistants has a fourth choice, Full control, beside Off, Prepare and Prepare and
+//! run the screens; an agent that holds it may use every command but those on the never-list
+//! below, with the operator able to see, hold, limit and take back what it does.
 //!
-//! - [`Grants`]: who holds Full control. An assistant's `sp mcp` session is given a random token
-//!   once the person allows it in the window; a device paired as an agent holds it by its id.
-//!   Every grant expires, each can be revoked, Stop agents revokes them all, and none outlives the
-//!   app (nothing here is saved).
+//! - [`Grants`]: the assistants' sessions, and who holds Full control. Each `sp mcp` says hello
+//!   once (`agent hello NAME`) and is given a random token, which it sends with every request
+//!   after (`mcp.session`): the session it names is who sent the request, for the log, the
+//!   history (`By::Assistant`) and the window's notices, never what a request says of itself.
+//!   While Full control is the choice, a request needs a session's token to hold it; a token that
+//!   names no session (run out, ended by Stop assistants, made by an app since quit) is refused,
+//!   and `sp mcp` says hello again. A device paired as an agent would hold it by its id (pairing
+//!   isn't built: `remote pair --agent` says so). Every session expires, each can be revoked,
+//!   Stop assistants revokes them all, and none outlives the app (nothing here is saved).
 //! - [`never_for_agents`]: the commands no agent may send, at any level of access.
 //! - [`LiveRate`]: at most 5 changes to the screens in any second, per agent.
 //! - [`Hold`]: the operator's switch that refuses every change to the screens from every agent.
@@ -17,31 +20,37 @@
 //!   secrets left out.
 //!
 //! What the token is, and isn't: any program running as the computer's user can reach the
-//! control socket without one (`policy`'s module docs), so the token is not a wall against such
-//! a program. It says which agent sent a request (for the log, undo and revoking), and keeps one
-//! agent's grant from covering every program.
+//! control socket without one (`policy`'s module docs), and can say a hello of its own, under any
+//! name, so the token is not a wall against such a program. It says which session sent a request
+//! (for the log, undo and revoking), so one program can't send requests as another's session, and
+//! a program that never said hello holds nothing. Each new session under Full control is named in
+//! the window's notices, a second one under a name already there too. The plan's question for
+//! each session (Allow / Deny in the window) isn't built: choosing Full control gives it to every
+//! session, as the card says.
 //!
-//! **Wiring it in (Phase E, not done here):**
-//! - `Switches` gains the Full control choice, set only in the window; choosing anything else
-//!   calls [`Grants::set_offered`] with `false`, which revokes every grant.
-//! - An `agent hello {client}` from `sp mcp` puts a question in the window's notices (Allow /
-//!   Deny). Only the window answers it (`notices answer` is on the never-list). Allow calls
-//!   [`Grants::grant_session`] and hands the token to that process alone; it sends it with each
-//!   request (`mcp.session`).
-//! - `mcp_control` calls [`Grants::admit`] before anything else is done, with `live` taken from
-//!   the catalog's row (the policy's `kind_of` refuses whatever it doesn't list, so it can't say
-//!   what a command it doesn't know touches), and writes an [`AuditRecord`] for every request,
-//!   refused or not.
-//! - [`never_for_agents`] is also asked for paired agent devices and for every assistant tier,
-//!   whatever else lets a request through; Stop agents calls [`Grants::revoke_all`]; quitting
-//!   calls [`Grants::end_at_quit`].
+//! **How it is wired:**
+//! - The Full control choice is set only in the window (`pane`); choosing anything else, Revoke
+//!   and Stop assistants call [`Grants::set_offered`] with `false`, which ends every session.
+//! - The hello comes only from `sp mcp`'s own greeting (its tool is `hello`; no tool an assistant
+//!   calls is), and is answered with the token, in the reply's data, to that process alone.
+//! - `mcp_control` takes who sent a request from [`Grants::session`] alone; while Full control is
+//!   the choice it asks [`Grants::admit`] right before carrying a request out, with `live` from
+//!   the policy's decision (`Kind::Live`, which is every row the catalog marks `Live`), and writes
+//!   an [`AuditRecord`] for every request, refused or not. Hold refuses a change to the screens
+//!   at every level; the rate is asked under Full control, where no yes paces it.
+//! - [`never_for_agents`] is asked for every assistant tier, whatever else lets a request
+//!   through; quitting ends everything, as nothing here is saved.
 //! - Not decided by words, so for the handlers: no `ctl_*` handler calls the NDI or FFmpeg
 //!   download code (`ndi_download`, `ffmpeg_fetch`) today, by a search of the calls, not traced
 //!   further; and files stay closed to agents (`outside_call`) but for the one folder chosen at
 //!   the computer.
-//! - A macro's steps are a fixed set today, none of them on the list; once a step can carry a
-//!   command or reach outside (automation's triggers and steps), the list is asked for each step
-//!   an agent saves, and `macro run` and a startup macro count as changes to the screens.
+//! - What would act after the grant has ended is the computer's: when a macro runs by itself
+//!   (`macro startup`, [`Never::Unattended`]), and, decided by the macro's state, so in the
+//!   handler (`App::ctl_macro_make`), any change to the steps of a macro that runs when
+//!   SoftPresenter opens. Full control ends at quit, so a step an agent left there would run at
+//!   the next start with no grant held, no Hold and no rate. A macro's steps are a fixed set
+//!   today, none of them on the list; once a step can carry a command or reach outside
+//!   (automation's triggers and steps), the list is asked for each step an agent saves.
 //! - `Caller::Device` is made only from a device Remote Control signed in, never from words in a
 //!   request; until `Reply` gains its `code`, [`Refusal::reply`] puts it in `data.code`.
 //!
@@ -50,7 +59,6 @@
 //! clear the notices that show what an agent did), and `menu Import|SetUp` (they open the
 //! computer's own windows). `screen set … output=ndi:NAME` (a screen sent to anyone on the
 //! network) is set at the computer only: the catalog refuses it to every page and agent.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::{Duration, Instant};
 
@@ -60,7 +68,10 @@ use crate::control::Reply;
 /// session too.
 pub const LONGEST_GRANT: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// The most grants held at once; more are refused until one is revoked or runs out.
+/// The most sessions and grants held at once. Nothing says when an `sp mcp` has gone (it reaches
+/// the app a request at a time), so a new session takes the place of the one used longest ago;
+/// that one's next request is refused, and its `sp mcp` says hello again. Devices are never put
+/// out for a session: with no session to give way, a new one is refused.
 pub const MOST_GRANTS: usize = 16;
 
 /// Changes to the screens an agent may make in any one second.
@@ -118,13 +129,19 @@ pub enum Never {
     /// The studio's gear set up at the computer: connecting the sound desk or the video
     /// switcher, the limits on what may be sent to them, and a Stream Deck key's picture file.
     Studio,
+    /// What SoftPresenter does by itself later, when no agent's grant may be held: a macro run
+    /// when it opens. Full control ends at quit, so what an agent left there would act with
+    /// nobody's grant, and no Hold or rate to stop it.
+    Unattended,
     /// Any other shape the catalog keeps at the computer alone (reach `Computer`): a file or a
     /// folder on it, NDI's state, an outside address.
     AtComputer,
 }
 
 impl Never {
-    /// A short word for the log.
+    /// A short word for the log, each part its own (the tests hold them apart); the log says
+    /// `refused_here` with the words for now.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn word(self) -> &'static str {
         match self {
             Never::Secret => "secret",
@@ -136,6 +153,7 @@ impl Never {
             Never::TheApp => "the_app",
             Never::Egress => "egress",
             Never::Studio => "studio_setup",
+            Never::Unattended => "unattended",
             Never::AtComputer => "at_computer",
         }
     }
@@ -166,6 +184,9 @@ impl Never {
             }
             Never::Studio => {
                 "The studio's gear is set up at the computer, not by an agent: connecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
+            }
+            Never::Unattended => {
+                "What SoftPresenter does by itself when it opens is set at the computer, not by an agent: it would act after the agent's full control has ended."
             }
             Never::AtComputer => {
                 "That is done at the computer, not by an agent: it opens files or folders on it, or reaches what only the computer may."
@@ -230,8 +251,9 @@ fn named_never(args: &[String]) -> Option<Never> {
         "settings" if second == "set" => {
             args.get(2..).unwrap_or_default().iter().map(String::as_str).find_map(setting_never)
         }
-        // Agents' own command (Stop agents, Hold, the log, read at the computer): an agent may
-        // only stop or hold, and ask once for a grant (`agent hello`, which the window answers).
+        // Agents' own commands: the log, undo by session and Hold off are never an agent's. The
+        // rest of `agents` is the computer's by the catalog (reach `Computer`), so no tier opens
+        // it either; `agent hello` is taken only from `sp mcp`'s own greeting (`App::mcp_control`).
         "agents" | "agent" => refused(
             alone_or(&["status", "stop"])
                 || (count == 3 && second == "hold" && word(2) == "on")
@@ -262,6 +284,10 @@ fn named_never(args: &[String]) -> Option<Never> {
         "atem" if matches!(second.as_str(), "connect" | "allow") => Some(Never::Studio),
         // This computer paired to drive a Room box's screens, with the code the box shows.
         "room" if second == "attach" => Some(Never::WhoConnects),
+        // Whether a macro runs when SoftPresenter opens, on or off: it would run at the next
+        // start, after every grant has ended. (A change to the steps of a macro that already
+        // runs then is refused by the handler, which knows the macro: `App::ctl_macro_make`.)
+        "macro" if second == "startup" => Some(Never::Unattended),
         // A Stream Deck key's picture is a file on the computer, wherever in the words it is named
         // (`deck set` reads the options anywhere after the key).
         "deck" if second == "set" && args.iter().any(|word| word.trim().to_lowercase().starts_with("--picture")) => {
@@ -311,7 +337,8 @@ fn setting_never(kept: &str) -> Option<Never> {
 pub enum WhoKind {
     /// An assistant's `sp mcp` session on this computer.
     Assistant,
-    /// A program on the network, paired as an agent.
+    /// A program on the network, paired as an agent (not built yet: `remote pair --agent`).
+    #[cfg_attr(not(test), allow(dead_code))]
     Device,
 }
 
@@ -319,7 +346,7 @@ pub enum WhoKind {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Who {
     pub kind: WhoKind,
-    /// The session's id (random, made here), or the device's id.
+    /// The session's id (16 hex digits, random, made here), or the device's id.
     pub id: String,
     /// The name the agent gave, cleaned for showing.
     pub client: String,
@@ -346,7 +373,9 @@ impl std::fmt::Debug for Token {
 pub enum Caller<'a> {
     /// An assistant session's token, as its `sp mcp` sent it.
     Session(&'a str),
-    /// A device Remote Control signed in, by its id.
+    /// A device Remote Control signed in, by its id. Nothing makes one yet: pairing a device as
+    /// an agent isn't built.
+    #[cfg_attr(not(test), allow(dead_code))]
     Device(&'a str),
 }
 
@@ -354,6 +383,7 @@ pub enum Caller<'a> {
 enum Key {
     /// The SHA-256 of the session's token (hex), as Remote Control keeps a device's.
     Session(String),
+    #[cfg_attr(not(test), allow(dead_code))]
     Device(String),
 }
 
@@ -362,10 +392,13 @@ struct Grant {
     key: Key,
     who: Who,
     until: Instant,
+    /// When it was last asked for: the session used longest ago gives way to a new one.
+    used: Instant,
     live: LiveRate,
 }
 
-/// Who holds Full control now. Kept in memory only: quitting ends every grant.
+/// The assistants' sessions, and who holds Full control now. Kept in memory only: quitting ends
+/// every one.
 #[derive(Debug, Default)]
 pub struct Grants {
     /// Full control is the choice in Settings › AI assistants.
@@ -382,7 +415,8 @@ pub struct Holder {
 
 impl Grants {
     /// Whether Full control is the choice in Settings › AI assistants. Choosing anything else
-    /// revokes every grant at once.
+    /// ends every session and grant at once: each `sp mcp` says hello again for a new token, so
+    /// a token from before is never good again.
     pub fn set_offered(&mut self, offered: bool) {
         self.offered = offered;
         if !offered {
@@ -395,23 +429,42 @@ impl Grants {
         self.offered
     }
 
-    /// Gives an assistant's session Full control, once the person allowed it in the window, for
-    /// `lasts` (at most [`LONGEST_GRANT`]): its token, which goes to that session's process
-    /// alone, and who it is.
+    /// A session for an assistant's `sp mcp`, at its hello, for `lasts` (at most
+    /// [`LONGEST_GRANT`]): its token, which goes to that process alone, and who it is. Made at any
+    /// level the switches let assistants in at (the caller asks them); it holds Full control
+    /// while Full control is the choice, and only names the sender otherwise. With
+    /// [`MOST_GRANTS`] held, the session used longest ago gives way.
     pub fn grant_session(&mut self, client: &str, lasts: Duration, now: Instant) -> Result<(Token, Who), Refusal> {
-        self.room_for_one(now)?;
-        let random = || {
-            crate::remote::auth::random_word(32).map_err(|_| {
-                Refusal::new(Code::RefusedAssistant, "Nothing was granted: the system's random source didn't answer.")
-            })
-        };
-        let token = random()?;
-        let who = Who { kind: WhoKind::Assistant, id: random()?, client: super::shown_tool(client) };
+        self.forget_expired(now);
+        if self.held.len() >= MOST_GRANTS {
+            let oldest = self
+                .held
+                .iter()
+                .enumerate()
+                .filter(|(_, grant)| matches!(grant.key, Key::Session(_)))
+                .min_by_key(|(_, grant)| grant.used)
+                .map(|(at, _)| at);
+            match oldest {
+                Some(at) => {
+                    self.held.remove(at);
+                }
+                None => return Err(too_many()),
+            }
+        }
+        let unanswered =
+            || Refusal::new(Code::RefusedAssistant, "Nothing was granted: the system's random source didn't answer.");
+        let token = crate::remote::auth::random_word(32).map_err(|_| unanswered())?;
+        let mut id = [0u8; 8];
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut id)
+            .map_err(|_| unanswered())?;
+        let who =
+            Who { kind: WhoKind::Assistant, id: crate::remote::auth::hex(&id), client: super::shown_tool(client) };
         let key = Key::Session(crate::remote::auth::token_hash(&token));
         self.held.push(Grant {
             key,
             who: who.clone(),
             until: now + lasts.min(LONGEST_GRANT),
+            used: now,
             live: LiveRate::default(),
         });
         Ok((Token(token), who))
@@ -419,21 +472,10 @@ impl Grants {
 
     /// Gives a device paired as an agent Full control for `lasts` (at most [`LONGEST_GRANT`]),
     /// by the id Remote Control signs it in with. Granting it again starts its time again.
+    /// Nothing calls it yet: pairing a device as an agent isn't built (`remote pair --agent`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn grant_device(&mut self, device: &str, name: &str, lasts: Duration, now: Instant) -> Result<Who, Refusal> {
         self.held.retain(|grant| !matches!(&grant.key, Key::Device(id) if id == device));
-        self.room_for_one(now)?;
-        let who = Who { kind: WhoKind::Device, id: device.to_owned(), client: super::shown_tool(name) };
-        let key = Key::Device(device.to_owned());
-        self.held.push(Grant {
-            key,
-            who: who.clone(),
-            until: now + lasts.min(LONGEST_GRANT),
-            live: LiveRate::default(),
-        });
-        Ok(who)
-    }
-
-    fn room_for_one(&mut self, now: Instant) -> Result<(), Refusal> {
         if !self.offered {
             return Err(Refusal::new(
                 Code::RefusedAssistant,
@@ -442,51 +484,73 @@ impl Grants {
         }
         self.forget_expired(now);
         if self.held.len() >= MOST_GRANTS {
-            return Err(Refusal::new(
-                Code::RefusedAssistant,
-                "Too many agents hold full control already; revoke one in SoftPresenter's Settings › AI assistants first.",
-            ));
+            return Err(too_many());
         }
-        Ok(())
+        let who = Who { kind: WhoKind::Device, id: device.to_owned(), client: super::shown_tool(name) };
+        let key = Key::Device(device.to_owned());
+        self.held.push(Grant {
+            key,
+            who: who.clone(),
+            until: now + lasts.min(LONGEST_GRANT),
+            used: now,
+            live: LiveRate::default(),
+        });
+        Ok(who)
     }
 
     fn forget_expired(&mut self, now: Instant) {
         self.held.retain(|grant| now < grant.until);
     }
 
+    /// The grant a caller holds: a session whatever the level, a device only while Full control
+    /// is the choice (it holds nothing else).
     fn find(&mut self, caller: Caller<'_>, now: Instant) -> Option<&mut Grant> {
         self.forget_expired(now);
-        if !self.offered {
-            return None;
-        }
+        let offered = self.offered;
         let hash = match caller {
             Caller::Session(token) => Some(crate::remote::auth::token_hash(token)),
             Caller::Device(_) => None,
         };
-        self.held.iter_mut().find(|grant| match (&grant.key, caller, &hash) {
+        let grant = self.held.iter_mut().find(|grant| match (&grant.key, caller, &hash) {
             (Key::Session(kept), Caller::Session(_), Some(hash)) => kept == hash,
-            (Key::Device(kept), Caller::Device(id), _) => kept == id,
+            (Key::Device(kept), Caller::Device(id), _) => offered && kept == id,
             _ => false,
-        })
+        })?;
+        grant.used = now;
+        Some(grant)
     }
 
-    /// Who a caller is, while it holds a grant.
+    /// The session a token names, at any level: who sent the request. `None` for no token, or
+    /// one that names no session (made up, run out, ended, or made by an app since quit).
+    pub fn session(&mut self, token: Option<&str>, now: Instant) -> Option<Who> {
+        let token = token.filter(|token| !token.is_empty())?;
+        self.find(Caller::Session(token), now).map(|grant| grant.who.clone())
+    }
+
+    /// Who a caller is, while it holds Full control.
+    #[cfg(test)]
     pub fn check(&mut self, caller: Caller<'_>, now: Instant) -> Result<Who, Refusal> {
-        self.find(caller, now).map(|grant| grant.who.clone()).ok_or_else(no_grant)
+        let offered = self.offered;
+        self.find(caller, now).filter(|_| offered).map(|grant| grant.who.clone()).ok_or_else(no_grant)
     }
 
-    /// Whether a request from an agent may go on, asked in this order: it holds a grant, the
-    /// command isn't on the never-list, and, for a change to the screens (`live`), Hold is off
-    /// and the agent's rate allows it. A request refused earlier never counts against the rate.
+    /// Whether a request from an agent may go on under Full control, asked in this order: Full
+    /// control is the choice and the caller holds a session or grant, the command isn't on the
+    /// never-list, and, for a change to the screens (`live`), Hold is off and the agent's rate
+    /// allows it. `count` is false for a request that only asks whether it would be allowed: it
+    /// is told of Hold and the rate, but takes nothing from the rate. A request refused earlier
+    /// never counts against the rate.
     pub fn admit(
         &mut self,
         caller: Caller<'_>,
         args: &[String],
         live: bool,
+        count: bool,
         hold: &Hold,
         now: Instant,
     ) -> Result<Who, Refusal> {
-        let grant = self.find(caller, now).ok_or_else(no_grant)?;
+        let offered = self.offered;
+        let grant = self.find(caller, now).filter(|_| offered).ok_or_else(no_grant)?;
         if let Some(refusal) = never_for_agents(args) {
             return Err(refusal);
         }
@@ -494,20 +558,25 @@ impl Grants {
             if let Some(refusal) = hold.refusal() {
                 return Err(refusal);
             }
-            grant.live.take(now)?;
+            if count {
+                grant.live.take(now)?;
+            } else {
+                grant.live.would_take(now)?;
+            }
         }
         Ok(grant.who.clone())
     }
 
-    /// Takes one grant back, by the session's or device's id (as [`Who::id`] gives it): its
-    /// next request is refused. Whether there was one.
+    /// Takes one session or grant back, by its id (as [`Who::id`] gives it): its next request is
+    /// refused. Whether there was one.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn revoke(&mut self, id: &str) -> bool {
         let before = self.held.len();
         self.held.retain(|grant| grant.who.id != id);
         self.held.len() != before
     }
 
-    /// Stop agents: takes every grant back. How many there were.
+    /// Stop assistants: takes every session and grant back. How many there were.
     pub fn revoke_all(&mut self) -> usize {
         let count = self.held.len();
         self.held.clear();
@@ -515,16 +584,45 @@ impl Grants {
     }
 
     /// The app quits: every grant ends, and Full control must be chosen again after the start.
+    #[cfg(test)]
     pub fn end_at_quit(&mut self) {
         self.revoke_all();
         self.offered = false;
     }
 
-    /// The grants held now, for the Settings card (each with Revoke) and the top bar.
+    /// The sessions and grants held now, for `agents status` (and the Settings card, each with
+    /// Revoke, once it lists them).
     pub fn holders(&mut self, now: Instant) -> Vec<Holder> {
         self.forget_expired(now);
         self.held.iter().map(|grant| Holder { who: grant.who.clone(), left: grant.until - now }).collect()
     }
+}
+
+fn too_many() -> Refusal {
+    Refusal::new(
+        Code::RefusedAssistant,
+        "Too many agents hold full control already; revoke one in SoftPresenter's Settings › AI assistants first.",
+    )
+}
+
+/// What a request is told while Full control is the choice and it names no session: the token
+/// `sp mcp` was given at its hello is missing or no longer good. `sp mcp` reads the `session`
+/// word in the reply's data and says hello again.
+pub const NO_SESSION: &str = "This request names no session of SoftPresenter's: an assistant's sp mcp says hello first and sends the token it is given with each request. It may have run out, been ended by Stop assistants, or come from before SoftPresenter was last opened; nothing was done.";
+
+/// The refusal of a request that names no session ([`NO_SESSION`]), with the word `sp mcp`
+/// looks for to say hello again.
+pub fn no_session() -> Reply {
+    let mut reply = Reply::refused(Code::RefusedAssistant, NO_SESSION);
+    reply.data = serde_json::json!({ "session": "needed" });
+    reply
+}
+
+/// Whether a reply is [`no_session`]'s: the token sent is missing or no longer good.
+pub fn says_no_session(reply: &Reply) -> bool {
+    !reply.ok
+        && reply.code.as_deref() == Some(Code::RefusedAssistant.word())
+        && reply.data.get("session").and_then(serde_json::Value::as_str) == Some("needed")
 }
 
 fn no_grant() -> Refusal {
@@ -547,6 +645,14 @@ pub struct LiveRate {
 impl LiveRate {
     /// Counts one change now, or refuses it, saying how long until one would be let through.
     pub fn take(&mut self, now: Instant) -> Result<(), Refusal> {
+        self.would_take(now)?;
+        self.recent.push_back(now);
+        Ok(())
+    }
+
+    /// Whether one change now would be let through, counting nothing: the same refusal
+    /// [`LiveRate::take`] would give.
+    pub fn would_take(&mut self, now: Instant) -> Result<(), Refusal> {
         const SECOND: Duration = Duration::from_secs(1);
         while self.recent.front().is_some_and(|at| now.saturating_duration_since(*at) >= SECOND) {
             self.recent.pop_front();
@@ -563,15 +669,15 @@ impl LiveRate {
                 retry_after_ms: Some(wait_ms),
             });
         }
-        self.recent.push_back(now);
         Ok(())
     }
 }
 
-/// Hold: while on, every change to the screens from every agent is refused; editing and reading
-/// go on, so an agent can prepare during a service without touching the screens. Turned on by
-/// the top bar's key, a Stream Deck key or `sp agents hold on` (an agent may too); turned off at
-/// the computer only.
+/// Hold: while on, every change to the screens from every agent is refused, at every level;
+/// editing and reading go on, so an agent can prepare during a service without touching the
+/// screens. Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
+/// bar, and on a Stream Deck, are the design session's to draw); kept in memory, so off after a
+/// quit.
 #[derive(Debug, Default)]
 pub struct Hold {
     since: Option<Instant>,
@@ -820,11 +926,15 @@ mod tests {
             ("atem allow all", Never::Studio),
             ("deck set 1 9 Logo --picture logo.png", Never::Studio),
             ("room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA", Never::WhoConnects),
+            // What would act after the grant has ended: a macro run when SoftPresenter opens.
+            ("macro startup Start on", Never::Unattended),
+            ("macro startup Start off", Never::Unattended),
+            ("Macro STARTUP Start on", Never::Unattended),
         ];
         let mut logged: Vec<&str> = rows.iter().map(|(_, why)| why.word()).collect();
         logged.sort_unstable();
         logged.dedup();
-        assert_eq!(logged.len(), 9, "every part of the list, each with its own word for the log");
+        assert_eq!(logged.len(), 10, "every part of the list, each with its own word for the log");
         for (line, why) in rows {
             assert_eq!(never(line), Some(*why), "{line}");
             let refusal = never_for_agents(&words(line)).expect(line);
@@ -1117,14 +1227,67 @@ mod tests {
         grants
     }
 
+    /// A session is made at any level assistants are let in at, and names the sender there;
+    /// it holds Full control only while that is the choice. A device holds nothing else.
     #[test]
     fn nothing_is_granted_unless_full_control_is_chosen() {
         let now = Instant::now();
         let mut grants = Grants::default();
-        let refused = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap_err();
-        assert_eq!(refused.code, Code::RefusedAssistant);
+        let hold = Hold::default();
+        let (token, who) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        assert_eq!(grants.session(Some(token.as_str()), now), Some(who.clone()), "it names the sender");
+        assert_eq!(grants.check(Caller::Session(token.as_str()), now).unwrap_err().code, Code::RefusedAssistant);
+        let me = Caller::Session(token.as_str());
+        assert_eq!(
+            grants.admit(me, &words("status"), false, true, &hold, now).unwrap_err().code,
+            Code::RefusedAssistant
+        );
         assert!(grants.grant_device("dev1", "Server", LONGEST_GRANT, now).is_err());
-        assert!(grants.holders(now).is_empty());
+        assert_eq!(grants.holders(now).len(), 1);
+        // Chosen: the session made before holds it now, with no hello again.
+        grants.set_offered(true);
+        assert_eq!(grants.admit(me, &words("status"), false, true, &hold, now), Ok(who));
+    }
+
+    /// Who sent a request is the session its token names: none for no token, an empty one, or
+    /// one that names nothing; never the id or name a request says of itself.
+    #[test]
+    fn a_session_is_named_by_its_token_alone() {
+        let now = Instant::now();
+        let mut grants = Grants::default();
+        let (token, who) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        assert_eq!(who.id.len(), 16);
+        assert!(who.id.chars().all(|c| c.is_ascii_hexdigit()), "{}", who.id);
+        for wrong in [None, Some(""), Some("x"), Some(who.id.as_str()), Some(&token.as_str()[1..])] {
+            assert_eq!(grants.session(wrong, now), None, "{wrong:?}");
+        }
+        // A second hello under the same name is a session of its own, told apart by its token.
+        let (other, other_who) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        assert_eq!(other_who.client, who.client);
+        assert_ne!(other_who.id, who.id);
+        assert_eq!(grants.session(Some(other.as_str()), now), Some(other_who));
+        assert_eq!(grants.session(Some(token.as_str()), now), Some(who));
+        assert_eq!(grants.session(Some(token.as_str()), now + LONGEST_GRANT), None, "run out");
+    }
+
+    /// Nothing says when an `sp mcp` has gone, so a new session takes the place of the one used
+    /// longest ago; a device is never put out for one.
+    #[test]
+    fn a_new_session_takes_the_place_of_the_one_used_longest_ago() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let mut tokens = Vec::new();
+        for at in 0..MOST_GRANTS {
+            let (token, _) = grants.grant_session(&format!("S{at}"), LONGEST_GRANT, now).unwrap();
+            tokens.push(token);
+        }
+        // The first is used now; the second, then, is the one used longest ago.
+        assert!(grants.session(Some(tokens[0].as_str()), now + SECOND).is_some());
+        let (newest, _) = grants.grant_session("New", LONGEST_GRANT, now + SECOND).unwrap();
+        assert_eq!(grants.holders(now + SECOND).len(), MOST_GRANTS);
+        assert!(grants.session(Some(tokens[1].as_str()), now + SECOND).is_none(), "put out");
+        assert!(grants.session(Some(tokens[0].as_str()), now + SECOND).is_some());
+        assert!(grants.session(Some(newest.as_str()), now + SECOND).is_some());
     }
 
     #[test]
@@ -1208,7 +1371,8 @@ mod tests {
         grants.end_at_quit();
         assert!(grants.check(Caller::Session(token.as_str()), now).is_err());
         assert!(grants.check(Caller::Device("dev1"), now).is_err());
-        assert!(grants.grant_session("A", LONGEST_GRANT, now).is_err(), "chosen again after the start");
+        let (token, _) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        assert!(grants.check(Caller::Session(token.as_str()), now).is_err(), "chosen again after the start");
     }
 
     #[test]
@@ -1284,31 +1448,66 @@ mod tests {
         let me = Caller::Session(token.as_str());
         let code = |result: Result<Who, Refusal>| result.map_err(|refusal| refusal.code);
         assert_eq!(
-            code(grants.admit(Caller::Session("nope"), &words("remote on"), true, &hold, now)),
+            code(grants.admit(Caller::Session("nope"), &words("remote on"), true, true, &hold, now)),
             Err(Code::RefusedAssistant)
         );
-        assert_eq!(code(grants.admit(me, &words("remote on"), false, &hold, now)), Err(Code::RefusedHere));
-        assert_eq!(code(grants.admit(me, &words("song new X --words Y"), false, &hold, now)), Ok(who.clone()));
+        assert_eq!(code(grants.admit(me, &words("remote on"), false, true, &hold, now)), Err(Code::RefusedHere));
+        assert_eq!(code(grants.admit(me, &words("song new X --words Y"), false, true, &hold, now)), Ok(who.clone()));
         hold.hold(now);
         for _ in 0..20 {
-            assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Err(Code::Held));
+            assert_eq!(code(grants.admit(me, &words("next"), true, true, &hold, now)), Err(Code::Held));
         }
         assert_eq!(
-            code(grants.admit(me, &words("slide text S 1 W"), false, &hold, now)),
+            code(grants.admit(me, &words("slide text S 1 W"), false, true, &hold, now)),
             Ok(who.clone()),
             "editing goes on"
         );
         hold.release();
         for _ in 0..LIVE_PER_SECOND {
-            assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Ok(who.clone()));
+            assert_eq!(code(grants.admit(me, &words("next"), true, true, &hold, now)), Ok(who.clone()));
         }
-        assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Err(Code::RateLimited));
+        assert_eq!(code(grants.admit(me, &words("next"), true, true, &hold, now)), Err(Code::RateLimited));
         // Each agent has its own rate.
         let (other, _) = grants.grant_session("B", LONGEST_GRANT, now).unwrap();
-        assert!(grants.admit(Caller::Session(other.as_str()), &words("next"), true, &hold, now).is_ok());
+        assert!(grants.admit(Caller::Session(other.as_str()), &words("next"), true, true, &hold, now).is_ok());
         // A revoked agent's next request is refused, whatever it is.
         grants.revoke(&who.id);
-        assert_eq!(code(grants.admit(me, &words("status"), false, &hold, now)), Err(Code::RefusedAssistant));
+        assert_eq!(code(grants.admit(me, &words("status"), false, true, &hold, now)), Err(Code::RefusedAssistant));
+    }
+
+    /// Asking whether a change to the screens would be let through (a check) is told of Hold
+    /// and the rate, and takes nothing from the rate.
+    #[test]
+    fn a_check_is_told_of_hold_and_the_rate_and_takes_nothing() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let mut hold = Hold::default();
+        let (token, _) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        let me = Caller::Session(token.as_str());
+        let code = |result: Result<Who, Refusal>| result.map(|_| ()).map_err(|refusal| refusal.code);
+        for _ in 0..20 {
+            assert_eq!(code(grants.admit(me, &words("next"), true, false, &hold, now)), Ok(()));
+        }
+        for _ in 0..LIVE_PER_SECOND {
+            assert_eq!(code(grants.admit(me, &words("next"), true, true, &hold, now)), Ok(()));
+        }
+        assert_eq!(code(grants.admit(me, &words("next"), true, false, &hold, now)), Err(Code::RateLimited));
+        hold.hold(now);
+        assert_eq!(code(grants.admit(me, &words("next"), true, false, &hold, now)), Err(Code::Held));
+    }
+
+    /// The refusal of a request that names no session carries the word `sp mcp` says hello
+    /// again on; no other refusal does.
+    #[test]
+    fn a_request_naming_no_session_is_told_so_in_a_word_sp_mcp_reads() {
+        let reply = no_session();
+        assert!(!reply.ok && says_no_session(&reply));
+        assert_eq!(reply.code.as_deref(), Some("refused_assistant"));
+        assert!(!says_no_session(&no_grant().reply()));
+        assert!(!says_no_session(&Reply::refused(Code::Held, "x")));
+        let mut done = no_session();
+        done.ok = true;
+        assert!(!says_no_session(&done));
     }
 
     fn who() -> Who {

@@ -246,6 +246,33 @@ impl Removed {
         matches!(self, Removed::Samples(_))
     }
 
+    /// The kind of thing it changed, for undoing one assistant session's changes
+    /// (`agents_cli`): a later step by anyone else that changed the same kind stops it there,
+    /// so nothing a person did since is undone or lost. `None` for an import and the sample
+    /// backgrounds, which add to everything.
+    pub fn subject(&self) -> Option<&'static str> {
+        Some(match self {
+            Removed::Items(_) | Removed::Playlist { .. } => "playlists",
+            Removed::Library { .. } => "libraries",
+            Removed::AudioPlaylist { .. } => "audio playlists",
+            Removed::Timer { .. } => "timers",
+            Removed::LiveValue { .. } => "live values",
+            Removed::Message { .. } => "messages",
+            Removed::Prop { .. } | Removed::PropDesign { .. } | Removed::PropLinks { .. } => "props",
+            Removed::Macro { .. } => "macros",
+            Removed::StageLayout { .. } => "stage layouts",
+            Removed::Template { .. } | Removed::Version { .. } => "themes",
+            Removed::Objects { of, .. } => match **of {
+                ObjectsOf::Prop { .. } => "props",
+                ObjectsOf::StageLayout { .. } => "stage layouts",
+                ObjectsOf::Template { .. } => "themes",
+            },
+            Removed::MediaPlaylistFiles { .. } => "media playlists",
+            Removed::Backdrop { .. } => "backdrop",
+            Removed::Samples(_) | Removed::Import(_) => return None,
+        })
+    }
+
     /// Whether it was in a theme, which the app keeps: the app puts it back
     /// (`App::redo_theme_removed`), not [`redo`](Self::redo).
     pub fn in_a_theme(&self) -> bool {

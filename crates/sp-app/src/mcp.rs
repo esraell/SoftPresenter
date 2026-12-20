@@ -115,16 +115,28 @@ impl crate::App {
     /// Carries out a request from an AI assistant (`sp mcp`), once the switches and the policy
     /// allow it: with `check`, only says whether they would. Files are closed while it runs, as
     /// for a remote page. The log has the tool and the outcome, never the command's words.
+    ///
+    /// Who sent it is the session its token names (`mcp.session`, given at the hello), never what
+    /// the request says of itself: for the assistants' log, the history (`By::Assistant`) and the
+    /// window's notices. While Full control is the choice a request needs a session; at any level
+    /// a token that names none is refused, and `sp mcp` says hello again.
     pub(crate) fn mcp_control(&mut self, el: &dyn crate::host::Host, incoming: Incoming) {
         let Incoming { request, reply } = incoming;
-        let call: McpCall = request.mcp.clone().unwrap_or_default();
+        let mut call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);
+        let now = std::time::Instant::now();
         // The level chosen in Settings › AI assistants: the two switches, and Full control, which
         // only the window's own question sets (`pane`).
         let level = self.running.as_ref().map(|running| {
             let view = &running.home_state.mcp;
             (view.switches, view.full_control())
         });
+        // The session the token names, and nothing the request says of itself: a request with
+        // none is named by no one (the log says "an assistant").
+        let token = call.session.take().filter(|token| !token.is_empty());
+        let session = self.running.as_mut().and_then(|running| running.home_state.mcp.session(token.as_deref(), now));
+        call.session_id = session.as_ref().map(|who| who.id.clone());
+        call.client = session.as_ref().map(|who| who.client.clone());
         // A refusal `sp mcp` made itself, for the assistants' log: one refusal line is added,
         // while assistants are let in (at any level), and nothing else is done. It comes only
         // this way, on the control socket with an assistant's `mcp` field, which pages, keys and
@@ -143,28 +155,45 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
-        // `agent hello NAME`, which `sp mcp` sends once when an assistant connects: the window
-        // says who (a notice), and it is told the level. It grants nothing.
-        if let (Some((switches, full)), Some(name)) = (level, hello_name(&request.args)) {
-            let answer = if switches.allowed || full {
-                self.assistant_heard(Some(name));
-                let word = self.running.as_ref().map_or("off", |running| running.home_state.mcp.level_word());
-                Reply::with("Hello.", serde_json::json!({ "level": word }))
-            } else {
-                Reply::refused(Code::RefusedAssistant, policy::SWITCHED_OFF)
+        // `agent hello NAME`, which `sp mcp` sends once when an assistant connects, from its own
+        // greeting (the tool `hello`, which no tool an assistant calls is): a new session, whose
+        // token goes back in the reply's data to that process alone; the window says who (a
+        // notice), and it is told the level. The token is never in the reply's words, the log or
+        // a notice.
+        if let (Some((switches, full)), Some(name), "hello") = (level, hello_name(&request.args), call.tool.as_str()) {
+            let made = (switches.allowed || full)
+                .then(|| self.running.as_mut().map(|running| running.home_state.mcp.hello(name, now)))
+                .flatten();
+            let answer = match made {
+                Some(Ok((token, who))) => {
+                    self.assistant_heard(&who);
+                    let word = self.running.as_ref().map_or("off", |running| running.home_state.mcp.level_word());
+                    Reply::with("Hello.", serde_json::json!({ "level": word, "session": token.as_str(), "id": who.id }))
+                }
+                Some(Err(refused)) => refused.reply(),
+                None => Reply::refused(Code::RefusedAssistant, policy::SWITCHED_OFF),
             };
             let _ = reply.send(answer);
             return;
         }
         let decided = match level {
+            // A token that names no session, at any level, and none at all while Full control is
+            // the choice: hello again (nothing is done; `sp mcp` asks for a new token itself).
+            Some((_, full)) if session.is_none() && (token.is_some() || full) => {
+                Err((Code::RefusedAssistant, grant::NO_SESSION.to_owned(), "no session"))
+            }
             Some((switches, full)) => policy::decide_at(switches, full, &request.args, &call),
             None => {
                 Err((Code::NotReady, "SoftPresenter is still starting; try again in a moment.".to_owned(), "not ready"))
             }
         };
-        // With Full control, whoever sends a request holds it: the window says so, named or not.
-        if decided.is_ok() && !call.check && level.is_some_and(|(_, full)| full) {
-            self.assistant_heard(None);
+        // With Full control, the session that sends a request holds it: the window says so.
+        if decided.is_ok()
+            && !call.check
+            && level.is_some_and(|(_, full)| full)
+            && let Some(who) = &session
+        {
+            self.assistant_heard(who);
         }
         // Done only if what it names is as the assistant read it (`if_rev`); a check carries
         // nothing out, so it has nothing to compare.
@@ -176,17 +205,40 @@ impl crate::App {
             let _ = reply.send(refused);
             return;
         }
+        // Right before it is carried out (or said to be allowed): under Full control the grant,
+        // the never-list, Hold and the session's rate (`grant::Grants::admit`, a check taking
+        // nothing from the rate); below it, Hold, for a change to the screens.
+        let mut retry_after_ms = None;
+        let decided = decided.and_then(|kind| {
+            let live = kind == policy::Kind::Live;
+            let full = level.is_some_and(|(_, full)| full);
+            let view = self.running.as_mut().map(|running| &mut running.home_state.mcp);
+            let refused = match (view, token.as_deref()) {
+                (Some(view), Some(token)) if full => view.admit(token, &request.args, live, !call.check, now).err(),
+                (Some(view), _) if live => view.hold_refusal(),
+                _ => None,
+            };
+            match refused {
+                Some(refusal) => {
+                    retry_after_ms = refusal.retry_after_ms;
+                    Err((refusal.code, refusal.text, refusal.code.word()))
+                }
+                None => Ok(kind),
+            }
+        });
         match decided {
             Err((code, why, word)) => {
                 crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
-                let reply_now = Reply::refused(code, why);
-                let reply_now = if code == Code::NotReady {
-                    reply_now.retry_after(std::time::Duration::from_secs(1))
-                } else {
+                let reply_now = if why == grant::NO_SESSION { grant::no_session() } else { Reply::refused(code, why) };
+                let reply_now = match (code, retry_after_ms) {
+                    (Code::NotReady, _) => reply_now.retry_after(std::time::Duration::from_secs(1)),
+                    (_, Some(wait)) => reply_now.retry_after(std::time::Duration::from_millis(wait)),
+                    _ => reply_now,
+                };
+                if code != Code::NotReady {
                     // Every refusal goes in the assistants' log, reads and checks too.
                     audit::keep(&audit::record(&call, &request.args, &tool, &reply_now));
-                    reply_now
-                };
+                }
                 let _ = reply.send(reply_now);
             }
             Ok(policy::Kind::SetsUp) if call.check => {
@@ -203,7 +255,11 @@ impl crate::App {
             Ok(kind) => {
                 self.keep_removed();
                 let acting = crate::showstate::act_as(crate::showstate::Who::Assistant);
-                self.history.by = crate::By::Assistant;
+                // Each step it takes in the history is its session's, to undo by session.
+                self.history.by = crate::By::Assistant {
+                    session: session.as_ref().map(|who| who.id.clone()).unwrap_or_default(),
+                    name: session.as_ref().map(|who| who.client.clone()).unwrap_or_default(),
+                };
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call)
@@ -288,13 +344,13 @@ impl crate::App {
         }
     }
 
-    /// An assistant connected (`name`, from its hello), or sent a request while Full control is
-    /// the choice: the window's notice, when it is news (`pane::View::heard_from`). One with
-    /// full control is a warning that no page and no assistant can clear.
-    fn assistant_heard(&mut self, name: Option<&str>) {
+    /// A session said hello, or sent a request while Full control is the choice: the window's
+    /// notice, when it is news (`pane::View::heard_from_session`). One with full control is a
+    /// warning that no page and no assistant can clear.
+    fn assistant_heard(&mut self, who: &grant::Who) {
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        if let Some(connected) = state.mcp.heard_from(name) {
+        if let Some(connected) = state.mcp.heard_from_session(who) {
             if connected.full {
                 state.notices.secure(crate::notices::Kind::Warning, connected.words);
             } else {

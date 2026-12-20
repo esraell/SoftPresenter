@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod add_bar;
+mod agents_cli;
 mod announcements;
 mod applog;
 // The switcher's connection, checks, actions and triggers. The app holds it in `gear`; its
@@ -855,7 +856,13 @@ pub(crate) enum By {
     #[default]
     Computer,
     CommandLine,
-    Assistant,
+    /// An AI assistant, by the session its `sp mcp` was given at its hello (its id, and the name
+    /// it gave), to undo one session's changes (`sp agents undo SESSION`). Both empty for a
+    /// request that named no session.
+    Assistant {
+        session: String,
+        name: String,
+    },
     Page(String),
 }
 
@@ -866,8 +873,16 @@ impl By {
         match self {
             Self::Computer => t("notices.undo.by.computer", "at the computer").to_owned(),
             Self::CommandLine => t("notices.undo.by.command_line", "from the command line").to_owned(),
-            Self::Assistant => t("notices.undo.by.assistant", "from an assistant").to_owned(),
+            Self::Assistant { .. } => t("notices.undo.by.assistant", "from an assistant").to_owned(),
             Self::Page(name) => tf("notices.undo.by.page", "from {name}", &[("name", name)]),
+        }
+    }
+
+    /// The assistant session that made the step, when one did.
+    pub(crate) fn session(&self) -> Option<&str> {
+        match self {
+            Self::Assistant { session, .. } if !session.is_empty() => Some(session),
+            _ => None,
         }
     }
 }
@@ -9370,26 +9385,31 @@ impl App {
     }
 
     fn undo_show(&mut self, redo: bool) {
-        self.keep_removed();
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
+        if let Some(Err(why)) = self.step_show(redo)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.refuse(why);
+        }
+    }
+
+    /// Takes the next undo (or redo) step of the history: `None` when none was taken, else
+    /// whether it could be (a deletion whose things have changed since can't be put back; the
+    /// step is taken all the same).
+    fn step_show(&mut self, redo: bool) -> Option<Result<(), String>> {
+        self.keep_removed();
         if self.history.removed_next(redo) {
             let done = self.undo_removed(redo);
             if let Some(running) = self.running.as_mut() {
-                if let Some(Err(why)) = done {
-                    running.home_state.notices.refuse(why);
-                }
                 running.home_window.request_redraw();
             }
-            return;
+            return done.map(|done| done.map(|_| ()));
         }
-        let Some(current) = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())
-        else {
-            return;
-        };
+        let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
         let had: std::collections::HashSet<Uuid> =
             current.groups.iter().flat_map(|group| group.slides.iter().map(|slide| slide.id)).collect();
-        let Some((index, song)) = self.history.step(redo, current) else { return };
+        let (index, song) = self.history.step(redo, current)?;
         // Slides deleted and put back by Undo (every slide there is still there, and more) are
         // picked again, where they are now; slides deleted again by Redo are let go.
         let now: Vec<Uuid> = song.groups.iter().flat_map(|group| group.slides.iter().map(|slide| slide.id)).collect();
@@ -9416,6 +9436,7 @@ impl App {
         if changes.slides {
             self.refresh_output();
         }
+        Some(Ok(()))
     }
 
     /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion

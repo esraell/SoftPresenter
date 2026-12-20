@@ -105,10 +105,15 @@ pub struct Socket;
 
 impl App for Socket {
     fn send(&self, args: &[String], call: &McpCall) -> Result<Reply, String> {
-        let call = stamped(call);
-        crate::control::send_as(crate::control::socket_path, args, Some(&call)).map_err(|problem| {
-            if problem.starts_with("SoftPresenter isn't running") { NOT_OPEN.to_owned() } else { problem }
-        })
+        with_session(
+            |args, call| {
+                crate::control::send_as(crate::control::socket_path, args, Some(call)).map_err(|problem| {
+                    if problem.starts_with("SoftPresenter isn't running") { NOT_OPEN.to_owned() } else { problem }
+                })
+            },
+            args,
+            call,
+        )
     }
 
     fn keep(&self, args: &[String], call: &McpCall) {
@@ -151,12 +156,14 @@ pub fn keep_refused_answer(app: &dyn App, tool: &str, words: &[String], answer: 
 }
 
 /// Who sends this process's requests, as the app's log of assistants' actions names them: this
-/// `sp mcp`'s own id, the client's name for itself, and, while `run_command` carries a command out
-/// through the tool that asks about it, that it came by `run_command`.
-#[derive(Clone, Debug, Default)]
+/// `sp mcp`'s own id, the client's name for itself, the session's token the app gave at the hello,
+/// and, while `run_command` carries a command out through the tool that asks about it, that it
+/// came by `run_command`.
+#[derive(Clone, Default)]
 struct Stamp {
     session_id: Option<String>,
     client: Option<String>,
+    session: Option<String>,
     via: Option<&'static str>,
 }
 
@@ -193,19 +200,69 @@ impl Drop for Via {
     }
 }
 
-/// A request's mark as it is sent: with this process's id and the client's name, and the tool's
-/// name after the one it came by.
+/// A request's mark as it is sent: with this process's id, the client's name and the session's
+/// token, and the tool's name after the one it came by.
 fn stamped(call: &McpCall) -> McpCall {
     STAMP.with(|stamp| {
         let stamp = stamp.borrow();
         let mut call = call.clone();
         call.session_id.clone_from(&stamp.session_id);
         call.client.clone_from(&stamp.client);
+        call.session.clone_from(&stamp.session);
         if let Some(via) = stamp.via {
             call.tool = format!("{via}:{}", call.tool);
         }
         call
     })
+}
+
+/// The words of the hello this process says once it can reach the app: `agent hello NAME`, with
+/// the client's name for itself (empty when it gave none).
+pub fn hello_words(name: Option<&str>) -> [String; 3] {
+    ["agent".to_owned(), "hello".to_owned(), name.unwrap_or_default().to_owned()]
+}
+
+/// The mark of a hello: the tool `hello`, which no tool an assistant calls has (the app takes a
+/// hello only so), never after the tool it came by.
+pub fn hello_call() -> McpCall {
+    McpCall { tool: "hello".to_owned(), ..McpCall::default() }
+}
+
+/// Keeps the token a hello's reply carries, for every request from now on: whether it carried
+/// one. It stays in this process, sent only to the app.
+pub fn take_session(reply: &Reply) -> bool {
+    match reply.data.get("session").and_then(Value::as_str).filter(|token| reply.ok && !token.is_empty()) {
+        Some(token) => {
+            STAMP.with(|stamp| stamp.borrow_mut().session = Some(token.to_owned()));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Sends a request, stamped; when the app answers that it names no session (none yet, run out,
+/// ended by Stop assistants or Revoke, or from before the app was last opened), says hello again
+/// for a new token and sends it once more. A hello is never sent again for a hello.
+pub(crate) fn with_session(
+    send: impl Fn(&[String], &McpCall) -> Result<Reply, String>,
+    args: &[String],
+    call: &McpCall,
+) -> Result<Reply, String> {
+    let first = send(args, &stamped(call))?;
+    if !super::grant::says_no_session(&first) || call.tool == "hello" {
+        return Ok(first);
+    }
+    let name = STAMP.with(|stamp| stamp.borrow().client.clone());
+    // Stamped without the tool it came by: the app takes a hello only from the tool `hello`.
+    let hello = {
+        let mut hello = stamped(&hello_call());
+        hello.tool = "hello".to_owned();
+        hello
+    };
+    match send(&hello_words(name.as_deref()), &hello) {
+        Ok(reply) if take_session(&reply) => send(args, &stamped(call)),
+        _ => Ok(first),
+    }
 }
 
 /// What a tool needs.
@@ -2249,6 +2306,58 @@ mod tests {
             assert_eq!(stamped(&call).tool, "run_command:show_song");
         }
         assert_eq!(stamped(&call).tool, "show_song", "only while it is kept");
+    }
+
+    /// The token a hello's reply carries is kept and sent with each request after. A request the
+    /// app answers names no session says hello again, once, and is sent once more; a hello is
+    /// never said again for a hello, and always as the tool `hello`, whatever it came by.
+    #[test]
+    fn a_request_naming_no_session_says_hello_again_and_is_sent_once_more() {
+        use std::cell::RefCell;
+        set_client("Claude Code");
+        let sent: RefCell<Vec<(Vec<String>, McpCall)>> = RefCell::new(Vec::new());
+        let tokens = RefCell::new(vec!["fake-token-2", "fake-token-1"]);
+        let app = |args: &[String], call: &McpCall| -> Result<Reply, String> {
+            sent.borrow_mut().push((args.to_vec(), call.clone()));
+            if args.len() == 3 && args[..2] == ["agent", "hello"] {
+                let token = tokens.borrow_mut().pop().unwrap_or("fake-token-x");
+                return Ok(Reply::with("Hello.", json!({"level": "full", "session": token, "id": "0a1b2c3d4e5f6071"})));
+            }
+            Ok(match call.session.as_deref() {
+                Some("fake-token-2") => Reply::done("Done."),
+                _ => super::super::grant::no_session(),
+            })
+        };
+        // The greeting's hello: its token is kept, and goes with what is sent.
+        let hello = app(&hello_words(Some("Claude Code")), &hello_call()).expect("answered");
+        assert!(take_session(&hello));
+        let call = McpCall { tool: "show_song".to_owned(), asked: true, ..McpCall::default() };
+        assert_eq!(stamped(&call).session.as_deref(), Some("fake-token-1"));
+        // That token is no longer good: hello again, then the same request once more.
+        sent.borrow_mut().clear();
+        let next = vec!["next".to_owned()];
+        let done = {
+            let _via = via("run_command");
+            with_session(app, &next, &call).expect("answered")
+        };
+        assert!(done.ok, "{done:?}");
+        let sent = sent.into_inner();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!((sent[0].0.clone(), sent[0].1.session.as_deref()), (next.clone(), Some("fake-token-1")));
+        assert_eq!(sent[1].0, ["agent", "hello", "Claude Code"]);
+        assert_eq!(sent[1].1.tool, "hello", "a hello is the tool hello, never after the one it came by");
+        assert_eq!((sent[2].0.clone(), sent[2].1.session.as_deref()), (next.clone(), Some("fake-token-2")));
+        assert_eq!(sent[2].1.tool, "run_command:show_song");
+        // A hello refused for its session is not said again; a reply with no token keeps the one
+        // held, and so does a refusal that carries one.
+        let refusing = |_: &[String], _: &McpCall| Ok(super::super::grant::no_session());
+        let answer = with_session(refusing, &hello_words(None), &hello_call()).expect("answered");
+        assert!(super::super::grant::says_no_session(&answer));
+        assert!(!take_session(&Reply::done("Hello.")));
+        let mut refused = Reply::refused(Code::RefusedAssistant, "no");
+        refused.data = json!({"session": "fake-token-3"});
+        assert!(!take_session(&refused));
+        assert_eq!(stamped(&call).session.as_deref(), Some("fake-token-2"));
     }
 
     #[test]

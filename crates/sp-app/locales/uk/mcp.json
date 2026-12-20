@@ -86,6 +86,8 @@
   "mcp.full.revoked": "Повне керування відкликано. Зараз його не має жоден ШІ-помічник.",
   "mcp.notice.full": "{name} підключено як ШІ-помічника з повним керуванням SoftPresenter. Щоб припинити, натисніть «Стоп ШІ».",
   "mcp.notice.full.unnamed": "ШІ-помічник має повне керування SoftPresenter. Щоб припинити, натисніть «Стоп ШІ».",
+  "mcp.notice.full.again": "Ще один сеанс {name} має повне керування SoftPresenter. Щоб припинити, натисніть «Стоп ШІ».",
+  "mcp.notice.full.again.unnamed": "Ще один сеанс ШІ-помічника має повне керування SoftPresenter. Щоб припинити, натисніть «Стоп ШІ».",
   "mcp.notice.connected": "{name} підключено до SoftPresenter як ШІ-помічника.",
   "mcp.connect.title": "Підключити помічника",
   "mcp.connect.about": "Додайте його тут або скопіюйте вказівки",

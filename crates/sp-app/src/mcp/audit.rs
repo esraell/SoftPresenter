@@ -484,20 +484,33 @@ mod tests {
     }
 
     /// `sp agents` is the computer's: no page, no device, no room phone and no assistant can send
-    /// it, at any level.
+    /// it, at any level. The log is read by `sp` itself; the app takes the rest (`agents_cli`).
     #[test]
     fn the_log_is_read_at_the_computer_only() {
         use crate::remote::policy::Role;
-        for typed in ["agents log", "agents log --json", "agents log --last 5", "agents"] {
+        for typed in [
+            "agents log",
+            "agents log --json",
+            "agents log --last 5",
+            "agents",
+            "agents status",
+            "agents hold on",
+            "agents hold off",
+            "agents stop",
+            "agents undo 0a1b2c3d4e5f6071",
+        ] {
             let args = words(typed);
             assert!(crate::mcp::policy::kind_of(&args).is_err(), "{typed}");
+            assert!(crate::mcp::policy::decide_full(&args).is_err(), "{typed} open under Full control");
             for role in [Role::Control, Role::Buttons, Role::Room, Role::Read, Role::Main] {
                 assert!(crate::remote::policy::refusal(role, &args).is_some(), "{typed} open to {role:?}");
             }
-            if typed != "agents" {
+            if typed.starts_with("agents log") || typed.starts_with("agents undo") || typed == "agents hold off" {
                 assert!(super::super::grant::never_kind(&args).is_some(), "{typed}");
             }
-            assert!(!crate::control::is_command(&args[0]), "{typed}: the app takes no such command");
+            let spec = crate::commands::resolve::resolve(&args).expect("a row").spec;
+            assert_eq!(spec.reach, crate::commands::catalog::Reach::Computer, "{typed}");
         }
+        assert!(crate::control::is_command("agents"), "the app takes agents status, hold, stop and undo");
     }
 }
