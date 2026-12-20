@@ -56,7 +56,7 @@ impl crate::App {
         let mut lines = vec![
             format!("AI assistants: {}.", level_words(level)),
             if held {
-                "Hold is on: AI assistants can't put anything on the screens, move on or take anything off (sp agents hold off).".to_owned()
+                "Hold is on: AI assistants can't put anything on the screens, move on, take anything off or delete anything (sp agents hold off).".to_owned()
             } else {
                 "Hold is off.".to_owned()
             },
@@ -98,7 +98,7 @@ impl crate::App {
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
-                "AI assistants are on hold: they can't put anything on the screens, move on or take anything off until sp agents hold off. Editing and reading go on."
+                "AI assistants are on hold: they can't put anything on the screens, move on, take anything off or delete anything until sp agents hold off. Editing and reading go on."
             }
             (true, false) => "AI assistants are on hold already.",
             (false, true) => {
@@ -145,8 +145,37 @@ impl crate::App {
                 return Ok(refused_with(Code::Ambiguous, text, json!({"candidates": ids})));
             }
         };
+        Ok(self.undo_session(&session, usize::MAX))
+    }
+
+    /// An AI assistant's own `undo` (under Full control, the one level that lets it send one):
+    /// its session's newest change, by the rules of `agents undo` (none taken where someone else
+    /// changed the same kind of thing after it), never the newest change whoever made it, as
+    /// `sp undo` takes: a person's edit, or what the person undid, stays as it is. A request that
+    /// names no session has no changes of its own to take back.
+    pub(crate) fn assistant_undo(&mut self, session: Option<&str>) -> Reply {
+        if self.song_editing() {
+            return Reply::refused(
+                Code::EditingAtComputer,
+                "A song is open in the Edit view at the computer: Undo there is the person's.",
+            );
+        }
+        self.keep_removed();
+        match session.filter(|id| !id.is_empty()) {
+            Some(session) => self.undo_session(session, 1),
+            None => Reply::refused(Code::NothingDone, "Nothing undone: this request names no session of its own."),
+        }
+    }
+
+    /// Takes back at most `most` of `session`'s changes, newest first, and says which.
+    fn undo_session(&mut self, session: &str, most: usize) -> Reply {
         let presentations: Vec<_> = self.show.presentations().iter().map(|song| song.id).collect();
-        let plan = self.history.plan_undo_by(&session, |index| presentations.get(index).copied());
+        let mut plan = self.history.plan_undo_by(session, |index| presentations.get(index).copied());
+        // Where the plan stopped is said only when it was reached.
+        if plan.take.len() > most {
+            plan.take.truncate(most);
+            plan.stopped = None;
+        }
         let mut undone = Vec::new();
         // Where it stopped, and why when the step itself couldn't be taken back (else: someone
         // else changed the same kind of thing after it).
@@ -190,13 +219,13 @@ impl crate::App {
                 Some(at) => format!("Nothing undone. Stopped at {}", reason(at)),
                 None => "Nothing undone: the history keeps no change by that session.".to_owned(),
             };
-            return Ok(refused_with(Code::NothingDone, text, data));
+            return refused_with(Code::NothingDone, text, data);
         }
         let mut text = format!("Undid {} of session {session}: {}.", count(undone.len()), undone.join("; "));
         if let Some(at) = &stopped {
             text.push_str(&format!(" Stopped at {}", reason(at)));
         }
-        Ok(Reply::with(text, data))
+        Reply::with(text, data)
     }
 }
 

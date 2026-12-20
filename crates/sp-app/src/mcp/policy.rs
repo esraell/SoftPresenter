@@ -109,12 +109,17 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if let Some(never) = super::grant::never_for_agents(args) {
         return Err((never.code, never.text));
     }
+    let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
+    // Redo takes again what was undone last, whoever undid it: the person's. An assistant's own
+    // `undo` takes back only its session's change and empties Redo (`App::assistant_undo`).
+    if word(0) == "redo" {
+        return Err((Code::RefusedHere, REDO_IS_THE_PERSONS.to_owned()));
+    }
     if let Ok(kind) = kind_of(args) {
         return Ok(kind);
     }
     // The menu bar's items open the computer's own windows, and a web page on a slide runs its
     // scripts on the screens: shut until the owner decides.
-    let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
     if word(0) == "menu" || (word(0) == "slide" && word(1) == "web") {
         return Err((Code::RefusedHere, AT_THE_COMPUTER.to_owned()));
     }
@@ -147,6 +152,26 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
         Access::Live => Kind::Live,
         _ => Kind::Prepares,
     })
+}
+
+/// Why an assistant's `redo` is refused under Full control.
+pub const REDO_IS_THE_PERSONS: &str = "Redo is the person's at the computer: an assistant's undo takes back only its own session's change, and empties Redo. To have it back, make the change again.";
+
+/// Whether the first word of a request is `word` (as the app reads it: any case, trimmed).
+pub fn first_word_is(args: &[String], word: &str) -> bool {
+    args.first().is_some_and(|first| first.trim().eq_ignore_ascii_case(word))
+}
+
+/// Whether Hold and the rate are asked of an assistant's request: what changes what is on the
+/// screens. What puts something up, moves on or takes it off (`Live`), a deletion (a message or
+/// a prop deleted while it shows leaves the screens with it), and a screen's setup (one
+/// switched off goes dark). An edit to what is showing (a slide's words) is not: the screens
+/// follow it as they do the computer's.
+pub fn held(kind: Kind, args: &[String]) -> bool {
+    use crate::commands::catalog::Access;
+    matches!(kind, Kind::Live | Kind::Removes | Kind::SetsUp)
+        || crate::commands::resolve::resolve(args)
+            .is_some_and(|parsed| matches!(parsed.spec.access, Access::Live | Access::Remove | Access::Setup))
 }
 
 /// What a request from an assistant is, at the level chosen now: by [`decide_full`] while Full
@@ -459,6 +484,48 @@ mod tests {
             }
         }
         assert!(live > 20, "only {live} changes to the screens open under Full control");
+    }
+
+    /// Hold and the rate are asked of every deletion and every screen's setup an assistant may
+    /// send, as of every `Live` row: a message or a prop deleted while it shows leaves the
+    /// screens with it, and a screen switched off goes dark. Edits and reads are not held.
+    #[test]
+    fn deletions_and_a_screens_setup_are_held_as_live_rows_are() {
+        use crate::commands::catalog::{Access, CATALOG};
+        let mut held_rows = 0;
+        for row in CATALOG.iter() {
+            for example in row.examples {
+                let args = crate::commands::resolve::tests::received(row, example);
+                let Ok(kind) = decide_full(&args) else { continue };
+                let expected = matches!(row.access, Access::Live | Access::Remove | Access::Setup);
+                assert_eq!(held(kind, &args), expected, "{}: {example}", row.id);
+                if expected && row.access != Access::Live {
+                    held_rows += 1;
+                }
+            }
+        }
+        assert!(held_rows > 10, "only {held_rows} deletions open under Full control");
+        for shape in [&["message", "delete", "Welcome"][..], &["prop", "delete", "Logo"]] {
+            let args = words(shape);
+            assert!(decide_full(&args).is_ok_and(|kind| held(kind, &args)), "{shape:?}");
+        }
+        let edit = words(&["slide", "text", "River", "1", "Downstream"]);
+        assert!(decide_full(&edit).is_ok_and(|kind| !held(kind, &edit)), "an edit is not held");
+    }
+
+    /// Under Full control an assistant's `undo` is let through (to take back its own session's
+    /// change, `App::assistant_undo`); its `redo` is refused, as Redo is the person's.
+    #[test]
+    fn an_assistants_redo_is_refused_and_its_undo_is_its_own() {
+        assert_eq!(decide_full(&words(&["undo"])), Ok(Kind::Prepares));
+        for shape in [&["redo"][..], &["Redo"], &[" redo "]] {
+            assert_eq!(
+                decide_full(&words(shape)),
+                Err((crate::commands::codes::Code::RefusedHere, REDO_IS_THE_PERSONS.to_owned())),
+                "{shape:?}"
+            );
+        }
+        assert!(first_word_is(&words(&[" UNDO "]), "undo") && !first_word_is(&words(&["undone"]), "undo"));
     }
 
     #[test]

@@ -1874,7 +1874,7 @@ pub const SECTIONS: &[Section] = &[
                 &["agents.hold"],
                 &[
                     "refuse assistants' commands that change what is up (go, next,",
-                    "clear, show), or not; editing and reading go on",
+                    "clear, show, delete), or not; editing and reading go on",
                 ],
             ),
             line(

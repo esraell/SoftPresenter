@@ -167,23 +167,26 @@ enum Click {
 impl View {
     /// The switches as last saved, both off when nothing was.
     pub fn load() -> View {
-        let mut view = View { switches: Switches::load(), ..View::default() };
-        view.answer_for_a_test_copy();
+        let view = View { switches: Switches::load(), ..View::default() };
+        #[cfg(debug_assertions)]
+        let view = view.answered_for_a_test_copy();
         view
     }
 
     /// The question that chooses Full control, answered Give full control as the copy starts, in
     /// a test copy with `SOFTPRESENTER_FULL_CONTROL_TEST` set, for the agent contract's tests of
-    /// what a session under Full control may do (a test has no pointer to click with). Only in a
-    /// build with debug assertions (what `cargo test` builds; in a release, a development build or
-    /// a pre-release `cfg!` is false where it is compiled, and nothing is asked), and only in a
-    /// test copy (`testing_aids::set` asks for `SOFTPRESENTER_DATA` first). Everywhere else the
-    /// question's key, clicked, is the one way.
-    fn answer_for_a_test_copy(&mut self) {
-        if cfg!(debug_assertions) && crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
+    /// what a session under Full control may do (a test has no pointer to click with). Compiled
+    /// only into a build with debug assertions (what `cargo test` builds; never a release, a
+    /// development build or a pre-release), and asked only in a test copy (`testing_aids::set`
+    /// asks for `SOFTPRESENTER_DATA` first). Everywhere else the question's key, clicked, is the
+    /// one way.
+    #[cfg(debug_assertions)]
+    fn answered_for_a_test_copy(mut self) -> View {
+        if crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
             crate::applog::event("mcp", "Testing aid: Full control chosen as the test copy started");
             self.give_full_control();
         }
+        self
     }
 
     /// Whether Full control is the choice now: what the policy asks before every request from an
@@ -1361,15 +1364,16 @@ mod tests {
         // with debug assertions only (never a release), asked once, as the card is loaded.
         let answer = pane.find("self.give_full_control()").expect("a test copy's answer");
         let before = &pane[..answer];
-        let at = before.rfind("fn answer_for_a_test_copy(").expect("in its own function");
+        let at = before.rfind("fn answered_for_a_test_copy(").expect("in its own function");
         assert!(!before[at..].contains("\n    fn "), "inside it");
         assert!(
-            before[at..]
-                .contains("if cfg!(debug_assertions) && crate::testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"),
-            "behind the switch, in a debug build only"
+            before[at..].contains("if crate::testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"),
+            "behind the switch"
         );
-        assert_eq!(pane.matches("answer_for_a_test_copy()").count(), 1, "asked from one place");
-        let asked = pane.find("view.answer_for_a_test_copy()").expect("asked as the card is loaded");
+        assert!(before[..at].trim_end().ends_with("#[cfg(debug_assertions)]"), "compiled into a debug build only");
+        assert_eq!(pane.matches("answered_for_a_test_copy()").count(), 1, "asked from one place");
+        let asked = pane.find("let view = view.answered_for_a_test_copy()").expect("asked as the card is loaded");
+        assert!(pane[..asked].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
         assert!(
             pane[..asked].rfind("fn ").is_some_and(|at| pane[at..].starts_with("fn load()")),
             "as the card is loaded"
@@ -1487,6 +1491,25 @@ mod tests {
             view.heard_from_session(&who(&format!("s{n}"), "x"));
         }
         assert!(view.told_sessions.len() <= MOST_TOLD);
+    }
+
+    /// A session lasts only as long as the level it was made at: choosing Full control ends the
+    /// ones made before (each says hello again, and is named as it does), and leaving it, by
+    /// another choice or Stop assistants, ends the ones made under it.
+    #[test]
+    fn every_session_ends_when_full_control_is_chosen_or_left() {
+        let now = Instant::now();
+        let mut view = View { switches: Switches { allowed: true, screens: false }, ..View::default() };
+        let (before, _) = view.hello("claude-code", now).unwrap();
+        assert!(view.session(Some(before.as_str()), now).is_some());
+        view.give_full_control();
+        assert_eq!(view.session(Some(before.as_str()), now), None, "ended as Full control was chosen");
+        assert!(view.admit(before.as_str(), &["status".to_owned()], false, true, now).is_err());
+        let (under, _) = view.hello("claude-code", now).unwrap();
+        assert!(view.admit(under.as_str(), &["status".to_owned()], false, true, now).is_ok());
+        view.stop();
+        assert_eq!(view.session(Some(under.as_str()), now), None, "ended as Full control was left");
+        assert!(view.sessions(now).is_empty());
     }
 
     /// Hold is the computer's: on and off, and said once each.

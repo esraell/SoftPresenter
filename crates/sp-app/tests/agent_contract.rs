@@ -1465,6 +1465,15 @@ fn hold_and_the_rate_bound_an_assistants_changes_to_the_screens() {
     assert_eq!(checked["code"], "held", "{checked}");
     let made = assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Sunday"]);
     assert_eq!(made["ok"], true, "{made}");
+    // A deletion is held too: a message deleted while it shows would leave the screens with it.
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    copy.ok(&["message", "show", "Welcome"]);
+    for words in [&["message", "delete", "Welcome"][..], &["playlist", "delete", "Sunday"]] {
+        let held = assistant(&copy, Some(&token), "run_command", words);
+        assert_eq!((&held["ok"], &held["code"]), (&json!(false), &json!("held")), "{words:?}: {held}");
+    }
+    assert!(names(&copy, "messages").contains(&"Welcome".to_owned()), "the message kept");
+    assert!(names(&copy, "playlists").contains(&"Sunday".to_owned()), "the playlist kept");
     // Below Full control too, until it is released at the computer.
     copy.ok(&["agents", "stop"]);
     let (token, _) = hello(&copy, "claude-code");
@@ -1478,6 +1487,46 @@ fn hold_and_the_rate_bound_an_assistants_changes_to_the_screens() {
     assert_eq!(copy.ok(&["agents", "hold", "off"]).data()["changed"], true);
     let cleared = assistant(&copy, Some(&token), "clear_screens", &["clear", "slide"]);
     assert_eq!(cleared["ok"], true, "{cleared}");
+    copy.quit();
+}
+
+/// An assistant's own `undo` takes back its session's newest change, never a person's newer one
+/// (as `sp undo` would), and stops where a person changed the same kind of thing after it; its
+/// `redo` is refused, as Redo is the person's.
+#[test]
+fn an_assistants_undo_takes_back_only_its_own_change_and_its_redo_is_refused() {
+    let Some(run) = Run::new("an_assistants_undo_takes_back_only_its_own_change_and_its_redo_is_refused") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    for timer in ["T1", "T2", "T3"] {
+        copy.ok(&["timer", "new", timer, "countdown", "5:00"]);
+    }
+    copy.ok(&["message", "new", "M1", "Hello"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let sent = |words: &[&str]| assistant(&copy, Some(&token), "run_command", words);
+    assert_eq!(sent(&["timer", "delete", "T1"])["ok"], true);
+    copy.ok(&["message", "delete", "M1"]);
+    let undone = sent(&["undo"]);
+    assert_eq!(undone["ok"], true, "{undone}{}", run.context());
+    assert!(names(&copy, "timers").contains(&"T1".to_owned()), "its own deletion taken back");
+    assert!(!names(&copy, "messages").contains(&"M1".to_owned()), "the person's newer one left");
+    let again = sent(&["undo"]);
+    assert_eq!((&again["ok"], &again["code"]), (&json!(false), &json!("nothing_done")), "{again}");
+    let redo = sent(&["redo"]);
+    assert_eq!((&redo["ok"], &redo["code"]), (&json!(false), &json!("refused_here")), "{redo}");
+    assert!(names(&copy, "timers").contains(&"T1".to_owned()), "not deleted again");
+    // A person deleted the same kind of thing after it: nothing is taken back.
+    assert_eq!(sent(&["timer", "delete", "T2"])["ok"], true);
+    copy.ok(&["timer", "delete", "T3"]);
+    let stopped = sent(&["undo"]);
+    assert_eq!((&stopped["ok"], &stopped["code"]), (&json!(false), &json!("nothing_done")), "{stopped}");
+    let timers = names(&copy, "timers");
+    assert!(!timers.contains(&"T2".to_owned()) && !timers.contains(&"T3".to_owned()), "{timers:?}");
+    // The person's own undo is as it was: their newest change.
+    copy.ok(&["undo"]);
+    assert!(names(&copy, "timers").contains(&"T3".to_owned()));
     copy.quit();
 }
 

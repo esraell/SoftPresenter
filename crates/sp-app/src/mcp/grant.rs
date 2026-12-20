@@ -14,7 +14,7 @@
 //!   isn't built: `remote pair --agent` says so). Every session expires, each can be revoked,
 //!   Stop assistants revokes them all, and none outlives the app (nothing here is saved).
 //! - [`never_for_agents`]: the commands no agent may send, at any level of access.
-//! - [`LiveRate`]: at most 5 commands that change what is up (`Live` rows) in any second, per agent.
+//! - [`LiveRate`]: at most 5 commands that change what is on the screens in any second, per agent.
 //! - [`Hold`]: the operator's switch that refuses those commands from every agent.
 //! - [`AuditRecord`]: one line of `agent-actions.jsonl` for each request an agent sends, with its
 //!   secrets left out.
@@ -29,14 +29,15 @@
 //! session, as the card says.
 //!
 //! **How it is wired:**
-//! - The Full control choice is set only in the window (`pane`); choosing anything else, Revoke
-//!   and Stop assistants call [`Grants::set_offered`] with `false`, which ends every session.
+//! - The Full control choice is set only in the window (`pane`); choosing it calls
+//!   [`Grants::set_offered`] with `true`, and choosing anything else, Revoke and Stop assistants
+//!   with `false`. Either way every session ends: a token never outlives the level it was made at.
 //! - The hello comes only from `sp mcp`'s own greeting (its tool is `hello`; no tool an assistant
 //!   calls is), and is answered with the token, in the reply's data, to that process alone.
 //! - `mcp_control` takes who sent a request from [`Grants::session`] alone; while Full control is
 //!   the choice it asks [`Grants::admit`] right before carrying a request out, with `live` from
-//!   the policy's decision (`Kind::Live`, which is every row the catalog marks `Live`), and writes
-//!   an [`AuditRecord`] for every request, refused or not. Hold refuses those `Live` commands
+//!   `policy::held` (the catalog's `Live`, `Remove` and `Setup` rows: what changes what is on the
+//!   screens), and writes an [`AuditRecord`] for every request, refused or not. Hold refuses those
 //!   at every level; the rate is asked under Full control, where no yes paces it. Neither covers
 //!   an edit to what is showing (an `Edit` row, such as a slide's words), which reaches the
 //!   screens as it does from the computer.
@@ -416,14 +417,13 @@ pub struct Holder {
 }
 
 impl Grants {
-    /// Whether Full control is the choice in Settings › AI assistants. Choosing anything else
-    /// ends every session and grant at once: each `sp mcp` says hello again for a new token, so
-    /// a token from before is never good again.
+    /// Whether Full control is the choice in Settings › AI assistants. Choosing it, or anything
+    /// else, ends every session and grant at once: each `sp mcp` says hello again for a new
+    /// token, so a token made at one level is never good at another (one made before Full
+    /// control was chosen never holds it; the window names each session that does).
     pub fn set_offered(&mut self, offered: bool) {
         self.offered = offered;
-        if !offered {
-            self.held.clear();
-        }
+        self.held.clear();
     }
 
     /// Whether Full control is the choice now.
@@ -637,9 +637,9 @@ fn no_grant() -> Refusal {
 // ---------------------------------------------------------------------------------------------
 // The rate of changes to the screens, and Hold
 
-/// At most [`LIVE_PER_SECOND`] commands that change what is up (`Live` rows) in any one second,
-/// by one agent: the times of the last few let through. A stuck loop can't step or flash the
-/// screens faster than that.
+/// At most [`LIVE_PER_SECOND`] commands that change what is on the screens (`policy::held`) in
+/// any one second, by one agent: the times of the last few let through. A stuck loop can't step
+/// or flash the screens faster than that.
 #[derive(Debug, Default)]
 pub struct LiveRate {
     recent: std::collections::VecDeque<Instant>,
@@ -676,10 +676,11 @@ impl LiveRate {
     }
 }
 
-/// Hold: while on, every command from every agent that puts something on the screens, moves on
-/// or takes something off (the catalog's `Live` rows, `Kind::Live`) is refused, at every level.
-/// Editing and reading go on, so an agent can prepare during a service; an edit to what is
-/// showing (a slide's words) still reaches the screens, as it does from the computer. Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
+/// Hold: while on, every command from every agent that puts something on the screens, moves on,
+/// takes something off or deletes something, or sets up a screen (`policy::held`), is refused,
+/// at every level. Editing and reading go on, so an agent can prepare during a service; an edit
+/// to what is showing (a slide's words) still reaches the screens, as it does from the computer.
+/// Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
 /// bar, and on a Stream Deck, are the design session's to draw); kept in memory, so off after a
 /// quit.
 #[derive(Debug, Default)]
@@ -706,7 +707,7 @@ impl Hold {
         self.since.map(|_| {
             Refusal::new(
                 Code::Held,
-                "AI assistants are on hold: they can't put anything on the screens, move on or take anything off until the operator releases Hold. Editing and reading go on.",
+                "AI assistants are on hold: they can't put anything on the screens, move on, take anything off or delete anything until the operator releases Hold. Editing and reading go on.",
             )
         })
     }
@@ -1248,9 +1249,20 @@ mod tests {
         );
         assert!(grants.grant_device("dev1", "Server", LONGEST_GRANT, now).is_err());
         assert_eq!(grants.holders(now).len(), 1);
-        // Chosen: the session made before holds it now, with no hello again.
+        // Chosen: the session made before it ends, and never holds it; a hello after does.
         grants.set_offered(true);
+        assert_eq!(grants.session(Some(token.as_str()), now), None, "ended as Full control was chosen");
+        assert_eq!(
+            grants.admit(me, &words("status"), false, true, &hold, now).unwrap_err().code,
+            Code::RefusedAssistant
+        );
+        assert!(grants.holders(now).is_empty());
+        let (after, who) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        let me = Caller::Session(after.as_str());
         assert_eq!(grants.admit(me, &words("status"), false, true, &hold, now), Ok(who));
+        // Left again: that one ends too.
+        grants.set_offered(false);
+        assert_eq!(grants.session(Some(after.as_str()), now), None, "ended as Full control was left");
     }
 
     /// Who sent a request is the session its token names: none for no token, an empty one, or
