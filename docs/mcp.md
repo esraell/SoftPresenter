@@ -22,7 +22,8 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
   screens, go to the next or previous slide, and clear the screens; each time it asks the person
   first. Without it, it can't, even when the person says yes to its question.
 - **Full control**: every assistant connected to this computer may send any command that can be
-  undone, and the app no longer requires a yes for a change to the screens.
+  undone, and the app no longer requires a yes for a change to the screens. (The tools of
+  `sp mcp` that change the screens still ask in the assistant's own app.)
   - It is chosen only in the window: its key opens a question in the card that says what it
     allows and what it never allows, and only that question's own key, clicked with the pointer,
     switches it on. No command, remote page, assistant or saved file can. It is never saved, so
@@ -30,7 +31,8 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
   - Never open, even then: keys, passwords and sign-ins; who can connect (Remote Control,
     pairing, this choice); installing or updating software; other programs' settings; new places
     to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
-    takes `--yes`), commands whose outcome comes after their reply, and files.
+    takes `--yes`), commands whose outcome comes after their reply, files, the menu bar's
+    items, and a web page on a slide.
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants**. Either ends it for every assistant at once and puts the choice back to
     the one made before; so does choosing another level.

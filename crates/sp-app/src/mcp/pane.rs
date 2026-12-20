@@ -52,9 +52,11 @@ pub struct View {
     grants: super::grant::Grants,
     /// The question that chooses Full control is open, in the card.
     asking: bool,
-    /// Bring the whole question into view when next drawn (once, as it opens), so its keys
-    /// are never under the window's edge.
-    reveal_question: bool,
+    /// The words of the notices that say an assistant has full control, raised since it was
+    /// chosen; and those to take out of the window's list now that it is over
+    /// ([`View::take_withdrawn`]).
+    full_notices: Vec<String>,
+    withdrawn: Vec<String>,
     /// The assistants heard from since the app started, by the names they gave.
     heard: Vec<Heard>,
     /// What the card says of Full control last taken back.
@@ -188,6 +190,8 @@ impl View {
         self.grants.revoke_all();
         self.grants.set_offered(false);
         self.asking = false;
+        // The notices that said who had it are taken out: they are no longer so.
+        self.withdrawn.append(&mut self.full_notices);
         if was {
             crate::applog::event("mcp", "Full control taken back in the window");
             self.level_said = Some((
@@ -231,6 +235,9 @@ impl View {
                         &[("name", &name)],
                     )
                 };
+                if full {
+                    self.full_notices.push(words.clone());
+                }
                 Some(Connected { full, words })
             }
             // A request under Full control from an assistant nobody has been told about.
@@ -257,10 +264,17 @@ impl View {
                         &[("name", &connect::and_list(&names))],
                     )
                 };
+                self.full_notices.push(words.clone());
                 Some(Connected { full: true, words })
             }
             None => None,
         }
+    }
+
+    /// The notices to take out of the window's list: those that said an assistant has full
+    /// control, once it is over. Asked every time the top bar is drawn.
+    pub fn take_withdrawn(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.withdrawn)
     }
 
     /// The level as a word for an assistant's `agent hello`: `off`, `prepare`, `run` or `full`.
@@ -276,7 +290,6 @@ impl View {
     /// A capture run's made-up look of the card, for a picture: drawn, and nothing more.
     pub fn stage(&mut self, staged: Staged) {
         self.staged = Some(staged);
-        self.reveal_question = staged == Staged::Ask;
         if staged == Staged::Full {
             self.heard = vec![Heard { name: "Claude Code".to_owned(), told_full: true }];
         }
@@ -404,6 +417,12 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
         line: line.to_owned(),
         hint: hint.to_owned(),
     });
+    // The question takes the choices' place while it is open, so all of it, its keys too, is in
+    // view without scrolling.
+    if view.asking || view.staged == Some(Staged::Ask) {
+        question(ui, view);
+        return;
+    }
     let full = view.shows_full();
     let now = match (full, view.switches.allowed, view.switches.screens) {
         (true, _, _) => 3,
@@ -418,7 +437,6 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
         (Some(3), responses) => {
             if !view.full_control() && responses.get(3).is_some_and(crate::studio::clicked_by_pointer) {
                 view.asking = true;
-                view.reveal_question = true;
                 view.level_said = None;
             }
         }
@@ -444,10 +462,6 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
             let words = tf("mcp.save_failed", "Could not save the setting: {error}", &[("error", &problem)]);
             view.said = Some((Tone::Trouble, words));
         }
-    }
-    if view.asking || view.staged == Some(Staged::Ask) {
-        question(ui, view);
-        return;
     }
     if view.shows_full() {
         holders(ui, view);
@@ -491,20 +505,21 @@ fn full_lists() -> ([&'static str; 3], [&'static str; 4]) {
             t("mcp.full.never.secrets", "See or change keys, passwords and sign-ins"),
             t("mcp.full.never.connect", "Decide who can connect, or give itself more"),
             t("mcp.full.never.outside", "Install software, change other apps, or send data to new places"),
-            t("mcp.full.never.gone", "Delete what can\u{2019}t be brought back, open files, or quit SoftPresenter"),
+            t(
+                "mcp.full.never.gone",
+                "Delete what can\u{2019}t be brought back, open files or web pages, or quit SoftPresenter",
+            ),
         ],
     )
 }
 
-/// The question that chooses Full control, in the card under the four keys: what it is, what it
+/// The question that chooses Full control, in the card in place of the four keys: what it is, what it
 /// allows and never allows, then Give full control and Cancel. Its keys answer to the pointer
 /// alone. No notice, dialog or command carries this question, so nothing sent to the app can
 /// answer it.
 fn question(ui: &mut egui::Ui, view: &mut View) {
     use crate::studio::{Flat, TEXT, TEXT_DIM, semibold};
     let width = ui.available_width();
-    let top = ui.cursor().min;
-    ui.painter().hline(top.x..=top.x + width, top.y + 0.5, egui::Stroke::new(1.0, crate::studio::LINE));
     let title =
         parts::words(ui, t("mcp.full.ask.title", "Give AI assistants full control?"), semibold(15.0), TEXT, 0.0, width);
     let about = parts::words(
@@ -518,10 +533,10 @@ fn question(ui: &mut egui::Ui, view: &mut View) {
         0.0,
         width,
     );
-    let height = 14.0 + title.size().y + 6.0 + about.size().y + 12.0;
+    let height = 4.0 + title.size().y + 6.0 + about.size().y + 12.0;
     let (place, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let about_at = pos2(place.min.x, place.min.y + 14.0 + title.size().y + 6.0);
-    ui.painter().galley(pos2(place.min.x, place.min.y + 14.0), title, TEXT);
+    let about_at = pos2(place.min.x, place.min.y + 4.0 + title.size().y + 6.0);
+    ui.painter().galley(pos2(place.min.x, place.min.y + 4.0), title, TEXT);
     ui.painter().galley(about_at, about, TEXT_DIM);
     let (can, never) = full_lists();
     parts::two_lists(
@@ -549,10 +564,6 @@ fn question(ui: &mut egui::Ui, view: &mut View) {
         view.asking = false;
     }
     ui.add_space(12.0);
-    if std::mem::take(&mut view.reveal_question) {
-        let whole = Rect::from_min_max(top, pos2(top.x + width, ui.cursor().min.y));
-        ui.scroll_to_rect(whole, Some(egui::Align::Center));
-    }
 }
 
 /// The id of the question's key: Give full control (`true`) or Cancel.
@@ -1255,7 +1266,9 @@ mod tests {
         };
         view.switches = Switches { allowed: true, screens: true };
         assert_eq!(decided(&view), Ok(super::super::policy::Kind::Live));
+        assert!(!view.full_notices.is_empty() && view.take_withdrawn().is_empty());
         assert!(view.stop());
+        assert!(!view.take_withdrawn().is_empty(), "the notices that said who had it are taken out");
         assert_eq!(decided(&view), Err(crate::commands::codes::Code::RefusedAssistant));
         assert!(!view.full_control() && !view.stop(), "off, and nothing more to end");
         // With nobody named, it still says an assistant has it.

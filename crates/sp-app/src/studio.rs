@@ -1698,6 +1698,9 @@ fn toolbar_at(
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
         // Pressed by the pointer alone.
+        for words in state.mcp.take_withdrawn() {
+            state.notices.withdraw_warning(&words);
+        }
         let left = if state.mcp.shows_full() {
             let (response, left) = stop_assistants_key(ui, bar, left - 10.0);
             let pressed = response.hint(t(
@@ -1756,9 +1759,10 @@ fn toolbar_at(
         // starts.
         let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
         // The name is shown while the search has its least room beside it, and again where
-        // the search has no room even without it.
+        // the search has no room even without it, unless the views would then reach the clock
+        // (a long language with Stop assistants in the bar).
         let (with_name, without) = if name_shown { (room, room + name_room) } else { (room - name_room, room) };
-        let name_fits = with_name >= FIND_LEAST || without < FIND_LEAST;
+        let name_fits = with_name >= FIND_LEAST || (without < FIND_LEAST && with_name >= 0.0);
         if name_fits != name_shown {
             ui.data_mut(|data| data.insert_temp(bar_name_id(), name_fits));
             ui.ctx().request_repaint();

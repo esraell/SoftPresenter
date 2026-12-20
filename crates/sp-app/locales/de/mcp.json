@@ -70,7 +70,7 @@
   "mcp.full.never.secrets": "Schlüssel, Passwörter und Anmeldungen sehen oder ändern",
   "mcp.full.never.connect": "Entscheiden, wer sich verbinden darf, oder sich selbst mehr erlauben",
   "mcp.full.never.outside": "Software installieren, andere Apps ändern oder Daten an neue Orte senden",
-  "mcp.full.never.gone": "Löschen, was sich nicht zurückholen lässt, Dateien öffnen oder SoftPresenter beenden",
+  "mcp.full.never.gone": "Löschen, was sich nicht zurückholen lässt, Dateien oder Webseiten öffnen oder SoftPresenter beenden",
   "mcp.full.ask.title": "KI-Assistenten volle Kontrolle geben?",
   "mcp.full.ask.about": "Jeder KI-Assistent, der auf diesem Computer mit SoftPresenter verbunden ist, kann dann fast alles steuern und ändern, ohne dich vorher zu fragen. Das gilt, bis du es hier zurücknimmst, oben im Fenster „KI stoppen“ drückst oder SoftPresenter beendest.",
   "mcp.full.give": "Volle Kontrolle geben",

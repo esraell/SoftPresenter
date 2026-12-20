@@ -97,7 +97,7 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
-    use crate::commands::catalog::{Access, Finishes, Reach, Undo};
+    use crate::commands::catalog::{Access, Finishes, Param, Reach, Undo};
     use crate::commands::codes::Code;
     if let Some(never) = super::grant::never_for_agents(args) {
         return Err((never.code, never.text));
@@ -105,11 +105,22 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if let Ok(kind) = kind_of(args) {
         return Ok(kind);
     }
+    // The menu bar's items open the computer's own windows, and a web page on a slide runs its
+    // scripts on the screens: shut until the owner decides.
+    let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
+    if word(0) == "menu" || (word(0) == "slide" && word(1) == "web") {
+        return Err((Code::RefusedHere, AT_THE_COMPUTER.to_owned()));
+    }
     let rows = rows_of(args);
     if rows.is_empty() {
         return Err((Code::RefusedAssistant, refusal(args)));
     }
-    if rows.iter().any(|row| row.reach == Reach::Computer) {
+    // A row that takes a file or a secret is kept at the computer, whatever its reach says.
+    let kept = |param: &Param| matches!(param, Param::File { .. } | Param::Secret { .. });
+    let takes_kept = |row: &&crate::commands::catalog::Spec| {
+        row.params.iter().any(|param| kept(param) || matches!(param, Param::Optional(inner) if kept(inner)))
+    };
+    if rows.iter().any(|row| row.reach == Reach::Computer) || rows.iter().any(takes_kept) {
         return Err((Code::RefusedHere, AT_THE_COMPUTER.to_owned()));
     }
     // `--yes` is how a command that can't be undone is confirmed: an agent types it as easily.
@@ -502,6 +513,10 @@ mod tests {
         // What can't be undone, however it is confirmed.
         assert_eq!(code(&["song", "delete", "River", "--yes"]), Err(Code::RefusedHere));
         assert_eq!(code(&["timer", "new", "Sermon", "--YES"]), Err(Code::RefusedHere));
+        // The menu bar and a web page on a slide.
+        assert_eq!(code(&["menu", "Import"]), Err(Code::RefusedHere));
+        assert_eq!(code(&["Menu", "Settings"]), Err(Code::RefusedHere));
+        assert_eq!(code(&["slide", "web", "River", "1", "https://example.org"]), Err(Code::RefusedHere));
         // No such command.
         assert_eq!(code(&["frobnicate"]), Err(Code::RefusedAssistant));
         assert_eq!(code(&[]), Err(Code::RefusedAssistant));
@@ -512,20 +527,30 @@ mod tests {
     /// send that very shape; and some rows the levels below keep shut are open.
     #[test]
     fn full_control_follows_the_catalog_row_by_row() {
-        use crate::commands::catalog::{CATALOG, Finishes, Reach, Undo};
+        use crate::commands::catalog::{CATALOG, Finishes, Param, Reach, Undo};
+        let kept = |param: &Param| matches!(param, Param::File { .. } | Param::Secret { .. });
         let mut opened = 0;
         for row in CATALOG {
             for example in row.examples {
                 let args: Vec<String> = example.split_whitespace().map(str::to_owned).collect();
                 let decided = decide_full(&args);
                 let tools = kind_of(&args).is_ok() && super::super::grant::never_for_agents(&args).is_none();
-                let strict =
-                    row.reach == Reach::Computer || row.undo == Undo::Irreversible || row.finishes != Finishes::Now;
+                let strict = row.reach == Reach::Computer
+                    || row.undo == Undo::Irreversible
+                    || row.finishes != Finishes::Now
+                    || row
+                        .params
+                        .iter()
+                        .any(|param| kept(param) || matches!(param, Param::Optional(inner) if kept(inner)))
+                    || matches!(row.words, ["menu", ..] | ["slide", "web", ..]);
                 if strict && !tools {
                     assert!(decided.is_err(), "{}: {example} is open under Full control", row.id);
                 }
                 if decided.is_ok() && !tools {
                     opened += 1;
+                    if std::env::var_os("SP_PRINT_OPENED").is_some() {
+                        eprintln!("OPENED {:?} {}: {example}", row.reach, row.id);
+                    }
                 }
             }
         }

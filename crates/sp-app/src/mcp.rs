@@ -48,6 +48,10 @@ impl Switches {
 
     /// Keeps the switches for the next start.
     pub fn save(self) -> Result<(), String> {
+        // A test draws the page and clicks its keys: it never writes this computer's settings.
+        if cfg!(test) {
+            return Ok(());
+        }
         let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

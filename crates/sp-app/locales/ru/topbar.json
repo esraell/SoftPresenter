@@ -15,7 +15,7 @@
   "topbar.quick_help.on": "Быстрая справка включена: наведите указатель на что угодно, чтобы узнать, что это делает. Это её выключает. Все клавиши — нажмите ?",
   "topbar.screens.audience": "Зал",
   "topbar.screens.audience.hint": "Экраны для зала: включить или выключить",
-  "topbar.stop_assistants": "Остановить ИИ",
+  "topbar.stop_assistants": "Стоп ИИ",
   "topbar.stop_assistants.hint": "У ИИ-помощников полное управление. Эта клавиша сразу прекращает его для всех",
   "topbar.screens.stage": "Сцена",
   "topbar.screens.stage.hint": "Экраны для сцены: включить или выключить",

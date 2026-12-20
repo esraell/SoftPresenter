@@ -260,6 +260,13 @@ impl Notices {
         self.list.retain(|notice| !(notice.kind == Kind::Trouble && notice.text == text.trim()));
     }
 
+    /// A warning that is over (an assistant's full control, taken back): its entry, the one
+    /// with these words, leaves the list, so nothing there says what is no longer so.
+    pub fn withdraw_warning(&mut self, text: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.retain(|notice| !(notice.kind == Kind::Warning && notice.text == text.trim()));
+    }
+
     /// Something about security, in the list like any other, but kept from a remote page's
     /// `notices seen` and `notices clear` until the operator has seen it in the app.
     pub fn secure(&mut self, kind: Kind, text: impl Into<String>) {
@@ -1166,6 +1173,20 @@ fn paint_mark(painter: &egui::Painter, at: egui::Pos2, kind: Kind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warning_that_is_over_leaves_the_list_and_nothing_else_does() {
+        let mut notices = Notices::default();
+        notices.secure(Kind::Warning, "An assistant has full control.");
+        notices.warning("The disk is nearly full.");
+        notices.info("An assistant has full control.");
+        notices.clear_all_for_page();
+        assert_eq!(notices.list.len(), 1, "a page clears all but the secure one");
+        notices.warning("The disk is nearly full.");
+        notices.withdraw_warning(" An assistant has full control. ");
+        let left: Vec<&str> = notices.list.iter().map(|notice| notice.text.as_str()).collect();
+        assert_eq!(left, ["The disk is nearly full."]);
+    }
 
     #[test]
     fn a_file_not_written_says_why_in_the_language_set() {

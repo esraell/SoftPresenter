@@ -70,7 +70,7 @@
   "mcp.full.never.secrets": "Ver o cambiar claves, contraseñas e inicios de sesión",
   "mcp.full.never.connect": "Decidir quién puede conectarse, ni darse más permisos",
   "mcp.full.never.outside": "Instalar programas, cambiar otras apps o enviar datos a sitios nuevos",
-  "mcp.full.never.gone": "Borrar lo que no se puede recuperar, abrir archivos o salir de SoftPresenter",
+  "mcp.full.never.gone": "Borrar lo que no se puede recuperar, abrir archivos o páginas web, o salir de SoftPresenter",
   "mcp.full.ask.title": "¿Dar control total a los asistentes de IA?",
   "mcp.full.ask.about": "Todos los asistentes de IA conectados a SoftPresenter en este ordenador podrán entonces manejar y cambiar casi todo, sin preguntarte antes. Dura hasta que lo retires aquí, pulses Parar asistentes arriba en la ventana o salgas de SoftPresenter.",
   "mcp.full.give": "Dar control total",

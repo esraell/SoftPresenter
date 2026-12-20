@@ -262,9 +262,11 @@ impl<A: App> Server<A> {
             .map(str::to_owned)
             .or_else(|| self.client.clone())
             .unwrap_or_default();
-        let call = crate::control::McpCall { tool: "hello".to_owned(), asked: false, check: false, screen_setup: None };
+        let call = crate::control::McpCall { tool: "hello".to_owned(), ..Default::default() };
         let words = ["agent".to_owned(), "hello".to_owned(), named];
-        self.greeted = self.app.send(&words, &call).is_ok();
+        // Refused while assistants are switched off: said again with the next request, so one
+        // that connected before a level was chosen is still named.
+        self.greeted = self.app.send(&words, &call).is_ok_and(|reply| reply.ok);
     }
 
     /// Reads and answers messages until the client's stream ends.
