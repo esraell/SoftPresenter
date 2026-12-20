@@ -8877,7 +8877,11 @@ function remotePicture(blob) {
   });
 }
 // A command, as `sp` would type it. A refusal comes back in the app's own words, shown as the cue under what was clicked.
-// An ok reply shows nothing, an end reached (`"at_end": true`) among them: the owner wants nothing said there.
+// An ok reply shows nothing, an end reached (`"at_end": true`) among them: the owner wants nothing said there; but one
+// that went through with something to see to (its `warnings`: a change made but not saved over a song file changed
+// outside SoftPresenter) shows each warning's words there, as a refusal's.
+const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
+  : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 function remoteSend(args, quiet) {
   REMOTE.sent.push(args);
   return new Promise(resolve => {
@@ -8886,7 +8890,7 @@ function remoteSend(args, quiet) {
     if (REMOTE.waiting.size >= 4) return resolve({ ok: false, text: 'Waiting for SoftPresenter to answer. Try again in a moment.', busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     ws.send(JSON.stringify({ type: 'command', id, args: args.map(String) }));
-  }).then(r => { if (!r.ok && !quiet) refuse(r.text || 'SoftPresenter said no.'); return r; });
+  }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
 /* ───────── the app's state, as this page's ───────── */

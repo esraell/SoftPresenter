@@ -343,6 +343,15 @@ fn the_page_and_the_sign_in_page_say_the_apps_language_before_anything_else_come
     assert_eq!(test.get("/login", None).text(), LOGIN_HTML);
 }
 
+/// The page shows a reply's warnings where it shows a refusal: a change made but not saved over a
+/// song file changed outside SoftPresenter is ok now, with the warning `not_saved`, and its words
+/// must still reach the person. Pinned by its words, as nothing here runs the page's script.
+#[test]
+fn the_page_shows_a_replys_warnings_where_it_shows_a_refusal() {
+    assert!(APP_JS.contains("r.warnings.map(w => w && w.text)"), "the page reads a reply's warnings");
+    assert!(APP_JS.contains("const says = quiet ? '' : remoteSays(r); if (says) refuse(says);"), "and shows them");
+}
+
 #[test]
 fn sign_in_answers_refusals_and_errors_come_in_the_apps_language() {
     let test = start_test("spanish");
