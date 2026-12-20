@@ -148,7 +148,7 @@ fn slides_moved(song: &Presentation, places: &[usize], target: usize) -> Result<
 }
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD: the words before it and after.
-fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
+pub(crate) fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
     match words.iter().rposition(|w| w.eq_ignore_ascii_case(keyword)) {
         Some(at) if at + 1 < words.len() => (&words[..at], Some(words[at + 1..].join(" "))),
         _ => (words, None),
@@ -156,7 +156,7 @@ fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Optio
 }
 
 /// The destination in a chooser section, from a one-based place or up/down.
-fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, String> {
+pub(crate) fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, String> {
     let to = match typed.to_ascii_lowercase().as_str() {
         "up" => from,
         "down" => from + 2,
@@ -167,6 +167,25 @@ fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, 
     } else {
         Err(format!("There is no place {to}; give a place from 1 to {count}."))
     }
+}
+
+/// `NAME [at N] [in PLAYLIST]`, as `playlist header|media|media-playlist|placeholder|passage`
+/// read it: the name's words, the place and the playlist. "in" names a playlist only when one is
+/// called that (`names_playlist`), and "at" a place only when a number follows, so either can be
+/// part of the name ("Live at Church.mp4").
+pub(crate) fn put_words(
+    words: &[String],
+    names_playlist: impl Fn(&str) -> bool,
+) -> (&[String], Option<usize>, Option<String>) {
+    let (mut head, mut list) = split_at_word(words, "in");
+    if list.as_deref().is_some_and(|typed| !names_playlist(typed)) {
+        (head, list) = (words, None);
+    }
+    let (text, at) = match split_at_word(head, "at") {
+        (text, Some(at)) if at.parse::<usize>().is_ok() => (text, at.parse::<usize>().ok()),
+        _ => (head, None),
+    };
+    (text, at, list)
 }
 
 /// A direction typed among a transition's words: `from-left` (`from_left`, `fromleft`), `from
@@ -420,240 +439,22 @@ impl crate::App {
         }
     }
 
-    /// `playlist new|rename|delete|remove|move|header …`; `None` for a word that isn't one of them.
+    /// `playlist go …` and `playlist passage …`; `None` for any other word. The other changes
+    /// after `playlist` are carried out by plan and apply (`commands::playlists`), which
+    /// `control()` hands every one of them to before it reaches here.
     pub(crate) fn ctl_playlist_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
-            "new" => self.playlist_new(&words.join(" ")),
             "go" => self.playlist_go(words),
-            "rename" => {
-                let (old, new) = split_at_word(words, "to");
-                match new {
-                    Some(new) => self.playlist_rename(&old.join(" "), &new),
-                    None => Err("playlist rename OLD to NEW".to_owned()),
-                }
+            // `playlist passage REFERENCE [at N] [in PLAYLIST]`
+            "passage" => {
+                let (text, at, list) = put_words(words, |typed| self.playlist_at(Some(typed)).is_ok());
+                self.playlist_passage(&text.join(" "), at, list.as_deref())
             }
-            "delete" => self.playlist_delete(words),
-            // `playlist remove ITEM|1,3|2-4|#ID… [from PLAYLIST]`: several go together.
-            "remove" => {
-                let (item, list) = split_at_word(words, "from");
-                self.playlist_remove(item, list.as_deref())
-            }
-            "move" => {
-                let (head, list) = split_at_word(words, "in");
-                let (item, to) = split_at_word(head, "to");
-                if let Some(to) = to {
-                    match to.parse::<usize>() {
-                        Ok(to) => self.playlist_move(item, to, list.as_deref()),
-                        Err(_) => Err("playlist move ITEM to N [in PLAYLIST]".to_owned()),
-                    }
-                } else {
-                    self.chooser_move(words, true)
-                }
-            }
-            // `playlist header|media|media-playlist|placeholder|passage NAME [at N] [in PLAYLIST]`
-            // "in" names a playlist only when one is called that, and "at" a place only when a
-            // number follows, so either can be part of the name ("Live at Church.mp4").
-            "header" | "media" | "media-playlist" | "placeholder" | "passage" => {
-                let (mut head, mut list) = split_at_word(words, "in");
-                if list.as_deref().is_some_and(|typed| self.playlist_at(Some(typed)).is_err()) {
-                    (head, list) = (words, None);
-                }
-                let (text, at) = match split_at_word(head, "at") {
-                    (text, Some(at)) if at.parse::<usize>().is_ok() => (text, at.parse::<usize>().ok()),
-                    _ => (head, None),
-                };
-                if word == "passage" {
-                    self.playlist_passage(&text.join(" "), at, list.as_deref())
-                } else {
-                    self.playlist_put(&word, &text.join(" "), at, list.as_deref())
-                }
-            }
-            // `playlist fill PLACEHOLDER with SONG | with media ITEM [in PLAYLIST]`
-            "fill" => {
-                let (head, list) = split_at_word(words, "in");
-                match split_at_word(head, "with") {
-                    (place, Some(with)) if !place.is_empty() => {
-                        self.playlist_fill(&place.join(" "), &with, list.as_deref())
-                    }
-                    _ => Err("playlist fill PLACEHOLDER with SONG | with media ITEM [in PLAYLIST]".to_owned()),
-                }
-            }
-            // `playlist item N show-with NAME|usual [--keep] [in PLAYLIST]`
-            "item" => self.playlist_show_with(words),
             _ => return None,
         };
         Some(result)
-    }
-
-    fn playlist_new(&mut self, name: &str) -> Result<Reply, String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("playlist new NAME".to_owned());
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.services.list.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a playlist called {name} already."));
-        }
-        state.services.list.push(crate::service::Service {
-            name: name.to_owned(),
-            items: Vec::new(),
-            uids: Default::default(),
-            origin: None,
-        });
-        state.services.changed = true;
-        Ok(Reply::done(format!("Made the playlist {name}.")))
-    }
-
-    fn playlist_rename(&mut self, old: &str, new: &str) -> Result<Reply, String> {
-        let at = self.playlist_at(Some(old))?;
-        let new = new.trim();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if new.is_empty() {
-            return Err("playlist rename OLD to NEW".to_owned());
-        }
-        if state.services.list.iter().enumerate().any(|(i, p)| i != at && p.name.eq_ignore_ascii_case(new)) {
-            return Err(format!("There is a playlist called {new} already."));
-        }
-        let was = std::mem::replace(&mut state.services.list[at].name, new.to_owned());
-        state.services.changed = true;
-        Ok(Reply::done(format!("Renamed the playlist {was} to {new}.")))
-    }
-
-    /// At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-    fn playlist_delete(&mut self, words: &[String]) -> Result<Reply, String> {
-        let name: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
-        let at = self.playlist_at(Some(&name.join(" ")))?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let title = state.services.list[at].name.clone();
-        // Deleted where it is: the playlist in front stays in front, unless it is this one.
-        if !state.delete_playlist(at) {
-            return Err(format!("{title} is the only playlist; there is always one."));
-        }
-        Ok(Reply::done(format!("Deleted the playlist {title}; its songs stay in the library.")))
-    }
-
-    /// The places of the items the words name in a playlist: several (`1,3,5`, `2-4`, `#ID`s),
-    /// each found before anything changes, so one that isn't there refuses them all; or one,
-    /// by its number, title or id, as [`item_in`] finds it. In the playlist's order, each once.
-    fn playlist_items(&self, list: usize, typed: &[String]) -> Result<Vec<usize>, String> {
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &state.services.list[list];
-        match crate::commands::ids::picks(typed).filter(|picks| crate::commands::ids::names_several(picks)) {
-            Some(picks) => {
-                let titles: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
-                crate::commands::ids::resolve("item", &titles, &playlist.uids(), &picks).map_err(|problem| {
-                    format!("{problem} {} has {} items; nothing was changed.", playlist.name, titles.len())
-                })
-            }
-            None => item_in(playlist, &typed.join(" ")).map(|at| vec![at]),
-        }
-    }
-
-    fn playlist_remove(&mut self, item: &[String], list: Option<&str>) -> Result<Reply, String> {
-        let at = self.playlist_at(list)?;
-        let which = self.playlist_items(at, item)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let uids = state.services.list[at].uids();
-        // The open item of the playlist in front stays open, unless it is one taken out; `sp
-        // undo` puts them all back at once.
-        let gone = state.take_out_items(at, &which);
-        let name = state.services.list[at].name.clone();
-        let titles: Vec<&str> = gone.iter().map(|(_, item)| item.title()).collect();
-        let mut reply = Reply::done(match titles.as_slice() {
-            [one] => format!("Took {one} out of {name}."),
-            many => format!("Took {} items out of {name}: {}.", many.len(), many.join(", ")),
-        });
-        for (place, item) in &gone {
-            reply.changed(serde_json::json!({
-                "kind": "item", "id": uids.get(*place), "title": item.title(), "playlist": name,
-                "was": place + 1, "removed": true,
-            }));
-        }
-        Ok(reply)
-    }
-
-    fn playlist_move(&mut self, item: &[String], to: usize, list: Option<&str>) -> Result<Reply, String> {
-        let at = self.playlist_at(list)?;
-        let which = self.playlist_items(at, item)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &state.services.list[at];
-        let count = playlist.items.len();
-        // Several move together, in their order: the first to the place given.
-        let last = count + 1 - which.len();
-        if !(1..=last).contains(&to) {
-            return Err(match which.len() {
-                1 => format!("{} has {count} items; there is no place {to}.", playlist.name),
-                n => format!("{} has {count} items; {n} items moved together go at 1 to {last}.", playlist.name),
-            });
-        }
-        let name = playlist.name.clone();
-        let uids = playlist.uids();
-        let titles: Vec<String> = which.iter().map(|place| playlist.items[*place].title().to_owned()).collect();
-        // In the playlist in front, the open item stays open wherever it now is, and the item on
-        // screen (a song it has twice: the copy) is still known as itself.
-        match which.as_slice() {
-            [one] => state.move_items_with(|services| services.move_to(at, *one, to - 1)),
-            several => state.move_items_with(|services| services.move_block_to(at, several, to - 1)),
-        };
-        crate::applog::event("playlist", &crate::service::moved_words(&which, to - 1, count));
-        let mut reply = Reply::done(match titles.as_slice() {
-            [one] => format!("Moved {one} to place {to} in {name}."),
-            many => format!(
-                "Moved {} items to places {to} to {} in {name}: {}.",
-                many.len(),
-                to + many.len() - 1,
-                many.join(", ")
-            ),
-        });
-        for (k, (place, title)) in which.iter().zip(&titles).enumerate() {
-            reply.changed(serde_json::json!({
-                "kind": "item", "id": uids.get(*place), "title": title, "playlist": name,
-                "was": place + 1, "number": to + k,
-            }));
-        }
-        Ok(reply)
-    }
-
-    /// Puts a header, a picture or video from the media bin, a media playlist or a placeholder
-    /// into a playlist, at a place (or at the end).
-    fn playlist_put(&mut self, kind: &str, text: &str, at: Option<usize>, list: Option<&str>) -> Result<Reply, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(format!("playlist {kind} NAME [at N] [in PLAYLIST]"));
-        }
-        let (item, what) = match kind {
-            "media" => {
-                let media = &self.show.media()[crate::control::find_media(self.show.media(), text)?];
-                let what = if crate::media::is_video(&media.path) { "video" } else { "picture" };
-                (Item::Media { id: media.id, name: media.name.clone() }, what)
-            }
-            "media-playlist" => {
-                let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-                let names: Vec<String> = state.media_playlists.iter().map(|playlist| playlist.name.clone()).collect();
-                let ids: Vec<sp_model::Uuid> = state.media_playlists.iter().map(|playlist| playlist.id).collect();
-                let playlist = &state.media_playlists[find_by_id("media playlist", &names, &ids, text)?];
-                (Item::MediaPlaylist { id: playlist.id, name: playlist.name.clone() }, "media playlist")
-            }
-            "placeholder" => (Item::Placeholder { name: text.to_owned() }, "placeholder"),
-            _ => (Item::Header { name: text.to_owned() }, "header"),
-        };
-        let list = self.playlist_at(list)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &state.services.list[list];
-        let place = at.unwrap_or(playlist.items.len() + 1);
-        if !(1..=playlist.items.len() + 1).contains(&place) {
-            return Err(format!(
-                "{} has {} items; a {what} can go at 1 to {}.",
-                playlist.name,
-                playlist.items.len(),
-                playlist.items.len() + 1
-            ));
-        }
-        let (title, name) = (item.title().to_owned(), playlist.name.clone());
-        put_without_opening(state, list, place - 1, item);
-        Ok(Reply::done(format!("Put the {what} {title} at place {place} in {name}.")))
     }
 
     /// Puts a Bible passage into a playlist, at a place (or at the end), as `bible REF --add`
@@ -691,55 +492,6 @@ impl crate::App {
         }))
     }
 
-    /// Fills a placeholder with a song, or with a picture or video from the media bin (`media
-    /// ITEM`), as dropping one on it does.
-    fn playlist_fill(&mut self, place: &str, with: &str, list: Option<&str>) -> Result<Reply, String> {
-        let list = self.playlist_at(list)?;
-        let at = {
-            let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-            let items: Vec<String> =
-                state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect();
-            find_by_id("placeholder", &items, &state.services.list[list].uids(), place)?
-        };
-        let item = match with.trim().strip_prefix("media ") {
-            Some(media) => {
-                let media = &self.show.media()[crate::control::find_media(self.show.media(), media)?];
-                Item::Media { id: media.id, name: media.name.clone() }
-            }
-            None => {
-                let song = self.find_song(with)?;
-                let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-                let key = state.song_keys.get(song).cloned().ok_or("That song is gone.")?;
-                let title = self.show.presentations().get(song).map(|found| found.title.clone()).unwrap_or_default();
-                Item::song(key, title)
-            }
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let shown = state.services.current;
-        let playlist = &state.services.list[list];
-        let Some(Item::Placeholder { name: placeholder }) = playlist.items.get(at).cloned() else {
-            let title = playlist.items.get(at).map(|item| item.title().to_owned()).unwrap_or_default();
-            return Err(format!("{title} isn't a placeholder; only a placeholder can be filled."));
-        };
-        let name = playlist.name.clone();
-        let title = item.title().to_owned();
-        // A song it has elsewhere already goes in all the same (sung again), and the one there
-        // stays where it is; the reply says where.
-        let was = state.services.place_of(list, &item).filter(|was| *was != at);
-        // In the playlist in front it becomes the open item, as a drop on it does; in another,
-        // the open item of the one in front stays.
-        if list == shown {
-            state.services.fill(at, item);
-        } else {
-            state.services.fill_in(list, at, item);
-        }
-        let filled = format!("Filled the placeholder {placeholder} in {name} with {title}");
-        Ok(Reply::done(match was {
-            Some(was) => format!("{filled}; it is at place {} too.", was + 1),
-            None => format!("{filled}."),
-        }))
-    }
-
     /// `library new|rename|delete|add|remove …`; `None` for a word that isn't one of them.
     pub(crate) fn ctl_library_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
@@ -751,7 +503,7 @@ impl crate::App {
                 _ => Err("library rename OLD to NEW".to_owned()),
             },
             "delete" => self.library_delete(words),
-            "move" => self.chooser_move(words, false),
+            "move" => self.library_move(words),
             "add" => match split_at_word(words, "to") {
                 (songs, Some(library)) if !songs.is_empty() => self.library_add(songs, &library),
                 _ => Err("library add SONG… to LIBRARY   (put a name with spaces in quotes)".to_owned()),
@@ -772,26 +524,17 @@ impl crate::App {
         find_by_id("library", &names, &ids, typed)
     }
 
-    fn chooser_move(&mut self, words: &[String], playlist: bool) -> Result<Reply, String> {
-        let kind = if playlist { "playlist" } else { "library" };
+    /// `library move NAME|NUMBER PLACE|up|down`: a library, among the libraries.
+    fn library_move(&mut self, words: &[String]) -> Result<Reply, String> {
         let Some((place, name)) = words.split_last().filter(|(_, name)| !name.is_empty()) else {
-            return Err(format!("{kind} move NAME|NUMBER PLACE|up|down"));
+            return Err("library move NAME|NUMBER PLACE|up|down".to_owned());
         };
-        let typed = name.join(" ");
-        let from = if playlist { self.playlist_at(Some(&typed))? } else { self.library_index(&typed)? };
+        let from = self.library_index(&name.join(" "))?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let (name, count) = if playlist {
-            (state.services.list[from].name.clone(), state.services.list.len())
-        } else {
-            (state.libraries[from].name.clone(), state.libraries.len())
-        };
+        let (name, count) = (state.libraries[from].name.clone(), state.libraries.len());
         let to = chooser_destination(from, count, place)?;
-        if playlist {
-            state.move_playlist(from, to);
-        } else {
-            state.move_library(from, to);
-        }
-        Ok(Reply::done(format!("Moved the {kind} {name} to place {}.", to + 1)))
+        state.move_library(from, to);
+        Ok(Reply::done(format!("Moved the library {name} to place {}.", to + 1)))
     }
 
     fn library_new(&mut self, name: &str) -> Result<Reply, String> {

@@ -152,13 +152,25 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
 - **`sp --dry-run COMMAND`** only checks a command, and nothing is done. The reply says which
   command it is (`data.id`), what it changes (`access`, `touches`), whether undo takes it back
   (`undo`), its params as the structured form gives them (`params`), and what was looked at
-  (`checked`): whether it may be sent, `--if-rev`, and that the songs, playlists, themes,
-  screens, messages, props, timers and macros it acts on are there. A refusal is the one the
-  command itself would get, with the same code and exit (`not_found` for a song that isn't
-  there). A command that asks first (`--yes`) and is checked without it is allowed with
-  `asks_first: true`. `data.dry_run` is `"policy"` in every such reply: what exactly a change
-  would make is known only once it is made. `--dry-run` may come anywhere among the words, as
-  `--json` may.
+  (`checked`). A refusal is the one the command itself would get, with the same code and exit
+  (`not_found` for a song that isn't there). A command that asks first (`--yes`) and is checked
+  without it is allowed with `asks_first: true`. `--dry-run` may come anywhere among the words,
+  as `--json` may. `data.dry_run` says how far the check went, and `sp help --json` gives it for
+  each command (`dry_run`):
+  - **`"plan"`**: the playlist changes (`playlist open`, `add`, `new`, `rename`, `delete`,
+    `remove`, `move`, `header`, `media`, `media-playlist`, `placeholder`, `fill` and `item N
+    show-with`). The change is planned exactly as when it is sent, and the reply says what it
+    would do: in words (`sp --dry-run playlist remove 1,3 from Sunday` says "Remove 2 items from
+    Sunday: Amazing Grace, How Great. Nothing was done: this was a dry run.") and in `data.plan`,
+    with the playlist (`name`, `number`, and `rev` for a change to its items) and, in `changed`,
+    each thing it would make, change or take out, named as the reply to the real command names
+    it (an item's `id`, `title`, `was` and `number`). Sent for real, the command is planned again
+    from the playlists as they are then: to hold it to what the dry run saw, send it with
+    `--if-rev` or the playlists' `--rev`.
+  - **`"policy"`**: every other command, and a refusal before a command is planned (one that
+    may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
+    songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.
+    What exactly the change would make is known only once it is made.
 - **Files** can be given by full path or relative to the current folder.
 - **Exit codes** come from the reply's `code` ([below](#codes-and-exit-codes)): 0 when the
   command was done (a change made but not saved over a song file changed outside the app too:

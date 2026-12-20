@@ -2912,7 +2912,7 @@ pub(crate) fn find(kind: &str, names: &[String], typed: &str) -> Result<usize, S
 }
 
 /// A revision pins the order, so a number names a place even if a name matches it.
-fn find_in_order(kind: &str, names: &[String], typed: &str, pinned: bool) -> Result<usize, String> {
+pub(crate) fn find_in_order(kind: &str, names: &[String], typed: &str, pinned: bool) -> Result<usize, String> {
     let typed = typed.trim();
     let number = typed.strip_prefix('+').unwrap_or(typed);
     if pinned && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
@@ -3090,23 +3090,18 @@ impl crate::App {
         self.output_test_due = None;
         forget_noted();
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
+        // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
+        // order it was read in is checked below; no handler has an arm for it.
+        let planned = crate::commands::perform::planned(args);
         let (args, order_rev) = playlist_order_words(args);
-        if let Some(rev) = order_rev {
-            let Some(running) = self.running.as_ref() else {
-                return Reply::refused(Code::NotReady, "The app isn't ready.").retry_after(Duration::from_secs(1));
-            };
-            // Sent with the order as it was read, and the playlists moved since: `changed`, naming
-            // the part to read again as an `expect` does.
-            if let Err(problem) = check_playlist_order(rev, &running.home_state.services.order_rev()) {
-                let mut reply = Reply::refused(Code::Changed, problem);
-                reply.put("moved", serde_json::json!(["playlists"]));
-                return reply;
-            }
+        if let Some(refused) = self.refused_by_order(order_rev) {
+            return refused;
         }
         // The things as they were, to name in the reply what the command changed (not for a
         // read, nor for live values set many times a second).
         let before = (!only_reads(args) && !crate::live_values::is_reading(args)).then(|| self.revs_before());
         let result = match word.as_str() {
+            _ if planned.is_some() => Ok(self.perform_planned(planned.as_ref())),
             "" | "help" => Ok(Reply::done(HELP.trim_end())),
             // `status --wait …` comes here only to be answered at once: something changed since
             // its token (or it waits 0 seconds). A wait still to come is held by `hold_wait`.
@@ -3130,7 +3125,7 @@ impl crate::App {
             "playlists" => Ok(self.ctl_playlists(args.get(1).is_some_and(|word| word == "--rev"))),
             "libraries" => Ok(self.ctl_libraries()),
             "library" => self.ctl_library(args),
-            "playlist" => self.ctl_playlist(args, order_rev.is_some()),
+            "playlist" => self.ctl_playlist(args),
             "media" => self.ctl_media(args),
             "backdrop" => self.ctl_backdrop(args),
             "media-playlist" => self.ctl_media_playlist(args),
@@ -3325,6 +3320,20 @@ impl crate::App {
             self.name_changes(before, &mut reply);
         }
         reply
+    }
+
+    /// The refusal of a command sent with the playlists' order as it was read (`--rev REV`,
+    /// [`playlist_order_words`]) when they have moved since: `changed`, naming the part to read
+    /// again as an `expect` does. `None` to go on.
+    pub(crate) fn refused_by_order(&self, order_rev: Option<&str>) -> Option<Reply> {
+        let rev = order_rev?;
+        let Some(running) = self.running.as_ref() else {
+            return Some(Reply::refused(Code::NotReady, "The app isn't ready.").retry_after(Duration::from_secs(1)));
+        };
+        let problem = check_playlist_order(rev, &running.home_state.services.order_rev()).err()?;
+        let mut reply = Reply::refused(Code::Changed, problem);
+        reply.put("moved", serde_json::json!(["playlists"]));
+        Some(reply)
     }
 
     pub(crate) fn with_state(&mut self, change: impl FnOnce(&mut crate::home::HomeState)) {
@@ -4714,7 +4723,7 @@ impl crate::App {
         Reply::with(numbered(&names), data)
     }
 
-    fn ctl_playlist(&mut self, args: &[String], pinned: bool) -> Result<Reply, String> {
+    fn ctl_playlist(&mut self, args: &[String]) -> Result<Reply, String> {
         if args.len() == 2 && args[1].eq_ignore_ascii_case("list") {
             return Ok(self.ctl_playlists(false));
         }
@@ -4726,108 +4735,20 @@ impl crate::App {
             .as_ref()
             .map(|r| r.home_state.services.list.iter().map(|p| p.name.clone()).collect())
             .unwrap_or_default();
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("open") => {
-                let at = find_in_order("playlist", &names, &rest(args, 2), pinned)?;
-                self.with_state(|state| {
-                    state.services.show(at);
-                    state.playlist_open = true;
-                });
-                Ok(Reply::done(format!("Showing the playlist {}.", names[at])))
-            }
-            Some("add") => {
-                // `playlist add SONG [at N] [to PLAYLIST]`, or the playlist in front, at its end.
-                let words = args.get(2..).unwrap_or_default();
-                let (song_part, list_part) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("to")) {
-                    Some(at) => (&words[..at], Some(&words[at + 1..])),
-                    None => (words, None),
-                };
-                // "at N" (at the end of the song's words or of the playlist's) is a place only
-                // when a number follows and the words without it name something: a song called
-                // "Live at 5" is still that song.
-                let split_place = |part: &[String]| -> Option<(String, usize)> {
-                    let [head @ .., at, number] = part else { return None };
-                    if head.is_empty() || !at.eq_ignore_ascii_case("at") {
-                        return None;
-                    }
-                    Some((head.join(" "), number.parse().ok()?))
-                };
-                let mut place = None;
-                let mut song_words = song_part.join(" ");
-                if let Some((head, number)) = split_place(song_part)
-                    && (self.find_song(&head).is_ok() || self.find_song(&song_words).is_err())
-                {
-                    (song_words, place) = (head, Some(number));
-                }
-                let mut list_words = list_part.map(|part| part.join(" "));
-                if let Some(part) = list_part
-                    && place.is_none()
-                    && let Some((head, number)) = split_place(part)
-                    && find("playlist", &names, &part.join(" ")).is_err()
-                {
-                    (list_words, place) = (Some(head), Some(number));
-                }
-                // "VoxLive" names the VoxLive item, which isn't among the songs, once it has screens.
-                let voxlive = song_words.trim().eq_ignore_ascii_case("voxlive")
-                    && self.show.presentations().get(self.voxlive_slot).is_some_and(|item| item.slide_count() > 0);
-                let song = match (voxlive, self.find_song(&song_words)) {
-                    (true, _) => self.voxlive_slot,
-                    (false, Ok(song)) => song,
-                    // Not a song: VoxLive's item, before VoxLive has screens, says how to get them.
-                    (false, Err(_)) if song_words.trim().eq_ignore_ascii_case("voxlive") => {
-                        return Err(
-                            "VoxLive isn't connected yet, or has no screens: echo \"$KEY\" | sp voxlive connect"
-                                .to_owned(),
-                        );
-                    }
-                    (false, Err(problem)) => return Err(problem),
-                };
-                let list = list_words.map(|typed| find("playlist", &names, &typed)).transpose()?;
-                let running = self.running.as_mut().ok_or("The app isn't ready.")?;
-                let state = &mut running.home_state;
-                let key = state.song_keys.get(song).cloned().ok_or("That song can't go in a playlist.")?;
-                let title = self.show.presentations().get(song).map(|s| s.title.clone()).unwrap_or_default();
-                let item = crate::service::Item::song(key, title.clone());
-                let at = list.unwrap_or_else(|| {
-                    state.services.list.iter().position(|p| p.name == state.services.front().name).unwrap_or(0)
-                });
-                let into = names.get(at).cloned().unwrap_or_default();
-                // One the playlist has already goes in again, at the end or the place given
-                // (sung again later in the service): the reply says where both are, so a script
-                // run twice is noticed.
-                let count = state.services.list.get(at).ok_or("No such playlist.")?.items.len();
-                let went = match place {
-                    Some(place) if !(1..=count + 1).contains(&place) => {
-                        return Err(format!("{into} has {count} items; a song can go at 1 to {}.", count + 1));
-                    }
-                    Some(place) => {
-                        crate::service_cli::put_without_opening(state, at, place - 1, item.clone());
-                        place - 1
-                    }
-                    None => state.services.add_to(at, item.clone()).ok_or("No such playlist.")?,
-                };
-                let mut reply = Reply::done(added_words(&title, &into, &state.services.places_of(at, &item)));
-                let uid = state.services.list.get(at).and_then(|list| list.uids().get(went).copied());
-                reply.changed(serde_json::json!({
-                    "kind": "item", "id": uid, "title": title, "playlist": into, "number": went + 1, "made": true,
-                }));
-                Ok(reply)
-            }
-            // `playlist [NAME]`: the items of a playlist, or of the one in front.
-            _ => {
-                let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-                let at = match rest(args, 1) {
-                    typed if typed.trim().is_empty() => state.services.front_at(),
-                    typed => find("playlist", &names, &typed)?,
-                };
-                let name = state.services.list.get(at).ok_or("No such playlist.")?.name.clone();
-                // Each item says what it is; a song, picture, video or media playlist that can't
-                // be found is kept, and shown as missing. A remote page has each item's text in
-                // the window's language, as the playlist part gives it.
-                let (lines, data) = self.playlist_listing(at, self.remote_call);
-                Ok(Reply::with(format!("{name}\n{}", numbered(&lines)), serde_json::json!(data)))
-            }
-        }
+        // `playlist [NAME]`: the items of a playlist, or of the one in front. (`playlist open`,
+        // `playlist add` and the other changes are carried out by plan and apply, as
+        // `control()` hands them over: `commands::playlists`.)
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let at = match rest(args, 1) {
+            typed if typed.trim().is_empty() => state.services.front_at(),
+            typed => find("playlist", &names, &typed)?,
+        };
+        let name = state.services.list.get(at).ok_or("No such playlist.")?.name.clone();
+        // Each item says what it is; a song, picture, video or media playlist that can't be found
+        // is kept, and shown as missing. A remote page has each item's text in the window's
+        // language, as the playlist part gives it.
+        let (lines, data) = self.playlist_listing(at, self.remote_call);
+        Ok(Reply::with(format!("{name}\n{}", numbered(&lines)), serde_json::json!(data)))
     }
 
     /// `canva [status]`, `canva sync`: Canva Sync. A sync takes minutes, so `canva sync` answers
@@ -7374,6 +7295,17 @@ mod tests {
         words
     }
 
+    /// The words after `command` of the rows carried out by plan and apply, which `control()`
+    /// hands to `App::perform` before any handler's arms.
+    fn planned_words(command: &str) -> Vec<String> {
+        let rows = crate::commands::catalog::CATALOG.iter().filter(|spec| spec.run.is_some());
+        rows.filter_map(|spec| match spec.words {
+            [first, second] if *first == command => Some((*second).to_owned()),
+            _ => None,
+        })
+        .collect()
+    }
+
     /// Every change a handler takes after `playlist`, `library` or `slide` is a row of its own,
     /// so no word it takes falls to the shorter row that reads (`playlist NAME`, `library NAME`,
     /// `slide SONG N`) and is given that row's reach.
@@ -7381,11 +7313,12 @@ mod tests {
     fn every_change_after_a_command_that_reads_is_a_row_of_its_own() {
         let service = include_str!("service_cli.rs");
         for (command, start, more) in [
-            ("playlist", "fn ctl_playlist_change", &["open", "add", "list"][..]),
+            ("playlist", "fn ctl_playlist_change", &["list"][..]),
             ("library", "fn ctl_library_change", &["open", "tidy", "list"]),
             ("slide", "fn ctl_slide_change", &["text", "style", "frame", "link", "item"]),
         ] {
-            let taken = arms(service, start, "            _ => return None");
+            let mut taken = arms(service, start, "            _ => return None");
+            taken.extend(planned_words(command));
             assert!(taken.len() > 4, "{command}: {taken:?}");
             for word in taken.iter().map(String::as_str).chain(more.iter().copied()) {
                 let row = crate::commands::catalog::CATALOG.iter().any(|spec| spec.words == [command, word]);
@@ -7529,10 +7462,12 @@ mod tests {
         // Every word that changes a playlist is known as one, so a new one can't be taken for
         // a playlist's name and left out of the log.
         let service = include_str!("service_cli.rs");
-        let playlist = arms(service, "fn ctl_playlist_change", "            _ => return None");
+        let mut playlist = arms(service, "fn ctl_playlist_change", "            _ => return None");
+        // The rest, `playlist open` and `playlist add` among them, are carried out by plan and
+        // apply.
+        playlist.extend(planned_words("playlist"));
         assert!(playlist.len() > 8, "{playlist:?}");
-        // `playlist open` and `playlist add` are carried out here, in `ctl_playlist`.
-        for word in playlist.iter().map(String::as_str).chain(["open", "add"]) {
+        for word in playlist.iter().map(String::as_str) {
             assert!(PLAYLIST_CHANGES.contains(&word), "playlist {word} changes something");
         }
         // A slide is read, and kept out of the log, by its shape: `slide SONG N`, whatever the

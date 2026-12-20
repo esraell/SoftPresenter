@@ -7,6 +7,9 @@
 //! shows and which words are files (`control::only_reads`, `control::redraws_after`,
 //! `control::shown_args`), and who may send it ([`policy`]), which the network roles in
 //! `remote/policy.rs` and the assistants' in `mcp/policy.rs` ask.
+//!
+//! A row may be carried out in two halves, a plan that changes nothing and that plan carried out
+//! ([`perform`]): the playlist rows are ([`playlists`]).
 
 // Read by the catalog's own tests and `sp help --json` only, until the help, the parser and the
 // policies are made from it; most of its fields have no reader before then.
@@ -16,6 +19,8 @@ pub mod catalog;
 pub mod codes;
 pub mod ids;
 pub mod objects;
+pub mod perform;
+pub mod playlists;
 pub mod policy;
 pub mod render;
 pub mod resolve;

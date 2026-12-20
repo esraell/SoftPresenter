@@ -197,7 +197,7 @@ pub fn forget_in_playlists(services: &mut crate::service::Services, have: impl F
 }
 
 /// Where a word is among `words`, splitting them there: the words before it and after it.
-fn split_at<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<&'a [String]>) {
+pub(crate) fn split_at<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<&'a [String]>) {
     match words.iter().rposition(|word| word.eq_ignore_ascii_case(keyword)) {
         Some(at) => (&words[..at], Some(&words[at + 1..])),
         None => (words, None),
@@ -220,7 +220,7 @@ impl crate::App {
     }
 
     /// The version a name (or number) stands for, among those the themes have.
-    fn version_named(&self, typed: &str) -> Result<sp_model::Version, String> {
+    pub(crate) fn version_named(&self, typed: &str) -> Result<sp_model::Version, String> {
         let versions = sp_model::all_versions(&self.themes);
         if versions.is_empty() {
             return Err("No theme has a version yet: sp version add NAME to THEME".to_owned());
@@ -554,38 +554,6 @@ impl crate::App {
             },
             _ => Err(usage.to_owned()),
         }
-    }
-
-    /// `playlist item N show-with NAME|usual [--keep] [in PLAYLIST]`: the version a song or a
-    /// passage of a playlist is shown in when it goes on screen, kept after it or not.
-    pub(crate) fn playlist_show_with(&mut self, words: &[String]) -> Result<crate::control::Reply, String> {
-        let usage = "playlist item N show-with NAME|usual [--keep] [in PLAYLIST]";
-        let keep = words.iter().any(|w| w == "--keep");
-        let words: Vec<String> = words.iter().filter(|w| *w != "--keep").cloned().collect();
-        let (head, list) = split_at(&words, "in");
-        let (item, wanted) = match split_at(head, "show-with") {
-            (item, Some(wanted)) if !item.is_empty() && !wanted.is_empty() => (item.join(" "), wanted.join(" ")),
-            _ => return Err(usage.to_owned()),
-        };
-        let list = self.playlist_at_for_cli(list.map(|words| words.join(" ")).as_deref())?;
-        let at = {
-            let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-            crate::service_cli::item_in(&state.services.list[list], &item)?
-        };
-        let version = if wanted.eq_ignore_ascii_case("usual") { None } else { Some(self.version_named(&wanted)?) };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let entry = &mut state.services.list[list].items[at];
-        let title = entry.title().to_owned();
-        let set = entry.show_with_mut().ok_or("Only a song or a passage can be shown in a version.")?;
-        *set = version.as_ref().map(|version| crate::service::ShowWith { version: version.id, keep });
-        state.services.changed = true;
-        Ok(crate::control::Reply::done(match version {
-            Some(version) if keep => {
-                format!("{title} shows in the {} version, kept after it until switched back.", version.name)
-            }
-            Some(version) => format!("{title} shows in the {} version.", version.name),
-            None => format!("{title} shows in the usual look."),
-        }))
     }
 }
 

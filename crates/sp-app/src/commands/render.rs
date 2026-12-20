@@ -1979,6 +1979,8 @@ pub fn row(spec: &Spec) -> Value {
         "examples": spec.examples,
         "since": spec.since,
         "help": help,
+        // What its dry run answers from: its plan (`commands::perform`), or the policy alone.
+        "dry_run": if spec.run.is_some() { crate::control::dry::PLAN } else { crate::control::dry::KIND },
     })
 }
 

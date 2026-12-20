@@ -1034,8 +1034,9 @@ fn a_request_id_is_echoed_back() {
 /// §4.5, the policy kind: `sp --dry-run` answers which command it is, what it changes and
 /// whether undo takes it back, and changes nothing; a refusal in a dry run (a name that isn't
 /// there) is the real call's, with the same code and exit. What exactly a change would make
-/// (`data.changed`) needs the change planned apart from made, which isn't built yet, so the reply
-/// says which kind of dry run it was: `"dry_run": "policy"`.
+/// needs the change planned apart from made, built so far for the playlist changes alone (the
+/// plan kind, below); any other command's reply says which kind of dry run it was:
+/// `"dry_run": "policy"`.
 #[test]
 fn dry_run_says_what_would_change_and_changes_nothing() {
     let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };
@@ -1073,6 +1074,60 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
     copy.quit();
 }
 
+/// §4.5, the plan kind: a dry run of a playlist change is planned as the real call is, and says
+/// what it would do, in words and as data (each item it would take out, by its id), with
+/// `"dry_run": "plan"`; nothing changes. The real call then does what the plan said, and a dry
+/// run's refusal is the real call's, with the same code and exit.
+#[test]
+fn a_playlist_changes_dry_run_says_its_plan_and_changes_nothing() {
+    let Some(run) = Run::new("a_playlist_changes_dry_run_says_its_plan_and_changes_nothing") else { return };
+    let copy = run.start();
+    for title in ["Amazing Grace", "How Great", "River"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} words")]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Amazing Grace", "River", "How Great"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    let items = |copy: &Copy<'_>| copy.ok(&["playlist", "Sunday"]).data().clone();
+    let order = |copy: &Copy<'_>| copy.ok(&["playlists", "--rev"]).data().clone();
+    let (items_before, order_before) = (items(&copy), order(&copy));
+    let uid = |at: usize| items_before[at]["uid"].clone();
+
+    let tried = copy.sp(&["--dry-run", "playlist", "remove", "1,3", "from", "Sunday"]);
+    assert!(tried.ok() && tried.exit == Some(0), "{tried:?}{}", run.context());
+    assert_eq!(tried.data()["dry_run"], "plan", "§4.5: it says it was planned: {}", tried.reply);
+    assert_eq!(tried.data()["id"], "playlist.remove", "{}", tried.reply);
+    let plan = &tried.data()["plan"];
+    assert_eq!(plan["words"], "Remove 2 items from Sunday: Amazing Grace, How Great.", "{}", tried.reply);
+    assert!(tried.text().starts_with("Remove 2 items from Sunday: Amazing Grace, How Great."), "{}", tried.text());
+    let planned: Vec<Value> = plan["changed"].as_array().into_iter().flatten().map(|item| item["id"].clone()).collect();
+    assert_eq!(planned, [uid(0), uid(2)], "§4.5: the items it would take out, by their ids: {}", tried.reply);
+    assert_eq!((items(&copy), order(&copy)), (items_before.clone(), order_before), "§4.5: nothing changed");
+
+    // A refusal is the real call's, and the real call does what the plan said.
+    let refused = copy.sp(&["--dry-run", "playlist", "remove", "1,9", "from", "Sunday"]);
+    let real_refusal = copy.sp(&["playlist", "remove", "1,9", "from", "Sunday"]);
+    assert_eq!(refused.data()["dry_run"], "plan", "{}", refused.reply);
+    assert_eq!(
+        (&refused.reply["code"], refused.exit, refused.text()),
+        (&real_refusal.reply["code"], real_refusal.exit, real_refusal.text()),
+        "§4.5: a dry run's refusal is the real call's"
+    );
+    assert_eq!(items(&copy), items_before, "nothing changed");
+    let done = copy.ok(&["playlist", "remove", "1,3", "from", "Sunday"]);
+    assert_eq!(done.text(), "Took 2 items out of Sunday: Amazing Grace, How Great.");
+    let removed: Vec<Value> = done.data()["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|thing| thing["kind"] == "item")
+        .map(|item| item["id"].clone())
+        .collect();
+    assert_eq!(removed, planned, "the real call took out what the plan named");
+    copy.quit();
+}
+
 /// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
 /// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
 /// and nothing is done. A dry run (version 4) of a change changes nothing, and is never kept by
@@ -1088,8 +1143,9 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     let dry = copy.raw(&json!({
         "v": 4, "id": 2, "cmd": "playlist.new", "params": {"title": "Morning"}, "dry_run": true, "key": "dry-morning"
     }));
-    assert_eq!((&dry["ok"], &dry["data"]["dry_run"]), (&json!(true), &json!("policy")), "{dry}");
+    assert_eq!((&dry["ok"], &dry["data"]["dry_run"]), (&json!(true), &json!("plan")), "{dry}");
     assert_eq!((&dry["data"]["id"], &dry["data"]["params"]), (&json!("playlist.new"), &json!({"title": "Morning"})));
+    assert_eq!(dry["data"]["plan"]["words"], "Make the playlist Morning.", "{dry}");
     for (params, param) in [(json!({}), "title"), (json!({"title": "Noon", "colour": "red"}), "colour")] {
         let wrong = copy.raw(&json!({"v": 3, "cmd": "playlist.new", "params": params}));
         assert_eq!((&wrong["code"], &wrong["data"]["param"]), (&json!("usage"), &json!(param)), "{wrong}");
@@ -1133,7 +1189,7 @@ fn an_assistants_dry_run_is_decided_at_its_level_and_does_nothing() {
     let copy = run.start();
     let dry = json!({"tool": "run_command", "check": true, "dry_run": true});
     let made = copy.raw(&json!({"v": 4, "args": ["playlist", "new", "Evening"], "mcp": dry, "dry_run": true}));
-    assert_eq!((&made["ok"], &made["data"]["dry_run"]), (&json!(true), &json!("policy")), "{made}{}", run.context());
+    assert_eq!((&made["ok"], &made["data"]["dry_run"]), (&json!(true), &json!("plan")), "{made}{}", run.context());
     assert_eq!(made["data"]["asks_first"], false, "{made}");
     let next = copy.raw(&json!({"v": 4, "cmd": "next", "mcp": dry}));
     assert_eq!((&next["ok"], &next["data"]["asks_first"]), (&json!(true), &json!(true)), "{next}");

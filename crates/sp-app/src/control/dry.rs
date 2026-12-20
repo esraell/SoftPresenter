@@ -1,20 +1,25 @@
 //! A dry run: what a command would do, said without carrying it out (`dry_run: true` on the
-//! control socket, the Remote Control WebSocket and `run_command`).
+//! control socket, the Remote Control WebSocket and `run_command`). The reply says which of two
+//! kinds it is (`data.dry_run`). Either way the command is read as its row
+//! (`commands::resolve`) and put to the same decision as when it is sent, for whoever sends it
+//! (by the caller, before [`App::dry_run`]; a refusal there is marked `policy`), and nothing is
+//! carried out, kept by a key, asked about or shown in the window.
 //!
-//! This is the policy kind, and the reply says so (`data.dry_run: "policy"`). The command is read
-//! as its row (`commands::resolve`) and put to the same decision as when it is sent, for whoever
-//! sends it (by the caller, before [`App::dry_run`]); then what needs no change is looked at: the
-//! things it names, if it depends on them as they were read (`if_rev`), and that the things it
-//! names are there. Nothing is carried out, kept by a key, asked about or shown in the window.
-//! Whether the change itself would go through isn't known until it is made: planning a change
-//! apart from making it is still to come.
+//! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist rows):
+//!   its plan is made, as when it is sent, and said: what it would change, in words and as data,
+//!   or the very refusal the command would get, with its code.
+//! - `policy`, for every other row: what needs no change is looked at, the things it names, if
+//!   it depends on them as they were read (`if_rev`), and that the things it names are there.
+//!   Whether the change itself would go through isn't known until it is made.
 
 use serde_json::{Value, json};
 
-use super::{Reply, find_by_id, refusal_of};
+use super::{Reply, find_by_id, forget_noted, playlist_order_words, refusal_of};
 use crate::commands::catalog::{CATALOG, Kind, Param, Spec};
 use crate::commands::codes::Code;
+use crate::commands::perform::{Refusal, planned};
 use crate::commands::render;
+use crate::commands::resolve::Parsed;
 use crate::commands::resolve::resolve;
 use crate::commands::structured::params_of;
 use crate::i18n::tf;
@@ -22,14 +27,66 @@ use crate::i18n::tf;
 /// What a dry run's reply says in `data.dry_run`, refused or not: the policy kind.
 pub const KIND: &str = "policy";
 
+/// The same for a row carried out by plan and apply, once the decision has let it by: the plan
+/// kind.
+pub const PLAN: &str = "plan";
+
 impl crate::App {
     /// A dry run of `args`, which the caller has put to the decision for whoever sent them and
     /// found allowed (`asks_first`: allowed only with the person's yes, which a dry run never
     /// asks for). Its reply: the row, what it changes and whether undo takes it back, and what was
     /// looked at; or the refusal the command would get from what was looked at, with the same
     /// code (`changed`, `not_found`, `ambiguous`, `usage`, `unknown_command`).
+    ///
+    /// A row carried out by plan and apply answers from its plan: what it would change, or the
+    /// refusal the command would get.
     pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
-        marked(self.dry_run_of(args, if_rev, asks_first))
+        match planned(args) {
+            Some(parsed) => marked(self.dry_run_planned(&parsed, if_rev, asks_first), PLAN),
+            None => marked(self.dry_run_of(args, if_rev, asks_first), KIND),
+        }
+    }
+
+    /// A dry run of a row carried out by plan and apply: what `control()` checks first (`if_rev`,
+    /// the playlists' order sent with it), then its plan, made as when it is sent.
+    fn dry_run_planned(&self, parsed: &Parsed, if_rev: Option<&Value>, asks_first: bool) -> Reply {
+        let spec = parsed.spec;
+        if let Some(refused) = self.refused_by_if_rev(if_rev) {
+            return refused;
+        }
+        let mut checked: Vec<&str> = vec!["policy"];
+        if if_rev.is_some() {
+            checked.push("if_rev");
+        }
+        let (_, order_rev) = playlist_order_words(&parsed.typed);
+        if let Some(refused) = self.refused_by_order(order_rev) {
+            return refused;
+        }
+        if order_rev.is_some() {
+            checked.push("order");
+        }
+        forget_noted();
+        let Some(run) = spec.run else { return Reply::failed(format!("{} has no plan.", spec.id)) };
+        let plan = match (run.plan)(self, parsed) {
+            Ok(plan) => plan,
+            Err(Refusal(refused)) => return refused,
+        };
+        checked.push("plan");
+        let words = plan.words();
+        let text = if asks_first {
+            tf(
+                "control.dry_run.plan_asks_first",
+                "{plan} SoftPresenter asks first when it is sent. Nothing was done.",
+                &[("plan", &words)],
+            )
+        } else {
+            tf("control.dry_run.plan", "{plan} Nothing was done: this was a dry run.", &[("plan", &words)])
+        };
+        let mut data = row_data(spec, &parsed.words, &checked, asks_first);
+        let mut said = plan.data();
+        said["words"] = json!(words);
+        data["plan"] = said;
+        Reply::with(text, data)
     }
 
     fn dry_run_of(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool) -> Reply {
@@ -42,17 +99,7 @@ impl crate::App {
         if if_rev.is_some() {
             checked.push("if_rev");
         }
-        // The params as the structured form gives them, when the words read as the row's; a
-        // secret's never said back.
-        let params = params_of(spec, args).ok().map(|mut params| {
-            for param in spec.params {
-                if let &Param::Secret { key } = bare(param) {
-                    params.remove(key);
-                }
-            }
-            params
-        });
-        if let Some(params) = &params {
+        if let Some(params) = &params(spec, args) {
             for param in spec.params {
                 let Some((key, kind)) = looked_for(spec, param) else { continue };
                 let Some(typed) = params.get(key).and_then(Value::as_str) else { continue };
@@ -62,7 +109,6 @@ impl crate::App {
                 checked.push(key);
             }
         }
-        let row = render::row(spec);
         let text = if asks_first {
             tf(
                 "control.dry_run.asks_first",
@@ -76,20 +122,7 @@ impl crate::App {
                 &[("cmd", spec.id)],
             )
         };
-        Reply::with(
-            text,
-            json!({
-                "id": spec.id,
-                "access": row["access"],
-                "undo": row["undo"],
-                "touches": row["touches"],
-                "finishes": row["finishes"],
-                "reach": row["reach"],
-                "params": params,
-                "checked": checked,
-                "asks_first": asks_first,
-            }),
-        )
+        Reply::with(text, row_data(spec, args, &checked, asks_first))
     }
 
     /// Whether the thing of `kind` named `typed` is there, found as the command's handler finds
@@ -119,21 +152,53 @@ impl crate::App {
     }
 }
 
-/// The reply marked as a dry run's, refused or not.
-fn marked(mut reply: Reply) -> Reply {
+/// What a dry run says of the row either way: its id, what it does and changes, whether undo
+/// takes it back, who it is open to, the params as the structured form gives them (a secret's
+/// never said back), what was looked at, and whether it asks first.
+fn row_data(spec: &Spec, args: &[String], checked: &[&str], asks_first: bool) -> Value {
+    let row = render::row(spec);
+    json!({
+        "id": spec.id,
+        "access": row["access"],
+        "undo": row["undo"],
+        "touches": row["touches"],
+        "finishes": row["finishes"],
+        "reach": row["reach"],
+        "params": params(spec, args),
+        "checked": checked,
+        "asks_first": asks_first,
+    })
+}
+
+/// The params as the structured form gives them, when the words read as the row's; a secret's
+/// never said back.
+fn params(spec: &Spec, args: &[String]) -> Option<serde_json::Map<String, Value>> {
+    params_of(spec, args).ok().map(|mut params| {
+        for param in spec.params {
+            if let &Param::Secret { key } = bare(param) {
+                params.remove(key);
+            }
+        }
+        params
+    })
+}
+
+/// The reply marked as a dry run's of this kind ([`KIND`], [`PLAN`]), refused or not.
+fn marked(mut reply: Reply, kind: &str) -> Reply {
     if !reply.data.is_object() {
         reply.data = json!({});
     }
     if let Some(fields) = reply.data.as_object_mut() {
-        fields.insert("dry_run".to_owned(), json!(KIND));
+        fields.insert("dry_run".to_owned(), json!(kind));
     }
     reply
 }
 
 /// A dry run's refusal for something before the command is read (its shape, the decision), as
-/// the command itself would be refused, marked as a dry run's.
+/// the command itself would be refused, marked as a dry run's of the policy kind: nothing was
+/// planned.
 pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
-    marked(Reply::refused(code, text.into()))
+    marked(Reply::refused(code, text.into()), KIND)
 }
 
 /// A param without its `Optional` and `AfterKey`.

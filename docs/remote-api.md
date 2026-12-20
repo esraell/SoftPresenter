@@ -833,9 +833,12 @@ in `data.param`; `args` and `cmd` together, `bad_request`. A param that is a fil
 never a page's: refused `refused_here` before it is put in any words. An option is put in the
 words only when given (`"--yes": true`): `--yes` left out is asked for, as typed words without
 it are. With `"dry_run": true` (when the snapshot's `takes` lists it) the command is only checked, and nothing is done: the role's policy as for any command, then its
-`if_rev`, and that the things it acts on are there. Its reply says which command it is, what it
-changes and whether undo takes it back, with `data.dry_run: "policy"`, or the refusal the command
-would get, marked the same way. A command the window asks about first says so
+`if_rev`, and then, for a playlist change, its plan, made as when it is sent, or for any other
+command that the things it acts on are there. Its reply says which command it is, what it
+changes and whether undo takes it back; a playlist change also says what it would do, in words
+and in `data.plan` (the playlist, and in `changed` each item it would make, change or take out),
+with `data.dry_run: "plan"`. Any other reply, and a refusal by the role's policy, has
+`data.dry_run: "policy"`. A refusal is the one the command would get. A command the window asks about first says so
 (`data.asks_first`); a dry run never asks, and spends or makes no `ask` token. `expect` isn't
 looked at in a dry run.
 

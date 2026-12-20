@@ -62,6 +62,10 @@ pub struct Spec {
     /// Who may send it beside those `reach` names (`commands::policy`): each closed unless the
     /// row opens it, so a new row stays closed to them until it is looked at.
     pub opens: Opens,
+    /// How it is carried out when it is in two halves, a plan and that plan carried out
+    /// (`commands::perform`): every way in then reaches it through `App::perform`, and a dry run
+    /// answers from its plan. `None` for a row whose handler still carries it out at once.
+    pub run: Option<&'static super::perform::Run>,
 }
 
 /// What a row opens beside its `reach`, each closed unless the row says so.
@@ -368,6 +372,9 @@ const UNRELEASED: &str = "unreleased";
 
 const REDRAW: &[Part] = &[Part::Redraw];
 
+/// The playlist rows on plan and apply.
+const PLAYLISTS: super::perform::Run = super::playlists::RUN;
+
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
 const fn row(id: &'static str, area: Area, words: &'static [&'static str], access: Access, reach: Reach) -> Spec {
@@ -390,6 +397,7 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         logs: None,
         logged: false,
         opens: Opens { room: false, read: false, password: false, by_number: false },
+        run: None,
     }
 }
 
@@ -450,6 +458,11 @@ impl Spec {
     /// By number only for a device paired to run the show (see [`Opens::by_number`]).
     const fn by_number(self) -> Self {
         Spec { opens: Opens { by_number: true, ..self.opens }, ..self }
+    }
+
+    /// Carried out by plan and apply (see [`Spec::run`]).
+    const fn runs(self, run: &'static super::perform::Run) -> Self {
+        Spec { run: Some(run), ..self }
     }
 }
 
@@ -2565,11 +2578,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete a song.")
         .ex(&["song delete \"Morning Song\" --yes"]),
     row("playlist.open", Playlists, &["playlist", "open"], Live, Everyone)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[PLAYLIST])
         .says("Show a playlist in the window.")
         .ex(&["playlist open Sunday"]),
     row("playlist.add", Playlists, &["playlist", "add"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[SONG, AT, TO_PLAYLIST])
         .says("Add a song to a playlist: at its end, or at a place.")
@@ -2579,53 +2594,63 @@ pub const CATALOG: &[Spec] = &[
             "playlist add \"Amazing Grace\" at 1 to Sunday",
         ]),
     row("playlist.new", Playlists, &["playlist", "new"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[TITLE])
         .says("A new playlist.")
         .ex(&["playlist new Sunday"]),
     row("playlist.rename", Playlists, &["playlist", "rename"], Edit, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[PLAYLIST, NEW_NAME])
         .says("Rename a playlist.")
         .ex(&["playlist rename Sunday to Easter"]),
     row("playlist.delete", Playlists, &["playlist", "delete"], Remove, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[PLAYLIST])
         .undo(Undoable)
         .says("Delete a playlist.")
         .ex(&["playlist delete Sunday"]),
     row("playlist.remove", Playlists, &["playlist", "remove"], Remove, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[ITEM, Param::Optional(&Param::Name { key: "from", of: Kind::Playlist })])
         .undo(Undoable)
         .says("Take items out of a playlist: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step.")
         .ex(&["playlist remove 2", "playlist remove 2 from Sunday", "playlist remove 1,3 from Sunday"]),
     row("playlist.move", Playlists, &["playlist", "move"], Edit, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[ITEM, PLACE, IN_PLAYLIST])
         .says("Move items of a playlist to another place: one, or several together in their order.")
         .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday", "playlist move 3-4 to 1"]),
     row("playlist.move-in-list", Playlists, &["playlist", "move"], Edit, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[PLAYLIST, Param::Words { key: "place", most: 1 }])
         .says("Move a playlist up or down the list of playlists.")
         .ex(&["playlist move Sunday up", "playlist move 2 1"]),
     row("playlist.header", Playlists, &["playlist", "header"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[TEXT, AT, IN_PLAYLIST])
         .says("A header in a playlist.")
         .ex(&["playlist header Worship", "playlist header Worship in Sunday"]),
     row("playlist.media", Playlists, &["playlist", "media"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[MEDIA, AT, IN_PLAYLIST])
         .says("A picture or video from the media bin in a playlist.")
         .ex(&["playlist media 2", "playlist media 2 in Sunday"]),
     row("playlist.media-playlist", Playlists, &["playlist", "media-playlist"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[MEDIA_PLAYLIST, AT, IN_PLAYLIST])
         .says("A media playlist in a playlist, to play round.")
         .ex(&["playlist media-playlist Loop in Sunday"]),
     row("playlist.placeholder", Playlists, &["playlist", "placeholder"], Prepare, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[TITLE, AT, IN_PLAYLIST])
         .says("A place kept in a playlist for something to come.")
@@ -2636,6 +2661,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A Bible passage in a playlist, leaving the Bible page as it is.")
         .ex(&["playlist passage \"John 3:16\" in Sunday"]),
     row("playlist.fill", Playlists, &["playlist", "fill"], Edit, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[
             Param::Name { key: "placeholder", of: Kind::Item },
@@ -3029,6 +3055,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The version on stays after the next item, or not.")
         .ex(&["version keep on"]),
     row("playlist.item-show-with", Playlists, &["playlist", "item"], Edit, NotButtons)
+        .runs(&PLAYLISTS)
         .room()
         .params(&[
             ITEM_NUMBER,
