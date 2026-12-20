@@ -461,6 +461,7 @@ its number but not its name, say, or a transition with no direction.
 | `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 keychain:try-again` | Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
+| `notices answer` | `notices answer 1 agent:allow` | Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does. | Computer | A setting |
 | `notices seen` | `notices seen` | Mark every notice seen, as closing the list does. | Computer, Control, Room | What is on screen or playing |
 | `notices clear` | `notices clear` | Clear the notices; a question stays until it is answered. | Computer, Control, Room | What is on screen or playing |
 | `reports` | `reports` | Whether anonymous reports are on, and how many have gone this run. | Computer | Nothing |
@@ -479,8 +480,9 @@ its number but not its name, say, or a transition with no direction.
 | `mcp connect` | `mcp connect code` | Add SoftPresenter to an assistant app. | Computer | The app or the computer |
 | `mcp disconnect` | `mcp disconnect code` | Take SoftPresenter out of an assistant app. | Computer | The app or the computer |
 | `agents log` | `agents log` | What AI assistants changed, and what they were refused, from the data folder's log. | Computer | Nothing |
-| `agents` | `agents` | AI assistants: the level, Hold, the sessions now, and whose changes the history keeps. | Computer | Nothing |
+| `agents` | `agents` | AI assistants: the level, Hold and Live lock, the sessions now, and whose changes the history keeps. | Computer | Nothing |
 | `agents hold` | `agents hold on` | Refuse AI assistants' commands that put something on the screens, move on, take it off or delete something, or not. | Computer | A setting |
+| `agents live-lock` | `agents live-lock on` | Ask in the window before each AI assistant's change to what is on the screens, or not. | Computer | A setting |
 | `agents stop` | `agents stop` | End full control for every AI assistant, as Stop assistants does. | Computer | A setting |
 | `agents undo` | `agents undo 0a1b2c3d4e5f6071` | Take back one assistant session's changes, newest first, as far as nobody changed the same things since. | Computer | Something kept; nothing takes it back |
 

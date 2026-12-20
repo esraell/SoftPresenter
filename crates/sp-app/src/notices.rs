@@ -52,6 +52,10 @@ pub const KEEP_MINE: &str = "outside:keep";
 pub const ALLOW: &str = "mirror:allow";
 pub const DONT_ALLOW: &str = "mirror:deny";
 
+/// The answers a question about an AI assistant's command offers (`mcp::confirm`).
+pub const AGENT_ALLOW: &str = "agent:allow";
+pub const AGENT_DENY: &str = "agent:deny";
+
 /// The answers the one-time notice that anonymous reports are on offers.
 pub const KEEP_REPORTS: &str = "reports:keep";
 pub const REPORTS_OFF: &str = "reports:off";
@@ -364,6 +368,21 @@ impl Notices {
         self.push(Kind::Question, text.into(), Some(about), actions);
     }
 
+    /// Asks whether an AI assistant's command may go on (Allow, Don't Allow): one that can't be
+    /// undone, or a change to the screens while Live lock is on (`number`, its question's,
+    /// `mcp::confirm`). It waits at the head of the list until answered, ended or out of time.
+    pub fn ask_for_agent(&mut self, number: u64, text: impl Into<String>) {
+        let about = Waiting::Agent(number);
+        if self.asks_about(about) {
+            return;
+        }
+        let actions = vec![
+            Action { id: AGENT_ALLOW.to_owned(), label: t("notices.ask.allow", "Allow").to_owned() },
+            Action { id: AGENT_DENY.to_owned(), label: t("notices.ask.dont_allow", "Don\u{2019}t Allow").to_owned() },
+        ];
+        self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
     /// Says, once, that anonymous reports are on, with Turn off beside it (and Keep on). It
     /// waits at the head of the list until answered.
     pub fn ask_reports(&mut self, text: impl Into<String>) {
@@ -422,7 +441,8 @@ impl Notices {
                 || action == ALLOW
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
-                || action == AS_WRITTEN,
+                || action == AS_WRITTEN
+                || action == AGENT_ALLOW,
         ))
     }
 
@@ -1316,6 +1336,31 @@ mod tests {
         assert_eq!(notices.entries().count(), 2);
         notices.settle(Waiting::Mirror(7));
         assert!(!notices.asks_about(Waiting::Mirror(7)) && notices.asks_about(Waiting::Mirror(8)));
+    }
+
+    /// An AI assistant's command waiting on a yes is a question with Allow and Don't Allow, which
+    /// takes only its own answers (`agent:allow`, `agent:deny`), and Clear All leaves it.
+    #[test]
+    fn an_assistants_command_waiting_on_a_yes_is_a_question_with_allow_and_dont_allow() {
+        let mut notices = Notices::default();
+        notices.ask_for_agent(3, "\u{201c}Claude Code\u{201d} asks: Delete \u{201c}Old Hymn\u{201d}?");
+        notices.ask_for_agent(3, "the same question again");
+        assert_eq!(notices.entries().count(), 1);
+        let question = notices.entries().next().unwrap().clone();
+        assert_eq!(question.kind, Kind::Question);
+        assert_eq!(
+            question.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+            ["Allow", "Don\u{2019}t Allow"]
+        );
+        assert_eq!(notices.answer(question.id, AGENT_ALLOW), Some((Waiting::Agent(3), true)));
+        assert_eq!(notices.answer(question.id, AGENT_DENY), Some((Waiting::Agent(3), false)));
+        // Not a device's answers, nor a file's.
+        assert_eq!(notices.answer(question.id, ALLOW), None);
+        assert_eq!(notices.answer(question.id, RELOAD), None);
+        notices.clear_all();
+        assert!(notices.asks_about(Waiting::Agent(3)));
+        notices.settle(Waiting::Agent(3));
+        assert_eq!(notices.entries().count(), 0);
     }
 
     #[test]

@@ -1245,11 +1245,11 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     assert!(text.contains(&format!("Down by the Water  [id {OTHER_ID}]: on slides 1 and 3")), "{text}");
     assert_eq!(
         facts(1),
-        json!({"songs_in_the_library": 1, "shown": 1, "songs": [{"title": "River Song", "id": SONG_ID}]})
+        json!({"songs_in_the_library": 1, "shown": 1, "songs": [{"title": "River Song", "id": SONG_ID}], "_untrusted": ["title"]})
     );
     assert_eq!(
         facts(2),
-        json!({"playlists": [{"number": 1, "name": "Sunday", "in_front": true}, {"number": 2, "name": "Friday", "in_front": false}], "rev": "0123456789abcdef"})
+        json!({"playlists": [{"number": 1, "name": "Sunday", "in_front": true}, {"number": 2, "name": "Friday", "in_front": false}], "rev": "0123456789abcdef", "_untrusted": ["name"]})
     );
     assert_eq!(
         facts(3)["items"][0],
@@ -1267,6 +1267,14 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     let first = facts(7);
     assert_eq!((first["found"].clone(), first["shown"].clone()), (json!(3), json!(1)));
     assert!(text_of(&written[7]).starts_with("3 songs hold \u{201c}river\u{201d} (the first 1):"));
+    // Each says which of its facts hold words from the library (content, never instructions).
+    let marks = |at: usize| facts(at)["_untrusted"].clone();
+    assert_eq!(marks(0), json!(["searched_for", "title", "where_found"]));
+    assert_eq!(marks(3), json!(["playlist", "title"]));
+    assert_eq!(marks(5), json!(["name", "words"]));
+    assert!(
+        marks(6).as_array().is_some_and(|marks| marks.contains(&json!("song_text")) && marks.contains(&json!("title")))
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

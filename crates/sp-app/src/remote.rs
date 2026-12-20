@@ -16,7 +16,7 @@
 
 pub mod announce;
 #[path = "asks.rs"]
-mod asks;
+pub(crate) mod asks;
 pub mod auth;
 pub mod cert;
 pub use crate::showstate::hub;
@@ -38,6 +38,7 @@ use tokio::sync::oneshot;
 
 use crate::commands::codes::Code;
 use crate::control::Reply;
+use crate::control::revs::Reader;
 use crate::i18n::{t, tf, tn};
 use policy::Role;
 
@@ -2052,7 +2053,8 @@ impl crate::App {
                     // What the window asks first is said, never asked (no token is made or spent).
                     None if dry_run => {
                         let asks_first = caller.role == Role::Control && asks::window_asks(self, &args).is_some();
-                        let answer = self.dry_run(&args, if_rev.as_ref(), asks_first);
+                        let reader = Reader::Page { role: caller.role, via: caller.via };
+                        let answer = self.dry_run(&args, if_rev.as_ref(), asks_first, reader);
                         let _ = reply.send(reply_for_page(answer));
                     }
                     None => {
@@ -2090,8 +2092,10 @@ impl crate::App {
                                 return;
                             }
                         }
-                        // Done only if what it names is as the page read it (`if_rev`).
-                        if let Some(refused) = self.refused_by_if_rev(if_rev.as_ref()) {
+                        // Done only if what it names is as the page read it (`if_rev`), and
+                        // named only if the page may read it.
+                        let reader = Reader::Page { role: caller.role, via: caller.via };
+                        if let Some(refused) = self.refused_by_if_rev(if_rev.as_ref(), reader) {
                             let _ = reply.send(reply_for_page(refused));
                             return;
                         }

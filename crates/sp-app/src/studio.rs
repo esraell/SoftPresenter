@@ -1695,6 +1695,11 @@ fn toolbar_at(
         for words in state.mcp.take_withdrawn() {
             state.notices.withdraw_warning(&words);
         }
+        // An assistant's question answered, ended or out of time leaves the list (the clock
+        // draws the bar each second).
+        for number in state.mcp.take_ended_asks(std::time::Instant::now()) {
+            state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
         let left = if state.mcp.shows_full() {
             let (response, left) = stop_assistants_key(ui, bar, left - 10.0);
             let pressed = response.hint(t(

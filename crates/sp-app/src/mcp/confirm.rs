@@ -1,0 +1,557 @@
+//! The person's yes in SoftPresenter's own window, for an AI assistant's command that needs one
+//! there: one that can't be undone (the window has a question for it: a deletion, a removal, a
+//! disconnection, a song's version read again or written over its file), at whatever level lets
+//! it by; and while Live lock is on (`sp agents live-lock on`), each change to what is up.
+//!
+//! For an assistant `--yes` isn't consent: it types it as easily as any other word. So the app
+//! answers such a command `needs_confirmation`, with `data.confirm: {token, question}`, and puts
+//! the same question in its notices, with Allow and Don't Allow. The assistant sends the command
+//! again with `confirm` (the token) once the person has answered there. The token:
+//!
+//! - is good for the session that asked, and exactly the words asked about and what they name
+//!   (the question worded from them, the thing by its id and revision): if any of that changed
+//!   meanwhile, the command is refused as `changed`;
+//! - is good once, and for two minutes (one for Live lock's); Don't Allow, its time running out
+//!   and Stop assistants each end it, and take its question out of the notices;
+//! - is made only for a command every other check let by (the level, the never-list, Hold, the
+//!   rate), so a question is never asked about something refused anyway. A dry run is told that
+//!   it needs one, with the question, and no token is made and nothing is asked in the window.
+//!
+//! The questions are answered in the window (the notice's keys), or at the computer with
+//! `sp notices answer N agent:allow|agent:deny`; no page and no assistant can answer one (the
+//! catalog keeps those answers at the computer, and the never-list refuses `notices answer` to
+//! every agent). Kept in memory only, with the grants (`pane::View`).
+
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::grant::Who;
+use super::policy::Kind;
+use crate::commands::codes::Code;
+use crate::control::revs::{Kind as Rev, Reader};
+use crate::control::{McpCall, Reply};
+use crate::i18n::{t, tf};
+
+/// How long a question about what can't be undone is good for.
+pub const VALID_FOR: Duration = Duration::from_secs(120);
+/// How long a question Live lock asks is good for.
+pub const LIVE_VALID_FOR: Duration = Duration::from_secs(60);
+/// The most questions one session may have open at once: a new one takes the oldest's place.
+const MOST_PER_SESSION: usize = 3;
+/// The most questions open at once, from every session.
+const MOST: usize = 16;
+/// The longest word of a command Live lock asks about: each is shown whole in the question.
+const SHOWN_MOST: usize = 300;
+
+/// Why a command needs the person's yes in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It can't be undone.
+    Irreversible,
+    /// Live lock is on, and it changes what is up.
+    LiveLock,
+}
+
+/// Where a question stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Waiting,
+    Allowed,
+    Denied,
+}
+
+struct Ask {
+    /// Its own number, never used again in a run: what its notice is about (`Waiting::Agent`).
+    number: u64,
+    token: String,
+    /// The session that asked (its id).
+    session: String,
+    /// The words asked about, without `--yes`.
+    words: Vec<String>,
+    /// What the yes is tied to: what the words name, by id and revision, and the question.
+    seal: String,
+    question: String,
+    why: Why,
+    at: Instant,
+    lasts: Duration,
+    answer: Answer,
+}
+
+/// The questions asked in the window for assistants' commands. Its `Debug` shows how many, never
+/// a token.
+#[derive(Default)]
+pub struct Asks {
+    list: Vec<Ask>,
+    made: u64,
+    /// The questions whose notices are to come out of the window's list: answered, ended, or
+    /// out of time.
+    ended: Vec<u64>,
+}
+
+impl std::fmt::Debug for Asks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Asks").field("open", &self.list.len()).field("made", &self.made).finish()
+    }
+}
+
+/// What a command that needs a yes in the window meets.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Met {
+    /// No yes yet: a question with its token, `new` when it was asked just now (its number, for
+    /// the window's notice), else the one asked before for the same words.
+    Ask { token: String, question: String, new: Option<u64> },
+    /// The person allowed it, and nothing it names has changed: carry it out.
+    Allowed,
+    /// The person said no.
+    Denied,
+    /// What the question named changed after it was asked.
+    Changed,
+    /// The token given is no open question of this session's about these words: made up, used,
+    /// for other words, or out of time.
+    Spent,
+}
+
+impl Asks {
+    /// Forgets the questions whose time is up; their notices are to come out.
+    fn forget_expired(&mut self, now: Instant) {
+        let ended = &mut self.ended;
+        self.list.retain(|ask| {
+            let open = now.saturating_duration_since(ask.at) < ask.lasts;
+            if !open {
+                ended.push(ask.number);
+            }
+            open
+        });
+    }
+
+    /// A command from `session` that needs the person's yes in the window (`why`), its `words`
+    /// without `--yes`, tied to `seal`, asked as `question`; with `confirm`, the token a question
+    /// gave. `Err` only when no token can be made (the system's random source didn't answer).
+    #[allow(clippy::too_many_arguments)]
+    pub fn meet(
+        &mut self,
+        session: &str,
+        words: &[String],
+        seal: &str,
+        question: &str,
+        why: Why,
+        confirm: Option<&str>,
+        now: Instant,
+    ) -> Result<Met, String> {
+        self.forget_expired(now);
+        if let Some(token) = confirm {
+            let found = self
+                .list
+                .iter()
+                .position(|ask| ask.token == token && ask.session == session && ask.words == words && ask.why == why);
+            let Some(at) = found else { return Ok(Met::Spent) };
+            if self.list[at].answer == Answer::Waiting {
+                let ask = &self.list[at];
+                return Ok(Met::Ask { token: ask.token.clone(), question: ask.question.clone(), new: None });
+            }
+            let ask = self.list.remove(at);
+            return Ok(match ask.answer {
+                Answer::Allowed if ask.seal == seal => Met::Allowed,
+                Answer::Allowed => Met::Changed,
+                Answer::Denied | Answer::Waiting => Met::Denied,
+            });
+        }
+        // Asked already about these very words, and not answered yet: the same question.
+        let asked = self.list.iter().find(|ask| {
+            ask.session == session
+                && ask.words == words
+                && ask.why == why
+                && ask.seal == seal
+                && ask.answer == Answer::Waiting
+        });
+        if let Some(ask) = asked {
+            return Ok(Met::Ask { token: ask.token.clone(), question: ask.question.clone(), new: None });
+        }
+        let token = crate::remote::auth::random_word(16)?;
+        // A few at a time for each session, and in all: the oldest gives way, its notice with it.
+        let mine: Vec<usize> = (0..self.list.len()).filter(|at| self.list[*at].session == session).collect();
+        if mine.len() >= MOST_PER_SESSION {
+            let oldest = self.list.remove(mine[0]);
+            self.ended.push(oldest.number);
+        }
+        if self.list.len() >= MOST {
+            let oldest = self.list.remove(0);
+            self.ended.push(oldest.number);
+        }
+        self.made += 1;
+        let number = self.made;
+        let lasts = lifetime(why);
+        self.list.push(Ask {
+            number,
+            token: token.clone(),
+            session: session.to_owned(),
+            words: words.to_vec(),
+            seal: seal.to_owned(),
+            question: question.to_owned(),
+            why,
+            at: now,
+            lasts,
+            answer: Answer::Waiting,
+        });
+        Ok(Met::Ask { token, question: question.to_owned(), new: Some(number) })
+    }
+
+    /// The person's answer to question `number`, in the window: whether it was open and waiting.
+    /// Its notice comes out either way.
+    pub fn answer(&mut self, number: u64, yes: bool, now: Instant) -> bool {
+        self.forget_expired(now);
+        self.ended.push(number);
+        let Some(ask) = self.list.iter_mut().find(|ask| ask.number == number && ask.answer == Answer::Waiting) else {
+            return false;
+        };
+        ask.answer = if yes { Answer::Allowed } else { Answer::Denied };
+        true
+    }
+
+    /// Ends every question (Stop assistants, Revoke, another level chosen).
+    pub fn end_all(&mut self) {
+        self.ended.extend(self.list.drain(..).map(|ask| ask.number));
+    }
+
+    /// Ends the questions Live lock asked (turned off: they ask about nothing any more).
+    pub fn end_live(&mut self) {
+        let ended = &mut self.ended;
+        self.list.retain(|ask| {
+            let live = ask.why == Why::LiveLock;
+            if live {
+                ended.push(ask.number);
+            }
+            !live
+        });
+    }
+
+    /// The questions whose notices are to come out of the window's list now, each once.
+    pub fn take_ended(&mut self, now: Instant) -> Vec<u64> {
+        self.forget_expired(now);
+        let mut ended = std::mem::take(&mut self.ended);
+        ended.sort_unstable();
+        ended.dedup();
+        ended
+    }
+}
+
+/// How long a question is good for: two minutes, one for Live lock's; in a test copy, the
+/// seconds `SOFTPRESENTER_CONFIRM_SECONDS` gives (1 to 600), for a test of a question running out.
+fn lifetime(why: Why) -> Duration {
+    let set = crate::testing_aids::var("SOFTPRESENTER_CONFIRM_SECONDS")
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+        .filter(|seconds| (1..=600).contains(seconds));
+    match (set, why) {
+        (Some(seconds), _) => Duration::from_secs(seconds),
+        (None, Why::Irreversible) => VALID_FOR,
+        (None, Why::LiveLock) => LIVE_VALID_FOR,
+    }
+}
+
+/// What an assistant is told while its command waits on the person's answer in the window:
+/// `needs_confirmation`, with the question and (but for a dry run) its token, in its data only.
+pub fn needs_confirmation(token: Option<&str>, question: &str) -> Reply {
+    let mut reply = Reply::refused(
+        Code::NeedsConfirmation,
+        format!(
+            "{question} SoftPresenter asks the person at the computer in its own window (Allow or Don't Allow); nothing was done yet. Once they have answered, send the same command again with confirm."
+        ),
+    );
+    reply.data = match token {
+        Some(token) => json!({"confirm": {"token": token, "question": question}}),
+        None => json!({"confirm": {"question": question}}),
+    };
+    reply
+}
+
+/// The refusal of a command the person said no to in the window.
+pub const DENIED: &str =
+    "The person said no in SoftPresenter's window, so nothing was done. Don't ask again unless they ask you to.";
+
+/// The refusal of a command whose question named something that changed after it was asked.
+pub const CHANGED: &str = "What the question named changed after the person was asked, so nothing was done. Read it again, then ask again if they still want it.";
+
+/// The refusal of a command sent with a token that is no open question about it.
+pub const SPENT: &str = "That confirm token isn't good for this: it was used already, its time ran out, the person's answer ended it, or it was for other words. Nothing was done. Send the command again without confirm to ask again.";
+
+/// Who asks, as a question names them: the name the assistant gave, quoted, or "An AI
+/// assistant".
+fn asker(who: Option<&Who>) -> String {
+    let name = who.map(|who| who.client.trim()).unwrap_or_default();
+    if name.is_empty() || name == "(unnamed)" {
+        t("mcp.confirm.unnamed", "An AI assistant").to_owned()
+    } else {
+        format!("\u{201c}{name}\u{201d}")
+    }
+}
+
+impl crate::App {
+    /// Why an assistant's command of this kind needs the person's yes in this window, if it
+    /// does: it can't be undone (the window has a question for it), or Live lock is on and it
+    /// changes what is up.
+    pub(crate) fn window_yes_needed(&self, kind: Kind, args: &[String]) -> Option<Why> {
+        if crate::remote::asks::asks_in_window(args) {
+            return Some(Why::Irreversible);
+        }
+        let live_lock = self.running.as_ref().is_some_and(|running| running.home_state.mcp.live_lock());
+        (live_lock && kind == Kind::Live).then_some(Why::LiveLock)
+    }
+
+    /// The window's question for an assistant's command, worded from what it names now, and what
+    /// the yes is tied to: what it names by id and revision, and the question; with whether it
+    /// goes on without `--yes` once allowed. `Err` with the reply when there is nothing to ask
+    /// about: a name that isn't found (the command's own refusal), or no question at all.
+    fn window_question(
+        &self,
+        why: Why,
+        args: &[String],
+        who: Option<&Who>,
+        reader: Reader,
+    ) -> Result<(String, String, bool), Reply> {
+        let name = asker(who);
+        match why {
+            Why::Irreversible => {
+                let Some(ask) = crate::remote::asks::window_asks(self, args) else {
+                    return Err(Reply::refused(Code::RefusedHere, super::policy::NOT_UNDOABLE));
+                };
+                let Some(target) = ask.target() else {
+                    // Not found: refused as the command would be, and nothing is asked.
+                    let mut checked = self.dry_run(args, None, false, reader);
+                    if let Some(fields) = checked.data.as_object_mut() {
+                        fields.remove("dry_run");
+                    }
+                    return Err(if checked.ok {
+                        Reply::refused(
+                            Code::NotFound,
+                            "SoftPresenter couldn't find what this names, so nothing was asked or done.",
+                        )
+                    } else {
+                        checked
+                    });
+                };
+                let revs: Vec<String> = [Rev::Song, Rev::Theme, Rev::Screen]
+                    .into_iter()
+                    .filter_map(|kind| self.rev_now(kind, target))
+                    .map(|(_, rev)| rev)
+                    .collect();
+                let question =
+                    tf("mcp.confirm.asks", "{name} asks: {question}", &[("name", &name), ("question", &ask.question)]);
+                let seal = format!("{target}\n{}\n{question}", revs.join(","));
+                Ok((question, seal, ask.window_only()))
+            }
+            Why::LiveLock => {
+                // Its fixed words, then each word it was given quoted, so where one ends is plain;
+                // all of each, so what is allowed is what was shown: words too long to show whole
+                // aren't asked about.
+                if args.iter().any(|word| word.chars().count() > SHOWN_MOST) {
+                    return Err(Reply::refused(
+                        Code::BadRequest,
+                        format!(
+                            "A word of this command is longer than {SHOWN_MOST} characters, too long to show whole in the question SoftPresenter asks in its window while Live lock is on; nothing was asked or done."
+                        ),
+                    ));
+                }
+                let fixed = super::tools::row_for(args).map_or(1, |spec| spec.words.len()).min(args.len());
+                let mut shown: Vec<String> =
+                    args[..fixed].iter().map(|word| super::plain_line(word, SHOWN_MOST)).collect();
+                shown.extend(args[fixed..].iter().map(|word| super::quoted_name(word, SHOWN_MOST)));
+                let question = tf(
+                    "mcp.confirm.live",
+                    "{name} asks to change what is on the screens: {command}",
+                    &[("name", &name), ("command", &shown.join(" "))],
+                );
+                let seal = format!("{}\n{question}", json!(args));
+                Ok((question, seal, true))
+            }
+        }
+    }
+
+    /// The person's yes in this window for an assistant's command that needs one
+    /// ([`App::window_yes_needed`]), asked last, once every other check has let it by: the words
+    /// to carry out (with `--yes` once allowed, for a command that takes it), or the reply that
+    /// it waits on a yes, was refused one, or names something that changed meanwhile. A question
+    /// is tied to the session that sent it: a request with none is told to say hello again.
+    pub(crate) fn window_yes(
+        &mut self,
+        kind: Kind,
+        args: &[String],
+        call: &McpCall,
+        who: Option<&Who>,
+        reader: Reader,
+        now: Instant,
+    ) -> Result<Vec<String>, Reply> {
+        let Some(why) = self.window_yes_needed(kind, args) else { return Ok(args.to_vec()) };
+        let Some(who) = who else { return Err(super::grant::no_session()) };
+        let (question, seal, window_only) = self.window_question(why, args, Some(who), reader)?;
+        let words = crate::remote::asks::without_yes(args);
+        let Some(running) = self.running.as_mut() else {
+            return Err(Reply::refused(Code::NotReady, "SoftPresenter is still starting; try again in a moment."));
+        };
+        let state = &mut running.home_state;
+        let met = state.mcp.meet_ask(&who.id, &words, &seal, &question, why, call.confirm.as_deref(), now);
+        for number in state.mcp.take_ended_asks(now) {
+            state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
+        match met.map_err(Reply::failed)? {
+            Met::Allowed if why == Why::Irreversible => {
+                let mut words = words;
+                if !window_only {
+                    words.push("--yes".to_owned());
+                }
+                Ok(words)
+            }
+            Met::Allowed => Ok(args.to_vec()),
+            Met::Ask { token, question, new } => {
+                if let Some(number) = new {
+                    state.notices.ask_for_agent(number, question.clone());
+                    running.home_window.request_redraw();
+                }
+                Err(needs_confirmation(Some(&token), &question))
+            }
+            Met::Denied => Err(Reply::refused(Code::RefusedAssistant, DENIED)),
+            Met::Changed => Err(Reply::refused(Code::Changed, CHANGED)),
+            Met::Spent => Err(Reply::refused(Code::RefusedAssistant, SPENT)),
+        }
+    }
+
+    /// A dry run's answer for a command that would need the person's yes in this window:
+    /// `needs_confirmation` with the question it would ask, and no token; nothing is asked. `None`
+    /// for one that needs none.
+    pub(crate) fn dry_run_window_yes(
+        &self,
+        kind: Kind,
+        args: &[String],
+        who: Option<&Who>,
+        reader: Reader,
+    ) -> Option<Reply> {
+        let why = self.window_yes_needed(kind, args)?;
+        let reply = match self.window_question(why, args, who, reader) {
+            Ok((question, _, _)) => needs_confirmation(None, &question),
+            Err(refused) => refused,
+        };
+        Some(crate::control::dry::marked(reply, crate::control::dry::KIND))
+    }
+
+    /// The person's answer in the window to an assistant's question (the notice's keys, or
+    /// `sp notices answer N agent:allow|agent:deny` at the computer). Its notice comes out.
+    pub(crate) fn agent_answered(&mut self, number: u64, yes: bool) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let now = Instant::now();
+        let open = state.mcp.answer_ask(number, yes, now);
+        for number in state.mcp.take_ended_asks(now) {
+            state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
+        running.home_window.request_redraw();
+        let said = match (open, yes) {
+            (true, true) => "allowed in the window",
+            (true, false) => "not allowed in the window",
+            (false, _) => "answered after it had ended",
+        };
+        crate::applog::event("mcp", &format!("An assistant's question {number}: {said}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn token_of(met: &Met) -> String {
+        match met {
+            Met::Ask { token, .. } => token.clone(),
+            other => panic!("not asked: {other:?}"),
+        }
+    }
+
+    /// A question is asked once for the same words, and its token is good once, for its
+    /// session and its words, after the person allowed it, and only while what it named is as
+    /// it was.
+    #[test]
+    fn a_token_is_good_once_for_its_session_and_words() {
+        let mut asks = Asks::default();
+        let now = Instant::now();
+        let delete = words("song delete River");
+        let ask = |asks: &mut Asks, confirm: Option<&str>| {
+            asks.meet("s1", &delete, "seal", "Delete River?", Why::Irreversible, confirm, now).unwrap()
+        };
+        let first = ask(&mut asks, None);
+        assert!(matches!(first, Met::Ask { new: Some(1), .. }), "{first:?}");
+        let token = token_of(&first);
+        // The same words again, unanswered: the same question, not a new notice.
+        assert_eq!(
+            ask(&mut asks, None),
+            Met::Ask { token: token.clone(), question: "Delete River?".into(), new: None }
+        );
+        // Sent with its token before the person answered: still waiting.
+        assert!(matches!(ask(&mut asks, Some(&token)), Met::Ask { new: None, .. }));
+        // Another session, other words, or a made-up token: no good.
+        assert_eq!(asks.meet("s2", &delete, "seal", "q", Why::Irreversible, Some(&token), now), Ok(Met::Spent));
+        let other = words("song delete Stream");
+        assert_eq!(asks.meet("s1", &other, "seal", "q", Why::Irreversible, Some(&token), now), Ok(Met::Spent));
+        assert_eq!(ask(&mut asks, Some("made-up")), Met::Spent);
+        assert!(asks.answer(1, true, now));
+        assert_eq!(asks.take_ended(now), [1], "its notice comes out");
+        assert_eq!(ask(&mut asks, Some(&token)), Met::Allowed);
+        assert_eq!(ask(&mut asks, Some(&token)), Met::Spent, "used once");
+        // Allowed, but what it named changed since.
+        let again = token_of(&ask(&mut asks, None));
+        assert!(asks.answer(2, true, now));
+        let changed = asks.meet("s1", &delete, "another seal", "q", Why::Irreversible, Some(&again), now);
+        assert_eq!(changed, Ok(Met::Changed));
+        assert_eq!(ask(&mut asks, Some(&again)), Met::Spent);
+    }
+
+    /// Don't Allow ends a question; so does its time running out, and Stop assistants; each
+    /// takes its notice out. Live lock's are good for less time, and end when it is turned off.
+    #[test]
+    fn deny_expiry_and_stop_end_a_question() {
+        let mut asks = Asks::default();
+        let now = Instant::now();
+        let delete = words("song delete River");
+        let token = token_of(&asks.meet("s1", &delete, "seal", "q", Why::Irreversible, None, now).unwrap());
+        assert!(asks.answer(1, false, now));
+        assert!(!asks.answer(1, true, now), "answered already");
+        assert_eq!(asks.meet("s1", &delete, "seal", "q", Why::Irreversible, Some(&token), now), Ok(Met::Denied));
+        assert_eq!(asks.meet("s1", &delete, "seal", "q", Why::Irreversible, Some(&token), now), Ok(Met::Spent));
+        asks.take_ended(now);
+        // Out of time, allowed or not.
+        let token = token_of(&asks.meet("s1", &delete, "seal", "q", Why::Irreversible, None, now).unwrap());
+        let late = now + VALID_FOR;
+        assert!(!asks.answer(2, true, late), "out of time");
+        assert_eq!(asks.meet("s1", &delete, "seal", "q", Why::Irreversible, Some(&token), late), Ok(Met::Spent));
+        assert_eq!(asks.take_ended(late), [2]);
+        let next = words("next");
+        let live = token_of(&asks.meet("s1", &next, "seal", "q", Why::LiveLock, None, now).unwrap());
+        let just_after = now + LIVE_VALID_FOR;
+        assert_eq!(asks.meet("s1", &next, "seal", "q", Why::LiveLock, Some(&live), just_after), Ok(Met::Spent));
+        asks.take_ended(just_after);
+        // Turned off, Live lock's questions end; Stop ends them all.
+        asks.meet("s1", &next, "seal", "q", Why::LiveLock, None, now).unwrap();
+        asks.meet("s1", &delete, "seal", "q", Why::Irreversible, None, now).unwrap();
+        asks.end_live();
+        assert_eq!(asks.take_ended(now), [4]);
+        asks.end_all();
+        assert_eq!(asks.take_ended(now), [5]);
+        assert!(asks.list.is_empty());
+    }
+
+    /// A session has at most a few questions open: a new one takes its oldest's place.
+    #[test]
+    fn a_session_keeps_a_few_questions_open() {
+        let mut asks = Asks::default();
+        let now = Instant::now();
+        for n in 0..5 {
+            let delete = words(&format!("song delete River{n}"));
+            asks.meet("s1", &delete, "seal", "q", Why::Irreversible, None, now).unwrap();
+        }
+        asks.meet("s2", &words("song delete Stream"), "seal", "q", Why::Irreversible, None, now).unwrap();
+        assert_eq!(asks.list.iter().filter(|ask| ask.session == "s1").count(), MOST_PER_SESSION);
+        assert_eq!(asks.take_ended(now), [1, 2]);
+        assert_eq!(format!("{asks:?}"), "Asks { open: 4, made: 6 }", "no token shown");
+    }
+}

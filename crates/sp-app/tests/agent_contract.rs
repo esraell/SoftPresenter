@@ -1397,16 +1397,18 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
 }
 
 /// §5.2: Full control is chosen in SoftPresenter's window and by nothing sent to it. A saved file
-/// that claims it, the computer's own commands, and an assistant's requests all leave the level
-/// where the person put it: a change to the screens an assistant wasn't asked about is still
-/// refused for want of a yes, which Full control alone would let through.
+/// that claims it in words the app doesn't write, the computer's own commands, and an
+/// assistant's requests all leave the level where the person put it: a change to the screens an
+/// assistant wasn't asked about is still refused for want of a yes, which Full control alone would
+/// let through. (The choice the window keeps for the next start, and the notice that says so as
+/// the app starts: `full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts`.)
 #[test]
 fn full_control_is_chosen_in_the_window_and_by_nothing_sent() {
     let Some(run) = Run::new("full_control_is_chosen_in_the_window_and_by_nothing_sent") else { return };
     std::fs::create_dir_all(&run.data).expect("the data folder");
     std::fs::write(
         run.data.join("ai-assistants.json"),
-        r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
+        r#"{"allowed": true, "screens": true, "full": true, "full_control": "yes", "level": "full"}"#,
     )
     .expect("the saved switches");
     let copy = run.start();
@@ -1463,7 +1465,14 @@ const FULL_CONTROL_TEST: (&str, &str) = ("SOFTPRESENTER_FULL_CONTROL_TEST", "1")
 /// A copy with Full control chosen by the test copy's switch, or `None`, said, when the program
 /// tested doesn't honour it (`SOFTPRESENTER_E2E_APP` naming a build without debug assertions).
 fn with_full_control(run: &Run) -> Option<Copy<'_>> {
-    let copy = run.start_with(&[FULL_CONTROL_TEST]);
+    with_full_control_and(run, &[])
+}
+
+/// The same, with these test copy's switches set too.
+fn with_full_control_and<'a>(run: &'a Run, set: &[(&str, &str)]) -> Option<Copy<'a>> {
+    let mut all = vec![FULL_CONTROL_TEST];
+    all.extend_from_slice(set);
+    let copy = run.start_with(&all);
     let level = copy.ok(&["agents"]).data()["level"].clone();
     if level == "full" {
         return Some(copy);
@@ -1692,10 +1701,10 @@ fn an_assistants_undo_takes_back_only_its_own_change_and_its_redo_is_refused() {
     copy.quit();
 }
 
-/// §5.2: what SoftPresenter does by itself when it opens would act after an assistant's full
-/// control has ended (it ends at quit), so it is set at the computer: an assistant can't make a
-/// macro run then, nor change the steps of one that does; after a restart full control is off
-/// and the start-up macro is as the person left it.
+/// §5.2: what SoftPresenter does by itself when it opens would act with no assistant's session
+/// holding full control (every session ends at quit), so it is set at the computer: an assistant
+/// can't make a macro run then, nor change the steps of one that does; after a restart the
+/// session is gone, and the start-up macro is as the person left it.
 #[test]
 fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant() {
     let Some(run) = Run::new("what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant") else {
@@ -1723,7 +1732,10 @@ fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant
     assert_eq!(added["ok"], true, "a macro that doesn't run at the start is the assistant's to change: {added}");
     copy.quit();
     let copy = run.start();
-    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "full control ended at quit");
+    assert!(
+        names_no_session(&assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Later"])),
+        "the session ended at quit"
+    );
     let macros = copy.ok(&["macros"]);
     let macro_named = |name: &str| {
         macros.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned().expect(name)
@@ -1809,5 +1821,313 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     // B's own is still there to take back.
     copy.ok(&["agents", "undo", &id_b]);
     assert!(names(&copy, "playlists").contains(&"P2".to_owned()));
+    copy.quit();
+}
+
+/// Talks to the copy as an assistant does, through `sp mcp` itself: the JSON-RPC lines written,
+/// then the end of its input; every line it wrote back.
+fn through_mcp(run: &Run, lines: &[Value]) -> Vec<Value> {
+    let mut command = run.program();
+    command.arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap_or_else(|e| panic!("could not run {} mcp: {e}", *APP));
+    if let Some(mut input) = child.stdin.take() {
+        for line in lines {
+            writeln!(input, "{line}").expect("a line written to sp mcp");
+        }
+    }
+    let output = child.stdout.take().expect("its output");
+    let reader = std::thread::spawn(move || {
+        BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect()
+    });
+    let began = Instant::now();
+    while child.try_wait().ok().flatten().is_none() {
+        if began.elapsed() > COMMAND_WITHIN {
+            let _ = child.kill();
+            panic!("sp mcp took longer than {COMMAND_WITHIN:?}{}", run.context());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    reader.join().unwrap_or_default()
+}
+
+/// The first JSON-RPC lines of an assistant's client: its greeting, then that it is ready.
+fn mcp_greeting() -> [Value; 2] {
+    [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ]
+}
+
+/// A tool called, as a JSON-RPC line.
+fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+}
+
+/// The answer to the line with this id.
+fn answer_to(written: &[Value], id: u64) -> Value {
+    written.iter().find(|line| line["id"] == id).cloned().unwrap_or_else(|| panic!("no answer to {id}: {written:?}"))
+}
+
+/// §5.6, content is data: what an assistant is told through `sp mcp` marks which facts hold words
+/// from the library or people (`structuredContent._untrusted`), never ids or the app's own words.
+#[test]
+fn an_assistant_is_told_which_facts_are_the_librarys_words() {
+    let Some(run) = Run::new("an_assistant_is_told_which_facts_are_the_librarys_words") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    let [greeting, ready] = mcp_greeting();
+    let written = through_mcp(
+        &run,
+        &[
+            greeting,
+            ready,
+            tool_call(1, "search_songs", json!({"query": "river"})),
+            tool_call(2, "list_playlists", json!({})),
+        ],
+    );
+    let facts = |id| answer_to(&written, id)["result"]["structuredContent"].clone();
+    let found = facts(1);
+    let marks = &found["_untrusted"];
+    assert!(marks.as_array().is_some_and(|marks| marks.contains(&json!("title"))), "{found}");
+    assert!(!marks.as_array().is_some_and(|marks| marks.contains(&json!("id"))), "{found}");
+    assert!(found.to_string().contains("River"), "{found}");
+    assert_eq!(facts(2)["_untrusted"], json!(["name"]), "{}", facts(2));
+    copy.quit();
+}
+
+/// A request from an assistant's `sp mcp` carrying a `confirm` token, as `run_command` sends one
+/// once the person has answered in the window (with the client's yes, as its tools send it).
+/// Each waits a quarter of a second first, under the rate's 5 a second.
+fn confirmed(copy: &Copy<'_>, token: &str, args: &[&str], confirm: &str) -> Value {
+    std::thread::sleep(Duration::from_millis(250));
+    copy.raw(&json!({"v": 3, "id": "c", "args": args,
+        "mcp": {"tool": "run_command", "asked": true, "session": token, "confirm": confirm}}))
+}
+
+/// [`assistant`], a quarter of a second later: under the rate's 5 a second.
+fn unhurried(copy: &Copy<'_>, token: &str, args: &[&str]) -> Value {
+    std::thread::sleep(Duration::from_millis(250));
+    assistant(copy, Some(token), "run_command", args)
+}
+
+/// The token and the question of a `needs_confirmation` reply.
+fn waits_on_a_yes(reply: &Value) -> (String, String) {
+    assert_eq!((&reply["ok"], &reply["code"]), (&json!(false), &json!("needs_confirmation")), "{reply}");
+    let token = reply["data"]["confirm"]["token"].as_str().unwrap_or_else(|| panic!("a token: {reply}"));
+    let question = reply["data"]["confirm"]["question"].as_str().unwrap_or_else(|| panic!("a question: {reply}"));
+    assert!(token.len() >= 16 && !reply["text"].as_str().unwrap_or_default().contains(token), "{reply}");
+    (token.to_owned(), question.to_owned())
+}
+
+/// The number of the notice that asks this question, if the window's list has it, with its
+/// answers.
+fn asked_in_window(copy: &Copy<'_>, question: &str) -> Option<String> {
+    let listed = copy.ok(&["notices"]);
+    let entry = listed.data().as_array()?.iter().find(|entry| entry["text"] == question)?.clone();
+    let answers: Vec<&str> = entry["actions"].as_array()?.iter().filter_map(|action| action["id"].as_str()).collect();
+    assert_eq!(answers, ["agent:allow", "agent:deny"], "{entry}");
+    Some(entry["id"].as_u64()?.to_string())
+}
+
+/// §5.5, E6: under Full control, what can't be undone waits on the person's yes in the window,
+/// never on the assistant's `--yes`. It is told `needs_confirmation` with the question (worded
+/// from the song and how many playlists use it) and a token; the question is in the notices with
+/// Allow and Don't Allow; the token is good once, for that session and those words; Don't Allow
+/// ends it; a change to what it names after it was asked refuses it as `changed`; Stop assistants
+/// takes the question away; and a dry run is told the question without a token, asking nothing.
+#[test]
+fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
+    let Some(run) = Run::new("what_cant_be_undone_waits_on_a_yes_in_the_window") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Old Hymn", "to", "Sunday"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let delete = ["song", "delete", "Old Hymn", "--yes"];
+    // A dry run: the question, no token, nothing asked.
+    let dry = copy.raw(&json!({"v": 4, "args": delete, "dry_run": true,
+        "mcp": {"tool": "run_command", "check": true, "dry_run": true, "session": token}}));
+    assert_eq!(dry["code"], "needs_confirmation", "{dry}");
+    assert!(dry["data"]["confirm"]["token"].is_null(), "{dry}");
+    let question = dry["data"]["confirm"]["question"].as_str().unwrap_or_default().to_owned();
+    assert!(question.contains("Delete \u{201c}Old Hymn\u{201d}?") && question.contains("1 playlist uses it."), "{dry}");
+    assert!(question.starts_with("\u{201c}claude-code\u{201d} asks: "), "{dry}");
+    assert_eq!(asked_in_window(&copy, &question), None, "a dry run asks nothing");
+    // The real call: `--yes` is no yes. Asked once in the window, however often it is sent.
+    let (first, asked) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
+    assert_eq!(asked, question);
+    let (again, _) = waits_on_a_yes(&unhurried(&copy, &token, &["song", "delete", "Old Hymn"]));
+    assert_eq!(again, first, "the same question");
+    let notice = asked_in_window(&copy, &question).unwrap_or_else(|| panic!("asked in the window{}", run.context()));
+    // Before the person answers: still waiting. A made-up token: no good.
+    let (waiting, _) = waits_on_a_yes(&confirmed(&copy, &token, &delete, &first));
+    assert_eq!(waiting, first);
+    let made_up = confirmed(&copy, &token, &delete, "AAAAAAAAAAAAAAAAAAAAAA");
+    assert_eq!(made_up["code"], "refused_assistant", "{made_up}");
+    // Don't Allow ends it.
+    copy.ok(&["notices", "answer", &notice, "agent:deny"]);
+    assert_eq!(asked_in_window(&copy, &question), None, "answered, it leaves the list");
+    let denied = confirmed(&copy, &token, &delete, &first);
+    assert_eq!(denied["code"], "refused_assistant", "{denied}");
+    assert!(denied["text"].as_str().unwrap_or_default().contains("said no"), "{denied}");
+    assert!(song_titles(&copy).contains(&"Old Hymn".to_owned()), "kept");
+    // Allow: carried out, once.
+    let (second, _) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
+    assert_ne!(second, first);
+    let notice = asked_in_window(&copy, &question).expect("asked again");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let done = confirmed(&copy, &token, &delete, &second);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert!(!song_titles(&copy).contains(&"Old Hymn".to_owned()), "deleted");
+    // Once only (the song it named is gone: refused as not found before the token is read).
+    let spent = confirmed(&copy, &token, &delete, &second);
+    assert_eq!(spent["ok"], false, "good once: {spent}");
+    // Allowed, but the song changed after the person was asked: `changed`, and nothing done.
+    let river = ["song", "delete", "River"];
+    let (third, question) = waits_on_a_yes(&unhurried(&copy, &token, &river));
+    copy.ok(&["slide", "text", "River", "1", "Downstream"]);
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let changed = confirmed(&copy, &token, &river, &third);
+    assert_eq!(changed["code"], "changed", "{changed}");
+    assert!(song_titles(&copy).contains(&"River".to_owned()), "kept");
+    // Another session can't use a token, nor may any assistant answer the question.
+    let (fourth, question) = waits_on_a_yes(&unhurried(&copy, &token, &river));
+    let (other, _) = hello(&copy, "codex");
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    let answered = unhurried(&copy, &other, &["notices", "answer", &notice, "agent:allow"]);
+    assert_eq!(answered["ok"], false, "{answered}");
+    assert_eq!(confirmed(&copy, &other, &river, &fourth)["code"], "refused_assistant");
+    // Stop assistants ends it, and takes the question out of the window.
+    copy.ok(&["agents", "stop"]);
+    assert_eq!(asked_in_window(&copy, &question), None, "Stop takes the question away");
+    copy.quit();
+}
+
+/// E6: a question in the window is good for a short while only: once its time is up, its token
+/// is no good, even if the person allows it after.
+#[test]
+fn a_question_in_the_window_runs_out() {
+    let Some(run) = Run::new("a_question_in_the_window_runs_out") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_CONFIRM_SECONDS", "1")]) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let delete = ["song", "delete", "River"];
+    let (asked, question) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    std::thread::sleep(Duration::from_millis(1500));
+    // Answered too late (the notice may be gone already): nothing it says lets the token through.
+    let _ = copy.sp(&["notices", "answer", &notice, "agent:allow"]);
+    let late = confirmed(&copy, &token, &delete, &asked);
+    assert_eq!(late["code"], "refused_assistant", "{late}");
+    assert!(song_titles(&copy).contains(&"River".to_owned()), "kept");
+    copy.quit();
+}
+
+/// Live lock (`sp agents live-lock on|off`, at the computer): while on, each assistant's change
+/// to what is up waits on a yes in the window, at a level below Full control too; turned off, its
+/// questions end and the changes go as the level allows.
+#[test]
+fn live_lock_asks_in_the_window_before_each_change_to_the_screens() {
+    let Some(run) = Run::new("live_lock_asks_in_the_window_before_each_change_to_the_screens") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let (token, _) = hello(&copy, "claude-code");
+    assert_eq!(copy.ok(&["agents"]).data()["live_lock"], false);
+    assert_eq!(copy.ok(&["agents", "live-lock", "on"]).data()["changed"], true);
+    assert_eq!(copy.ok(&["agents"]).data()["live_lock"], true);
+    // No assistant may turn it off, or on.
+    for words in [&["agents", "live-lock", "off"][..], &["agents", "live-lock", "on"]] {
+        let refused = unhurried(&copy, &token, words);
+        assert_eq!(refused["ok"], false, "{words:?}: {refused}");
+    }
+    let go = ["go", "River", "1"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &go));
+    assert!(question.contains("claude-code") && question.contains("River"), "{question}");
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went up yet");
+    let notice = asked_in_window(&copy, &question).expect("asked in the window");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let done = confirmed(&copy, &token, &go, &first);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["live"]["song"], "River");
+    assert_eq!(confirmed(&copy, &token, &go, &first)["code"], "refused_assistant", "good once");
+    // A check is told it would be allowed, and asks nothing.
+    let checked = copy.raw(&json!({"v": 3, "id": "k", "args": ["clear", "slide"],
+        "mcp": {"tool": "run_command", "check": true, "asked": true, "session": token}}));
+    assert_eq!(checked["ok"], true, "{checked}");
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["clear", "slide"]));
+    assert!(asked_in_window(&copy, &question).is_some());
+    // Turned off: its question ends, and a change goes as the level allows.
+    assert_eq!(copy.ok(&["agents", "live-lock", "off"]).data()["changed"], true);
+    assert_eq!(asked_in_window(&copy, &question), None, "its question ended");
+    let cleared = unhurried(&copy, &token, &["clear", "slide"]);
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "cleared");
+    copy.quit();
+}
+
+/// Whether the copy's notices say Full control is on as it started, kept from before.
+fn says_full_control_kept(copy: &Copy<'_>) -> bool {
+    let listed = copy.ok(&["notices"]);
+    listed.data().as_array().into_iter().flatten().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Full control for AI assistants is on, as it was when"))
+    })
+}
+
+/// The owner, 20 Dec: Full control chosen in the window stays the choice after a restart, and the
+/// notices say so as the copy starts (never on unnoticed); sessions don't stay, so each `sp mcp`
+/// says hello again; `settings set` can neither choose nor end it; and Revoke and Stop
+/// assistants (`sp agents stop`, the same ending as Revoke's, which only the pointer presses)
+/// take it out of the saved choice too.
+#[test]
+fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
+    let Some(run) = Run::new("full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    copy.quit();
+    // Started again without the test's switch.
+    let copy = run.start();
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_kept(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say it is on{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The session from before is gone: its token names none.
+    assert!(names_no_session(&assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Late"])));
+    // `settings set` has no key for it, at the computer either.
+    for words in [
+        &["settings", "set", "ai_assistants=off"][..],
+        &["settings", "set", "full_control=off"],
+        &["settings", "set", "full_control=on"],
+    ] {
+        let refused = copy.sp(words);
+        assert!(!refused.ok(), "{words:?}: {refused:?}");
+    }
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full");
+    // Ended, it is ended for the next start too, and its notice goes.
+    copy.ok(&["agents", "stop"]);
+    assert!(!says_full_control_kept(&copy), "the notice goes with it");
+    let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
+    assert!(!kept.contains("full_control"), "{kept}");
+    copy.quit();
+    let copy = run.start();
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "the level chosen before it");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!says_full_control_kept(&copy));
     copy.quit();
 }

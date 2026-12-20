@@ -10912,6 +10912,109 @@ fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
     assert_eq!(again.status, 403, "{}", again.body);
 }
 
+/// A refusal for `if_rev` names a thing, and gives its revision, only to a page that may read
+/// things of its kind. A device paired to run the show reads every kind, screens among them, so
+/// it is told which screen changed and its revision now. A room phone reads no screens: a dry
+/// run or a command naming a screen in `if_rev` is refused the same way whether the revision is
+/// right, wrong, or names no screen at all, with nothing of the screen in it; a song, which it
+/// may read, it is still told of.
+#[test]
+fn an_if_rev_refusal_names_only_what_the_page_may_read() {
+    let Some(run) = Run::new("an_if_rev_refusal_names_only_what_the_page_may_read") else { return };
+    let copy = run.start(&[]);
+    let (page, mut buttons, _editing) = two_programs_paired(&run, &copy);
+    let screens = copy.ok(&["screens"]).data;
+    let screen = &screens[0];
+    let (id, rev, name) = (
+        screen["id"].as_str().expect("a screen's id").to_owned(),
+        screen["rev"].as_str().expect("a screen's revision").to_owned(),
+        screen["name"].as_str().expect("a screen's name").to_owned(),
+    );
+    let key = format!("screen:{id}");
+    let asked = |socket: &mut remote::Socket, number: u64, if_rev: Value, dry_run: bool| {
+        let mut message = serde_json::json!({"type": "command", "id": number, "args": ["next"], "if_rev": if_rev});
+        if dry_run {
+            message["dry_run"] = Value::Bool(true);
+        }
+        page.send(socket, message);
+        for _ in 0..500 {
+            let message = page.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?}) before {number}"));
+            if message["type"] == "reply" && message["id"] == number {
+                return message["reply"].clone();
+            }
+        }
+        panic!("no reply to {number}");
+    };
+
+    // Paired to run the show: it reads the screens, so it is told which one moved, and its rev.
+    let told = asked(&mut buttons, 1, serde_json::json!({&key: "0"}), true);
+    assert_eq!((told["ok"].as_bool(), told["code"].as_str()), (Some(false), Some("changed")), "{told}");
+    assert_eq!(told["data"]["moved"], serde_json::json!([&key]), "{told}");
+    assert_eq!(told["data"]["current"][&key], rev, "{told}");
+    assert!(told["text"].as_str().is_some_and(|text| text.contains(&name)), "{told}");
+
+    // A room phone, let in while the screens are clear.
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.rsplit('/').next().expect("the code").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let origin = page.origin();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    let nowhere = "screen:00000000-0000-4000-8000-000000000000";
+    let mut seen = Vec::new();
+    for (number, if_rev, dry_run) in [
+        (2, serde_json::json!({&key: &rev}), true),
+        (3, serde_json::json!({&key: "0"}), true),
+        (4, serde_json::json!({nowhere: "0"}), true),
+        (5, serde_json::json!({&key: &rev}), false),
+        (6, serde_json::json!({&key: "0"}), false),
+        (7, serde_json::json!({nowhere: "0"}), false),
+    ] {
+        let refused = asked(&mut phone, number, if_rev, dry_run);
+        assert_eq!(
+            (refused["ok"].as_bool(), refused["code"].as_str()),
+            (Some(false), Some("refused_role")),
+            "{refused}"
+        );
+        let text = refused["text"].as_str().unwrap_or_default().to_owned();
+        assert!(!text.contains(&name) && !text.contains(&id) && !text.contains(&rev), "{refused}");
+        assert!(refused["data"].get("moved").is_none() && refused["data"].get("current").is_none(), "{refused}");
+        // A dry run's reply says it was one; past that, nothing.
+        let mut data = refused["data"].clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("dry_run");
+        }
+        if data.as_object().is_some_and(serde_json::Map::is_empty) {
+            data = Value::Null;
+        }
+        seen.push((text, data));
+    }
+    assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "the same refusal each time: {seen:?}");
+    assert_eq!(copy.live(), None, "nothing was done");
+
+    // A song it may read: told which one moved, as before.
+    let songs = copy.ok(&["songs"]).data;
+    let song = songs[0]["id"].as_str().expect("a song's id").to_owned();
+    let title = songs[0]["title"].as_str().expect("a song's title").to_owned();
+    let song_key = format!("song:{song}");
+    let told = asked(&mut phone, 8, serde_json::json!({&song_key: "0"}), true);
+    assert_eq!((told["ok"].as_bool(), told["code"].as_str()), (Some(false), Some("changed")), "{told}");
+    assert_eq!(told["data"]["current"][&song_key], songs[0]["rev"], "{told}");
+    assert!(told["text"].as_str().is_some_and(|text| text.contains(&title)), "{told}");
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A copy started with `--screens-only` opens no window of its own and paints nothing for one,
 /// yet runs the show as any copy does: `status`, a song shown and stepped through, a picture from
 /// the media bin behind it, a message over it, all cleared again. Its one screen (a fresh copy's,

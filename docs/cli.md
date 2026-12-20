@@ -439,7 +439,8 @@ revision now, null for one that is gone):
 
 A playlist is named by its name (`playlist:Sunday=REV`). `--if-rev` is sent with version 3 of
 the socket's protocol, which an app from before it refuses, rather than make the change
-unchecked.
+unchecked. `sp` may name any kind; a remote page or an AI assistant only the kinds it may read
+(`refused_role` or `refused_assistant` otherwise, with nothing of the thing in the reply).
 
 ## Running the show
 
@@ -2166,7 +2167,7 @@ The list under the status button (≡) after the find box: information, trouble 
 | Command | Does |
 |---|---|
 | `notices` | The entries, questions first, then newest first: each with its number, kind (`info`, `trouble`, `ask`), words, whether it is new, and a question's answers (`--json`: id, kind, text, time in seconds since 1970, seen, actions with id and label) |
-| `notices answer N ANSWER` | Answers question N with one of its own answers (`outside:reload` reads the file again, `outside:keep` keeps SoftPresenter's version; `reports:off` turns anonymous reports off and `reports:keep` leaves them on, at the computer only; `drop:add` puts the songs of a drop held back into the playlist they were dropped on, `drop:library` leaves them in the library only), as its button does; the reply is what the list then says. `keychain:try-again` is the Try Again on the entry saying macOS kept saved sign-ins from SoftPresenter (`notices` lists it as that entry's answer): each sign-in is read again, one at a time, and the computer may ask for each; at the computer only, and refused while something is on the screens and the display with the menu bar is one of them |
+| `notices answer N ANSWER` | Answers question N with one of its own answers (`outside:reload` reads the file again, `outside:keep` keeps SoftPresenter's version; `reports:off` turns anonymous reports off and `reports:keep` leaves them on, at the computer only; `drop:add` puts the songs of a drop held back into the playlist they were dropped on, `drop:library` leaves them in the library only; `agent:allow` and `agent:deny` answer an AI assistant's question about a command that waits on a yes in the window, at the computer only), as its button does; the reply is what the list then says. `keychain:try-again` is the Try Again on the entry saying macOS kept saved sign-ins from SoftPresenter (`notices` lists it as that entry's answer): each sign-in is read again, one at a time, and the computer may ask for each; at the computer only, and refused while something is on the screens and the display with the menu bar is one of them |
 | `notices seen` | Marks every entry seen, as closing the list does (a question stays new until answered). From a remote page, entries about security (a new certificate key, wrong passwords or pairing codes coming again and again) stay unseen until the operator sees them in the app |
 | `notices clear` | Clear All: the list empties but for questions. From a remote page, entries about security stay until the operator has seen them in the app |
 
@@ -2409,9 +2410,10 @@ at any level):
 
 | Command | Does |
 |---|---|
-| `sp agents [status]` | The level chosen in Settings › AI assistants, whether Hold is on, each assistant session now (its id, the name its hello gave, the time it has left), and the sessions whose changes the history keeps, with how many. With `--json`: `level`, `hold`, `sessions` (`id`, `kind`, `name`, `left_s`) and `history` (`session`, `name`, `steps`) |
+| `sp agents [status]` | The level chosen in Settings › AI assistants, whether Hold and Live lock are on, each assistant session now (its id, the name its hello gave, the time it has left), and the sessions whose changes the history keeps, with how many. With `--json`: `level`, `hold`, `live_lock`, `sessions` (`id`, `kind`, `name`, `left_s`) and `history` (`session`, `name`, `steps`) |
 | `sp agents hold on\|off` | Hold: while on, every AI assistant's command that puts something on the screens, moves on, takes something off, deletes something or sets up a screen is refused with `held`, at every level. Editing and reading go on (an edit to what is showing still reaches the screens). Kept until turned off or the app quits |
-| `sp agents stop` | What Stop assistants does: full control ends for every assistant, the level goes back to the one chosen before it, and every session ends (each `sp mcp` says hello again for a new one) |
+| `sp agents live-lock on\|off` | Live lock: while on, every AI assistant's command that puts something on the screens, moves on or takes something off waits on the person's yes in the window (`needs_confirmation`, then Allow or Don't Allow in the notices; [mcp.md](mcp.md#what-cant-be-undone-a-yes-in-the-window)), at every level. Kept until turned off or the app quits; turned off, its questions end |
+| `sp agents stop` | What Stop assistants does: full control ends for every assistant, the level goes back to the one chosen before it (for the next start too), and every session ends (each `sp mcp` says hello again for a new one) |
 | `sp agents undo SESSION` | Takes back one assistant session's changes (by its id, or a start of it of 4 characters or more that names one alone), newest first, each as Undo would, until one whose thing someone else (a person, a page or another session) changed after it: that one and older ones stay. Only what Undo can take back is taken: changes to songs, deletions, objects. Settings, screen setup and new things aren't. Redo is emptied after it. `nothing_done` when nothing could be taken back; `editing_at_computer` while a song is open in the Edit view |
 
     $ sp agents undo 3f9a
@@ -2658,7 +2660,7 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 | `changed` | 5 | 409 | no | What it acts on changed since it was read (`data.moved`) |
 | `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change |
 | `nothing_done` | 5 | 409 | no | Taken, but there was nothing for it to act on (`sp menu Bold` with no slide open in the editor) |
-| `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`) |
+| `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`; for an AI assistant, `data.confirm`, answered in the window) |
 | `not_running` | 6 | 503 | no | SoftPresenter isn't running, or isn't listening for commands |
 | `not_ready` | 6 | 503 | yes | SoftPresenter is still starting |
 | `busy` | 6 | 503 | yes | Too much is waiting already |

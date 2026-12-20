@@ -8,6 +8,9 @@
 //! - `tools`: the tools, each one or a few `sp` commands, and the questions they ask.
 //! - `skills`: the two skills it serves (MCP's Skills extension).
 //! - `policy`: the app's side: which commands an assistant may send, and what each needs.
+//! - `untrusted`: which facts in a tool's result hold words from the library or people, marked.
+//! - `confirm`: the person's yes in SoftPresenter's window, for what can't be undone and, while
+//!   Live lock is on, each change to the screens.
 //! - `pane`: Settings › AI assistants (MCP).
 //! - `connect`: adding SoftPresenter to Claude Desktop and Claude Code with one click (the card's
 //!   buttons) or one command (`sp mcp connect|disconnect|status`).
@@ -18,6 +21,7 @@
 //! words.
 
 pub mod audit;
+pub(crate) mod confirm;
 pub mod connect;
 mod grant;
 pub mod pane;
@@ -25,12 +29,14 @@ pub mod policy;
 mod protocol;
 mod skills;
 mod tools;
+mod untrusted;
 
 pub use policy::Switches;
 pub use protocol::serve;
 pub(crate) use tools::{plain_line, quoted_name};
 
 use crate::commands::codes::Code;
+use crate::control::revs::Reader;
 use crate::control::{Incoming, McpCall, Reply};
 
 /// Where the switches are kept: `ai-assistants.json` in the data folder.
@@ -38,29 +44,77 @@ fn switches_file() -> Option<std::path::PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join("ai-assistants.json"))
 }
 
+/// What `ai-assistants.json` keeps: the two switches, and whether Full control is the choice.
+/// Full control is written there only by the window's own question (`pane::View`), and taken out
+/// by Revoke, Stop assistants and another level; no command, page or assistant writes the file,
+/// and `settings set` has no key for it. Read again only as the app starts, and then said in the
+/// notices (`pane::View::load`).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+struct Kept {
+    #[serde(flatten)]
+    switches: Switches,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    full_control: bool,
+}
+
+impl Kept {
+    /// The file's words: the switches as they are read, and Full control only as
+    /// `"full_control": true` (any other value, or none, is not the choice, and leaves the
+    /// switches as they are).
+    fn read(text: &str) -> Kept {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Kept::default() };
+        Kept {
+            switches: serde_json::from_value(value.clone()).unwrap_or_default(),
+            full_control: value.get("full_control") == Some(&serde_json::Value::Bool(true)),
+        }
+    }
+}
+
+/// What the file keeps; nothing chosen when nothing was saved, or the file can't be read.
+fn kept() -> Kept {
+    switches_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| Kept::read(&text))
+        .unwrap_or_default()
+}
+
+/// Writes the file whole, for the next start.
+fn keep(kept: &Kept) -> Result<(), String> {
+    // A test draws the page and clicks its keys: it never writes this computer's settings.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let partial = path.with_extension("json.part");
+    std::fs::write(&partial, serde_json::to_string_pretty(kept).unwrap_or_default())
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .map_err(|e| e.to_string())
+}
+
+/// Whether Full control was the choice when SoftPresenter last closed: chosen in the window, and
+/// not taken back since.
+pub fn full_control_kept() -> bool {
+    kept().full_control
+}
+
+/// Keeps whether Full control is the choice, with the switches it goes back to.
+pub fn keep_full_control(switches: Switches, on: bool) -> Result<(), String> {
+    keep(&Kept { switches, full_control: on })
+}
+
 impl Switches {
     /// The switches as last saved; both off when nothing was saved, or the file can't be read.
     pub fn load() -> Switches {
-        switches_file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        kept().switches
     }
 
-    /// Keeps the switches for the next start.
+    /// Keeps the switches for the next start, with Full control not the choice (choosing a level
+    /// ends it).
     pub fn save(self) -> Result<(), String> {
-        // A test draws the page and clicks its keys: it never writes this computer's settings.
-        if cfg!(test) {
-            return Ok(());
-        }
-        let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let partial = path.with_extension("json.part");
-        std::fs::write(&partial, serde_json::to_string_pretty(&self).unwrap_or_default())
-            .and_then(|()| std::fs::rename(&partial, &path))
-            .map_err(|e| e.to_string())
+        keep(&Kept { switches: self, full_control: false })
     }
 }
 
@@ -189,10 +243,17 @@ impl crate::App {
                 Some((switches, full)) => {
                     let unasked = McpCall { asked: false, ..call.clone() };
                     let asked = McpCall { asked: true, ..call.clone() };
+                    let reader = Reader::Assistant { switches, full };
+                    // What would wait on the person's yes in this window is said so, with the
+                    // question it would ask, and no token: nothing is asked.
+                    let in_window =
+                        |app: &Self, kind| app.dry_run_window_yes(kind, &request.args, session.as_ref(), reader);
                     match policy::decide_at(switches, full, &request.args, &unasked) {
-                        Ok(_) => self.dry_run(&request.args, request.if_rev.as_ref(), false),
-                        Err(_) if policy::decide_at(switches, full, &request.args, &asked).is_ok() => {
-                            self.dry_run(&request.args, request.if_rev.as_ref(), true)
+                        Ok(kind) => in_window(self, kind)
+                            .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), false, reader)),
+                        Err(_) if let Ok(kind) = policy::decide_at(switches, full, &request.args, &asked) => {
+                            in_window(self, kind)
+                                .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), true, reader))
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
@@ -226,11 +287,12 @@ impl crate::App {
         {
             self.assistant_heard(who);
         }
-        // Done only if what it names is as the assistant read it (`if_rev`); a check carries
-        // nothing out, so it has nothing to compare.
+        // Done only if what it names is as the assistant read it (`if_rev`), and named only if it
+        // may read it; a check carries nothing out, so it has nothing to compare.
         if decided.is_ok()
             && !call.check
-            && let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref())
+            && let Some((switches, full)) = level
+            && let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref(), Reader::Assistant { switches, full })
         {
             crate::applog::event("mcp", &format!("{tool}: not done (changed since it was read)"));
             let _ = reply.send(refused);
@@ -286,6 +348,21 @@ impl crate::App {
                 let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
             }
             Ok(kind) => {
+                // Last, once every other check let it by: the person's yes in this window for
+                // what needs one (`confirm`: what can't be undone, and each change to the screens
+                // while Live lock is on). Until then the assistant is told `needs_confirmation`,
+                // with the question and its token; nothing is carried out.
+                let reader = level.map_or(Reader::Computer, |(switches, full)| Reader::Assistant { switches, full });
+                let args = match self.window_yes(kind, &request.args, &call, session.as_ref(), reader, now) {
+                    Ok(args) => args,
+                    Err(waiting) => {
+                        let word = waiting.code.as_deref().unwrap_or("refused");
+                        crate::applog::event("mcp", &format!("{tool}: not done yet ({word})"));
+                        audit::keep(&audit::record(&call, &request.args, &tool, &waiting));
+                        let _ = reply.send(waiting);
+                        return;
+                    }
+                };
                 self.keep_removed();
                 let acting = crate::showstate::act_as(crate::showstate::Who::Assistant);
                 // Each step it takes in the history is its session's, to undo by session.
@@ -295,21 +372,20 @@ impl crate::App {
                 };
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
-                    self.mcp_screen_setup(&request.args, &call)
-                        .unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
-                } else if policy::first_word_is(&request.args, "undo") {
+                    self.mcp_screen_setup(&args, &call).unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
+                } else if policy::first_word_is(&args, "undo") {
                     // Its own session's newest change, never whoever's is newest (`redo` is
                     // refused in `policy::decide_full`).
                     self.assistant_undo(session.as_ref().map(|who| who.id.as_str()))
                 } else {
-                    self.control(el, &request.args)
+                    self.control(el, &args)
                 };
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
                 self.history.by = crate::By::Computer;
-                if kind != policy::Kind::Reads && !crate::control::only_reads(&request.args) {
-                    crate::showstate::command_done(&request.args, answer.ok, answer.code.as_deref());
+                if kind != policy::Kind::Reads && !crate::control::only_reads(&args) {
+                    crate::showstate::command_done(&args, answer.ok, answer.code.as_deref());
                 }
                 drop(acting);
                 let changed = answer.ok && kind != policy::Kind::Reads;
@@ -445,18 +521,32 @@ mod tests {
         assert_eq!(hello_name(&words(&["status"])), None);
     }
 
-    /// A saved file can't choose Full control: it isn't one of the switches, and whatever a file
-    /// says of it is not read.
+    /// The file keeps Full control beside the switches, as `full_control: true` only; it isn't one
+    /// of the switches, and words it doesn't know choose nothing.
     #[test]
-    fn a_saved_file_never_chooses_full_control() {
-        let read: Switches = serde_json::from_str(
-            r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
-        )
-        .unwrap();
-        assert_eq!(read, Switches { allowed: true, screens: true });
-        let view = pane::View::default();
-        assert!(!view.full_control());
-        assert!(!serde_json::to_string(&read).unwrap().contains("full"));
+    fn the_file_keeps_full_control_beside_the_switches() {
+        let read = Kept::read(r#"{"allowed": true, "screens": true, "full_control": true}"#);
+        assert_eq!(read, Kept { switches: Switches { allowed: true, screens: true }, full_control: true });
+        for other in [
+            r#"{"allowed": true, "full": true, "level": "full"}"#,
+            r#"{"allowed": true, "full_control": "yes"}"#,
+            r#"{"allowed": true, "full_control": 1}"#,
+        ] {
+            let read = Kept::read(other);
+            assert_eq!(
+                read,
+                Kept { switches: Switches { allowed: true, screens: false }, full_control: false },
+                "{other}"
+            );
+        }
+        assert_eq!(Kept::read("not json"), Kept::default());
+        let switches: Switches = serde_json::from_str(r#"{"allowed": true, "full_control": true}"#).unwrap();
+        assert_eq!(switches, Switches { allowed: true, screens: false });
+        assert!(!serde_json::to_string(&switches).unwrap().contains("full"));
+        let off = Kept { switches: Switches { allowed: true, screens: false }, full_control: false };
+        assert!(!serde_json::to_string(&off).unwrap().contains("full"), "written only when it is the choice");
+        // A view made in a test never reads it.
+        assert!(!pane::View::default().full_control());
     }
 
     #[test]

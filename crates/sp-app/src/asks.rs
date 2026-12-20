@@ -1,4 +1,6 @@
-//! Confirmation words for Remote Control commands, using the window's questions and buttons.
+//! Confirmation words for Remote Control commands, using the window's questions and buttons. The
+//! same questions are asked in the window itself for an AI assistant's command that can't be
+//! undone (`mcp::confirm`).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -7,13 +9,40 @@ use crate::App;
 use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, find_media_many};
 use crate::home::cant_undo;
-use crate::i18n::{quoted, t, tf};
+use crate::i18n::{quoted, t, tf, tn};
 
 pub struct Ask {
     pub question: String,
     pub yes: String,
     target: Option<String>,
     window_only: bool,
+}
+
+impl Ask {
+    /// What the question names, by id (a connection by its command's name), when it was found.
+    pub(crate) fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// Whether the command goes on without `--yes` once allowed (a song read again over the
+    /// app's version, or written over its file: the window's question is its only yes).
+    pub(crate) fn window_only(&self) -> bool {
+        self.window_only
+    }
+}
+
+/// The words without their `--yes` (a library's name that spells it kept), as a question is tied
+/// to them.
+pub(crate) fn without_yes(args: &[String]) -> Vec<String> {
+    let mut words = args.to_vec();
+    strip_page_yes(&mut words);
+    words
+}
+
+/// Whether the window has a question for these words: a command that can't be undone, or one
+/// that overwrites a song's version.
+pub(crate) fn asks_in_window(args: &[String]) -> bool {
+    question(None, args).is_some()
 }
 
 /// Keep a library's name even if it happens to spell the confirmation flag.
@@ -128,6 +157,33 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
                 format!("{on_screen} {note}")
             } else {
                 note.to_owned()
+            };
+            // How many playlists have it, as each finds its songs.
+            let lists = match (app, state, at) {
+                (Some(app), Some(state), Some(at)) => state
+                    .services
+                    .list
+                    .iter()
+                    .filter(|list| {
+                        list.items.iter().any(|item| {
+                            matches!(item, crate::service::Item::Song { key, .. }
+                                if crate::studio::playlist_song(&app.show, state, key) == Some(at))
+                        })
+                    })
+                    .count(),
+                _ => 0,
+            };
+            let note = if lists > 0 {
+                let used = tn(
+                    "dialogs.delete_song.playlists",
+                    lists as u64,
+                    "{n} playlist uses it.",
+                    "{n} playlists use it.",
+                    &[],
+                );
+                format!("{used} {note}")
+            } else {
+                note
             };
             (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
         }

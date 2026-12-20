@@ -3658,6 +3658,16 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Send anonymous reports, or not, as the question's button does.")
         .ex(&["notices answer 1 reports:on"]),
+    // An AI assistant's command that waits on the person's yes in the window (`mcp::confirm`) is
+    // allowed or not at the computer.
+    row("notices.answer-agent", Settings, &["notices", "answer"], Configure, Computer)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice { key: "answer", values: &["agent:allow", "agent:deny"] },
+        ])
+        .since(UNRELEASED)
+        .says("Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does.")
+        .ex(&["notices answer 1 agent:allow", "notices answer 1 agent:deny"]),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
         .room()
         .says("Mark every notice seen, as closing the list does.")
@@ -3860,13 +3870,18 @@ pub const CATALOG: &[Spec] = &[
     // The assistants' own controls, at the computer (`agents_cli`).
     row("agents", Settings, &["agents"], Read, Computer)
         .since(UNRELEASED)
-        .says("AI assistants: the level, Hold, the sessions now, and whose changes the history keeps.")
+        .says("AI assistants: the level, Hold and Live lock, the sessions now, and whose changes the history keeps.")
         .ex(&["agents", "agents status"]),
     row("agents.hold", Settings, &["agents", "hold"], Configure, Computer)
         .since(UNRELEASED)
         .params(&[ON_OFF])
         .says("Refuse AI assistants' commands that put something on the screens, move on, take it off or delete something, or not.")
         .ex(&["agents hold on", "agents hold off"]),
+    row("agents.live-lock", Settings, &["agents", "live-lock"], Configure, Computer)
+        .since(UNRELEASED)
+        .params(&[ON_OFF])
+        .says("Ask in the window before each AI assistant's change to what is on the screens, or not.")
+        .ex(&["agents live-lock on", "agents live-lock off"]),
     row("agents.stop", Settings, &["agents", "stop"], Configure, Computer)
         .since(UNRELEASED)
         .says("End full control for every AI assistant, as Stop assistants does.")

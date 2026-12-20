@@ -6,6 +6,7 @@
   "dialogs.delete_song.note": "Eine in SoftPresenter erstellte Präsentation kommt in den Papierkorb. Eine, die von woanders geöffnet wurde, bleibt, wo sie auf deinem Mac liegt.",
   "dialogs.delete_songs.note": "In SoftPresenter erstellte Präsentationen kommen in den Papierkorb. Von woanders geöffnete bleiben, wo sie auf deinem Mac liegen.",
   "dialogs.delete_song.live": "Das Lied ist gerade live und wird ausgeblendet.",
+  "dialogs.delete_song.playlists": ["{n} Ablauf verwendet sie.", "{n} Abläufe verwenden sie."],
   "dialogs.delete_songs.live": "Eins davon ist gerade live und wird ausgeblendet.",
   "dialogs.delete_media": "{name} aus der Mediathek löschen?",
   "dialogs.delete_media.many": "{n} Einträge aus der Mediathek löschen?",
