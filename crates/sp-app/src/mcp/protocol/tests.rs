@@ -15,6 +15,8 @@ struct FakeApp {
     switches: Switches,
     running: bool,
     sent: RefCell<Vec<(Vec<String>, McpCall)>>,
+    /// The `confirm` token each command carried out was sent with (what the socket stamps).
+    confirms: RefCell<Vec<(Vec<String>, Option<String>)>>,
     /// The hellos it was sent (`agent hello NAME`), apart from the tools' commands.
     hellos: RefCell<Vec<Vec<String>>>,
     /// What `status` says is on screen (changed to try a plan that changed).
@@ -37,6 +39,7 @@ impl FakeApp {
             switches,
             running: true,
             sent: RefCell::new(Vec::new()),
+            confirms: RefCell::new(Vec::new()),
             hellos: RefCell::new(Vec::new()),
             live_slide: RefCell::new(2),
             job_polls: RefCell::new(1),
@@ -140,6 +143,9 @@ impl tools::App for FakeApp {
             return Ok(Reply::done("Hello."));
         }
         self.sent.borrow_mut().push((args.to_vec(), call.clone()));
+        if !call.check && !call.dry_run {
+            self.confirms.borrow_mut().push((args.to_vec(), tools::confirm_now()));
+        }
         // A dry run, decided as the app decides one (`mcp_control`): allowed, allowed only with a
         // yes (said, never asked), or refused; nothing carried out.
         if call.dry_run {
@@ -795,6 +801,42 @@ fn removing_asks_too_but_needs_no_screens_switch() {
     server.run(&mut retry);
     let removed = server.app.carried_out().into_iter().find(|args| args.get(1).map(String::as_str) == Some("remove"));
     assert_eq!(removed.unwrap(), ["playlist", "remove", ITEM_UID, "from", "Sunday"], "by the item's uid");
+}
+
+/// The token a `needs_confirmation` reply gave (`confirm`), sent again with a tool that asks
+/// first, is carried through the client's own question onto what the tool carries out: a screen
+/// switched off and an item taken out, which Live lock asks about in the window too.
+#[test]
+fn a_tool_that_asks_first_carries_the_windows_token_onto_what_it_does() {
+    const TOKEN: &str = "tok-123_abc";
+    for (name, arguments, first) in [
+        ("set_screen", json!({"screen": "HDMI", "off": true, "confirm": TOKEN}), "screen"),
+        ("remove_from_playlist", json!({"playlist": "Sunday", "item": "1", "confirm": TOKEN}), "playlist"),
+    ] {
+        let call = |id, state: Option<&str>| {
+            let mut params = json!({"name": name, "arguments": arguments});
+            if let Some(state) = state {
+                params["requestState"] = json!(state);
+                params["inputResponses"] = json!({"confirm": {"action": "accept", "content": {"confirm": true}}});
+            }
+            modern(id, "tools/call", params, elicits())
+        };
+        let mut server = Server::new(FakeApp::new(on()));
+        let mut script = Script::new(&[call(1, None)]);
+        server.run(&mut script);
+        let result = &script.written[0]["result"];
+        assert_eq!(result["resultType"], "input_required", "{name}: {result}");
+        let state = result["requestState"].as_str().unwrap().to_owned();
+        let mut retry = Script::new(&[call(2, Some(&state))]);
+        server.run(&mut retry);
+        assert_eq!(retry.written[0]["result"]["isError"], false, "{name}: {:#?}", retry.written);
+        let sent = server.app.confirms.borrow();
+        let done: Vec<_> = sent.iter().filter(|(args, _)| args[0] == first && args.len() > 2).collect();
+        assert!(!done.is_empty(), "{name}: {sent:?}");
+        for (args, confirm) in done {
+            assert_eq!(confirm.as_deref(), Some(TOKEN), "{name}: {args:?}");
+        }
+    }
 }
 
 #[test]

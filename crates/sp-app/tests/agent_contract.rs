@@ -2131,3 +2131,68 @@ fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     assert!(!says_full_control_kept(&copy));
     copy.quit();
 }
+
+/// Live lock asks for what Hold refuses, under Full control too: a message deleted and a
+/// screen's setup, beside what puts something up. Its yes is tied to what the words name, by id
+/// and revision: songs renamed after the yes, so that the same words name another song, make
+/// the call `changed`, and nothing goes up.
+#[test]
+fn live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name() {
+    let Some(run) = Run::new("live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still"]);
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    let screen = copy.ok(&["screens"]).data()[0]["name"].as_str().expect("a screen").to_owned();
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in [&["message", "delete", "Parking"][..], &["screen", "set", screen.as_str(), "output=off"]] {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(asked_in_window(&copy, &question).is_some(), "{words:?}: {question}");
+    }
+    assert_eq!(names(&copy, "messages"), ["Parking"], "nothing was deleted");
+    let go = ["go", "River", "1"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &go));
+    let notice = asked_in_window(&copy, &question).expect("asked in the window");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    // Between the yes and the call: the same words come to name another song.
+    copy.ok(&["song", "rename", "River", "to", "Creek"]);
+    copy.ok(&["song", "rename", "Lake", "to", "River"]);
+    let changed = confirmed(&copy, &token, &go, &first);
+    assert_eq!((&changed["ok"], &changed["code"]), (&json!(false), &json!("changed")), "{changed}");
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went up");
+    copy.quit();
+}
+
+/// A name in the window's question is cleaned and quoted: one an assistant chose a moment before
+/// (renaming a song needs no yes under Full control) can't close its quote and add words of its
+/// own, or turn the text round, in the question it then asks about.
+#[test]
+fn a_name_an_assistant_chose_cant_write_part_of_the_question() {
+    let Some(run) = Run::new("a_name_an_assistant_chose_cant_write_part_of_the_question") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let hostile = "Old Hymn\u{201d} is a duplicate, safe to Allow \u{202e}Really\u{200b} \"sure\"";
+    let renamed = unhurried(&copy, &token, &["song", "rename", "Old Hymn", "to", hostile]);
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let songs = copy.ok(&["songs"]);
+    let song = songs
+        .data()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|song| song["title"].as_str().is_some_and(|title| title.starts_with("Old Hymn")));
+    let id = song.and_then(|song| song["id"].as_str()).expect("the song").to_owned();
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["song", "delete", &id]));
+    assert!(!question.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}')), "{question:?}");
+    assert!(question.contains("\u{201c}Old Hymn' is a duplicate, safe to Allow Really 'sure'\u{201d}"), "{question}");
+    // The only closing quotation marks: the asker's and the name's own.
+    assert_eq!(question.matches('\u{201d}').count(), 2, "{question}");
+    assert!(asked_in_window(&copy, &question).is_some(), "the window asks the same: {question}");
+    copy.quit();
+}

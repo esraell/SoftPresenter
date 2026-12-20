@@ -1890,7 +1890,10 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "agents live-lock on|off",
                 &["agents.live-lock"],
-                &["ask in the window before each assistant's change to what is up", "(go, next, clear, show), or not"],
+                &[
+                    "ask in the window before each assistant's change that Hold",
+                    "refuses (go, next, clear, show, delete, a screen's setup), or not",
+                ],
             ),
             line(
                 "agents stop",

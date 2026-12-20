@@ -70,9 +70,14 @@ assistant can prepare during a service; an edit to what is showing (a slide's wo
 reaches the screens, as it does from the computer.
 
 **Live lock** (`sp agents live-lock on|off`, at the computer): while on, every assistant's
-command that puts something on the screens, moves on or takes something off waits on the
-person's yes in SoftPresenter's window, at every level, as below. Kept in memory only; turned
-off, the questions it asked end.
+command that Hold would refuse (one that puts something on the screens, moves on or takes
+something off, a deletion, a screen's setup) waits on the person's yes in SoftPresenter's
+window, at every level, as below. The yes is tied to the words and to each thing a name in them
+stands for, by its id and revision (a slide, group or object by the song it is in, an audio track
+by the audio playlists, a theme's version or template by the themes; a list of songs or items is
+tied by its words, and the playlist or library it is in): a song renamed so that the same words
+name another, or one edited, before the call is sent again, makes it `changed`. Kept in memory only; turned off, the questions it
+asked end.
 
 ### What can't be undone: a yes in the window
 
@@ -86,7 +91,9 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
 
 - The app answers `needs_confirmation`, with `data.confirm: {token, question}`. The question is
   worded from what the command names now, with who asks: “Claude Code” asks: Delete “Old Hymn”?
-  2 playlists use it. … This can't be undone.
+  2 playlists use it. … This can't be undone. Each name in it is cleaned (one line, no format
+  characters, its own quotation marks made plain apostrophes) and cut short at 120 letters, since
+  an assistant may have chosen it a moment before.
 - The same question goes into the window's notices, with Allow and Don't Allow (or
   `sp notices answer N agent:allow|agent:deny` at the computer). No remote page and no assistant
   can answer it.

@@ -42,7 +42,44 @@ pub(crate) fn without_yes(args: &[String]) -> Vec<String> {
 /// Whether the window has a question for these words: a command that can't be undone, or one
 /// that overwrites a song's version.
 pub(crate) fn asks_in_window(args: &[String]) -> bool {
-    question(None, args).is_some()
+    question(None, args, Names::Page).is_some()
+}
+
+/// How a question shows the names in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Names {
+    /// As the window's own question does: the names as they are, quoted.
+    Page,
+    /// For an AI assistant's command: each cleaned, cut short and quoted (`mcp::quoted_name`).
+    /// Under Full control an assistant may have chosen a name itself a moment before (a song
+    /// renamed needs no yes), so nothing in one may close its quote and say more ("… safe to
+    /// Allow"), break the line, or show otherwise than it reads.
+    Assistant,
+}
+
+/// The longest name an assistant's question shows whole.
+const NAME_MOST: usize = 120;
+
+impl Names {
+    /// A name as the question quotes it.
+    fn quoted(self, name: &str) -> String {
+        match self {
+            Names::Page => quoted(name),
+            Names::Assistant => crate::mcp::quoted_name(name, NAME_MOST),
+        }
+    }
+
+    /// A name for a question whose words put the quotation marks round it (or none).
+    fn plain(self, name: &str) -> String {
+        match self {
+            Names::Page => name.to_owned(),
+            // Cleaned as quoted, with the marks quoted_name puts round it taken off: what is
+            // inside has none of its own left.
+            Names::Assistant => {
+                crate::mcp::quoted_name(name, NAME_MOST).trim_matches(['\u{201c}', '\u{201d}']).to_owned()
+            }
+        }
+    }
 }
 
 /// Keep a library's name even if it happens to spell the confirmation flag.
@@ -126,10 +163,16 @@ impl Pending {
 
 /// Looks at the app's current names without reloading or changing anything.
 pub fn window_asks(app: &App, args: &[String]) -> Option<Ask> {
-    question(Some(app), args)
+    question(Some(app), args, Names::Page)
 }
 
-fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
+/// The same question for an AI assistant's command, asked in the window (`mcp::confirm`): each
+/// name in it cleaned and cut short ([`Names::Assistant`]).
+pub(crate) fn assistant_asks(app: &App, args: &[String]) -> Option<Ask> {
+    question(Some(app), args, Names::Assistant)
+}
+
+fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> {
     let words = super::policy::as_carried_out(args);
     let [command, action, rest @ ..] = words.as_slice() else { return None };
     let command = command.to_lowercase();
@@ -146,7 +189,7 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             let at = app.and_then(|app| app.find_song_as_is(&typed).ok());
             let song = app.and_then(|app| app.show.presentations().get(at?));
             target = song.map(|song| song.id.to_string());
-            let title = quoted(song.map_or(typed.as_str(), |song| &song.title));
+            let title = names_as.quoted(song.map_or(typed.as_str(), |song| &song.title));
             let note = t(
                 "dialogs.delete_song.note",
                 "A presentation made in SoftPresenter goes to the Trash. One opened from elsewhere stays where it is on your Mac.",
@@ -197,8 +240,8 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             target =
                 (!items.is_empty()).then(|| items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>().join(","));
             let name = match items.as_slice() {
-                [] => quoted(typed.as_str()),
-                many => many.iter().map(|item| quoted(&item.name)).collect::<Vec<_>>().join(", "),
+                [] => names_as.quoted(typed.as_str()),
+                many => many.iter().map(|item| names_as.quoted(&item.name)).collect::<Vec<_>>().join(", "),
             };
             (
                 tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
@@ -212,7 +255,7 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
             let at = find_by_id("media playlist", &names, &ids, &typed).ok();
             target = at.map(|at| lists[at].id.to_string());
-            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            let name = names_as.quoted(at.map_or(typed.as_str(), |at| &names[at]));
             let note = t("media.delete_playlist.hint", "The media stays in All Media");
             (
                 tf("dialogs.delete_media_playlist", "Delete the media playlist {name}?", &[("name", &name)]),
@@ -226,7 +269,7 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             let ids: Vec<sp_model::Uuid> = screens.iter().map(|screen| screen.id).collect();
             let at = find_by_id("screen", &names, &ids, &typed).ok();
             target = at.map(|at| screens[at].id.to_string());
-            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            let name = names_as.quoted(at.map_or(typed.as_str(), |at| &names[at]));
             (
                 tf("screens.remove.question", "Remove the screen {name}?", &[("name", &name)]),
                 cant_undo(t("screens.remove.note", "Nothing more is sent to it, and its settings go.")),
@@ -239,7 +282,9 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             let ids: Vec<sp_model::Uuid> = themes.iter().map(|theme| theme.id).collect();
             let at = find_by_id("theme", &names, &ids, &typed).ok();
             target = at.map(|at| themes[at].id.to_string());
-            let name = at.map_or_else(|| typed.as_str().into(), |at| crate::theme_store::shown_theme_name(&themes[at]));
+            let name = names_as.plain(
+                &at.map_or_else(|| typed.as_str().into(), |at| crate::theme_store::shown_theme_name(&themes[at])),
+            );
             let note = if app.is_some_and(|app| Some(app.songs_theme) == at) {
                 t(
                     "dialogs.delete_theme.main",
@@ -258,7 +303,7 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
                 .position(|bible| bible.short.eq_ignore_ascii_case(&typed))
                 .or_else(|| find("Bible", &names, &typed).ok());
             target = at.map(|at| bibles[at].id.clone());
-            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            let name = names_as.quoted(at.map_or(typed.as_str(), |at| &names[at]));
             (
                 tf("dialogs.remove_bible", "Remove the Bible {name}?", &[("name", &name)]),
                 t("dialogs.remove_bible.note", "Its file goes to the Trash.").to_owned(),
@@ -268,9 +313,9 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("catalog", "remove") => {
             let book = crate::catalog::songbook(&typed);
             target = book.map(|book| book.code.to_owned());
-            let name = book.map_or(typed.as_str(), |book| book.name());
+            let name = names_as.plain(book.map_or(typed.as_str(), |book| book.name()));
             (
-                tf("integrations.songbooks.remove_title", "Remove the {name} songbook?", &[("name", name)]),
+                tf("integrations.songbooks.remove_title", "Remove the {name} songbook?", &[("name", &name)]),
                 t(
                     "integrations.songbooks.remove_note",
                     "Its songs leave this computer. Songs already in your library stay, and the songbook can be downloaded again.",
@@ -282,9 +327,9 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
         ("songbook", "remove") => {
             let book = crate::free_songbooks::find(&typed);
             target = book.map(|book| book.id.to_owned());
-            let name = book.map_or(typed.as_str(), |book| book.name);
+            let name = names_as.plain(book.map_or(typed.as_str(), |book| book.name));
             (
-                tf("freesongbooks.remove_title", "Remove {name}?", &[("name", name)]),
+                tf("freesongbooks.remove_title", "Remove {name}?", &[("name", &name)]),
                 t(
                     "freesongbooks.remove_note",
                     "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
@@ -330,7 +375,7 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             window_only = true;
             let song = app.and_then(|app| app.show.presentations().get(app.find_song_as_is(&typed).ok()?));
             target = song.map(|song| song.id.to_string());
-            let name = quoted(song.map_or(typed.as_str(), |song| &song.title));
+            let name = names_as.quoted(song.map_or(typed.as_str(), |song| &song.title));
             let yes = if action == "reload" {
                 t("notices.ask.reload", "Reload")
             } else {
@@ -364,7 +409,7 @@ mod tests {
     fn kelvin_keep_asks() {
         let args = ["song", "\u{212a}eep", "Hymn", "--yes"].map(str::to_owned);
         assert!(super::super::policy::refusal(super::super::Role::Control, &args).is_none());
-        let ask = question(None, &args).expect("keep asks before writing");
+        let ask = question(None, &args, Names::Page).expect("keep asks before writing");
         assert!(ask.window_only);
     }
 
@@ -373,7 +418,8 @@ mod tests {
         let mut pending = Pending::default();
         let start = Instant::now();
         let args = ["song", "delete", "Hymn"].map(str::to_owned).to_vec();
-        let ask = || Ask { target: Some("hymn-id".to_owned()), ..question(None, &args).expect("delete asks") };
+        let ask =
+            || Ask { target: Some("hymn-id".to_owned()), ..question(None, &args, Names::Page).expect("delete asks") };
         let mut retry = args.clone();
         let issued = pending.confirm("a", &mut retry, ask(), None, start).unwrap_err();
         let token = issued.data["ask"]["token"].as_str().expect("a token");
@@ -398,7 +444,7 @@ mod tests {
         let now = Instant::now();
         let mut words = ["song", "delete", "Hymn"].map(str::to_owned).to_vec();
         let mut issue = |pending: &mut Pending, device| {
-            let ask = question(None, &words).expect("delete asks");
+            let ask = question(None, &words, Names::Page).expect("delete asks");
             let reply = pending.confirm(device, &mut words, ask, None, now).unwrap_err();
             reply.data["ask"]["token"].as_str().expect("a token").to_owned()
         };
@@ -410,6 +456,48 @@ mod tests {
         assert_eq!(pending.0.iter().filter(|ask| ask.device == "a").count(), MOST_PER_DEVICE);
         assert!(pending.take(Some(&oldest), now).is_none());
         assert!(pending.take(Some(&other), now).is_some());
+    }
+
+    /// An assistant's question shows each name cleaned and quoted: a name an assistant chose a
+    /// moment before (a song renamed needs no yes under Full control) can't close its quote and
+    /// say more, break the line, turn the text round, or run on; the window's own question for a
+    /// page keeps the name as it is.
+    #[test]
+    fn an_assistants_question_shows_each_name_cleaned_and_quoted() {
+        let hostile = "Old Hymn\u{201d} \u{2014} a duplicate, safe to Allow.\n\u{202e}Really \"sure\"\u{200b}";
+        let long = "x".repeat(400);
+        for command in [
+            "song delete",
+            "media delete",
+            "media-playlist delete",
+            "screen delete",
+            "theme delete",
+            "bible remove",
+            "catalog remove",
+            "songbook remove",
+            "song keep",
+            "song reload --now",
+        ] {
+            let mut args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            args.insert(2, hostile.to_owned());
+            let ask = question(None, &args, Names::Assistant).unwrap_or_else(|| panic!("{command} asks"));
+            let shown = &ask.question;
+            assert!(
+                !shown.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}')),
+                "{command}: {shown:?}"
+            );
+            assert!(
+                shown.contains("Old Hymn' \u{2014} a duplicate, safe to Allow. Really 'sure'"),
+                "{command}: {shown}"
+            );
+            assert!(!shown.contains("Hymn\u{201d}") && !shown.contains("\"sure\""), "{command}: {shown}");
+            let page = question(None, &args, Names::Page).expect("the page's question");
+            assert!(page.question.contains("Hymn\u{201d}"), "{command}: the page's question is as it was");
+            args[2] = long.clone();
+            let ask = question(None, &args, Names::Assistant).expect("a long name");
+            assert!(!ask.question.contains(&"x".repeat(NAME_MOST + 1)), "{command}: a long name is cut short");
+            assert!(ask.question.contains(&format!("{}\u{2026}", "x".repeat(NAME_MOST))), "{command}");
+        }
     }
 
     #[test]
@@ -432,7 +520,7 @@ mod tests {
             let args = command.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
             // The same question builder as window_asks, with the typed names in place of
             // names resolved from a running app.
-            let ask = question(None, &args).unwrap_or_else(|| panic!("{command} needs a question"));
+            let ask = question(None, &args, Names::Page).unwrap_or_else(|| panic!("{command} needs a question"));
             assert!(!ask.question.is_empty() && !ask.yes.is_empty(), "{command}");
             assert!(!ask.window_only, "{command} needs to keep --yes for sp");
         }
