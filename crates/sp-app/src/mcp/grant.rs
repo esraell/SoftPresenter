@@ -1,4 +1,7 @@
-//! Full control for agents: the parts that decide, as plain code, **not called yet**. Settings ›
+//! Full control for agents: the parts that decide, as plain code. Called so far: whether Full
+//! control is the choice ([`Grants::set_offered`], [`Grants::offered`]; `pane`), Stop
+//! ([`Grants::revoke_all`]) and the never-list ([`never_for_agents`]; `policy::decide_full`). The
+//! rest (a token for each session, the rate, Hold, the log) is not called yet. Settings ›
 //! AI assistants gains a fourth choice, Full control, beside Off, Prepare and Prepare and run the
 //! screens; an agent that holds it may use every command but those on the never-list below, with
 //! the operator able to see, hold, limit and take back what it does.
@@ -368,6 +371,11 @@ impl Grants {
         if !offered {
             self.held.clear();
         }
+    }
+
+    /// Whether Full control is the choice now.
+    pub fn offered(&self) -> bool {
+        self.offered
     }
 
     /// Gives an assistant's session Full control, once the person allowed it in the window, for

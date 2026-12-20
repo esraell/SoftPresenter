@@ -175,6 +175,8 @@
   "settings.state.ai.prepare.short": "Готує",
   "settings.state.ai.run": "Веде екрани",
   "settings.state.ai.run.short": "Екрани",
+  "settings.state.ai.full": "Повне керування",
+  "settings.state.ai.full.short": "Повне",
   "settings.state.auto": "Авто",
   "settings.state.connected": ["{n} підключено", "{n} підключено", "{n} підключено"],
   "settings.state.connected.short": ["{n} увімк.", "{n} увімк.", "{n} увімк."],

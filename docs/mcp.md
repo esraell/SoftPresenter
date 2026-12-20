@@ -13,7 +13,7 @@ the computer has allowed it and says yes each time, run the screens.
 - [How it works](#how-it-works) and [its security](#security)
 
 Nothing here works until it is allowed in **Settings › AI assistants**, under How much it may
-do, one choice of three (kept as two switches in `ai-assistants.json`):
+do, one choice of four (the first three kept as two switches in `ai-assistants.json`):
 
 - **Off** (unless another is chosen): nothing can connect.
 - **Prepare**: the assistant may read the library, the Bibles and the playlists, and make songs
@@ -21,8 +21,25 @@ do, one choice of three (kept as two switches in `ai-assistants.json`):
 - **Prepare and run the screens**: as well, it may put a slide, a passage or a message on the
   screens, go to the next or previous slide, and clear the screens; each time it asks the person
   first. Without it, it can't, even when the person says yes to its question.
+- **Full control**: every assistant connected to this computer may send any command that can be
+  undone, and the app no longer requires a yes for a change to the screens.
+  - It is chosen only in the window: its key opens a question in the card that says what it
+    allows and what it never allows, and only that question's own key, clicked with the pointer,
+    switches it on. No command, remote page, assistant or saved file can. It is never saved, so
+    it is off again after SoftPresenter quits.
+  - Never open, even then: keys, passwords and sign-ins; who can connect (Remote Control,
+    pairing, this choice); installing or updating software; other programs' settings; new places
+    to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
+    takes `--yes`), commands whose outcome comes after their reply, and files.
+  - While it is on, the card says who has connected and has **Revoke**, and the top bar has
+    **Stop assistants**. Either ends it for every assistant at once and puts the choice back to
+    the one made before; so does choosing another level.
 
-Under the choice, two short lists say what Prepare allows and what is never allowed.
+When an assistant connects, `sp mcp` tells the app the name the assistant app gives for itself
+(`agent hello NAME`), and the window says so in a notice. With Full control the notice is a
+warning that a remote page or an assistant can't clear.
+
+Under the choice, two short lists say what it allows and what is never allowed.
 
 ## Connecting
 

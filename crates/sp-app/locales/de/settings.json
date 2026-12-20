@@ -110,6 +110,8 @@
   "settings.state.ai.prepare.short": "Vorber.",
   "settings.state.ai.run": "Steuert Bildschirme",
   "settings.state.ai.run.short": "Steuert",
+  "settings.state.ai.full": "Volle Kontrolle",
+  "settings.state.ai.full.short": "Voll",
   "settings.state.people": ["{n} Person", "{n} Personen"],
   "settings.state.people.short": ["{n} aktiv", "{n} aktiv"],
   "settings.on": "Ein",

@@ -71,6 +71,111 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
     }
 }
 
+/// The refusal of a command that can't be undone, while Full control is the choice: the question
+/// that will ask for it in SoftPresenter's own window isn't built yet.
+pub const NOT_UNDOABLE: &str =
+    "This can't be undone, so it is done at the computer, never by an AI assistant, even with full control.";
+
+/// The refusal of a command whose outcome comes later than its reply, while Full control is the
+/// choice (the tools' own such commands, a Bible download among them, stay open).
+pub const FINISHES_LATER: &str =
+    "AI assistants can't send this command yet: its outcome comes after its reply. It is done at the computer.";
+
+/// The refusal of a command only the computer's own user may send.
+pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI assistant, even with full control.";
+
+/// What a command is while Full control is the choice in Settings › AI assistants (chosen in the
+/// window only, `pane`), or why it is refused even then. No yes is asked for. Refused, in this
+/// order:
+///
+/// - what no agent may ever send (`grant::never_for_agents`);
+/// - then, unless it is one of the shapes the tools send (`kind_of`, open as at the levels below):
+///   - words that begin no row of the catalog;
+///   - a row kept at the computer (`Reach::Computer`), or one that can't be undone, or one whose
+///     outcome comes after its reply. Where several rows begin with the same words, the
+///     strictest decides, whatever follows the words.
+///
+/// Files stay closed while the command runs, as at every level (`App::outside_call`).
+pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
+    use crate::commands::catalog::{Access, Finishes, Reach, Undo};
+    use crate::commands::codes::Code;
+    if let Some(never) = super::grant::never_for_agents(args) {
+        return Err((never.code, never.text));
+    }
+    if let Ok(kind) = kind_of(args) {
+        return Ok(kind);
+    }
+    let rows = rows_of(args);
+    if rows.is_empty() {
+        return Err((Code::RefusedAssistant, refusal(args)));
+    }
+    if rows.iter().any(|row| row.reach == Reach::Computer) {
+        return Err((Code::RefusedHere, AT_THE_COMPUTER.to_owned()));
+    }
+    // `--yes` is how a command that can't be undone is confirmed: an agent types it as easily.
+    let yes = args.iter().any(|word| word.trim().eq_ignore_ascii_case("--yes"));
+    if yes || rows.iter().any(|row| row.undo == Undo::Irreversible) {
+        return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
+    }
+    if rows.iter().any(|row| row.finishes != Finishes::Now) {
+        return Err((Code::RefusedHere, FINISHES_LATER.to_owned()));
+    }
+    Ok(if rows.iter().all(|row| row.access == Access::Read) && crate::control::only_reads(args) {
+        Kind::Reads
+    } else if rows.iter().any(|row| row.access == Access::Live) {
+        Kind::Live
+    } else {
+        Kind::Prepares
+    })
+}
+
+/// What a request from an assistant is, at the level chosen now: by [`decide_full`] while Full
+/// control is the choice (`full`, which only the window's own question sets and Revoke and Stop
+/// assistants end), else by [`decide`] and the two switches. Asked before every request, so the
+/// first request after Full control ends is judged by the switches again. A refusal comes with
+/// its code, its words for the assistant, and a short word for the log.
+pub fn decide_at(
+    switches: Switches,
+    full: bool,
+    args: &[String],
+    call: &McpCall,
+) -> Result<Kind, (crate::commands::codes::Code, String, &'static str)> {
+    if full {
+        decide_full(args).map_err(|(code, why)| {
+            let word = full_refusal_word(&why);
+            (code, why, word)
+        })
+    } else {
+        decide(switches, args, call).map_err(|why| {
+            let (code, word) = (refusal_code(&why), refusal_word(&why));
+            (code, why, word)
+        })
+    }
+}
+
+/// The catalog's rows a command's words begin: those with the most words, each word read as the
+/// handlers read the first two (trimmed, in any case).
+fn rows_of(args: &[String]) -> Vec<&'static crate::commands::catalog::Spec> {
+    let begins = |row: &crate::commands::catalog::Spec| {
+        !row.words.is_empty()
+            && row.words.len() <= args.len()
+            && row.words.iter().zip(args).all(|(word, typed)| typed.trim().eq_ignore_ascii_case(word))
+    };
+    let rows: Vec<_> = crate::commands::catalog::CATALOG.iter().filter(|row| begins(row)).collect();
+    let most = rows.iter().map(|row| row.words.len()).max().unwrap_or(0);
+    rows.into_iter().filter(|row| row.words.len() == most).collect()
+}
+
+/// A short word for the log: why a request was refused while Full control is the choice.
+pub fn full_refusal_word(why: &str) -> &'static str {
+    match why {
+        NOT_UNDOABLE => "can't be undone",
+        FINISHES_LATER => "finishes later",
+        AT_THE_COMPUTER => "the computer's alone",
+        _ => "not open to assistants",
+    }
+}
+
 /// The code of a refusal `decide` gave: a Bible that isn't offered is `not_found`; anything else
 /// is `refused_assistant` (switched off, no yes, or a shape not open to assistants).
 pub fn refusal_code(why: &str) -> crate::commands::codes::Code {
@@ -362,6 +467,69 @@ mod tests {
 
     fn not_asked() -> McpCall {
         McpCall { tool: "test".to_owned(), asked: false, check: false, screen_setup: None }
+    }
+
+    /// Full control: no yes is asked for, the never-list holds, and whatever later steps haven't
+    /// built (a confirmation in the window, replies that come later) stays at the computer.
+    #[test]
+    fn full_control_opens_what_can_be_undone_and_nothing_on_the_never_list() {
+        use crate::commands::codes::Code;
+        let code = |line: &[&str]| decide_full(&words(line)).map_err(|(code, _)| code);
+        // The tools' own shapes, with no yes.
+        assert_eq!(code(&["next"]), Ok(Kind::Live));
+        assert_eq!(code(&["status"]), Ok(Kind::Reads));
+        assert_eq!(code(&["playlist", "remove", "3", "from", "Sunday"]), Ok(Kind::Removes));
+        // More than the tools send: a row of the catalog that can be undone.
+        assert_eq!(code(&["timer", "new", "Sermon", "30:00"]), Ok(Kind::Prepares));
+        assert_eq!(code(&["themes"]), Ok(Kind::Reads));
+        // Never, whatever is chosen.
+        for never in [
+            &["remote", "on"][..],
+            &["remote", "password"],
+            &["mcp", "connect", "claude"],
+            &["update"],
+            &["menu", "Quit"],
+            &["voxlive", "connect"],
+            &["notices", "answer", "3", "mirror:allow"],
+            &["settings", "set", "ai_assistants=full"],
+            &["agents", "grant"],
+            &["agent", "grant", "full"],
+            &["source", "add", "feed", "https://example.org/x.json"],
+            &["reports", "off"],
+        ] {
+            assert_eq!(code(never), Err(Code::RefusedHere), "{never:?}");
+        }
+        // What can't be undone, however it is confirmed.
+        assert_eq!(code(&["song", "delete", "River", "--yes"]), Err(Code::RefusedHere));
+        assert_eq!(code(&["timer", "new", "Sermon", "--YES"]), Err(Code::RefusedHere));
+        // No such command.
+        assert_eq!(code(&["frobnicate"]), Err(Code::RefusedAssistant));
+        assert_eq!(code(&[]), Err(Code::RefusedAssistant));
+    }
+
+    /// Every row of the catalog, by its own examples: one kept at the computer, one that can't be
+    /// undone and one that finishes later are refused under Full control unless the tools already
+    /// send that very shape; and some rows the levels below keep shut are open.
+    #[test]
+    fn full_control_follows_the_catalog_row_by_row() {
+        use crate::commands::catalog::{CATALOG, Finishes, Reach, Undo};
+        let mut opened = 0;
+        for row in CATALOG {
+            for example in row.examples {
+                let args: Vec<String> = example.split_whitespace().map(str::to_owned).collect();
+                let decided = decide_full(&args);
+                let tools = kind_of(&args).is_ok() && super::super::grant::never_for_agents(&args).is_none();
+                let strict =
+                    row.reach == Reach::Computer || row.undo == Undo::Irreversible || row.finishes != Finishes::Now;
+                if strict && !tools {
+                    assert!(decided.is_err(), "{}: {example} is open under Full control", row.id);
+                }
+                if decided.is_ok() && !tools {
+                    opened += 1;
+                }
+            }
+        }
+        assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
     }
 
     #[test]
