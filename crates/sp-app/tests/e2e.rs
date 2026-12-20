@@ -4665,6 +4665,18 @@ fn the_show_keys_are_read_and_set_from_the_command_line() {
     copy.ok(&["settings", "set", "keys_on_buttons=on"]);
     assert!(copy.ok(&["settings"]).text.contains("keys on buttons: on"));
 
+    // Start when this computer starts: a test copy changes none of the computer's sign-in
+    // items, and nothing else typed with it changes either; `settings` says it as the system has
+    // it, and why this copy leaves it.
+    copy.refused(&["settings", "set", "keys_on_buttons=off", "start_at_login=on"], "A test copy");
+    copy.refused(&["settings", "set", "start_at_login=off"], "Nothing was changed");
+    copy.refused(&["settings", "set", "start_at_login=maybe"], "start_at_login");
+    let settings = copy.ok(&["settings"]);
+    assert!(settings.text.contains("keys on buttons: on"), "{}", settings.text);
+    assert!(settings.text.contains("start with the computer: "), "{}", settings.text);
+    assert!(settings.text.contains("doesn't start with the computer"), "{}", settings.text);
+    assert!(settings.data["start_at_login"].is_boolean(), "{}", settings.data);
+
     // The audio's pause: on and off say what they did, or that it already was.
     copy.refused(&["audio", "pause", "on"], "No track is playing or paused");
     copy.refused(&["audio", "pause", "maybe"], "audio pause [on|off]");

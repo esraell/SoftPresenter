@@ -930,6 +930,8 @@ Refused before they reach the app, with words saying so (read as the app would r
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
   (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
 - **the app's language**: `settings set language=…`;
+- **starting with the computer**: `settings set start_at_login=…` (Settings › About › Start when
+  this computer starts, the computer's own sign-in items);
 - **waiting on the app**: `until` (the command line's; a page is sent each change as it happens);
 - anything the server doesn't know: a command, **or a sub-command** of `voxlive`, `canva`,
   `settings`, `screen`, `song`, `catalog` or `media`, added to the app later is closed to pages until it is

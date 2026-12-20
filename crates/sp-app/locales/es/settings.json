@@ -481,5 +481,11 @@
   "settings.updates.clear_first": "Primero despeja las pantallas y luego pulsa otra vez Actualizar y reiniciar.",
   "settings.updates.not_started": "No se pudo iniciar la actualización. No se cambió nada.",
   "settings.updates.daily": "Buscar una vez al día",
+  "settings.start_at_login": "Abrir al iniciar este ordenador",
+  "settings.start_at_login.about": "SoftPresenter se abre solo cuando alguien inicia sesión en este ordenador.",
+  "settings.start_at_login.test_copy": "No en una copia de prueba (una con su propia carpeta de datos o socket)",
+  "settings.start_at_login.not_installed.mac": "Solo SoftPresenter en Aplicaciones puede abrirse al iniciar el ordenador",
+  "settings.start_at_login.not_installed": "Solo SoftPresenter instalado en este ordenador puede abrirse al iniciarlo",
+  "settings.start_at_login.failed": "No se cambió: {why}",
   "settings.updates.daily.about": "SoftPresenter busca una versión más reciente por sí mismo, nunca mientras haya algo en las pantallas. Solo envía su número de versión."
 }

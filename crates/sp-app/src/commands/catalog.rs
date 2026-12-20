@@ -3525,6 +3525,13 @@ pub const CATALOG: &[Spec] = &[
         }])
         .says("The app's own language.")
         .ex(&["settings set language=de"]),
+    // Settings › About's Start when this computer starts: the computer's own sign-in items, so
+    // the computer's alone.
+    row("settings.set-start-at-login", Settings, &["settings", "set"], Machine, Computer)
+        .params(&[Param::Settings { keys: &[Key { key: "start_at_login", value: ON_OFF_VALUE }] }])
+        .since(UNRELEASED)
+        .says("Whether the computer opens SoftPresenter when someone signs in to it.")
+        .ex(&["settings set start_at_login=on"]),
     // Settings › Keys: what each key that runs the show does, through the table's own methods.
     row("keys", Settings, &["keys"], Read, Everyone)
         .since(UNRELEASED)

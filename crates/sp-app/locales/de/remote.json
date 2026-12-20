@@ -178,6 +178,7 @@
   "remote.at_computer.words_file": "Den Text eines Lieds aus einer Datei liest du am Computer ein, nicht über die Fernsteuerung.",
   "remote.at_computer.tidy": "Die Bibliothek räumst du am Computer auf, nicht über die Fernsteuerung.",
   "remote.at_computer.find_songs": "Nach Liedern auf dem Computer suchst du am Computer selbst, nicht über die Fernsteuerung.",
+  "remote.at_computer.start_at_login": "Ob SoftPresenter mit dem Computer startet, stellst du am Computer ein, nicht über die Fernsteuerung.",
   "remote.item.missing": "{title} (fehlt)",
   "remote.item.video": "{title} (Video)",
   "remote.item.picture": "{title} (Bild)",

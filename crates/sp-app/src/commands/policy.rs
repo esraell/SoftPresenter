@@ -277,6 +277,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "notices.answer-keychain" => Why::Keychain,
         "notices.answer-reports" => Why::Reports,
         "settings.set-language" => Why::Language,
+        "settings.set-start-at-login" => at(At::StartAtLogin),
         "song.reload-all" => Why::ReloadAll,
         "value.add" | "value.edit" | "value.remove" => at(At::LiveValues),
         "songbook.remove" => at(At::RemoveSongs),

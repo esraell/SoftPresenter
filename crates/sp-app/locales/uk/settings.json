@@ -469,5 +469,11 @@
   "settings.updates.clear_first": "Спершу очистьте екрани, потім знову натисніть «Оновити й перезапустити».",
   "settings.updates.not_started": "Не вдалося почати оновлення. Нічого не змінено.",
   "settings.updates.daily": "Перевіряти раз на день",
+  "settings.start_at_login": "Запускати разом із компʼютером",
+  "settings.start_at_login.about": "SoftPresenter відкривається сам, коли хтось входить у систему на цьому компʼютері.",
+  "settings.start_at_login.test_copy": "Не в тестовій копії (з власною текою даних або сокетом)",
+  "settings.start_at_login.not_installed.mac": "Запускатися разом із компʼютером може лише SoftPresenter із теки «Програми»",
+  "settings.start_at_login.not_installed": "Запускатися разом із компʼютером може лише SoftPresenter, встановлений на ньому",
+  "settings.start_at_login.failed": "Не змінено: {why}",
   "settings.updates.daily.about": "SoftPresenter сам шукає нову версію, але ніколи, поки щось іде на екранах. Він надсилає лише номер своєї версії."
 }

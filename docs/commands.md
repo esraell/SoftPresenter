@@ -445,6 +445,7 @@ its number but not its name, say, or a transition with no direction.
 | `groups` | `groups` | Each group's colour, and the letter key that jumps to it. | Computer, Control, Buttons, Room, Read | Nothing |
 | `settings set` | `settings set transition=fade:1` | Set choices kept between runs: transitions, the copyright line, the end mark, the view. | Computer, Control | A setting |
 | `settings set` | `settings set language=de` | The app's own language. | Computer | A setting |
+| `settings set` | `settings set start_at_login=on` | Whether the computer opens SoftPresenter when someone signs in to it. | Computer | The app or the computer |
 | `keys` | `keys` | Every show key and what it does, the key layout and how a click shows a slide. | Computer, Control, Buttons | Nothing |
 | `keys set` | `keys set esc clear_slide` | What a key that runs the show does. | Computer, Control | A setting |
 | `keys add` | `keys add b` | A key added to the list, doing nothing until it is set. | Computer, Control | A setting |

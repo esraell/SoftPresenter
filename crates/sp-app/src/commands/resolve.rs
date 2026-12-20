@@ -333,6 +333,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
             either(on_ndi || sends_over_ndi(rest), "screen.add-ndi", "screen.add")
         }
         "screen set" => either(sends_over_ndi(rest), "screen.set-ndi", "screen.set"),
+        // The strictest row a key typed takes: the computer's sign-in items, then the language.
+        "settings set" if rest.iter().any(|w| w.starts_with("start_at_login=")) => pick("settings.set-start-at-login"),
         "settings set" => {
             either(rest.iter().any(|w| w.starts_with("language=")), "settings.set-language", "settings.set")
         }
@@ -571,6 +573,8 @@ pub(crate) mod tests {
             ("notices answer 3 MIRROR:deny", "notices.answer-mirror"),
             ("notices answer 3 Reports:off", "notices.answer-reports"),
             ("settings set continuous=on LANGUAGE=en", "settings.set-language"),
+            ("settings set language=en START_AT_LOGIN=on", "settings.set-start-at-login"),
+            ("settings set live_edit=on", "settings.set"),
             ("deck set 1 9 Logo --picture=logo.png", "deck.set-picture"),
             ("LIBRARY Tidy --apply --keep-numbers", "library.tidy-apply"),
             ("song info Amazing Grace", "song.info-set"),

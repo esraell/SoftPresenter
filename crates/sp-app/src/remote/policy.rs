@@ -214,6 +214,7 @@ pub enum AtComputer {
     FindSongs,
     DeckPicture,
     OutputFiles,
+    StartAtLogin,
 }
 
 impl AtComputer {
@@ -306,6 +307,10 @@ impl AtComputer {
             AtComputer::OutputFiles => t(
                 "outputs.at_computer_files",
                 "A files output names a folder on the computer: it is set up there, not from the remote page.",
+            ),
+            AtComputer::StartAtLogin => t(
+                "remote.at_computer.start_at_login",
+                "Starting SoftPresenter with the computer is set at the computer, not from the remote page.",
             ),
         }
     }
@@ -682,6 +687,8 @@ mod tests {
         "reports off",
         "reports show",
         "settings set continuous=on LANGUAGE=en",
+        "settings set start_at_login=on",
+        "settings set continuous=on START_AT_LOGIN=off",
         "notices forget 3",
         "remote off",
         "remote password",
@@ -1976,6 +1983,7 @@ mod tests {
         "settings reset",
         "settings set language=es",
         "settings set continuous=on LANGUAGE=en",
+        "settings set start_at_login=on",
         "remote",
         "remote on",
         "remote off",
