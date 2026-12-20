@@ -172,8 +172,10 @@ impl crate::App {
         Ok(Reply::with(numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `bible rows BIBLE…`: the translations shown, first to last (the first in the main box with
-    /// its reference, the second in the translation box), as choosing them on the page does.
+    /// `bible rows BIBLE…`: the translations shown, first to last, as choosing them on the page
+    /// does ([`crate::home::BiblePage::set_bibles`]): a row that stays keeps its boxes; four at
+    /// most, each Bible once (`bad_request` otherwise, as the page has no more rows and greys a
+    /// Bible another row shows).
     fn bible_rows(&mut self, words: &[String]) -> Result<Reply, String> {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let shelf: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.short.clone()).collect();
@@ -201,9 +203,20 @@ impl crate::App {
                 .map_or_else(|| find("Bible", &names, typed), Ok)?;
             chosen.push(at);
         }
-        state.bible.rows =
-            chosen.iter().map(|at| crate::home::BibleRow { bible: Some(*at), verse: None, reference: None }).collect();
-        state.bible.assign_boxes();
+        if let Err(refused) = state.bible.set_bibles(&chosen) {
+            let said = match refused {
+                crate::home::BiblesRefused::TooMany => format!(
+                    "The Bible page shows {} translations at most, not {}.",
+                    crate::home::BiblePage::MAX_ROWS,
+                    chosen.len()
+                ),
+                crate::home::BiblesRefused::Twice(at) => {
+                    format!("{} is named twice; a Bible shows in one row.", shelf[at])
+                }
+            };
+            crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+            return Err(said);
+        }
         let said: Vec<&str> = chosen.iter().map(|at| shelf[*at].as_str()).collect();
         Ok(Reply::done(format!("The Bible page shows {}.", said.join(", then "))))
     }

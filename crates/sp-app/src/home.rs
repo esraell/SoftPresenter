@@ -1007,6 +1007,15 @@ pub struct BibleRow {
     pub reference: BibleTarget,
 }
 
+/// Why the Bibles asked for can't be the Bible page's rows ([`BiblePage::set_bibles`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BiblesRefused {
+    /// More than the page has rows for.
+    TooMany,
+    /// This Bible (its place on the shelf) twice: a Bible shows in one row.
+    Twice(usize),
+}
+
 /// Which side of the Bible view's left column is open: the books, or the passages that were
 /// on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1353,20 +1362,55 @@ impl BiblePage {
     /// does: the first translation's words in the main box and its reference in the reference
     /// box, the second's words in the translation box, the rest nowhere.
     pub fn assign_boxes(&mut self) {
-        let has = |role: sp_model::Role| self.boxes.iter().any(|(have, _)| *have == role).then_some(role);
-        let main = has(sp_model::Role::primary()).or_else(|| self.boxes.first().map(|(role, _)| role.clone()));
-        let reference = has(sp_model::Role::reference());
-        let translation = has(sp_model::Role::translation());
-        let translation_reference = has(sp_model::Role::translation_reference());
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            (row.verse, row.reference) = match index {
-                0 => (main.clone(), reference.clone()),
-                1 => (translation.clone(), translation_reference.clone()),
-                _ => (None, None),
-            };
+        for index in 0..self.rows.len() {
+            (self.rows[index].verse, self.rows[index].reference) = self.boxes_for_place(index);
         }
         // Whatever is showing is made again with the new boxes.
         self.made_with.clear();
+    }
+
+    /// The boxes the translation at this place is given when the boxes are given out
+    /// ([`BiblePage::assign_boxes`]): its words', then its reference's.
+    fn boxes_for_place(&self, index: usize) -> (BibleTarget, BibleTarget) {
+        let has = |role: sp_model::Role| self.boxes.iter().any(|(have, _)| *have == role).then_some(role);
+        match index {
+            0 => (
+                has(sp_model::Role::primary()).or_else(|| self.boxes.first().map(|(role, _)| role.clone())),
+                has(sp_model::Role::reference()),
+            ),
+            1 => (has(sp_model::Role::translation()), has(sp_model::Role::translation_reference())),
+            _ => (None, None),
+        }
+    }
+
+    /// The translations shown, first to last, as `bible rows` sets them, the window's way: a row
+    /// that stays shows its new Bible in the boxes it was given (as choosing in its menu does);
+    /// a row added takes the boxes its place is given out, where no row uses them (one added
+    /// with + takes none, and the command has no way to choose them); a row past the list goes.
+    /// Four at most, and each Bible once, as the page has them. Nothing changes when refused.
+    pub fn set_bibles(&mut self, bibles: &[usize]) -> Result<(), BiblesRefused> {
+        if bibles.len() > Self::MAX_ROWS {
+            return Err(BiblesRefused::TooMany);
+        }
+        if let Some(twice) = (1..bibles.len()).find(|at| bibles[..*at].contains(&bibles[*at])) {
+            return Err(BiblesRefused::Twice(bibles[twice]));
+        }
+        for (row, bible) in self.rows.iter_mut().zip(bibles) {
+            row.bible = Some(*bible);
+        }
+        self.rows.truncate(bibles.len());
+        for bible in bibles.iter().skip(self.rows.len()) {
+            let (verse, reference) = self.boxes_for_place(self.rows.len());
+            let used = |role: &sp_model::Role| {
+                self.rows.iter().any(|row| row.verse.as_ref() == Some(role) || row.reference.as_ref() == Some(role))
+            };
+            let free = |role: BibleTarget| role.filter(|role| !used(role));
+            let (verse, reference) = (free(verse), free(reference));
+            self.rows.push(BibleRow { bible: Some(*bible), verse, reference });
+        }
+        // Whatever is showing is made again with the Bibles now chosen.
+        self.made_with.clear();
+        Ok(())
     }
 
     /// The passage now shown, as something a service can keep: as it was asked for, named in
@@ -11982,6 +12026,32 @@ mod tests {
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].bible, Some(kjv));
         assert_eq!(page.rows[0].verse, Some(sp_model::Role::primary()), "the first translation in the main box");
+    }
+
+    #[test]
+    fn bibles_chosen_as_a_list_keep_each_rows_boxes_as_the_page_does() {
+        let role = |name: &str| Some(sp_model::Role(name.to_owned()));
+        let mut page = BiblePage { shelf: crate::bible::Shelf::shipped(), ..BiblePage::default() };
+        let (kjv, syn) = (page.shelf.position("kjv").unwrap(), page.shelf.position("syn").unwrap());
+        // One row, set by hand in the translation box: a new Bible for it keeps that box.
+        page.rows = vec![BibleRow { bible: Some(syn), verse: role("translation"), reference: None }];
+        page.set_bibles(&[kjv]).unwrap();
+        assert_eq!(page.rows, [BibleRow { bible: Some(kjv), verse: role("translation"), reference: None }]);
+        // A row added takes its place's boxes where no row has them: the second place's
+        // translation box is taken, its reference box isn't.
+        page.set_bibles(&[kjv, syn]).unwrap();
+        assert_eq!(page.rows[0], BibleRow { bible: Some(kjv), verse: role("translation"), reference: None });
+        let translation_reference = Some(sp_model::Role::translation_reference());
+        assert_eq!(page.rows[1], BibleRow { bible: Some(syn), verse: None, reference: translation_reference });
+        // A row past the list goes; the first keeps its boxes.
+        page.set_bibles(&[syn]).unwrap();
+        assert_eq!(page.rows, [BibleRow { bible: Some(syn), verse: role("translation"), reference: None }]);
+        // Four at most, each Bible once; nothing changes when refused.
+        let before = page.rows.clone();
+        assert_eq!(page.set_bibles(&[kjv, syn, kjv]), Err(BiblesRefused::Twice(kjv)));
+        let five: Vec<usize> = (0..BiblePage::MAX_ROWS + 1).collect();
+        assert_eq!(page.set_bibles(&five), Err(BiblesRefused::TooMany));
+        assert_eq!(page.rows, before);
     }
 
     #[test]

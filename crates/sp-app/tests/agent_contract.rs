@@ -652,6 +652,25 @@ fn the_main_theme_may_be_deleted_as_the_window_lets_it() {
     copy.quit();
 }
 
+/// §1.21: `bible rows` chooses the translations as the page does: four at most, each Bible once
+/// (`bad_request`), and nothing changes when refused.
+#[test]
+fn bible_rows_keep_the_pages_limits_as_the_window_does() {
+    let Some(run) = Run::new("bible_rows_keep_the_pages_limits") else { return };
+    let copy = run.start();
+    let before = copy.ok(&["bible", "rows"]).data().clone();
+    let twice = copy.sp(&["bible", "rows", "KJV", "KJV"]);
+    assert_eq!(twice.reply["code"], "bad_request", "a Bible twice: {twice:?}");
+    let five = copy.sp(&["bible", "rows", "KJV", "KJV", "KJV", "KJV", "KJV"]);
+    assert_eq!(five.reply["code"], "bad_request", "five rows: {five:?}");
+    assert!(five.text().contains("at most"), "{five:?}");
+    assert_eq!(copy.ok(&["bible", "rows"]).data(), &before, "nothing changed");
+    copy.ok(&["bible", "rows", "KJV"]);
+    let after = copy.ok(&["bible", "rows"]).data().clone();
+    assert_eq!(after.as_array().map(Vec::len), Some(1), "{after}");
+    copy.quit();
+}
+
 /// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
 /// command's copy never joins the playlist, even with it open.
 #[test]

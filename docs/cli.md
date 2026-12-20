@@ -908,7 +908,7 @@ and an OSC output's or webhook's `events`.
 | `bible REFERENCE --add [to PLAYLIST]` | Looks it up and keeps it in a playlist, as the page's + Add does; the same passage in the same translations, there already, goes in again and the reply says where both are ("Added John 3:16 to Sunday again: it is items 2 and 5 now.") |
 | `bible text REFERENCE` | The passage's verses, slide by slide, made with the Bible page's translations and options as looking it up would make them, but leaving the page as it is (what it shows, what is typed in it, and the view the window is in): for a script or an assistant reading a passage while the operator uses the page |
 | `bible search WORDS` | Verses with those words, in the Bibles in use written in their alphabet (in the first translation when none is), each named in its Bible's language with its numbers; each line names its Bible when more than one has them. The page's own Search and what it found stay as they are |
-| `bible rows [BIBLE…]` | The translations shown, first to last; with names (short or whole), sets them |
+| `bible rows [BIBLE…]` | The translations shown, first to last; with names (short or whole), sets them as choosing them on the page does: a row that stays shows its new Bible in the boxes it had, a row added takes its place's boxes where no row uses them (the first's the main box and reference, the second's the translation box and its reference), and a row past the list goes. Four at most, and each Bible once, as the page has them (`bad_request` otherwise) |
 | `bible options [verses=on\|off break=on\|off translation=on\|off reference=verse\|passage\|last\|none]` | Verse numbers, a new slide for each verse, the translation's name, where the reference goes |
 | `bible history` | The passages looked up |
 | `bible view [page\|slides]` | How the Bible page shows a passage: its chapter as a page to read, or its slides (with a slide a verse, the chapter's, the passage's ringed); without a word, says which |
@@ -2522,8 +2522,8 @@ These need the window for now; some can be reached with `sp menu`.
   timer, another song, the audience screens; `slide media` sets only the media, `slide timer`
   only a timer's Start, `slide macro` the macros it runs), and its "goes on after" time.
 - Whether a song loops back to its first slide (`song info` shows it).
-- Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; the
-  boxes follow the theme).
+- Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; a row
+  keeps the boxes it has, and one added takes its place's where they are free).
 - Removing a track from an audio playlist.
 - A prop's contents beyond its picture or name.
 
