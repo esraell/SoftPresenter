@@ -2720,7 +2720,7 @@ These need the window for now; some can be reached with `sp menu`.
   answered with the first one's reply and the warning `repeated`, and nothing is done again;
   while the first is still being carried out, it is answered `busy`; with other words it is
   refused `bad_request`. A refusal isn't kept, so the same key may try again; a read is never
-  kept. `sp` itself sends version 2, and version 3 for `--if-rev` and `--dry-run`.
+  kept. `sp` itself sends version 2, version 3 for `--if-rev`, and version 4 for `--dry-run`.
 
       {"v": 3, "id": "r-17", "key": "add-river-0930", "args": ["playlist", "add", "River Song", "to", "Sunday"]}
 - Version 3 also takes a command in the **structured form**, in place of `args`: `cmd`, the
@@ -2728,8 +2728,10 @@ These need the window for now; some can be reached with `sp menu`.
   `sp help --json` gives each one. A name or words is a string (words may be a list of strings),
   a number a number, a choice one of its values, a flag by its word (`"--show": true`), and
   settings one object under `settings` (an object has no order: they are typed `shows` first,
-  then by key). The app turns it into the command's words, which then go
-  on exactly as typed words do: the same decision, the same handler, the same reply.
+  then by key). An option is typed only when it is given: `--yes` left out is asked for, as
+  typed words without it are, and another option the command needs is missing. The app turns it
+  into the command's words, which then go on exactly as typed words do: the same decision, the
+  same handler, the same reply.
 
       {"v": 3, "id": 4, "cmd": "playlist.go", "params": {"item": 2, "slide": 3, "in": "Sunday"}}
 
@@ -2739,9 +2741,12 @@ These need the window for now; some can be reached with `sp menu`.
   (that command named); `bad_request` for `params` that aren't an object, `args` and `cmd`
   together, or more than 64 words. A file or a secret only the computer's own user gives: from
   [`sp mcp`](#ai-assistants-mcp) it is refused `refused_assistant` before it is put in any words.
-- Version 3's `"dry_run": true` is [`--dry-run`](#the-basics): the command is only checked. A dry
-  run is never kept by its `key`. A version 2 request carrying `cmd`, `params` or `dry_run` is
-  refused `bad_request`, never carried out as if it didn't.
+- Version 4 adds `"dry_run": true`, [`--dry-run`](#the-basics): the command is only checked. A
+  dry run is never kept by its `key`. An app from before version 4 ignored the field and carried
+  the command out, so it refuses a version 4 request, and this app refuses a dry run in an older
+  version: `bad_request`, never carried out as if it didn't ask. A version 2 request carrying
+  `cmd` or `params` is refused the same way. [`sp mcp`](#ai-assistants-mcp) sends an
+  assistant's dry run as version 4 too.
 - The app answers one command at a time, each within 15 seconds. A
   [`status --wait`](#waiting-for-a-change) is the exception: its connection is held on a thread
   of its own (at most 8 at once, for at most 30 seconds each) while the app carries on.

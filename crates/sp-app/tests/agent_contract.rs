@@ -1075,8 +1075,10 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
 
 /// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
 /// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
-/// and nothing is done. A dry run of a change changes nothing, and is never kept by its key: the
-/// same key then makes the change.
+/// and nothing is done. A dry run (version 4) of a change changes nothing, and is never kept by
+/// its key: the same key then makes the change. An option is never added that wasn't given: a
+/// delete without `--yes` asks for it, as its typed words do. A version 3 request is refused a
+/// dry run: an app of version 3 from before dry runs would have carried it out.
 #[test]
 fn a_structured_request_is_carried_out_as_its_rows_words() {
     let Some(run) = Run::new("a_structured_request_is_carried_out_as_its_rows_words") else { return };
@@ -1084,7 +1086,7 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     let made = copy.raw(&json!({"v": 3, "id": 1, "cmd": "playlist.new", "params": {"title": "Evening"}}));
     assert_eq!((&made["ok"], &made["id"]), (&json!(true), &json!(1)), "{made}{}", run.context());
     let dry = copy.raw(&json!({
-        "v": 3, "id": 2, "cmd": "playlist.new", "params": {"title": "Morning"}, "dry_run": true, "key": "dry-morning"
+        "v": 4, "id": 2, "cmd": "playlist.new", "params": {"title": "Morning"}, "dry_run": true, "key": "dry-morning"
     }));
     assert_eq!((&dry["ok"], &dry["data"]["dry_run"]), (&json!(true), &json!("policy")), "{dry}");
     assert_eq!((&dry["data"]["id"], &dry["data"]["params"]), (&json!("playlist.new"), &json!({"title": "Morning"})));
@@ -1096,8 +1098,20 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     assert_eq!(unknown["code"], "unknown_command", "{unknown}");
     let neither = copy.raw(&json!({"v": 3, "id": 9}));
     assert_eq!(neither["code"], "bad_request", "neither args nor cmd: {neither}");
-    let not_there = copy.raw(&json!({"v": 3, "cmd": "go", "params": {"song": "No Such Song"}, "dry_run": true}));
+    let not_there = copy.raw(&json!({"v": 4, "cmd": "go", "params": {"song": "No Such Song"}, "dry_run": true}));
     assert_eq!((&not_there["code"], &not_there["data"]["dry_run"]), (&json!("not_found"), &json!("policy")));
+    let older = copy.raw(&json!({"v": 3, "cmd": "playlist.new", "params": {"title": "Noon"}, "dry_run": true}));
+    assert_eq!(older["code"], "bad_request", "a dry run comes with version 4: {older}");
+    // No `--yes` given, none added: the dry run says it asks first, and the delete is refused.
+    copy.ok(&["song", "new", "Delta", "--words", "Wide and slow"]);
+    let delete = json!({"v": 4, "cmd": "song.delete", "params": {"song": "Delta"}});
+    let mut dry_delete = delete.clone();
+    dry_delete["dry_run"] = json!(true);
+    let asks = copy.raw(&dry_delete);
+    assert_eq!((&asks["ok"], &asks["data"]["asks_first"]), (&json!(true), &json!(true)), "{asks}");
+    let unasked = copy.raw(&delete);
+    assert_eq!(unasked["ok"], false, "no yes, no delete: {unasked}");
+    assert!(song_titles(&copy).iter().any(|title| title == "Delta"), "Delta is still there");
     let lists = copy.ok(&["playlists"]);
     assert!(lists.text().contains("Evening"), "made: {lists:?}");
     assert!(!lists.text().contains("Morning") && !lists.text().contains("Noon"), "nothing else made: {lists:?}");
@@ -1118,18 +1132,21 @@ fn an_assistants_dry_run_is_decided_at_its_level_and_does_nothing() {
     std::fs::write(run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": true}"#).expect("the switches");
     let copy = run.start();
     let dry = json!({"tool": "run_command", "check": true, "dry_run": true});
-    let made = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Evening"], "mcp": dry}));
+    let made = copy.raw(&json!({"v": 4, "args": ["playlist", "new", "Evening"], "mcp": dry, "dry_run": true}));
     assert_eq!((&made["ok"], &made["data"]["dry_run"]), (&json!(true), &json!("policy")), "{made}{}", run.context());
     assert_eq!(made["data"]["asks_first"], false, "{made}");
-    let next = copy.raw(&json!({"v": 3, "cmd": "next", "mcp": dry}));
+    let next = copy.raw(&json!({"v": 4, "cmd": "next", "mcp": dry}));
     assert_eq!((&next["ok"], &next["data"]["asks_first"]), (&json!(true), &json!(true)), "{next}");
-    let secret = copy.raw(&json!({"v": 2, "args": ["remote", "password", "hunter2-kept-out"], "mcp": dry}));
+    let secret = copy.raw(&json!({"v": 4, "args": ["remote", "password", "hunter2-kept-out"], "mcp": dry}));
     assert_eq!((&secret["code"], &secret["data"]["dry_run"]), (&json!("refused_assistant"), &json!("policy")));
     let structured = copy.raw(
         &json!({"v": 3, "cmd": "remote.password", "params": {"password": "hunter2"}, "mcp": {"tool": "run_command"}}),
     );
     assert_eq!((&structured["code"], &structured["data"]["param"]), (&json!("refused_assistant"), &json!("password")));
     assert!(!structured.to_string().contains("hunter2"), "{structured}");
+    // An assistant's dry run in an older version is refused, never carried out.
+    let older = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Evening"], "mcp": dry}));
+    assert_eq!(older["code"], "bad_request", "{older}");
     assert!(!copy.ok(&["playlists"]).text().contains("Evening"), "nothing made");
     copy.quit();
 }

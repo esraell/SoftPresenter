@@ -29,6 +29,9 @@ use crate::i18n::tf;
 pub const MOST_WORDS: usize = 64;
 pub const MOST_BYTES: usize = 64 * 1024;
 
+/// The computer's own yes to what can't be undone: typed only when given.
+const YES: &str = "--yes";
+
 /// Who gives the structured form: a file or a secret only the computer's own user may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Giver {
@@ -154,8 +157,12 @@ pub fn words_of(cmd: &str, params: Option<&Value>, giver: Giver) -> Result<(&'st
         let value = given.get(key).filter(|value| !value.is_null());
         used.insert(key);
         match (value, param) {
-            // A flag the shape always has is one of its words: given or not, it is typed.
-            (None, Param::Flag { word }) if !optional => words.push(word.to_owned()),
+            // An option is typed only when given, never for the sender: `--yes`, the computer's
+            // own yes, is left out as typed words without it are, so the command asks for it
+            // (refused for want of it; a dry run says `asks_first`), and another option the row
+            // needs is missing. A word of the row's shape (`mixer follow off`) is one of its words.
+            (None, Param::Flag { word }) if !optional && word == YES => {}
+            (None, Param::Flag { word }) if !optional && !word.starts_with("--") => words.push(word.to_owned()),
             (None, _) if optional => {}
             (None, _) => return Err(missing(spec, key)),
             (Some(value), _) => put(spec, param, optional, after, key, value, giver, &mut words)?,
@@ -387,7 +394,8 @@ fn put(
         }
         Param::Flag { word } => match value {
             Value::Bool(true) => words.push(word.to_owned()),
-            Value::Bool(false) if optional => {}
+            Value::Bool(false) if optional || word == YES => {}
+            Value::Bool(false) => return Err(missing(spec, key)),
             _ => {
                 return Err(Refused::new(
                     Code::Usage,
@@ -906,8 +914,25 @@ mod tests {
             made("bible", json!({"reference": "John 3:16", "--show": true})).unwrap(),
             ["bible", "John 3:16", "--show"]
         );
-        // A flag the shape always has is typed whether it is given or not.
-        assert_eq!(made("slides.full", json!({"song": "River"})).unwrap(), ["slides", "River", "--full"]);
+        // An option is typed only when given: one the row needs is missing, and `--yes` is left
+        // out, so the command asks for it as typed words without it do. A word of the row's
+        // shape that isn't an option is one of its words.
+        assert_eq!(
+            made("slides.full", json!({"song": "River", "--full": true})).unwrap(),
+            ["slides", "River", "--full"]
+        );
+        for form in [json!({"song": "River"}), json!({"song": "River", "--full": false})] {
+            let refused = made("slides.full", form).unwrap_err();
+            assert_eq!((refused.code, refused.param.as_deref()), (Code::Usage, Some("--full")));
+        }
+        for form in [json!({"song": "River"}), json!({"song": "River", "--yes": false})] {
+            assert_eq!(made("song.delete", form).unwrap(), ["song", "delete", "River"]);
+        }
+        assert_eq!(
+            made("song.delete", json!({"song": "River", "--yes": true})).unwrap(),
+            ["song", "delete", "River", "--yes"]
+        );
+        assert_eq!(made("mixer.follow-off", json!({"input": 1})).unwrap(), ["mixer", "follow", "1", "off"]);
         assert_eq!(
             made("screen.set", json!({"screen": "Main", "settings": {"name": "Front", "on": false}})).unwrap(),
             ["screen", "set", "Main", "name=Front", "on=off"]

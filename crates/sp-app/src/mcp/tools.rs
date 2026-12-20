@@ -105,9 +105,16 @@ pub struct Socket;
 
 impl App for Socket {
     fn send(&self, args: &[String], call: &McpCall) -> Result<Reply, String> {
+        // `with_session` stamps who sends it, and says hello again once if the session ran out.
+        // A dry run goes as a version an app from before dry runs refuses.
         with_session(
             |args, call| {
-                crate::control::send_as(crate::control::socket_path, args, Some(call)).map_err(|problem| {
+                let sent = if call.dry_run {
+                    crate::control::send_dry_run(crate::control::socket_path, args, call)
+                } else {
+                    crate::control::send_as(crate::control::socket_path, args, Some(call))
+                };
+                sent.map_err(|problem| {
                     if problem.starts_with("SoftPresenter isn't running") { NOT_OPEN.to_owned() } else { problem }
                 })
             },

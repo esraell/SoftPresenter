@@ -47,7 +47,8 @@
   "control.structured.both": "Ein Befehl kommt als args oder als cmd, nicht beides.",
   "control.structured.params_alone": "params gehört zu cmd, der ID eines Befehls.",
   "control.structured.dry_run": "dry_run ist true oder false.",
-  "control.structured.older": "cmd, params und dry_run kommen mit Version 3 des Protokolls.",
+  "control.structured.older": "cmd und params kommen mit Version 3 des Protokolls.",
+  "control.dry_run.older": "dry_run kommt mit Version 4 des Protokolls: eine ältere App führt den Befehl aus.",
   "control.dry_run.allowed": "Erlaubt: {cmd}. Nichts wurde getan: Ein Probelauf prüft, ob er gesendet werden darf und was er nennt, nicht die Änderung selbst.",
   "control.dry_run.asks_first": "Erlaubt mit einem Ja: {cmd}. SoftPresenter fragt zuerst, wenn er gesendet wird. Nichts wurde getan.",
   "control.dry_run.no_row": "Diese Wörter sind keine Form von {command}: sp help {command} zeigt, wie es geht."
