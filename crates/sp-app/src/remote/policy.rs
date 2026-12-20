@@ -458,6 +458,9 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The room's code is on its screen for anyone to scan, so a room phone may list the values
         // and sources but set none of them; a device paired to run the show and the admin may.
         ("value", _) => Some(1),
+        // For the same reason, nor may it link a prop's objects to the values: what they then
+        // show goes on air as the values change.
+        ("prop", "link") => Some(2),
         // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
         ("deck", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
@@ -1486,6 +1489,7 @@ mod tests {
         "message new N",
         "message set N text=hi",
         "prop new P",
+        "prop link P Raised fields",
         "timer new T countdown 5",
         "timer delete T",
         "theme new Christmas",
@@ -2039,6 +2043,8 @@ mod tests {
         "theme delete Christmas --yes",
         "library delete Hymns",
         "prop delete Logo",
+        "prop link Fundraiser Raised fields",
+        "prop link Fundraiser Bar fill fundraiser.raised / fundraiser.goal",
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
@@ -2122,7 +2128,8 @@ mod tests {
         ("identify", &[]),
         ("view", &[]),
         ("message", &["delete"]),
-        ("prop", &["delete"]),
+        // Linking a prop's objects to live values, as setting the values, isn't a room phone's.
+        ("prop", &["delete", "link"]),
         ("timer", &["delete"]),
         ("macro", &["startup", "delete"]),
         ("announce", &[]),

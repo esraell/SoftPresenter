@@ -1675,6 +1675,9 @@ Layers and controls
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
+  prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on one of a prop's objects, as slide
+                               link (a prop on screen shows it at once)
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
                                steps: clear all|slide|media|props|messages, show|hide message
                                NAME, show|hide prop NAME, start|stop|reset timer NAME,
@@ -3295,10 +3298,24 @@ impl crate::App {
         let on = |id: sp_model::Uuid| state.props_live.iter().any(|(have, _)| have.id == id);
         let lines: Vec<String> =
             state.props.iter().map(|p| format!("{}{}", p.name, if on(p.id) { " (on screen)" } else { "" })).collect();
+        // A prop on screen that follows live values: its words and the values' pictures, as the
+        // screens show them (as `status` gives the live slide's).
+        let live = state.live_values.shared();
+        let shown = |id: sp_model::Uuid| {
+            let (prop, _) = state.props_live.iter().find(|(have, _)| have.id == id)?;
+            Some((crate::links::shown_words(&prop.slide, &live), crate::links::shown_pictures(&prop.slide, &live)))
+        };
         let data: Vec<serde_json::Value> = state
             .props
             .iter()
-            .map(|p| serde_json::json!({"name": p.name, "on": on(p.id), "clears_after": p.auto_clear}))
+            .map(|p| {
+                let mut entry = serde_json::json!({"name": p.name, "on": on(p.id), "clears_after": p.auto_clear});
+                if let Some((words, pictures)) = shown(p.id) {
+                    entry["shown_words"] = serde_json::json!(words);
+                    entry["shown_pictures"] = serde_json::json!(pictures);
+                }
+                entry
+            })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }

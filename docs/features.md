@@ -4243,9 +4243,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   holding a stream or a WebSocket open, or reading a file another program writes, so a server
   anywhere can feed a computer behind a router. Set up at the computer only (`sp source …`);
   pages and assistants see how each is doing. See [Live values: sources](live-values-sources.md).
-- Objects that follow values (`sp slide link`): a picture shows a picture value (a round photo
-  for a testimonial), a shape fills to a share (a progress bar for raised out of goal), and any
-  object can show only while a value holds something. A value changes as a whole: a new name
+- Objects that follow values (`sp slide link`, and for a prop's objects `sp prop link`): a
+  picture shows a picture value (a round photo for a
+  testimonial), a shape fills to a share (a progress bar for raised out of goal), and any
+  object can show only while a value holds something. A prop that follows values stays up over
+  the slides as they change, and shows each change as it comes, on every screen that shows props,
+  see-through ones and their keys among them. A value changes as a whole: a new name
   never shows with the last person's photo. [An example](examples/fundraiser) of a fundraiser
   and prayer needs, fed by a file, is ready to run.
 

@@ -119,6 +119,15 @@ pub enum Removed {
         was: Box<sp_model::Slide>,
         now: Box<sp_model::Slide>,
     },
+    /// A change of the same kind: what live values a prop's objects follow, changed by `prop
+    /// link`, with what it showed before and after. Unlike a picture chosen, a page may make it,
+    /// and may undo it; a prop on screen shows the step at once, as the change did.
+    PropLinks {
+        prop: Uuid,
+        name: String,
+        was: Box<sp_model::Slide>,
+        now: Box<sp_model::Slide>,
+    },
     /// A change too: the Backdrop given another picture, or taken away, with the one before
     /// and the one after (none: black). Each one's own copy of its picture is kept until the
     /// app quits (`backdrop.rs`), so either can come back.
@@ -174,7 +183,7 @@ impl Removed {
             Removed::LiveValue { entry, .. } => ("live value", &entry.definition.name),
             Removed::Message { message, .. } => ("message", &message.name),
             Removed::Prop { prop, .. } => ("prop", &prop.name),
-            Removed::PropDesign { name, .. } => ("prop", name),
+            Removed::PropDesign { name, .. } | Removed::PropLinks { name, .. } => ("prop", name),
             Removed::Backdrop { was, now } => {
                 ("backdrop", now.as_ref().or(was.as_ref()).map_or("", |backdrop| backdrop.name.as_str()))
             }
@@ -210,6 +219,9 @@ impl Removed {
             Removed::Samples(_) => t("notices.undo.label.samples", "the sample backgrounds added").to_owned(),
             Removed::PropDesign { name, .. } => {
                 tf("notices.undo.label.prop_picture", "a picture change to the prop {name}", &[("name", name)])
+            }
+            Removed::PropLinks { name, .. } => {
+                tf("notices.undo.label.prop_links", "a live value change to the prop {name}", &[("name", name)])
             }
             Removed::Backdrop { .. } => t("notices.undo.label.backdrop", "a change to the backdrop").to_owned(),
             _ => {
@@ -260,6 +272,17 @@ impl Removed {
                 )
             } else {
                 tf("control.undo.prop_again", "Gave the prop {name} the picture chosen again.", &[("name", name)])
+            };
+        }
+        if let Removed::PropLinks { name, .. } = self {
+            return if back {
+                tf(
+                    "control.undo.prop_links_before",
+                    "Put back the live values the prop {name} followed before.",
+                    &[("name", name)],
+                )
+            } else {
+                tf("control.undo.prop_links_again", "Gave the prop {name} its live values again.", &[("name", name)])
             };
         }
         if let Removed::Backdrop { was, now } = self {
@@ -443,23 +466,15 @@ impl Removed {
                     at.and_then(|at| state.take_prop(at)).is_some()
                 }
             }
-            Removed::PropDesign { prop, was, now, .. } => {
+            Removed::PropDesign { prop, was, now, .. } | Removed::PropLinks { prop, was, now, .. } => {
                 // Only while it shows what the step left: a later change isn't undone with it.
                 let (from, to) = if back { (now, was) } else { (was, now) };
                 let Some(at) = state.props.iter().position(|have| have.id == *prop) else { return false };
                 if state.props[at].slide != **from {
                     return false;
                 }
-                state.props[at].slide = (**to).clone();
-                state.props_changed = true;
-                // Open in the editor, the editor shows it as it is now.
-                let open_there = state
-                    .editing
-                    .as_ref()
-                    .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-                if open_there {
-                    state.editing = crate::studio::prop_draft(state, at);
-                }
+                let on_screen = matches!(self, Removed::PropLinks { .. });
+                state.redesign_prop(at, (**to).clone(), on_screen);
                 true
             }
             Removed::Macro { at, made } => {
@@ -698,6 +713,26 @@ impl HomeState {
         })
     }
 
+    /// Gives a prop what it shows now (`slide`), to be saved; the Edit view, open on it, shows
+    /// it as it now is. With `on_screen`, a prop on the screens shows it at once, keeping its
+    /// time there (as a slide on screen does a change made from the command line); otherwise it
+    /// shows there once it is shown again, as the window's own changes do.
+    pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) {
+        let Some(prop) = self.props.get_mut(at) else { return };
+        prop.slide = slide;
+        self.props_changed = true;
+        if on_screen && let Some((live, _)) = self.props_live.iter_mut().find(|(live, _)| live.id == prop.id) {
+            live.slide = prop.slide.clone();
+        }
+        let open_there = self
+            .editing
+            .as_ref()
+            .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
+        if open_there {
+            self.editing = crate::studio::prop_draft(self, at);
+        }
+    }
+
     /// Deletes a prop, by its place; it comes off the screens if it is showing, and the Edit
     /// view stays on a prop (see `take_prop`). Returns it.
     pub fn delete_prop(&mut self, at: usize) -> Option<crate::props::Prop> {
@@ -898,6 +933,40 @@ mod tests {
         }
         assert_eq!(state.messages[0].name, "One");
         assert!(state.message_live.is_none() && state.props_live.is_empty(), "back in the list, not on screen");
+    }
+
+    /// `prop link` changes a prop as one step: Undo puts back what it followed and Redo the
+    /// change, and a prop on screen shows each at once, keeping its time there; a page may undo
+    /// it (unlike a picture chosen, which names a file); the editor open on it shows it.
+    #[test]
+    fn a_props_live_value_links_are_undone_on_screen_too() {
+        let mut state = three_of_each();
+        let since = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        state.props_live = vec![(state.props[1].clone(), since)];
+        state.editing = crate::studio::prop_draft(&state, 1);
+        let was = state.props[1].slide.clone();
+        let mut now = was.clone();
+        let link = crate::slide_cli::Link::parse("fields", &[], "usage").expect("fields");
+        link.put_on(&mut now.objects[0]).expect("a text box takes fields");
+        state.redesign_prop(1, now.clone(), true);
+        let (id, name) = (state.props[1].id, state.props[1].name.clone());
+        let step = Removed::PropLinks { prop: id, name, was: Box::new(was.clone()), now: Box::new(now.clone()) };
+        let live = |state: &HomeState| state.props_live[0].0.slide.clone();
+        assert_eq!((live(&state), state.props_live[0].1), (now.clone(), since), "on screen at once, its time kept");
+        assert_eq!(state.editing.as_ref().map(|draft| draft.slide.clone()), Some(now.clone()));
+        assert!(step.redo(&mut state, true));
+        assert_eq!((state.props[1].slide.clone(), live(&state)), (was.clone(), was.clone()));
+        assert_eq!(state.editing.as_ref().map(|draft| draft.slide.clone()), Some(was.clone()));
+        assert_eq!(step.said(true), "Put back the live values the prop Two followed before.");
+        assert!(step.redo(&mut state, false));
+        assert_eq!(live(&state), now);
+        assert_eq!(step.said(false), "Gave the prop Two its live values again.");
+        assert_eq!(step.label(), "a live value change to the prop Two");
+        assert!(step.at_computer().is_none(), "a page that may link may undo it");
+        // The window's own changes reach the screens once the prop is shown again.
+        let other = sp_model::Slide::new(Vec::new());
+        state.redesign_prop(1, other.clone(), false);
+        assert_eq!((state.props[1].slide.clone(), live(&state)), (other, now));
     }
 
     /// A song in the playlist twice (Alpha, Beta, Alpha), on screen from its second copy, with a

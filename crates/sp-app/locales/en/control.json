@@ -15,6 +15,8 @@
   "control.undo.redid_import": "Redid the import.",
   "control.undo.prop_before": "Put back what the prop {name} showed before its picture was chosen.",
   "control.undo.prop_again": "Gave the prop {name} the picture chosen again.",
+  "control.undo.prop_links_before": "Put back the live values the prop {name} followed before.",
+  "control.undo.prop_links_again": "Gave the prop {name} its live values again.",
   "control.undo.backdrop_again": "{name} is the backdrop again.",
   "control.undo.no_backdrop_again": "No backdrop again: the screens are black when nothing is showing.",
   "control.undo.samples_away": "Took the sample backgrounds away.",

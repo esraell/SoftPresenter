@@ -382,12 +382,14 @@ impl crate::App {
         Ok(Reply::done(format!("Showing \u{201c}{}\u{201d} (kept as the message {name}).", text.trim())))
     }
 
-    /// `prop new NAME [PICTURE]`, `prop delete NAME`; `None` for another word.
+    /// `prop new NAME [PICTURE]`, `prop delete NAME`, `prop link PROP OBJECT …`; `None` for
+    /// another word.
     pub(crate) fn ctl_prop_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
             "new" => self.prop_new(words),
+            "link" => self.prop_link(words),
             // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
             "delete" => {
                 let (_, name) = wants_yes(words);
@@ -445,6 +447,34 @@ impl crate::App {
         state.props.push(prop);
         state.props_changed = true;
         Ok(Reply::done(format!("Made the prop {}, showing {said}.", name.trim())))
+    }
+
+    /// `prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off
+    /// [WHAT]`: what live values change on one of a prop's objects, in the words and the one way
+    /// `slide link` has (`slide_cli::Link`). Saved, and can be undone; a prop on screen shows it
+    /// at once. PROP and OBJECT are each one word, or quoted.
+    fn prop_link(&mut self, words: &[String]) -> Result<Reply, String> {
+        let usage = format!("prop link PROP OBJECT {}", crate::slide_cli::LINK_WORDS);
+        let [prop, object, what, rest @ ..] = words else { return Err(usage) };
+        let link = crate::slide_cli::Link::parse(what, rest, &usage)?;
+        let at = self.with_named("prop", prop, |state| state.props.iter().map(|p| p.name.clone()).collect())?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let was = state.props[at].slide.clone();
+        let mut slide = was.clone();
+        let which = crate::slide_cli::find_object(&slide, Some(object))
+            .map_err(|problem| problem.replacen("This slide", "This prop", 1))?;
+        let target = &mut slide.objects[which];
+        link.put_on(target)?;
+        let said =
+            crate::slide_cli::follows(&crate::slide_cli::object_name(target), &crate::slide_cli::link_words(target));
+        let name = state.props[at].name.clone();
+        if slide != was {
+            let id = state.props[at].id;
+            let (was, now) = (Box::new(was), Box::new(slide.clone()));
+            state.removed.push(crate::removed::Removed::PropLinks { prop: id, name: name.clone(), was, now });
+            state.redesign_prop(at, slide, true);
+        }
+        Ok(Reply::done(format!("{name}: {said}")))
     }
 
     /// `macro new|add|step|move|startup|remove|delete …`; `None` for another word.

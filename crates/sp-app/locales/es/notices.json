@@ -565,6 +565,7 @@
   "notices.undo.label.import": "la importación",
   "notices.undo.label.samples": "los fondos de muestra añadidos",
   "notices.undo.label.prop_picture": "un cambio de imagen en el gráfico {name}",
+  "notices.undo.label.prop_links": "un cambio de valores en directo en el gráfico {name}",
   "notices.undo.label.backdrop": "un cambio en el telón de fondo",
   "notices.undo.label.deleted": "la eliminación de {name} ({kind})",
   "notices.keychain.denied_one": "macOS no dejó que SoftPresenter leyera el inicio de sesión guardado de {name}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac.",

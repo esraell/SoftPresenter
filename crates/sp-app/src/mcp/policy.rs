@@ -365,6 +365,27 @@ mod tests {
         }
     }
 
+    /// Linking an object to live values is editing a slide, a prop or a theme, which no tool of
+    /// an assistant's sends: refused, with or without a yes and the screens' switch.
+    #[test]
+    fn assistant_never_links_objects_to_live_values() {
+        for args in [
+            &["prop", "link", "Fundraiser", "Raised", "fields"][..],
+            &["prop", "link", "Fundraiser", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"],
+            &["prop", "link", "Fundraiser", "Bar", "off"],
+            &["theme", "link", "Main", "Lyrics", "Total", "show-when", "fundraiser.raised"],
+            &["slide", "link", "Amazing", "1", "Raised", "fields"],
+        ] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
+            assert!(kind_of(&words(args)).is_err(), "{args:?}");
+        }
+        assert!(
+            kind_of(&words(&["theme", "link", "Main", "Lyrics", "Total", "off"]))
+                .expect_err("refused")
+                .contains("at the computer")
+        );
+    }
+
     /// An assistant reads how the sources are doing, and never sets one up or tries one: a
     /// source reads any address or file it is given.
     #[test]

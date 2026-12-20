@@ -11,6 +11,8 @@
   "control.undo.redid_import": "Імпорт повторено.",
   "control.undo.prop_before": "Накладка «{name}» знову показує те, що було до вибору зображення.",
   "control.undo.prop_again": "У накладці «{name}» знову вибране зображення.",
+  "control.undo.prop_links_before": "Накладка «{name}» знову стежить за попередніми значеннями в ефірі.",
+  "control.undo.prop_links_again": "Накладка «{name}» знову стежить за своїми значеннями в ефірі.",
   "control.undo.backdrop_again": "«{name}» знову слугує заставкою.",
   "control.undo.no_backdrop_again": "Заставки знову немає. Коли нічого не показується, екрани чорні.",
   "control.undo.samples_away": "Зразки фонів прибрано.",
