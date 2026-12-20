@@ -671,6 +671,24 @@ fn bible_rows_keep_the_pages_limits_as_the_window_does() {
     copy.quit();
 }
 
+/// §1.21: another template for the main theme's Bible slides points the translations at its boxes,
+/// as choosing one in Bible Options does: a second translation with no box there shows nowhere.
+#[test]
+fn another_bible_template_for_the_main_theme_gives_the_boxes_out_again_as_the_window_does() {
+    let Some(run) = Run::new("another_bible_template_gives_the_boxes_out_again") else { return };
+    let copy = run.start();
+    copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
+    copy.ok(&["theme", "main", "Sunday Look"]);
+    copy.ok(&["bible", "rows", "KJV", "SYN"]);
+    let rows = copy.ok(&["bible", "rows"]);
+    assert!(rows.data()[1].as_str().is_some_and(|row| row.ends_with("words in Translation")), "{}", rows.reply);
+    copy.ok(&["theme", "template", "Sunday Look", "One language", "for=bible"]);
+    let rows = copy.ok(&["bible", "rows"]);
+    assert!(rows.data()[0].as_str().is_some_and(|row| row.ends_with("words in Main")), "{}", rows.reply);
+    assert!(rows.data()[1].as_str().is_some_and(|row| row.ends_with("not shown")), "{}", rows.reply);
+    copy.quit();
+}
+
 /// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
 /// command's copy never joins the playlist, even with it open.
 #[test]

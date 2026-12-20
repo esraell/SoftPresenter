@@ -1441,7 +1441,7 @@ listed, and the other rules alone name them.
 | `theme main THEME` | The theme songs and Bible slides use unless they set their own |
 | `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in stays; the main theme may go, as in the window, and presentations and Bible slides then use the built-in theme) |
 | `theme box THEME TEMPLATE BOX key=value…` | A template box's look (the `slide style` keys) and place (`x= y= w= h=`) |
-| `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template) |
+| `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template; `for=bible` takes it off songs, as the Theme Editor's Used For › Bible does, and `for=both` keeps it for songs too). Another Bible template for the main theme points the Bible page's translations at its boxes, as choosing one in Bible Options does |
 
     $ sp theme templates Built-in
     Built-in

@@ -452,7 +452,8 @@ routes! {
     /// The Theme Editor's list of themes, and a theme's end of song look.
     of_theme, theme_arm, THEME_ARMS: ThemeRequest {
         ThemeRequest::UseForSongs(_) => Themes, Command("theme.main");
-        // part: `for=bible` also takes the template off songs (B22).
+        // part: the picker keeps the template's use for songs; the command is told it, `for=both`
+        // or `for=bible` (B22).
         ThemeRequest::UseForBible(..) => Bible, Command("theme.template");
         // part: the copy isn't opened in the Theme Editor.
         ThemeRequest::Duplicate(_) => Themes, Command("theme.duplicate");

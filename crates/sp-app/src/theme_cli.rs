@@ -616,6 +616,8 @@ impl crate::App {
             "none" | "neither" => (false, false),
             _ => return Err(usage.to_owned()),
         };
+        let bible_template = |theme: &sp_model::Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+        let was = bible_template(&self.themes[at]);
         let theme_ref = &mut self.themes[at];
         theme_ref.templates[t].songs = songs;
         if bible {
@@ -625,7 +627,14 @@ impl crate::App {
             theme_ref.templates[t].bible = false;
         }
         let name = theme_ref.templates[t].name.clone();
+        let moved = at == self.songs_theme && bible_template(&self.themes[at]) != was;
         self.theme_saved_and_shown(at);
+        // Another template for the main theme's Bible slides points the translations at its
+        // boxes, as choosing one in Bible Options (or marking one in the Theme Editor) does.
+        if moved {
+            self.with_state(|state| state.bible.assign_boxes());
+            self.refresh_output();
+        }
         Ok(Reply::done(format!("{}, {name}: for {wanted}.", names[at])))
     }
 
