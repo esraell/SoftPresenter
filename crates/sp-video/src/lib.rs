@@ -488,8 +488,9 @@ fn open_limit() -> Duration {
 struct SystemOpening {
     opening: mac::Opening,
     /// Its file, read, with sound, while the sound's output isn't seen running yet: however long
-    /// that takes, it isn't given to FFmpeg (whose sound would wait for the output too).
-    held: Option<(mac::Loaded, mac::OutputWait)>,
+    /// that takes, it isn't given to FFmpeg (whose sound would wait for the output too). With how
+    /// soon that wait says to look again.
+    held: Option<(mac::Loaded, mac::OutputWait, Duration)>,
     path: PathBuf,
     since: Instant,
     looping: bool,
@@ -569,8 +570,8 @@ impl SystemOpening {
     /// Looked at often while its file is read, or while it waits for the sound's output (as
     /// often as that wait says); seldom once it is known it won't play.
     fn tick(&mut self) -> Duration {
-        if self.held.is_some() {
-            return Duration::from_millis(5);
+        if let Some((_, _, again)) = &self.held {
+            return *again;
         }
         Duration::from_millis(if self.problem.is_some() { 500 } else { 20 })
     }
@@ -635,10 +636,10 @@ impl Engine {
         let name = opening.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         // A file with sound is held until the sound's output has been seen running.
         let (answer, waited) = match opening.held.take() {
-            Some((loaded, mut wait)) => {
+            Some((loaded, mut wait, _)) => {
                 let (again, note) = wait.look(&name);
-                if again.is_some() {
-                    opening.held = Some((loaded, wait));
+                if let Some(again) = again {
+                    opening.held = Some((loaded, wait, again));
                     return note;
                 }
                 (Ok(Some(loaded)), Some(note))
@@ -647,7 +648,7 @@ impl Engine {
         };
         let (mut engine, note) = match answer {
             Ok(Some(loaded)) if loaded.has_sound() && waited.is_none() => {
-                opening.held = Some((loaded, mac::OutputWait::begin()));
+                opening.held = Some((loaded, mac::OutputWait::begin(), Duration::from_millis(5)));
                 return None;
             }
             Ok(Some(loaded)) => {
