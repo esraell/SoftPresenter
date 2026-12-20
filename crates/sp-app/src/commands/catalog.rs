@@ -3838,7 +3838,7 @@ pub const CATALOG: &[Spec] = &[
     row("agents.hold", Settings, &["agents", "hold"], Configure, Computer)
         .since(UNRELEASED)
         .params(&[ON_OFF])
-        .says("Refuse AI assistants' commands that put something on the screens, move on or take it off, or not.")
+        .says("Refuse AI assistants' commands that put something on the screens, move on, take it off or delete something, or not.")
         .ex(&["agents hold on", "agents hold off"]),
     row("agents.stop", Settings, &["agents", "stop"], Configure, Computer)
         .since(UNRELEASED)

@@ -238,10 +238,12 @@ impl crate::App {
         }
         // Right before it is carried out (or said to be allowed): under Full control the grant,
         // the never-list, Hold and the session's rate (`grant::Grants::admit`, a check taking
-        // nothing from the rate); below it, Hold, for a command that changes what is up (`Kind::Live`).
+        // nothing from the rate); below it, Hold. Both for what changes what is on the screens
+        // (`policy::held`): what puts something up, moves on or takes it off, a deletion, a
+        // screen's setup.
         let mut retry_after_ms = None;
         let decided = decided.and_then(|kind| {
-            let live = kind == policy::Kind::Live;
+            let live = policy::held(kind, &request.args);
             let full = level.is_some_and(|(_, full)| full);
             let view = self.running.as_mut().map(|running| &mut running.home_state.mcp);
             let refused = match (view, token.as_deref()) {
@@ -295,6 +297,10 @@ impl crate::App {
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call)
                         .unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
+                } else if policy::first_word_is(&request.args, "undo") {
+                    // Its own session's newest change, never whoever's is newest (`redo` is
+                    // refused in `policy::decide_full`).
+                    self.assistant_undo(session.as_ref().map(|who| who.id.as_str()))
                 } else {
                     self.control(el, &request.args)
                 };

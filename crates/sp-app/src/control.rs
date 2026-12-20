@@ -2751,7 +2751,7 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
   agents [status]              the level, Hold, the assistant sessions now, and whose changes
                                the history keeps
   agents hold on|off           refuse assistants' commands that change what is up (go, next,
-                               clear, show), or not; editing and reading go on
+                               clear, show, delete), or not; editing and reading go on
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since

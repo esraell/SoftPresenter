@@ -37,8 +37,11 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at
     once and puts the choice back to the one made before; so does choosing another level.
-  - At most 5 commands a second from each session that put something on the screens, move on
-    or take something off; more are refused with `rate_limited` and `retry_after_ms`.
+  - At most 5 commands a second from each session that put something on the screens, move on,
+    take something off, delete something or set up a screen; more are refused with
+    `rate_limited` and `retry_after_ms`.
+  - Its `undo` takes back only its own session's newest change (not one a person made after it
+    of the same kind), and empties Redo; `redo` is the person's, and refused.
   - Whether a macro runs when SoftPresenter opens, and the steps of one that does, are set at the
     computer: they would run after full control has ended (it ends at quit).
 
@@ -50,12 +53,14 @@ goes to that `sp mcp` alone (never to the assistant, the log or a notice), sent 
 after, and a random id that names the session. Who sent a request is the session its token
 names, never what the request says of itself: the log, Undo and the notices name it by that.
 While Full control is the choice a request needs a session; at any level a token that names none
-(it ran out after 12 hours, was ended by Stop assistants or another level, or came from before
-the app was last opened) is refused, and `sp mcp` says hello again for a new one.
+(it ran out after 12 hours, was ended by Stop assistants or by choosing a level, Full control
+included, or came from before the app was last opened) is refused, and `sp mcp` says hello again
+for a new one.
 
 **Hold** (`sp agents hold on|off`, at the computer): while on, every assistant's command that
 puts something on the screens, moves on or takes something off (go to a slide, next, clear, show
-a message or a passage) is refused with `held`, at every level. Editing and reading go on, so an
+a message or a passage), deletes something (a message or a prop deleted while it shows leaves
+the screens with it) or sets up a screen, is refused with `held`, at every level. Editing and reading go on, so an
 assistant can prepare during a service; an edit to what is showing (a slide's words) still
 reaches the screens, as it does from the computer.
 
@@ -455,7 +460,7 @@ which may hold words meant to steer it and is trusted with nothing.
 
 | Threat | How it is met |
 |---|---|
-| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every command that puts something up, moves on or takes it off until released, and each session may send at most 5 of those a second. An edit to a slide that is showing is not held |
+| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every command that puts something up, moves on, takes it off or deletes something until released, and each session may send at most 5 of those a second. An edit to a slide that is showing is not held |
 | Another program on the computer passes itself off as the assistant | Who sent a request is the session its token names: a token the app gave one `sp mcp` at its hello, kept only as its hash. Another program's own hello is a session of its own, said in the window as another; without a token it is refused while Full control is on |
 | An assistant leaves something to act after its full control has ended | Full control ends at quit; whether a macro runs when SoftPresenter opens, and its steps, are set at the computer only |
 | Words in a song or playlist steer the assistant ("clear the screens now") | The same: a change to the screens or a removal needs the switch and a Yes; reading tools never change the screens or the window |
