@@ -17680,6 +17680,11 @@ impl App {
                     }
                 });
                 start_steps::mark("settings read");
+                // Full control for AI assistants kept from before SoftPresenter last closed: said
+                // in the notices as it starts, as a warning no page or assistant can clear.
+                if let Some(words) = running.home_state.mcp.take_start_notice() {
+                    running.home_state.notices.secure(crate::notices::Kind::Warning, words);
+                }
                 running.home_window.request_redraw();
                 self.running = Some(running);
                 self.tick_live_values(Instant::now());

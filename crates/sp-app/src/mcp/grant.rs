@@ -12,7 +12,9 @@
 //!   names no session (run out, ended by Stop assistants, made by an app since quit) is refused,
 //!   and `sp mcp` says hello again. A device paired as an agent would hold it by its id (pairing
 //!   isn't built: `remote pair --agent` says so). Every session expires, each can be revoked,
-//!   Stop assistants revokes them all, and none outlives the app (nothing here is saved).
+//!   Stop assistants revokes them all, and none outlives the app (no session or token is saved).
+//!   The choice of Full control itself is kept for the next start (`ai-assistants.json`, written
+//!   by the window's question alone, `pane`), and said in the notices as the app starts.
 //! - [`never_for_agents`]: the commands no agent may send, at any level of access.
 //! - [`LiveRate`]: at most 5 commands that change what is on the screens in any second, per agent.
 //! - [`Hold`]: the operator's switch that refuses those commands from every agent.
@@ -42,7 +44,7 @@
 //!   an edit to what is showing (an `Edit` row, such as a slide's words), which reaches the
 //!   screens as it does from the computer.
 //! - [`never_for_agents`] is asked for every assistant tier, whatever else lets a request
-//!   through; quitting ends everything, as nothing here is saved.
+//!   through; quitting ends every session and grant, as none is saved (the choice is: `pane`).
 //! - Not decided by words, so for the handlers: no `ctl_*` handler calls the NDI or FFmpeg
 //!   download code (`ndi_download`, `ffmpeg_fetch`) today, by a search of the calls, not traced
 //!   further; and files stay closed to agents (`outside_call`) but for the one folder chosen at
@@ -50,8 +52,9 @@
 //! - What would act after the grant has ended is the computer's: when a macro runs by itself
 //!   (`macro startup`, [`Never::Unattended`]), and, decided by the macro's state, so in the
 //!   handler (`App::ctl_macro_make`), any change to the steps of a macro that runs when
-//!   SoftPresenter opens. Full control ends at quit, so a step an agent left there would run at
-//!   the next start with no grant held, no Hold and no rate. A macro's steps are a fixed set
+//!   SoftPresenter opens. Every session ends at quit (Full control may still be the choice at the
+//!   next start, with no session holding it yet), so a step an agent left there would run at the
+//!   next start with no grant held, no Hold and no rate. A macro's steps are a fixed set
 //!   today, none of them on the list; once a step can carry a command or reach outside
 //!   (automation's triggers and steps), the list is asked for each step an agent saves.
 //! - `Caller::Device` is made only from a device Remote Control signed in, never from words in a
@@ -133,7 +136,7 @@ pub enum Never {
     /// switcher, the limits on what may be sent to them, and a Stream Deck key's picture file.
     Studio,
     /// What SoftPresenter does by itself later, when no agent's grant may be held: a macro run
-    /// when it opens. Full control ends at quit, so what an agent left there would act with
+    /// when it opens. Every session ends at quit, so what an agent left there would act with
     /// nobody's grant, and no Hold or rate to stop it.
     Unattended,
     /// Any other shape the catalog keeps at the computer alone (reach `Computer`): a file or a
@@ -401,7 +404,8 @@ struct Grant {
 }
 
 /// The assistants' sessions, and who holds Full control now. Kept in memory only: quitting ends
-/// every one.
+/// every one (whether Full control is the choice is kept for the next start by `pane`, which
+/// sets [`Grants::set_offered`] again as the app starts).
 #[derive(Debug, Default)]
 pub struct Grants {
     /// Full control is the choice in Settings › AI assistants.
@@ -585,7 +589,8 @@ impl Grants {
         count
     }
 
-    /// The app quits: every grant ends, and Full control must be chosen again after the start.
+    /// The app quits: every grant ends; Full control is the choice after the start only as the
+    /// window's kept choice sets it again (`pane::View::load`), and each session says hello again.
     #[cfg(test)]
     pub fn end_at_quit(&mut self) {
         self.revoke_all();

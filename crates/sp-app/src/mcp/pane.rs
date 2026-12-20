@@ -48,10 +48,12 @@ pub struct View {
     /// One tile for each company (Claude, ChatGPT, Gemini, Grok), then one for each other app
     /// (under More).
     tiles: Vec<Tile>,
-    /// Full control: whether it is the choice now (`grant::Grants::offered`). Kept in memory
-    /// only, and private to this file, so the one way to choose it is the key the question
-    /// draws ([`View::give_full_control`]): no command, page, assistant or saved file reaches it,
-    /// and it is over when the app quits.
+    /// Full control: whether it is the choice now (`grant::Grants::offered`). Private to this
+    /// file, so the one way to choose it is the key the question draws
+    /// ([`View::give_full_control`]): no command, page or assistant reaches it. The choice is kept
+    /// in `ai-assistants.json` for the next start, and taken out of it by Revoke, Stop assistants
+    /// and another level; at a start that finds it there it is said in the notices
+    /// ([`View::load`]), so it is never on unnoticed. The sessions it is given to are never kept.
     grants: super::grant::Grants,
     /// Hold: every assistant's commands that change what is up refused (`sp agents hold on|off`), in
     /// memory only.
@@ -75,6 +77,9 @@ pub struct View {
     heard: Vec<Heard>,
     /// What the card says of Full control last taken back.
     level_said: Option<(Tone, String)>,
+    /// The notice that Full control is on as SoftPresenter starts, kept from before it last
+    /// closed: raised in the window once ([`View::take_start_notice`]).
+    start_notice: Option<String>,
     /// A capture run's made-up look of the card. It changes what is drawn and nothing else:
     /// [`View::full_control`], which the policy asks, never reads it.
     staged: Option<Staged>,
@@ -171,12 +176,33 @@ enum Click {
 }
 
 impl View {
-    /// The switches as last saved, both off when nothing was.
+    /// The switches as last saved, both off when nothing was, and Full control when it was the
+    /// choice as SoftPresenter last closed (with its notice).
     pub fn load() -> View {
-        let view = View { switches: Switches::load(), ..View::default() };
+        let mut view = View { switches: Switches::load(), ..View::default() };
+        // Full control chosen before SoftPresenter last closed, and not taken back: on again, and
+        // said so in the notices, as a warning no page or assistant can clear (never on unnoticed).
+        // A test never reads this computer's file.
+        if !cfg!(test) && super::full_control_kept() {
+            view.grants.set_offered(true);
+            let words = t(
+                "mcp.notice.full_kept",
+                "Full control for AI assistants is on, as it was when SoftPresenter last closed: every assistant connected to this computer can run and change almost everything without asking. To end it, press Stop assistants, or Revoke in Settings \u{203a} AI assistants.",
+            )
+            .to_owned();
+            view.full_notices.push(words.clone());
+            view.start_notice = Some(words);
+            crate::applog::event("mcp", "Full control is on, kept from before SoftPresenter last closed");
+        }
         #[cfg(debug_assertions)]
         let view = view.answered_for_a_test_copy();
         view
+    }
+
+    /// The notice that Full control is on as SoftPresenter starts, once: to raise in the window
+    /// as a warning no page or assistant can clear.
+    pub fn take_start_notice(&mut self) -> Option<String> {
+        self.start_notice.take()
     }
 
     /// The question that chooses Full control, answered Give full control as the copy starts, in
@@ -196,7 +222,8 @@ impl View {
     }
 
     /// Whether Full control is the choice now: what the policy asks before every request from an
-    /// assistant. Only [`View::give_full_control`] makes it true.
+    /// assistant. Only [`View::give_full_control`] makes it true, and the choice it kept, read
+    /// again as SoftPresenter starts ([`View::load`]).
     pub fn full_control(&self) -> bool {
         self.grants.offered()
     }
@@ -212,6 +239,11 @@ impl View {
         self.grants.set_offered(true);
         self.asking = false;
         self.level_said = None;
+        // Kept for the next start, where the notices say it is still on.
+        if let Err(problem) = super::keep_full_control(self.switches, true) {
+            let words = tf("mcp.save_failed", "Could not save the setting: {error}", &[("error", &problem)]);
+            self.said = Some((Tone::Trouble, words));
+        }
         // Every session made before ends (`Grants::set_offered`): each `sp mcp` connected says
         // hello again with its next request, holds it from then, and is named as it does.
         for heard in &mut self.heard {
@@ -227,6 +259,14 @@ impl View {
         let was = self.grants.offered();
         self.grants.revoke_all();
         self.grants.set_offered(false);
+        // Taken out of the file too: the choice is the one made before it, at the next start as
+        // now.
+        if was && let Err(problem) = super::keep_full_control(self.switches, false) {
+            crate::applog::event("mcp", &format!("Full control ended, but the file still says it: {problem}"));
+            let words = tf("mcp.save_failed", "Could not save the setting: {error}", &[("error", &problem)]);
+            self.said = Some((Tone::Trouble, words));
+        }
+        self.start_notice = None;
         self.told_sessions.clear();
         self.asking = false;
         // Every question an assistant asked in the window ends, with its notice.
@@ -1401,13 +1441,30 @@ mod tests {
         assert_eq!(view.switches, Switches::default());
     }
 
-    /// The one way to Full control is the click on the question's key: in this file, which
-    /// alone can reach the field, it is switched on in one function, called from one place.
+    /// The one way to choose Full control is the click on the question's key: in this file, which
+    /// alone can reach the field, it is chosen in one function, called from one place, which
+    /// alone keeps it for the next start; the other way it is switched on is that kept choice,
+    /// read as the card is loaded, said in the notices as it is.
     #[test]
     fn full_control_is_switched_on_in_one_place() {
         let code = |file: &'static str| file.split("#[cfg(test)]").next().unwrap_or_default();
         let pane = code(include_str!("pane.rs"));
-        assert_eq!(pane.matches("set_offered(true)").count(), 1, "switched on once");
+        assert_eq!(pane.matches("set_offered(true)").count(), 2, "chosen, and the kept choice");
+        let chosen = pane.find("fn give_full_control(").expect("the choice");
+        assert!(pane[chosen..].split("\n    }").next().unwrap_or_default().contains("set_offered(true)"));
+        assert_eq!(pane.matches("keep_full_control(self.switches, true)").count(), 1, "kept once");
+        let kept = pane.find("keep_full_control(self.switches, true)").unwrap_or_default();
+        assert!(
+            pane[..kept].rfind("fn ").is_some_and(|at| pane[at..].starts_with("fn give_full_control(")),
+            "by the choice"
+        );
+        let load = pane.find("fn load()").expect("the card loaded");
+        let loading = pane[load..].split("\n    }").next().unwrap_or_default();
+        let on = loading.find("set_offered(true)").expect("the kept choice, as the card is loaded");
+        assert!(loading[..on].contains("if !cfg!(test) && super::full_control_kept() {"), "only when it was kept");
+        assert!(
+            loading[on..].contains("view.full_notices.push(") && loading[on..].contains("view.start_notice = Some(")
+        );
         assert_eq!(pane.matches("give_full_control()").count(), 2, "by the question's call, and a test copy's answer");
         let call = pane.find("view.give_full_control()").expect("the question's call");
         let before = &pane[..call];
@@ -1442,6 +1499,7 @@ mod tests {
         ] {
             let file = code(file);
             assert!(!file.contains("set_offered") && !file.contains("give_full_control"), "{name}");
+            assert!(name == "mcp.rs" || !file.contains("keep_full_control"), "{name}");
         }
         // A capture run's made-up picture draws it and is never what the policy reads.
         let mut view = View::default();

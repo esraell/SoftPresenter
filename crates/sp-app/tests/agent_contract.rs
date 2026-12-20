@@ -1338,16 +1338,18 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
 }
 
 /// §5.2: Full control is chosen in SoftPresenter's window and by nothing sent to it. A saved file
-/// that claims it, the computer's own commands, and an assistant's requests all leave the level
-/// where the person put it: a change to the screens an assistant wasn't asked about is still
-/// refused for want of a yes, which Full control alone would let through.
+/// that claims it in words the app doesn't write, the computer's own commands, and an
+/// assistant's requests all leave the level where the person put it: a change to the screens an
+/// assistant wasn't asked about is still refused for want of a yes, which Full control alone would
+/// let through. (The choice the window keeps for the next start, and the notice that says so as
+/// the app starts: `full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts`.)
 #[test]
 fn full_control_is_chosen_in_the_window_and_by_nothing_sent() {
     let Some(run) = Run::new("full_control_is_chosen_in_the_window_and_by_nothing_sent") else { return };
     std::fs::create_dir_all(&run.data).expect("the data folder");
     std::fs::write(
         run.data.join("ai-assistants.json"),
-        r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
+        r#"{"allowed": true, "screens": true, "full": true, "full_control": "yes", "level": "full"}"#,
     )
     .expect("the saved switches");
     let copy = run.start();
@@ -1640,10 +1642,10 @@ fn an_assistants_undo_takes_back_only_its_own_change_and_its_redo_is_refused() {
     copy.quit();
 }
 
-/// §5.2: what SoftPresenter does by itself when it opens would act after an assistant's full
-/// control has ended (it ends at quit), so it is set at the computer: an assistant can't make a
-/// macro run then, nor change the steps of one that does; after a restart full control is off
-/// and the start-up macro is as the person left it.
+/// §5.2: what SoftPresenter does by itself when it opens would act with no assistant's session
+/// holding full control (every session ends at quit), so it is set at the computer: an assistant
+/// can't make a macro run then, nor change the steps of one that does; after a restart the
+/// session is gone, and the start-up macro is as the person left it.
 #[test]
 fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant() {
     let Some(run) = Run::new("what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant") else {
@@ -1671,7 +1673,10 @@ fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant
     assert_eq!(added["ok"], true, "a macro that doesn't run at the start is the assistant's to change: {added}");
     copy.quit();
     let copy = run.start();
-    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "full control ended at quit");
+    assert!(
+        names_no_session(&assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Later"])),
+        "the session ended at quit"
+    );
     let macros = copy.ok(&["macros"]);
     let macro_named = |name: &str| {
         macros.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned().expect(name)
@@ -2010,5 +2015,60 @@ fn live_lock_asks_in_the_window_before_each_change_to_the_screens() {
     let cleared = unhurried(&copy, &token, &["clear", "slide"]);
     assert_eq!(cleared["ok"], true, "{cleared}");
     assert!(copy.ok(&["status"]).data()["live"].is_null(), "cleared");
+    copy.quit();
+}
+
+/// Whether the copy's notices say Full control is on as it started, kept from before.
+fn says_full_control_kept(copy: &Copy<'_>) -> bool {
+    let listed = copy.ok(&["notices"]);
+    listed.data().as_array().into_iter().flatten().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Full control for AI assistants is on, as it was when"))
+    })
+}
+
+/// The owner, 20 Dec: Full control chosen in the window stays the choice after a restart, and the
+/// notices say so as the copy starts (never on unnoticed); sessions don't stay, so each `sp mcp`
+/// says hello again; `settings set` can neither choose nor end it; and Revoke and Stop
+/// assistants (`sp agents stop`, the same ending as Revoke's, which only the pointer presses)
+/// take it out of the saved choice too.
+#[test]
+fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
+    let Some(run) = Run::new("full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    copy.quit();
+    // Started again without the test's switch.
+    let copy = run.start();
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_kept(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say it is on{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The session from before is gone: its token names none.
+    assert!(names_no_session(&assistant(&copy, Some(&token), "create_playlist", &["playlist", "new", "Late"])));
+    // `settings set` has no key for it, at the computer either.
+    for words in [
+        &["settings", "set", "ai_assistants=off"][..],
+        &["settings", "set", "full_control=off"],
+        &["settings", "set", "full_control=on"],
+    ] {
+        let refused = copy.sp(words);
+        assert!(!refused.ok(), "{words:?}: {refused:?}");
+    }
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full");
+    // Ended, it is ended for the next start too, and its notice goes.
+    copy.ok(&["agents", "stop"]);
+    assert!(!says_full_control_kept(&copy), "the notice goes with it");
+    let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
+    assert!(!kept.contains("full_control"), "{kept}");
+    copy.quit();
+    let copy = run.start();
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "the level chosen before it");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!says_full_control_kept(&copy));
     copy.quit();
 }

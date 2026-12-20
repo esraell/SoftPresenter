@@ -148,9 +148,13 @@ impl crate::App {
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
         let state = &mut running.home_state;
         let ended = state.mcp.stop();
-        // The questions assistants asked end with it, and come out of the window's list.
+        // The questions assistants asked end with it, and come out of the window's list, with the
+        // notices that said who had full control.
         for number in state.mcp.take_ended_asks(Instant::now()) {
             state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
+        for words in state.mcp.take_withdrawn() {
+            state.notices.withdraw_warning(&words);
         }
         running.home_window.request_redraw();
         let text = if ended {

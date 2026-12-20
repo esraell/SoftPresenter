@@ -44,29 +44,77 @@ fn switches_file() -> Option<std::path::PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join("ai-assistants.json"))
 }
 
+/// What `ai-assistants.json` keeps: the two switches, and whether Full control is the choice.
+/// Full control is written there only by the window's own question (`pane::View`), and taken out
+/// by Revoke, Stop assistants and another level; no command, page or assistant writes the file,
+/// and `settings set` has no key for it. Read again only as the app starts, and then said in the
+/// notices (`pane::View::load`).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+struct Kept {
+    #[serde(flatten)]
+    switches: Switches,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    full_control: bool,
+}
+
+impl Kept {
+    /// The file's words: the switches as they are read, and Full control only as
+    /// `"full_control": true` (any other value, or none, is not the choice, and leaves the
+    /// switches as they are).
+    fn read(text: &str) -> Kept {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Kept::default() };
+        Kept {
+            switches: serde_json::from_value(value.clone()).unwrap_or_default(),
+            full_control: value.get("full_control") == Some(&serde_json::Value::Bool(true)),
+        }
+    }
+}
+
+/// What the file keeps; nothing chosen when nothing was saved, or the file can't be read.
+fn kept() -> Kept {
+    switches_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| Kept::read(&text))
+        .unwrap_or_default()
+}
+
+/// Writes the file whole, for the next start.
+fn keep(kept: &Kept) -> Result<(), String> {
+    // A test draws the page and clicks its keys: it never writes this computer's settings.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let partial = path.with_extension("json.part");
+    std::fs::write(&partial, serde_json::to_string_pretty(kept).unwrap_or_default())
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .map_err(|e| e.to_string())
+}
+
+/// Whether Full control was the choice when SoftPresenter last closed: chosen in the window, and
+/// not taken back since.
+pub fn full_control_kept() -> bool {
+    kept().full_control
+}
+
+/// Keeps whether Full control is the choice, with the switches it goes back to.
+pub fn keep_full_control(switches: Switches, on: bool) -> Result<(), String> {
+    keep(&Kept { switches, full_control: on })
+}
+
 impl Switches {
     /// The switches as last saved; both off when nothing was saved, or the file can't be read.
     pub fn load() -> Switches {
-        switches_file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        kept().switches
     }
 
-    /// Keeps the switches for the next start.
+    /// Keeps the switches for the next start, with Full control not the choice (choosing a level
+    /// ends it).
     pub fn save(self) -> Result<(), String> {
-        // A test draws the page and clicks its keys: it never writes this computer's settings.
-        if cfg!(test) {
-            return Ok(());
-        }
-        let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let partial = path.with_extension("json.part");
-        std::fs::write(&partial, serde_json::to_string_pretty(&self).unwrap_or_default())
-            .and_then(|()| std::fs::rename(&partial, &path))
-            .map_err(|e| e.to_string())
+        keep(&Kept { switches: self, full_control: false })
     }
 }
 
@@ -473,18 +521,32 @@ mod tests {
         assert_eq!(hello_name(&words(&["status"])), None);
     }
 
-    /// A saved file can't choose Full control: it isn't one of the switches, and whatever a file
-    /// says of it is not read.
+    /// The file keeps Full control beside the switches, as `full_control: true` only; it isn't one
+    /// of the switches, and words it doesn't know choose nothing.
     #[test]
-    fn a_saved_file_never_chooses_full_control() {
-        let read: Switches = serde_json::from_str(
-            r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
-        )
-        .unwrap();
-        assert_eq!(read, Switches { allowed: true, screens: true });
-        let view = pane::View::default();
-        assert!(!view.full_control());
-        assert!(!serde_json::to_string(&read).unwrap().contains("full"));
+    fn the_file_keeps_full_control_beside_the_switches() {
+        let read = Kept::read(r#"{"allowed": true, "screens": true, "full_control": true}"#);
+        assert_eq!(read, Kept { switches: Switches { allowed: true, screens: true }, full_control: true });
+        for other in [
+            r#"{"allowed": true, "full": true, "level": "full"}"#,
+            r#"{"allowed": true, "full_control": "yes"}"#,
+            r#"{"allowed": true, "full_control": 1}"#,
+        ] {
+            let read = Kept::read(other);
+            assert_eq!(
+                read,
+                Kept { switches: Switches { allowed: true, screens: false }, full_control: false },
+                "{other}"
+            );
+        }
+        assert_eq!(Kept::read("not json"), Kept::default());
+        let switches: Switches = serde_json::from_str(r#"{"allowed": true, "full_control": true}"#).unwrap();
+        assert_eq!(switches, Switches { allowed: true, screens: false });
+        assert!(!serde_json::to_string(&switches).unwrap().contains("full"));
+        let off = Kept { switches: Switches { allowed: true, screens: false }, full_control: false };
+        assert!(!serde_json::to_string(&off).unwrap().contains("full"), "written only when it is the choice");
+        // A view made in a test never reads it.
+        assert!(!pane::View::default().full_control());
     }
 
     #[test]

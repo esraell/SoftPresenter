@@ -26,8 +26,11 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
   `sp mcp` that change the screens still ask in the assistant's own app.)
   - It is chosen only in the window: its key opens a question in the card that says what it
     allows and what it never allows, and only that question's own key, clicked with the pointer,
-    switches it on. No command, remote page, assistant or saved file can. It is never saved, so
-    it is off again after SoftPresenter quits.
+    switches it on. No command, remote page or assistant can, and `settings set` has no key for
+    it. The choice is kept for the next start (`ai-assistants.json`, beside the switches); each
+    time SoftPresenter starts with it on, the notices say so, as a warning a remote page or an
+    assistant can't clear, so it is never on unnoticed. Sessions are never kept: each `sp mcp`
+    says hello again after a restart.
   - Never open, even then: keys, passwords and sign-ins; who can connect (Remote Control,
     pairing, this choice); installing or updating software; other programs' settings; new places
     to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
@@ -37,14 +40,15 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     keeps at the computer for every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at
-    once and puts the choice back to the one made before; so does choosing another level.
+    once and puts the choice back to the one made before, for the next start too; so does
+    choosing another level.
   - At most 5 commands a second from each session that put something on the screens, move on,
     take something off, delete something or set up a screen; more are refused with
     `rate_limited` and `retry_after_ms`.
   - Its `undo` takes back only its own session's newest change (not one a person made after it
     of the same kind), and empties Redo; `redo` is the person's, and refused.
   - Whether a macro runs when SoftPresenter opens, and the steps of one that does, are set at the
-    computer: they would run after full control has ended (it ends at quit).
+    computer: they would run when no session holds full control (every session ends at quit).
 
 When an assistant connects, `sp mcp` says hello to the app with the name the assistant app gives
 for itself (`agent hello NAME`), and the window says so in a notice. With Full control the notice
@@ -507,7 +511,7 @@ which may hold words meant to steer it and is trusted with nothing.
 |---|---|
 | The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every command that puts something up, moves on, takes it off or deletes something until released, and each session may send at most 5 of those a second. An edit to a slide that is showing is not held |
 | Another program on the computer passes itself off as the assistant | Who sent a request is the session its token names: a token the app gave one `sp mcp` at its hello, kept only as its hash. Another program's own hello is a session of its own, said in the window as another; without a token it is refused while Full control is on |
-| An assistant leaves something to act after its full control has ended | Full control ends at quit; whether a macro runs when SoftPresenter opens, and its steps, are set at the computer only |
+| An assistant leaves something to act after its full control has ended | Every session ends at quit; whether a macro runs when SoftPresenter opens, and its steps, are set at the computer only |
 | Words in a song or playlist steer the assistant ("clear the screens now") | The same: a change to the screens or a removal needs the switch and a Yes; reading tools never change the screens or the window |
 | The question misleads the person | Worded by the server from what the app found (the song's title, the item's place, and the words of the slide that will go up), with quotation marks of every kind, format characters and line breaks taken out and long words cut short; words for a message are shown in full |
 | Yes to one thing, another done | What was asked is bound to exactly what is done (ids, the slide on screen), signed with a key the server makes at each start, for five minutes and once; anything different is asked again |
