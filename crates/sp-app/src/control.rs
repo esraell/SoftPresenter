@@ -33,6 +33,9 @@ use crate::private_folder;
 mod inputs;
 // The keys that run the show (Settings › Keys), from the command line.
 mod show_keys;
+// Each kept thing's revision, what a change made or changed, and `if_rev`.
+pub(crate) mod revs;
+pub(crate) mod until;
 
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
@@ -87,7 +90,7 @@ const NOT_LISTENING: &str = "SoftPresenter isn't running (or isn't listening for
 const BUSY_WAIT: Duration = Duration::from_secs(1);
 
 /// One request: the words typed after `ctl`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Request {
     pub v: u32,
     pub args: Vec<String>,
@@ -104,6 +107,11 @@ pub struct Request {
     /// it is answered with the first one's reply and the warning `repeated` ([`REPEATS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// (Version 3.) What the change depends on: each thing as `KIND:ID` with the revision it was
+    /// read at (`{"song:ID": "REV"}`). If any has changed since, nothing is done, and the reply is
+    /// `changed` (`revs`). `sp` sends it for `--if-rev KIND:ID=REV`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_rev: Option<serde_json::Value>,
 }
 
 /// The replies kept by their requests' `key`, so a program that sends a change again, not knowing
@@ -654,6 +662,8 @@ const MOST_WAITING_FOR_AUDIO: usize = 8;
 #[derive(Default)]
 struct WaitingReplies {
     status: Arc<AtomicUsize>,
+    /// `until`s held, counted apart from `status --wait`s.
+    until: Arc<AtomicUsize>,
     audio: Arc<AtomicUsize>,
     media: Arc<AtomicUsize>,
 }
@@ -795,6 +805,35 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                             Code::Busy,
                             format!(
                                 "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
+                            ),
+                        )
+                        .retry_after(BUSY_WAIT),
+                        None,
+                        None,
+                    )
+                }
+                // An `until`, as a wait for a change: the app answers when it holds or its time
+                // is up, and is given 15 seconds more past that.
+                _ if until::wait_of(&request.args).is_some_and(|wait| !wait.is_zero()) => {
+                    let wait = until::wait_of(&request.args).unwrap_or_default();
+                    if let Some(leaving) = Leaving::take(&waiting.until, MOST_WAITING) {
+                        let (deliver, echo) = (deliver.clone(), echo.clone());
+                        let _ = std::thread::Builder::new().name("control-until".to_owned()).spawn(move || {
+                            let _leaving = leaving;
+                            let (reply, unwritten, turn) =
+                                ask(&deliver, request, wait + Duration::from_secs(15), false, keyed);
+                            write_reply(&stream, with_id(reply, &echo));
+                            say_timing(timing, turn);
+                            drop(stream);
+                            drop(unwritten);
+                        });
+                        return;
+                    }
+                    (
+                        Reply::refused(
+                            Code::Busy,
+                            format!(
+                                "{MOST_WAITING} connections are already waiting with until; ask again in a moment."
                             ),
                         )
                         .retry_after(BUSY_WAIT),
@@ -1224,8 +1263,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // command, `--wait` waits here for the job it started.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
     let wait = !status && args.iter().any(|a| a == "--wait");
-    let args =
-        with_full_paths(by_old_name(args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect()));
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect();
+    // `--if-rev KIND:ID=REV`: what the change depends on, sent beside the words (`revs`).
+    let (args, if_rev) = match revs::if_rev_words(args) {
+        Ok(taken) => taken,
+        Err(usage) => return print_reply(&Reply::refused(Code::Usage, usage), json),
+    };
+    let args = with_full_paths(by_old_name(args));
     // `voxlive connect`: the key is read from the standard input (piped in, or pasted), never
     // taken as an argument, where it would stay in the shell's history and show in the list of
     // processes.
@@ -1327,8 +1371,19 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
             }
             None => Reply::done(HELP.trim_end()),
         }
-    } else {
+    } else if if_rev.is_empty() {
         send(&args).unwrap_or_else(unsent)
+    } else {
+        // Version 3, which an app that doesn't know `if_rev` refuses rather than making the
+        // change unchecked.
+        let if_rev = if_rev.into_iter().map(|(key, rev)| (key, serde_json::Value::String(rev))).collect();
+        let request = Request {
+            v: PROTOCOL,
+            args: args.clone(),
+            if_rev: Some(serde_json::Value::Object(if_rev)),
+            ..Request::default()
+        };
+        send_request(socket_path, &request, None).unwrap_or_else(unsent)
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
@@ -1339,12 +1394,15 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         Some(job)
             if (wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true)) && reply.ok =>
         {
-            let mut asked = 0;
+            // One request the app answers when the job is done (`until job N`), asked again
+            // while it goes on. An app from before `until` answers with no job in its reply, and
+            // is asked about the job as before, less and less often.
+            let until = format!("until job {job} --timeout {}", until::MOST);
+            let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
             loop {
-                std::thread::sleep(job_asked_after(asked));
-                asked += 1;
-                match send(&["job".to_owned(), job.to_string()]) {
-                    Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
+                match send(&until) {
+                    Ok(now) if now.data.get("job").is_none() => break poll_job(job),
+                    Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
                     Ok(now) => break now,
                     Err(problem) => break unsent(problem),
                 }
@@ -1389,6 +1447,21 @@ pub(crate) fn unsent(problem: String) -> Reply {
         Code::Failed
     };
     Reply::refused(code, problem)
+}
+
+/// Asks the app about its job until it is done, as `--wait` did before `until`: for an app from
+/// before it.
+fn poll_job(job: u64) -> Reply {
+    let mut asked = 0;
+    loop {
+        std::thread::sleep(job_asked_after(asked));
+        asked += 1;
+        match send(&["job".to_owned(), job.to_string()]) {
+            Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
+            Ok(now) => break now,
+            Err(problem) => break unsent(problem),
+        }
+    }
 }
 
 /// How long `--wait` waits before it asks the app about its job again, having asked `asked` times:
@@ -1552,7 +1625,7 @@ pub fn only_reads(args: &[String]) -> bool {
         "songs" => alone || word(1) == "report" || (word(1) == "find" && !args.iter().any(|w| w == "--import")),
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
-        | "songbooks" => true,
+        | "songbooks" | "until" => true,
         "values" => true,
         "value" => args.len() == 2 && word(1) == "list",
         "sources" => alone,
@@ -1620,7 +1693,7 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
     match word(0).as_str() {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
-        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
+        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" | "until" => false,
         // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
         // muting a mic costs it no drawing. Nor does a deck's page turned from one of its keys;
         // Settings › Integrations draws itself again when what it shows of them changes
@@ -1886,8 +1959,19 @@ fn send_within(
     mcp: Option<&McpCall>,
     most: Option<Duration>,
 ) -> Result<Reply, String> {
-    let request = Request { v: SENT, args: args.to_vec(), mcp: mcp.cloned(), id: None, key: None };
-    let probe = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+    let request = Request { v: SENT, args: args.to_vec(), mcp: mcp.cloned(), ..Request::default() };
+    send_request(at, &request, most)
+}
+
+/// Sends a whole request (one with more than words: `if_rev`, as version 3) and reads its reply,
+/// as [`send_within`] does.
+fn send_request(
+    at: impl FnOnce() -> Option<PathBuf>,
+    request: &Request,
+    most: Option<Duration>,
+) -> Result<Reply, String> {
+    let args = &request.args;
+    let probe = serde_json::to_string(request).map_err(|e| e.to_string())?;
     if probe.len() as u64 >= MAX_REQUEST {
         return Err(format!(
             "That command is {} KB; one may be at most {} KB. Give long words in a file (song text SONG FILE).",
@@ -1900,6 +1984,7 @@ fn send_within(
     crate::cli_timing::mark("connected");
     // A wait for a change is answered when it is up at the latest.
     let waiting = wait_for(args).and_then(Result::ok).map_or(Duration::ZERO, |(wait, _)| wait);
+    let waiting = waiting.max(until::wait_of(args).unwrap_or_default());
     let within = most.map_or(Duration::from_secs(20) + waiting, |most| most.max(Duration::from_millis(100)));
     let _ = stream.set_read_timeout(Some(within));
     if most.is_some() {
@@ -1992,6 +2077,7 @@ const COMMANDS: &[&str] = &[
     "undo",
     "redo",
     "job",
+    "until",
     "search",
     "group",
     "hotkey",
@@ -2076,10 +2162,18 @@ What is going on
   status --wait SECONDS [--since TOKEN]
                                the same once something changes from TOKEN (status --json gives
                                one; without it, from now), or when SECONDS (up to 30) are up
+  until job N | audio|video playing|paused|stopped|at SECONDS
+                               | screen SCREEN good|starting|off|trouble
+                               | voxlive|timelychurch|canva|remote connected|disconnected
+                               [--timeout SECONDS]  answered once it is so, or refused as timeout
+                               (exit 7) when SECONDS (30 unless said, up to 60) are up
   songs | slides SONG | playlists | playlist [NAME] | media | themes | screens
   timers | messages | props | macros | audio | menu
   slides item N [in PLAYLIST]  the slides of a playlist's item N: a song, or a saved Bible passage
   slides SONG --full           every slide with its objects and looks (as slide SONG N), in one go
+  playlists --rev | themes --rev
+                               the same, each with its revision, as songs, screens, stage
+                               layouts and song info give theirs (for --if-rev, below)
 
 Running the show
   next | previous (or back) | first | last
@@ -2605,6 +2699,10 @@ AI assistants (answered by sp itself, without the app; docs/mcp.md)
 Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several
 things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can
 also be named by its id, as song info and the JSON replies give it.
+
+A change sent with --if-rev KIND:ID=REV (KIND song, playlist, theme, screen or layout; a
+playlist by its name) is done only while that thing is at the revision REV a list gave; else it
+is refused as changed (exit 5), and nothing is done.
 ";
 
 /// `job N`'s reply: how the job went, that it is still going, or that this run has no such job.
@@ -2899,6 +2997,9 @@ impl crate::App {
                 return reply;
             }
         }
+        // The things as they were, to name in the reply what the command changed (not for a
+        // read, nor for live values set many times a second).
+        let before = (!only_reads(args) && !crate::live_values::is_reading(args)).then(|| self.revs_before());
         let result = match word.as_str() {
             "" | "help" => Ok(Reply::done(HELP.trim_end())),
             // `status --wait …` comes here only to be answered at once: something changed since
@@ -2939,7 +3040,11 @@ impl crate::App {
             "catalog" => self.ctl_catalog(args),
             "songbooks" => self.ctl_songbooks(),
             "songbook" => self.ctl_songbook(args),
-            "themes" => Ok(self.ctl_named_list("themes", |s| s.theme_names.clone())),
+            "themes" => Ok(if args.get(1).is_some_and(|word| word == "--rev") {
+                self.ctl_themes_with_revs()
+            } else {
+                self.ctl_named_list("themes", |s| s.theme_names.clone())
+            }),
             "screens" => Ok(self.ctl_screens()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
@@ -3033,6 +3138,7 @@ impl crate::App {
             "bible" => self.ctl_bible(args),
             "song" => self.ctl_song(args),
             "job" => self.ctl_job(args),
+            "until" => self.ctl_until(args),
             "search" => self.ctl_search(&rest(args, 1)),
             "group" => self.ctl_group(args),
             "hotkey" => self.ctl_hotkey(args),
@@ -3101,6 +3207,10 @@ impl crate::App {
             reply.text.push_str(&said);
             reply.warn(Warning::NotSaved, said);
             reply.put("applied", serde_json::json!(true));
+        }
+        // What it made, changed or removed, each with its new revision (`revs`).
+        if let Some(before) = before.filter(|_| reply.ok) {
+            self.name_changes(before, &mut reply);
         }
         reply
     }
@@ -3988,15 +4098,35 @@ impl crate::App {
             .iter()
             .enumerate()
             .map(|(place, (at, title))| {
+                let song = self.show.presentations().get(*at);
                 serde_json::json!({
                     "number": place + 1,
                     "title": title,
-                    "id": self.show.presentations().get(*at).map(|song| song.id),
+                    "id": song.map(|song| song.id),
+                    "rev": song.map(revs::song_rev),
                     "changed_outside": waiting(*at),
                 })
             })
             .collect();
         Reply::with(numbered(&names), serde_json::json!(data))
+    }
+
+    /// `themes --rev`: the names, and each theme's id and revision, for `if_rev`.
+    fn ctl_themes_with_revs(&self) -> Reply {
+        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else {
+            return Reply::with("", serde_json::json!({"names": [], "themes": []}));
+        };
+        // In the order `themes` numbers them.
+        let themes: Vec<serde_json::Value> = state
+            .theme_names
+            .iter()
+            .zip(&state.theme_ids)
+            .map(|(name, id)| {
+                let rev = self.themes.iter().find(|theme| theme.id == *id).map(revs::rev_of);
+                serde_json::json!({"id": id, "name": name, "rev": rev})
+            })
+            .collect();
+        Reply::with(numbered(&state.theme_names), serde_json::json!({"names": state.theme_names, "themes": themes}))
     }
 
     fn ctl_named_list(&self, _kind: &str, names: impl Fn(&crate::home::HomeState) -> Vec<String>) -> Reply {
@@ -4296,6 +4426,9 @@ impl crate::App {
                 let format = crate::screens::decklink_format(screen, &state.decklink);
                 serde_json::json!({
                     "name": screen.name,
+                    // Its own id, and its revision, for `if_rev`.
+                    "id": screen.id,
+                    "rev": revs::rev_of(screen),
                     "kind": if audience { "audience" } else { "stage" },
                     "doing": doing,
                     "shown": shown_now,
@@ -4431,7 +4564,11 @@ impl crate::App {
         let names: Vec<String> =
             state.map(|s| s.services.list.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
         let data = if with_rev {
-            serde_json::json!({"names": names, "rev": state.map(|s| s.services.order_rev())})
+            // Each playlist's own revision too (its items'), for `if_rev`.
+            let playlists: Vec<serde_json::Value> = state
+                .map(|s| s.services.list.iter().map(|p| serde_json::json!({"name": p.name, "rev": p.rev()})).collect())
+                .unwrap_or_default();
+            serde_json::json!({"names": names, "rev": state.map(|s| s.services.order_rev()), "playlists": playlists})
         } else {
             serde_json::json!(names)
         };
@@ -6633,6 +6770,7 @@ mod tests {
             ("undo", true),
             ("redo", true),
             ("job", false),
+            ("until", false),
             ("search", false),
             ("group", true),
             ("hotkey", true),
@@ -6842,6 +6980,7 @@ mod tests {
             mcp: mcp.then(super::McpCall::default),
             id: Some(id),
             key: key.map(str::to_owned),
+            ..Request::default()
         };
         let made = request(&["playlist", "new", "Sunday"], serde_json::json!(7), Some(&key), false);
         let (id, keyed) = begin(&made).expect("begun");
@@ -7067,8 +7206,7 @@ mod tests {
 
     #[test]
     fn requests_and_replies_round_trip_as_lines_of_json() {
-        let request =
-            Request { v: PROTOCOL, args: names(&["go", "Amazing Grace", "3"]), mcp: None, id: None, key: None };
+        let request = Request { v: PROTOCOL, args: names(&["go", "Amazing Grace", "3"]), ..Request::default() };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains('\n'));
         let back: Request = serde_json::from_str(&text).unwrap();
@@ -7119,11 +7257,8 @@ mod tests {
     fn request_at(path: &Path, words: &[&str]) -> UnixStream {
         let mut stream = UnixStream::connect(path).expect("connected");
         stream.set_read_timeout(Some(Duration::from_secs(3))).expect("reply timeout");
-        serde_json::to_writer(
-            &mut stream,
-            &Request { v: PROTOCOL, args: names(words), mcp: None, id: None, key: None },
-        )
-        .expect("request");
+        serde_json::to_writer(&mut stream, &Request { v: PROTOCOL, args: names(words), ..Request::default() })
+            .expect("request");
         stream.write_all(b"\n").expect("end of request");
         stream
     }
@@ -7310,9 +7445,13 @@ mod tests {
         assert_eq!(*heard.lock().unwrap(), vec![Some(call.clone()), None], "sp's own requests carry no mark");
         // What the server sends is version 2 with the mark: an app that knows only version 1
         // refuses it, as this one refuses version 1.
-        let sent =
-            serde_json::to_string(&Request { v: SENT, args: names(&["status"]), mcp: Some(call), id: None, key: None })
-                .unwrap();
+        let sent = serde_json::to_string(&Request {
+            v: SENT,
+            args: names(&["status"]),
+            mcp: Some(call),
+            ..Request::default()
+        })
+        .unwrap();
         assert!(sent.contains("\"v\":2") && sent.contains("\"mcp\""), "{sent}");
         let mut stream = UnixStream::connect(&path).expect("connected");
         let old = "{\"v\": 1, \"args\": [\"next\"], \"mcp\": {\"tool\": \"next_slide\", \"asked\": true}}\n";

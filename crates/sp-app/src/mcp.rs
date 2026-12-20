@@ -113,6 +113,16 @@ impl crate::App {
             }),
             None => Err((Code::NotReady, "SoftPresenter is still starting; try again in a moment.".to_owned())),
         };
+        // Done only if what it names is as the assistant read it (`if_rev`); a check carries
+        // nothing out, so it has nothing to compare.
+        if decided.is_ok()
+            && !call.check
+            && let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref())
+        {
+            crate::applog::event("mcp", &format!("{tool}: not done (changed since it was read)"));
+            let _ = reply.send(refused);
+            return;
+        }
         match decided {
             Err((code, why)) => {
                 crate::applog::event("mcp", &format!("{tool}: refused ({})", policy::refusal_word(&why)));

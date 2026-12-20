@@ -26,6 +26,7 @@ impl Backend for FakeBackend {
         _caller: super::super::Caller,
         _args: Vec<String>,
         _expect: Option<Expect>,
+        _if_rev: Option<serde_json::Value>,
         _ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         self.0.asked_more.store(true, Ordering::Release);

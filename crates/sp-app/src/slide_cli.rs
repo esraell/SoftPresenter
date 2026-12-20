@@ -84,18 +84,22 @@ impl crate::App {
     fn ctl_slide_show(&mut self, args: &[String]) -> Result<Reply, String> {
         let json = args.iter().any(|w| w == "--json");
         let words: Vec<String> = args.iter().filter(|w| *w != "--json").cloned().collect();
-        let (read, number) = match item_words(&words, true) {
+        let (read, number, of_song) = match item_words(&words, true) {
             Some(parsed) => {
                 let (item, slide, list) = parsed?;
-                (self.read_item(item, list.as_deref())?, slide.unwrap_or(0).to_string())
+                (self.read_item(item, list.as_deref())?, slide.unwrap_or(0).to_string(), false)
             }
             None => {
                 let [song, number] = words.as_slice() else { return Err(SLIDE_USAGE.to_owned()) };
-                (self.read_song(song)?, number.clone())
+                (self.read_song(song)?, number.clone(), true)
             }
         };
         let index = slide_number(&number, read.presentation.slide_count())?;
         let (text, mut data) = self.slide_facts(&read, index)?;
+        // A song's slide read by the song: the song's revision, for `--if-rev` on a change to it.
+        if of_song {
+            data["rev"] = serde_json::json!(crate::control::revs::song_rev(&read.presentation));
+        }
         if json && let Some(slide) = read.presentation.slide(index).map(|(_, slide)| slide) {
             data["raw"] = serde_json::to_value(without_costly_addresses(slide)).unwrap_or_default();
         }
@@ -564,7 +568,11 @@ impl crate::App {
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         let Some(file) = file else {
             let text = sp_model::to_song_text(&presentation);
-            return Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text})));
+            let rev = crate::control::revs::song_rev(&presentation);
+            return Ok(Reply::with(
+                text.clone(),
+                serde_json::json!({"song": presentation.title, "text": text, "rev": rev}),
+            ));
         };
         self.only_at_the_computer(crate::remote::policy::AtComputer::SongWordsFile)?;
         // The file named by its name alone in replies (the client sends the whole path).

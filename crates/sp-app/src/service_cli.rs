@@ -851,7 +851,8 @@ impl crate::App {
                 format!("  loops to the first slide: {}", if presentation.loops { "yes" } else { "no" }),
             ];
             let data = serde_json::json!({
-                "title": presentation.title, "id": presentation.id, "slides": presentation.slide_count(),
+                "title": presentation.title, "id": presentation.id, "rev": crate::control::revs::song_rev(&presentation),
+                "slides": presentation.slide_count(),
                 "theme": theme, "transition": presentation.transition, "loops": presentation.loops,
                 "artist": c.artist, "author": c.author, "publisher": c.publisher, "year": c.year, "ccli": c.ccli_song,
             });

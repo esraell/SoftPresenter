@@ -966,6 +966,27 @@ impl crate::App {
         self.publish_state(Pass::Command);
     }
 
+    /// Right after a page's command, before its reply is sent: its change goes to the pages now,
+    /// so the version the reply carries (`data.state.version`) has it. When it changed something
+    /// kept (`kept`: a playlist, a song, a theme), every part goes, the seldom-changing ones too
+    /// (the playlists, the library), which a command's publish otherwise leaves for their time;
+    /// what follows from the change is still the loop's to publish.
+    pub(crate) fn publish_remote_before_reply(&mut self, kept: bool) {
+        if kept && self.show_state.subscribers() > 0 {
+            self.publish_state(Pass::Connected);
+            self.remote.stir();
+        } else {
+            self.publish_state(Pass::Command);
+        }
+    }
+
+    /// The state as a page's reply gives it (`data.state`): `version`, the version of the parts
+    /// as published (the `version` snapshots and changes carry: a page that has been sent that
+    /// version or a later one has the change), and `seq`, the last event's.
+    pub(crate) fn page_state(engine: &crate::showstate::Engine) -> Value {
+        json!({"version": engine.hub().version(), "seq": engine.seq()})
+    }
+
     /// Publishes the show's state (`crate::showstate`) on this `pass`, if anything reads it (a
     /// page connected, an output) and [`Cadence::next`] says so; says when to look again. It runs
     /// whether Remote Control is on or not: an output may read it with Remote Control off.

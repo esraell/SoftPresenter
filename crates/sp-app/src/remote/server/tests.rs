@@ -20,6 +20,8 @@ const PASSWORD: &str = "right password";
 struct Fake {
     commands: Mutex<Vec<Vec<String>>>,
     expects: Mutex<Vec<Expect>>,
+    /// Each command's `if_rev`, as passed on.
+    if_revs: Mutex<Vec<Option<serde_json::Value>>>,
     refreshed: AtomicUsize,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
@@ -45,10 +47,12 @@ impl Backend for FakeBackend {
         _caller: Caller,
         args: Vec<String>,
         expect: Option<Expect>,
+        if_rev: Option<serde_json::Value>,
         _ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let _ = reply.send(answer_for(&args));
+        self.0.if_revs.lock().unwrap().push(if_rev);
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
         }
@@ -983,6 +987,33 @@ fn a_malformed_expect_is_refused_before_the_app() {
             parts: vec!["playlist".to_owned(), "live".to_owned()]
         }]
     );
+}
+
+/// A command's `if_rev` of the wrong shape is refused by the server (`bad_request`), and the app
+/// never sees it; one of the right shape is passed on as sent, for the app to compare.
+#[test]
+fn an_if_rev_of_the_wrong_shape_is_refused_before_the_app() {
+    use serde_json::json;
+
+    let test = start_test("command-if-rev");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let send = |id, if_rev| json!({"type": "command", "id": id, "args": ["next"], "if_rev": if_rev});
+        for (id, if_rev) in [(1, json!(["song:a"])), (2, json!({"song:a": 7})), (3, json!({"song:a": ""}))] {
+            page.send(tungstenite::Message::text(send(id, if_rev).to_string())).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["reply"]["ok"], false, "{reply}");
+            assert_eq!(reply["reply"]["code"], "bad_request", "{reply}");
+        }
+        assert!(test.fake.commands.lock().unwrap().is_empty());
+        let good = json!({"song:0e9a": "0123456789abcdef"});
+        page.send(tungstenite::Message::text(send(4, good.clone()).to_string())).await.expect("sent");
+        let reply = next_json(&mut page).await;
+        assert_eq!((reply["id"].clone(), reply["reply"]["ok"].clone()), (json!(4), json!(true)), "{reply}");
+        assert_eq!(*test.fake.if_revs.lock().unwrap(), [Some(good)]);
+    });
 }
 
 #[test]

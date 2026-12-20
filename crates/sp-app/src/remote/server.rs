@@ -321,6 +321,7 @@ pub trait Backend: Send + Sync + 'static {
         caller: Caller,
         args: Vec<String>,
         expect: Option<Expect>,
+        if_rev: Option<serde_json::Value>,
         ask: Option<String>,
     ) -> oneshot::Receiver<Reply>;
     /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
@@ -3324,6 +3325,12 @@ async fn take_message(
                 ));
             }
             let ask = message.get("ask").and_then(serde_json::Value::as_str).map(str::to_owned);
+            // What the change depends on, each thing with the revision it was read at; checked
+            // by the app, where the things are (`control::revs`).
+            let if_rev = message.get("if_rev").cloned();
+            if let Some(Err(shape)) = if_rev.as_ref().map(crate::control::revs::if_rev_of) {
+                return Some(reply_message(&id, &Reply::refused(Code::BadRequest, shape)));
+            }
             // Every page's commands together are counted too: the app carries each out.
             if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(
@@ -3342,7 +3349,7 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args, expect, ask);
+            let answer = shared.backend.command(caller.clone(), args, expect, if_rev, ask);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

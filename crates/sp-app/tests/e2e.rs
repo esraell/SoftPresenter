@@ -9420,6 +9420,13 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(reply["reply"]["ok"], true, "{reply}");
     assert!(change.is_some(), "a change carrying what is on screen came");
     copy.assert_live("Sample song", 2);
+    // The reply says the version of the state with its change in (published before it was sent):
+    // later than the snapshot's, and the change that carried it is at that version or before.
+    let version = reply["reply"]["data"]["state"]["version"].as_u64().unwrap_or_else(|| panic!("a version: {reply}"));
+    assert!(reply["reply"]["data"]["state"]["seq"].is_u64(), "{reply}");
+    assert!(version > snapshot["version"].as_u64().unwrap_or(u64::MAX), "{reply} after {}", snapshot["version"]);
+    let changed_at = change.as_ref().and_then(|change| change["version"].as_u64()).expect("the change's version");
+    assert!(changed_at <= version, "the change ({changed_at}) is in the version the reply gave ({version})");
     // What a page may not do is refused before it reaches the app.
     page.send(&mut socket, serde_json::json!({"type": "command", "id": 8, "args": ["remote", "off"]}));
     let refused = page.receive_type(&mut socket, "reply");
@@ -9561,6 +9568,51 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     };
     assert_eq!(closed, Some(4000), "the page's socket closes with 4000 (disconnected)");
     copy.refused(&["remote", "disconnect", id], "See Pages connected in sp remote.");
+
+    // A change to something kept (a playlist made) sends the seldom-changing parts with it before
+    // its reply: the playlists, with the new one, come at the reply's version or before.
+    page.send(&mut socket, serde_json::json!({"type": "command", "id": 70, "args": ["playlist", "new", "Page Made"]}));
+    let (mut made, mut listed_at) = (None, None);
+    for _ in 0..200 {
+        let message = page.receive(&mut socket).unwrap_or_else(|code| panic!("closed ({code:?}) before the reply"));
+        match message["type"].as_str() {
+            Some("reply") if message["id"] == 70 => made = Some(message),
+            Some("change") if message["parts"]["playlists"].to_string().contains("Page Made") => {
+                listed_at = message["version"].as_u64();
+            }
+            _ => {}
+        }
+        if made.is_some() && listed_at.is_some() {
+            break;
+        }
+    }
+    let made = made.expect("the reply to playlist new");
+    assert_eq!(made["reply"]["ok"], true, "{made}");
+    let made_version =
+        made["reply"]["data"]["state"]["version"].as_u64().unwrap_or_else(|| panic!("a version: {made}"));
+    let listed_at = listed_at.expect("a change with the new playlist in the playlists part");
+    assert!(
+        listed_at <= made_version,
+        "the playlists ({listed_at}) are in the version the reply gave ({made_version})"
+    );
+    // A change that relies on a revision the playlist is no longer at is refused, and not done.
+    let stale = serde_json::json!({"type": "command", "id": 71, "args": ["playlist", "rename", "Page Made", "to", "Renamed"],
+        "if_rev": {"playlist:Page Made": "0"}});
+    page.send(&mut socket, stale);
+    let refused = loop {
+        let message = page.receive(&mut socket).unwrap_or_else(|code| panic!("closed ({code:?}) before the reply"));
+        if message["type"] == "reply" && message["id"] == 71 {
+            break message;
+        }
+    };
+    assert_eq!(
+        (refused["reply"]["ok"].as_bool(), refused["reply"]["code"].as_str()),
+        (Some(false), Some("changed")),
+        "{refused}"
+    );
+    assert_eq!(refused["reply"]["data"]["moved"], serde_json::json!(["playlist:Page Made"]), "{refused}");
+    let names = copy.ok(&["playlists"]).data;
+    assert!(names.to_string().contains("Page Made") && !names.to_string().contains("Renamed"), "nothing done: {names}");
 
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");

@@ -3906,6 +3906,8 @@ struct App {
     _control: std::sync::Arc<std::sync::Mutex<Option<control::Listening>>>,
     /// `status --wait`s held until something changes or their time is up.
     waiting: Vec<control::Waiter>,
+    /// `until`s from the command socket, held until each holds or its time is up.
+    untils: Vec<control::until::Held>,
     /// Replies to `audio play` (and `audio next`, `audio previous`) held until the track is
     /// heard or can't be played (`answer_audio`), while the window goes on.
     held_audio: Vec<control::AudioReply>,
@@ -7880,6 +7882,10 @@ impl App {
         // the deck aren't, which keeps their presses as quick as they were.
         // (Not for values set many times a second: `status` each time would cost more than the set.)
         let wants_state = matches!(by, By::CommandLine) && !live_values::is_reading(args);
+        // A remote page's reply is sent once its change is published, with the version that has
+        // it (`data.state`, stamped by `remote_event`), so the page can tell when it shows.
+        let page = self.remote_call;
+        let mut published = false;
         self.history.by = by;
         let mut reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
@@ -7928,6 +7934,15 @@ impl App {
             }
         } else {
             log_command(args, from, reply.ok);
+            if page && changed && !live_values::is_reading(args) {
+                let kept = reply
+                    .data
+                    .get("changed")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|list| list.iter().any(serde_json::Value::is_object));
+                self.publish_remote_before_reply(kept);
+                published = true;
+            }
             send(reply);
         }
         // A box following a main desk that has gone gets its own show back at the first command
@@ -7947,7 +7962,7 @@ impl App {
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
         // more on a computer that draws with its processor). A refusal changed nothing.
-        if changed {
+        if changed && !published {
             self.publish_remote_after_command();
         }
     }
@@ -8854,6 +8869,8 @@ impl App {
         if let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job) {
             *kept = Some(result);
         }
+        // An `until job N` held for it is answered now.
+        self.answer_untils(false);
     }
 
     /// The Bibles window's Install from File…: the system's window for choosing a file, then
@@ -17070,6 +17087,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.answer_untils(true);
         self.tick_rooms(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
@@ -17718,7 +17736,14 @@ impl App {
                 // A wait for a change, with nothing changed yet, is held and answered later
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };
+                // An `until` that doesn't hold yet the same (`answer_untils`).
+                let Some(incoming) = self.hold_until(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
+                // A change sent with `if_rev` is done only if what it names is as it was read.
+                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref()) {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 // When the command was carried out, for a reply held after it and sent later (a
                 // track or camera asked to play): the timing a tester may ask for says the hold apart
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
@@ -18515,6 +18540,8 @@ impl App {
         let retry_at = self.retries.next();
         // `status --wait`s held: answered now if anything changed, or their time is up.
         let waiting_at = self.answer_waiting();
+        // `until`s held: answered once each holds, or its time is up.
+        let untils_at = self.answer_untils(false);
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
@@ -18581,6 +18608,7 @@ impl App {
             (cycle_at, "a media playlist"),
             (folders_at, "media folders"),
             (waiting_at, "status waits"),
+            (untils_at, "until"),
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (rooms_at, "room attaches"),
@@ -19399,6 +19427,7 @@ fn main() -> ExitCode {
         update_outcome: None,
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
+        untils: Vec::new(),
         held_audio: Vec::new(),
         audio_reply_due: None,
         held_capture: Vec::new(),
