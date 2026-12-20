@@ -2698,6 +2698,21 @@ pub(crate) fn find_media(bin: &[sp_model::MediaItem], typed: &str) -> Result<usi
     find_by_id("media item", &names, &ids, typed)
 }
 
+/// The media bin's items the words name: several at once (`1,3,5`, `2-4`, `#ID`s, found whole
+/// before anything changes: `commands::ids`), or one by its id, number or name, found as it
+/// always was. In the bin's order, each once.
+pub(crate) fn find_media_many(bin: &[sp_model::MediaItem], words: &[String]) -> Result<Vec<usize>, String> {
+    // One thing is found as it always was (a name before a number).
+    match crate::commands::ids::picks(words).filter(|picks| crate::commands::ids::names_several(picks)) {
+        Some(picks) => {
+            let names: Vec<String> = bin.iter().map(|item| item.name.clone()).collect();
+            let ids: Vec<sp_model::Uuid> = bin.iter().map(|item| item.id).collect();
+            crate::commands::ids::resolve("media item", &names, &ids, &picks)
+        }
+        None => find_media(bin, &words.join(" ")).map(|at| vec![at]),
+    }
+}
+
 /// What `playlist add` and `bible … --add` say once the song or passage (`title`) went into the
 /// playlist (`list`), which has it at `places` now (from 0, in order): when it had it already, it
 /// went in again, and the reply says so and where each is, so a script run twice is noticed:
@@ -5114,14 +5129,37 @@ impl crate::App {
                 let yes = args.iter().any(|w| w == "--yes");
                 let words: Vec<String> =
                     args.get(2..).unwrap_or_default().iter().filter(|w| *w != "--yes").cloned().collect();
-                let at = crate::control::find_media(self.show.media(), &words.join(" "))?;
-                let name = self.show.media()[at].name.clone();
+                // One, or several (`1,3,5`, `2-4`, `#ID`s), each found before anything goes.
+                let several = crate::commands::ids::picks(&words)
+                    .is_some_and(|picks| crate::commands::ids::names_several(&picks));
+                let places = find_media_many(self.show.media(), &words)
+                    .map_err(|problem| if several { format!("{problem} Nothing was deleted.") } else { problem })?;
+                let items: Vec<(sp_model::Uuid, String)> =
+                    places.iter().map(|at| (self.show.media()[*at].id, self.show.media()[*at].name.clone())).collect();
+                let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
+                let name = match names.as_slice() {
+                    [one] => (*one).to_owned(),
+                    many => format!("{} items ({})", many.len(), many.join(", ")),
+                };
                 if !yes {
                     return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
                 }
-                self.with_state(|state| state.media_request = Some(crate::home::MediaRequest::Delete(vec![at])));
+                self.with_state(|state| state.media_request = Some(crate::home::MediaRequest::Delete(places.clone())));
                 self.handle_media_request();
-                Ok(Reply::done(format!("Deleted {name} from the media bin (the file stays where it is).")))
+                let mut reply = Reply::done(match names.as_slice() {
+                    [one] => format!("Deleted {one} from the media bin (the file stays where it is)."),
+                    many => format!(
+                        "Deleted {} items from the media bin: {} (the files stay where they are).",
+                        many.len(),
+                        many.join(", ")
+                    ),
+                });
+                for (place, (id, name)) in places.iter().zip(&items) {
+                    reply.changed(serde_json::json!({
+                        "kind": "media", "id": id, "name": name, "was": place + 1, "removed": true,
+                    }));
+                }
+                Ok(reply)
             }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
             // a video or an input; the names as they were beside.

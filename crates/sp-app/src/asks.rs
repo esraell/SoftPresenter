@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::App;
 use crate::commands::ids::find as find_by_id;
-use crate::control::{Reply, find, find_media};
+use crate::control::{Reply, find, find_media_many};
 use crate::home::cant_undo;
 use crate::i18n::{quoted, t, tf};
 
@@ -132,12 +132,18 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
         }
         ("media", "delete") => {
-            let item = app.and_then(|app| {
+            // One item, or several (`1,3`, `2-4`, `#ID`s): each by its id, so the yes is for them.
+            let given: Vec<String> = rest.iter().filter(|word| *word != "--yes").cloned().collect();
+            let items = app.map_or_else(Vec::new, |app| {
                 let bin = app.show.media();
-                find_media(bin, &typed).ok().map(|at| &bin[at])
+                find_media_many(bin, &given).map(|found| found.iter().map(|at| &bin[*at]).collect()).unwrap_or_default()
             });
-            target = item.map(|item| item.id.to_string());
-            let name = quoted(item.map_or(typed.as_str(), |item| &item.name));
+            target =
+                (!items.is_empty()).then(|| items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>().join(","));
+            let name = match items.as_slice() {
+                [] => quoted(typed.as_str()),
+                many => many.iter().map(|item| quoted(&item.name)).collect::<Vec<_>>().join(", "),
+            };
             (
                 tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
                 cant_undo(t("dialogs.delete_media.note", "The file stays where it is on your Mac.")),
