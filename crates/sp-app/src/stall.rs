@@ -247,17 +247,24 @@ pub fn watch() {
                 std::thread::sleep(LOOK_EVERY);
                 let now = now_ms();
                 let (since, doing, ended) = MARKS.seen();
+                // Work of the system's own that ended (see `Ping`), beside the app's own.
+                let system: Option<(u64, Doing)> = None;
                 #[cfg(target_os = "macos")]
-                let (since, doing, ended) = if QUITTING.load(Relaxed) {
-                    (since, doing, ended)
+                let (since, doing, system) = if QUITTING.load(Relaxed) {
+                    (since, doing, system)
                 } else {
-                    let (since, doing, ended, send) = ping.fold(now, ping::answered(), since, doing, ended);
+                    let (since, doing, system, send) = ping.fold(now, ping::answered(), since, doing);
                     if send {
                         ping::send();
                     }
-                    (since, doing, ended)
+                    (since, doing, system)
                 };
-                let lines = watched().get_or_insert_with(Watch::default).look(now, since, doing, ended);
+                let lines = watched().get_or_insert_with(Watch::default).look(
+                    now,
+                    since,
+                    doing,
+                    ended.into_iter().chain(system),
+                );
                 for line in lines {
                     applog::event("stall", &line);
                 }
@@ -292,21 +299,13 @@ struct Ping {
 
 #[cfg(target_os = "macos")]
 impl Ping {
-    /// What the marks say (`since`, `doing`, `ended`), with work the block found outside them
-    /// added: a block still waiting while none of the app's own work goes on is work since it
-    /// was put there, inside the system's; one that ran late (`answered`: when the last block
-    /// ran) is work that ended, unless the app's own work held it up. That is said even if the
-    /// app's own work has begun since (as it does at once, after a long hold): work of the app's
-    /// that ended unseen by the looks before is shorter than a look, too short to be said. Also
-    /// says whether to put a block there now.
-    fn fold(
-        &mut self,
-        now: u64,
-        answered: u64,
-        since: u64,
-        doing: Doing,
-        ended: Option<(u64, Doing)>,
-    ) -> (u64, Doing, Option<(u64, Doing)>, bool) {
+    /// What the marks say of the work going on (`since`, `doing`), with work the block found
+    /// outside them: a block still waiting while none of the app's own work goes on is work
+    /// since it was put there, inside the system's; one that ran late (`answered`: when the last
+    /// block ran) is work that ended, unless the app's own work held it up. That is said even if
+    /// the app's own work has begun since (as it does at once, after a long hold), beside any
+    /// work of the app's own that ended. Also says whether to put a block there now.
+    fn fold(&mut self, now: u64, answered: u64, since: u64, doing: Doing) -> (u64, Doing, Option<(u64, Doing)>, bool) {
         if let Some(sent) = self.sent {
             if answered >= sent {
                 self.sent = None;
@@ -322,14 +321,14 @@ impl Ping {
                 self.sent = Some(now);
                 self.covered = false;
             } else {
-                return (sent, Doing::System, ended, false);
+                return (sent, Doing::System, None, false);
             }
         }
         let send = self.sent.is_none() && since == 0 && now.saturating_sub(self.last_sent) >= PING_EVERY_MS;
         if send {
             (self.sent, self.covered, self.last_sent) = (Some(now), false, now);
         }
-        (since, doing, ended, send)
+        (since, doing, None, send)
     }
 }
 
@@ -378,7 +377,13 @@ struct Watch {
 impl Watch {
     /// What to say now, at `now`, of the work that began at `since` (nought: none), inside
     /// `doing`, and of the long work that `ended` since the last look.
-    fn look(&mut self, now: u64, since: u64, doing: Doing, ended: Option<(u64, Doing)>) -> Vec<String> {
+    fn look(
+        &mut self,
+        now: u64,
+        since: u64,
+        doing: Doing,
+        ended: impl IntoIterator<Item = (u64, Doing)>,
+    ) -> Vec<String> {
         let mut said = Vec::new();
         // The minute's count of long work that came again is said by the clock, so the last of
         // it is said too when no more comes.
@@ -392,7 +397,7 @@ impl Watch {
             // A minute with none ends it: the next is said in full again.
             *again = Again { said_at: if again.count > 0 { now } else { 0 }, ..Again::default() };
         }
-        if let Some((took, inside)) = ended {
+        for (took, inside) in ended {
             let again = &mut self.again[inside as usize];
             // Work long enough to be said as it went on is said in full each time.
             if again.said_at == 0 || took >= SO_FAR_EVERY_MS {
@@ -637,7 +642,7 @@ mod tests {
             if at >= 27_300 && answered < 27_300 && sent.last().is_some_and(|sent| *sent < 27_300) {
                 answered = 27_300;
             }
-            let (since, doing, ended, send) = ping.fold(at, answered, 0, Doing::Unknown, None);
+            let (since, doing, ended, send) = ping.fold(at, answered, 0, Doing::Unknown);
             if send {
                 sent.push(at);
                 if !held {
@@ -665,27 +670,41 @@ mod tests {
     #[test]
     fn the_apps_own_work_holding_the_block_is_said_by_the_marks_only() {
         let mut ping = Ping::default();
-        assert!(ping.fold(1_000, 0, 0, Doing::Unknown, None).3, "a block is put there");
+        assert!(ping.fold(1_000, 0, 0, Doing::Unknown).3, "a block is put there");
         // The app's own work, from 1_100 to 9_000: the marks say it, alone.
-        assert_eq!(ping.fold(1_250, 0, 1_100, Doing::Importing, None), (1_100, Doing::Importing, None, false));
+        assert_eq!(ping.fold(1_250, 0, 1_100, Doing::Importing), (1_100, Doing::Importing, None, false));
         // It ends, and the block runs right after: nothing more is said, and the next block goes.
-        let ended = Some((7_900, Doing::Importing));
-        assert_eq!(ping.fold(9_250, 9_001, 0, Doing::Unknown, ended), (0, Doing::Unknown, ended, true));
+        assert_eq!(ping.fold(9_250, 9_001, 0, Doing::Unknown), (0, Doing::Unknown, None, true));
         // That one is held by the app's drawing, then by the system's work: counted from the
         // drawing's end.
-        assert_eq!(ping.fold(9_500, 9_001, 9_400, Doing::Drawing, None).0, 9_400);
-        assert_eq!(ping.fold(10_000, 9_001, 0, Doing::Unknown, None), (0, Doing::Unknown, None, false));
-        assert_eq!(ping.fold(10_250, 9_001, 0, Doing::Unknown, None), (10_000, Doing::System, None, false));
+        assert_eq!(ping.fold(9_500, 9_001, 9_400, Doing::Drawing).0, 9_400);
+        assert_eq!(ping.fold(10_000, 9_001, 0, Doing::Unknown), (0, Doing::Unknown, None, false));
+        assert_eq!(ping.fold(10_250, 9_001, 0, Doing::Unknown), (10_000, Doing::System, None, false));
         assert_eq!(
-            ping.fold(11_250, 11_100, 0, Doing::Unknown, None),
+            ping.fold(11_250, 11_100, 0, Doing::Unknown),
             (0, Doing::Unknown, Some((1_100, Doing::System)), false)
         );
         // Held by the system's work, then run as the app's own work begins: still said.
-        assert!(ping.fold(12_250, 11_100, 0, Doing::Unknown, None).3);
-        assert_eq!(ping.fold(12_500, 11_100, 0, Doing::Unknown, None), (12_250, Doing::System, None, false));
+        assert!(ping.fold(12_250, 11_100, 0, Doing::Unknown).3);
+        assert_eq!(ping.fold(12_500, 11_100, 0, Doing::Unknown), (12_250, Doing::System, None, false));
         assert_eq!(
-            ping.fold(21_750, 21_600, 21_650, Doing::Drawing, None),
+            ping.fold(21_750, 21_600, 21_650, Doing::Drawing),
             (21_650, Doing::Drawing, Some((9_350, Doing::System)), false)
+        );
+    }
+
+    /// Work of the app's own and of the system's that both ended since the last look are both
+    /// said, neither in place of the other.
+    #[test]
+    fn work_of_the_apps_and_of_the_systems_ending_in_one_look_are_both_said() {
+        let mut watch = Watch::default();
+        let ended = [(7_900, Doing::Importing), (9_350, Doing::System)];
+        assert_eq!(
+            watch.look(21_750, 0, Doing::Unknown, ended),
+            [
+                "the window's thread was busy 7.9 s (inside: importing songs)",
+                "the window's thread was busy 9.3 s (inside: the system's work, not the app's)",
+            ]
         );
     }
 
