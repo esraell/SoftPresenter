@@ -4184,9 +4184,28 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     copy.ok(&["go", "Hill Road", "1"]);
     copy.ok(&["group", "chorus"]);
     copy.assert_live("Hill Road", 2);
-    // A slide's words changed while it is on screen: shown at once, and saved.
-    copy.ok(&["slide", "text", "Hill Road", "2", "Sing out, the day is here"]);
+    // A slide's words changed while it is on screen follow Live Edit, as the Edit view's do:
+    // off (as at every start), saved but kept off the screens until the slide is next shown,
+    // which the reply says.
+    assert_eq!(copy.ok(&["settings"]).data["live_edit"], false, "off at the start");
+    let held = copy.ok(&["slide", "text", "Hill Road", "2", "Sing out, the day is near"]);
+    assert!(held.text.contains("Live Edit is off"), "{}", held.text);
+    assert_eq!(copy.status()["live"]["words"], "Sing out, the day is new", "held off the screens");
+    assert!(copy.ok(&["slide", "Hill Road", "2"]).text.contains("the day is near"), "but in the song");
+    copy.ok(&["go", "Hill Road", "2"]);
+    assert_eq!(copy.status()["live"]["words"], "Sing out, the day is near", "shown again, it shows the change");
+    // A change to a slide not on screen says nothing of it.
+    let other = copy.ok(&["slide", "text", "Hill Road", "3", "Evening comes, the rain is gentle"]);
+    assert!(!other.text.contains("Live Edit"), "{}", other.text);
+    // On: shown at once, and saved.
+    let on = copy.ok(&["settings", "set", "live_edit=on"]);
+    assert!(on.text.contains("Live Edit on"), "{}", on.text);
+    assert!(copy.ok(&["settings"]).text.contains("live edit: on"));
+    let shown = copy.ok(&["slide", "text", "Hill Road", "2", "Sing out, the day is here"]);
+    assert!(!shown.text.contains("Live Edit"), "{}", shown.text);
     assert_eq!(copy.status()["live"]["words"], "Sing out, the day is here");
+    copy.ok(&["settings", "set", "live_edit=off"]);
+    assert_eq!(copy.ok(&["settings"]).data["live_edit"], false);
 
     // Something on every layer.
     copy.ok(&["media", "add", &picture.to_string_lossy()]);

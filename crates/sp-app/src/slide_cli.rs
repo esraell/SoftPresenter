@@ -370,13 +370,16 @@ impl crate::App {
         changed.objects[which].set_text(&words);
         let name = object_name(&changed.objects[which]);
         let song = presentation.with_slide(index, changed).ok_or("No such slide.")?;
-        self.change_song(at, song);
-        Ok(Reply::done(format!(
-            "{}, slide {}: {name} now says \"{}\".",
-            presentation.title,
-            index + 1,
-            words.replace('\n', " / ")
-        )))
+        let held = self.edit_slides(at, song, &[index]);
+        Ok(held_off_screens(
+            Reply::done(format!(
+                "{}, slide {}: {name} now says \"{}\".",
+                presentation.title,
+                index + 1,
+                words.replace('\n', " / ")
+            )),
+            held,
+        ))
     }
 
     /// `slide style SONG N|all [OBJECT] key=value … | reset`.
@@ -411,6 +414,7 @@ impl crate::App {
         }
         let mut song = presentation.as_ref().clone();
         let mut said = Vec::new();
+        let mut touched = Vec::new();
         for index in &slides {
             let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
             let mut changed = slide.clone();
@@ -421,6 +425,7 @@ impl crate::App {
                 Some(find_object(&changed, object)?)
             };
             let Some(which) = which else { continue };
+            touched.push(*index);
             let ObjectKind::Text { text, style, spans } = &mut changed.objects[which].kind else {
                 return Err(format!("Object {} has no words to style.", which + 1));
             };
@@ -434,8 +439,8 @@ impl crate::App {
             return Err("No slide has that object.".to_owned());
         }
         let place = if slides.len() > 1 { "every slide".to_owned() } else { format!("slide {}", slides[0] + 1) };
-        self.change_song(at, song);
-        Ok(Reply::done(format!("{}, {place}: {}.", presentation.title, said.join(", "))))
+        let held = self.edit_slides(at, song, &touched);
+        Ok(held_off_screens(Reply::done(format!("{}, {place}: {}.", presentation.title, said.join(", "))), held))
     }
 
     /// `slide frame SONG N|all OBJECT x=… y=… w=… h=…`: where an object sits, in the slide's
@@ -455,6 +460,7 @@ impl crate::App {
         let reset = settings.iter().any(|w| w.eq_ignore_ascii_case("reset"));
         let mut song = presentation.as_ref().clone();
         let mut last = None;
+        let mut touched = Vec::new();
         for index in &slides {
             let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
             // With all the slides, one without that object is passed over.
@@ -464,6 +470,7 @@ impl crate::App {
                 Some(find_object(slide, Some(object))?)
             };
             let Some(which) = which else { continue };
+            touched.push(*index);
             let mut changed = slide.clone();
             let placed = theme.place_on(slide, slide.objects[which].role.as_ref());
             let target = &mut changed.objects[which];
@@ -472,7 +479,7 @@ impl crate::App {
             song = song.with_slide(*index, changed).ok_or("No such slide.")?;
         }
         let Some((name, frame, index)) = last else { return Err("No slide has that object.".to_owned()) };
-        self.change_song(at, song);
+        let held = self.edit_slides(at, song, &touched);
         // Said, though not refused: a box partly or wholly off the slide.
         let (slide_w, slide_h) = (sp_model::SLIDE_WIDTH, sp_model::SLIDE_HEIGHT);
         let outside = frame.x + frame.w <= 0.0 || frame.y + frame.h <= 0.0 || frame.x >= slide_w || frame.y >= slide_h;
@@ -485,10 +492,13 @@ impl crate::App {
             String::new()
         };
         let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        Ok(Reply::done(format!(
-            "{}, {place}: {name} at x={:.0} y={:.0} w={:.0} h={:.0}.{warning}",
-            presentation.title, frame.x, frame.y, frame.w, frame.h
-        )))
+        Ok(held_off_screens(
+            Reply::done(format!(
+                "{}, {place}: {name} at x={:.0} y={:.0} w={:.0} h={:.0}.{warning}",
+                presentation.title, frame.x, frame.y, frame.w, frame.h
+            )),
+            held,
+        ))
     }
 
     /// `slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH |
@@ -507,6 +517,7 @@ impl crate::App {
             if every { (0..presentation.slide_count()).collect() } else { vec![slide_number(number, &presentation)?] };
         let mut changed_song = presentation.as_ref().clone();
         let mut last = None;
+        let mut touched = Vec::new();
         for index in slides {
             let (_, slide) = changed_song.slide(index).ok_or("No such slide.")?;
             // With all the slides, one without that object is passed over.
@@ -524,12 +535,13 @@ impl crate::App {
                 Err(problem) => return Err(problem),
             }
             last = Some((object_name(target), link_words(target), index));
+            touched.push(index);
             changed_song = changed_song.with_slide(index, changed).ok_or("No such slide.")?;
         }
         let Some((name, words, index)) = last else { return Err("No slide has that object.".to_owned()) };
-        self.change_song(at, changed_song);
+        let held = self.edit_slides(at, changed_song, &touched);
         let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        Ok(Reply::done(format!("{}, {place}: {}", presentation.title, follows(&name, &words))))
+        Ok(held_off_screens(Reply::done(format!("{}, {place}: {}", presentation.title, follows(&name, &words))), held))
     }
 
     /// `song text SONG [FILE]`: the song as song text, or its words replaced from a file. Its
@@ -568,9 +580,23 @@ impl crate::App {
         Ok(Reply::done(format!("{} now has the words from {shown}: {count} slides.", presentation.title)))
     }
 
+    /// Puts a song whose slides at `slides` had their objects changed from the command line (their
+    /// words, look, place or links, as the Edit view's inspector changes them) in its place as the
+    /// Edit view puts its changes (`put_song_as_edited`): it can be undone, it is saved, and a
+    /// slide of it on screen changes there only with Live Edit on, from `sp`, a page and an
+    /// assistant alike. The words its reply adds when one of those slides is on screen and the
+    /// screens keep it as it was until it is next shown.
+    fn edit_slides(&mut self, at: usize, song: Presentation, slides: &[usize]) -> Option<&'static str> {
+        let on_screen = self.show.live().is_some_and(|live| live.presentation == at && slides.contains(&live.slide));
+        let shown = self.put_song_as_edited(at, song);
+        (on_screen && !shown).then_some(crate::object_cli::HELD_OFF_SCREENS)
+    }
+
     /// Puts a song changed from the command line in its place, as a change in the window is
     /// put: it can be undone (from the Service view, or the Edit view's undo), it is saved, its
-    /// pictures are drawn again, an editor open on it shows it, and the screens show it at once.
+    /// pictures are drawn again, an editor open on it shows it, and the screens show it at once
+    /// (a change to the objects of its slides goes through `edit_slides`, which follows Live
+    /// Edit).
     pub(crate) fn change_song(&mut self, at: usize, song: Presentation) {
         let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
         self.remember_for_undo(at);
@@ -592,6 +618,15 @@ impl crate::App {
         }
         self.refresh_output();
     }
+}
+
+/// A reply with, after its words, those saying the change waits off the screens (`held`).
+fn held_off_screens(mut reply: Reply, held: Option<&str>) -> Reply {
+    if let Some(held) = held {
+        reply.text.push(' ');
+        reply.text.push_str(held);
+    }
+    reply
 }
 
 const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=, slide link SONG N|all OBJECT fields|picture|fill|show-when|off …";

@@ -16,6 +16,11 @@ use crate::control::{Reply, find};
 use crate::editor::EditDraft;
 use crate::removed::{ObjectsOf, Removed};
 
+/// What a reply says when a change to a song's slide on screen is kept off the screens until the
+/// slide is next shown, as the Edit view keeps one while Live Edit is off.
+pub(crate) const HELD_OFF_SCREENS: &str =
+    "It is on screen: the screens show the change when it is next shown (Live Edit is off).";
+
 /// The kinds `object add` makes, as the editors' Add menu has them.
 const ADD_WORDS: &str = "text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT";
 
@@ -392,8 +397,7 @@ impl App {
                 let changed = presentation.with_slide(slide, opened.draft.slide.clone())?;
                 let live = self.show.live() == Some(sp_engine::SlideRef { presentation: song, slide });
                 let shown = self.put_song_as_edited(song, changed);
-                (live && !shown)
-                    .then_some("It is on screen: the screens show the change when it is next shown (Live Edit is off).")
+                (live && !shown).then_some(HELD_OFF_SCREENS)
             }
             Place::Prop { at } => {
                 let now = opened.draft.slide.clone();
@@ -458,7 +462,7 @@ impl App {
     /// be undone, it is saved, its pictures are drawn again, an editor open on it shows it, and
     /// a slide of it on screen changes there only with Live Edit on. True when the screens show
     /// the change now.
-    fn put_song_as_edited(&mut self, at: usize, song: sp_model::Presentation) -> bool {
+    pub(crate) fn put_song_as_edited(&mut self, at: usize, song: sp_model::Presentation) -> bool {
         let ids: Vec<Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
         self.remember_for_undo(at);
         self.note_song_step();

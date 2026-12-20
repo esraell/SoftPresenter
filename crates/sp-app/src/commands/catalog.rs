@@ -764,6 +764,8 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "room_name", value: ANY_WORD },
     // Settings › Keys › Show keys on buttons, and the switch at the foot of the key list.
     Key { key: "keys_on_buttons", value: ON_OFF_VALUE },
+    // The Edit view's Live Edit, off again at every start, as its checkbox is.
+    Key { key: "live_edit", value: ON_OFF_VALUE },
 ];
 
 const BIBLE_OPTIONS_KEYS: &[Key] = &[
@@ -3511,6 +3513,7 @@ pub const CATALOG: &[Spec] = &[
             "settings set transition=push:0.6:from-left",
             "settings set end_look_mark=bullet end_look_size=120",
             "settings set church_languages=ru,en",
+            "settings set live_edit=on",
         ]),
     // The window's language is the operator's: a page never changes it.
     row("settings.set-language", Settings, &["settings", "set"], Configure, Admin)

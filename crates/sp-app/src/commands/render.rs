@@ -1531,6 +1531,8 @@ pub const SECTIONS: &[Section] = &[
                     "draw everything, in %)",
                     "room_name=NAME (on a screens-only copy's waiting screen)",
                     "keys_on_buttons=on|off (a tag beside each button with its key)",
+                    "live_edit=on|off (the Edit view's Live Edit: a change to a slide",
+                    "on screen shows there at once; off at every start)",
                 ],
             ),
             line("keys", &["keys"], &["every show key and what it does, the key layout and the click"]),

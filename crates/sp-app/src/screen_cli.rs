@@ -870,7 +870,7 @@ impl crate::App {
                      ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table \
                      slide_size=small|medium|large columns=2-7 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
-                     keys_on_buttons=on|off";
+                     keys_on_buttons=on|off live_edit=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -913,11 +913,22 @@ impl crate::App {
                     if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
                 ),
                 format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
+                format!(
+                    "live edit: {}",
+                    if state.live_edit {
+                        "on (a change to a slide on screen shows there at once; off again when SoftPresenter quits)"
+                    } else {
+                        "off (a change to a slide on screen shows there when it is next shown)"
+                    }
+                ),
             ];
             let mut data = serde_json::to_value(&prefs).unwrap_or_default();
             // The size as View › Size names it (`null` when `columns` says how many go across).
             data["slide_size"] = serde_json::json!(prefs.slide_size.map(|size| SLIDE_SIZE_NAMES[size_step(size)]));
             data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
+            // The Edit view's Live Edit: the window's own, until the app quits, not kept with the
+            // settings.
+            data["live_edit"] = serde_json::json!(state.live_edit);
             return Ok(Reply::with(lines.join("\n"), data));
         }
         if !args[1].eq_ignore_ascii_case("set") || args.len() < 3 {
@@ -999,6 +1010,15 @@ impl crate::App {
                     let on = on_off(key, value)?;
                     said.push(format!("keys on buttons {}", if on { "on" } else { "off" }));
                     changes.push(Box::new(move |state| state.keys_on_buttons = on));
+                }
+                // The Edit view's Live Edit checkbox, which follows it: with it on, a change to a
+                // slide on screen (from the window, `sp`, a page or an assistant) shows there at
+                // once; off, when the slide is next shown. Off again at every start, as the
+                // checkbox is.
+                "live_edit" => {
+                    let on = on_off(key, value)?;
+                    said.push(format!("Live Edit {}", if on { "on" } else { "off" }));
+                    changes.push(Box::new(move |state| state.live_edit = on));
                 }
                 "start_with" => {
                     return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \
