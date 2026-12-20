@@ -768,19 +768,17 @@ fn today_audio_previous_needs_a_track_playing() {
     copy.quit();
 }
 
-/// A timer and a song copy, each made from the command line: the reply names no id for it in
-/// `data.changed` (a new song's has it, and so does a playlist item's: see
-/// `a_playlist_item_put_in_is_answered_with_its_uid`), and only a list finds it.
+/// A timer made from the command line: the reply names no id for it in `data.changed` (a new
+/// song's has it, a song's copy's too (`a_change_names_what_it_made_changed_or_removed_with_its_rev`),
+/// and so does a playlist item's: see `a_playlist_item_put_in_is_answered_with_its_uid`), and only
+/// a list finds it.
 #[test]
 fn today_a_made_item_or_timer_is_answered_without_its_id() {
     let Some(run) = Run::new("today_a_made_item_or_timer_is_answered_without_its_id") else { return };
     let why = pinned(MADE_THINGS);
     let copy = run.start();
-    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     let made = copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
     assert!(made.data()["changed"].is_null(), "{why}: no id for the timer: {}", made.reply);
-    let copied = copy.ok(&["song", "duplicate", "River"]);
-    assert!(copied.data()["changed"].is_null(), "{why}: no id for the copy: {}", copied.reply);
     copy.quit();
 }
 

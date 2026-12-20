@@ -8335,6 +8335,11 @@ fn several_items_slides_and_media_change_together_or_not_at_all() {
         items(copy).iter().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
     };
     let uids = |copy: &Copy<'_>| -> Vec<Value> { items(copy).iter().map(|item| item["uid"].clone()).collect() };
+    // What a reply names of one kind: the items or slides it changed, before the playlist or song
+    // they are in, named too with its new revision.
+    let of = |data: &Value, kind: &str| -> Vec<Value> {
+        data["changed"].as_array().into_iter().flatten().filter(|thing| thing["kind"] == kind).cloned().collect()
+    };
 
     // `at N`, and a place past the end refused.
     let added = copy.ok(&["playlist", "add", "Omega", "at", "2", "to", "Sunday"]);
@@ -8362,19 +8367,20 @@ fn several_items_slides_and_media_change_together_or_not_at_all() {
     let before = uids(&copy);
     let moved = copy.ok(&["playlist", "move", "4,2", "to", "1", "in", "Sunday"]);
     assert_eq!(titles(&copy), ["Omega", "Gamma", "Alpha", "Beta", "Delta"]);
-    let changed = moved.data["changed"].as_array().cloned().unwrap_or_default();
+    let changed = of(&moved.data, "item");
     assert_eq!(
         changed.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
         [before[1].clone(), before[3].clone()]
     );
     assert_eq!(changed[1]["number"], 2);
+    assert_eq!(of(&moved.data, "playlist").iter().map(|list| list["id"].clone()).collect::<Vec<_>>(), ["Sunday"]);
     copy.refused(&["playlist", "move", "1,2", "to", "5", "in", "Sunday"], "go at 1 to 4");
 
     // Several taken out, by numbers and an id: one undo step puts them all back.
     let delta = id_start(&uids(&copy)[4]);
     let removed = copy.ok(&["playlist", "remove", "1-2", &delta, "from", "Sunday"]);
     assert_eq!(titles(&copy), ["Alpha", "Beta"]);
-    let changed = removed.data["changed"].as_array().cloned().unwrap_or_default();
+    let changed = of(&removed.data, "item");
     assert_eq!(changed.len(), 3, "{changed:?}");
     assert!(changed.iter().all(|item| item["removed"] == true && item["kind"] == "item"), "{changed:?}");
     copy.ok(&["undo"]);
@@ -8396,17 +8402,17 @@ fn several_items_slides_and_media_change_together_or_not_at_all() {
     assert_eq!(words(&copy), ["One", "Two", "Three", "Four", "Five"]);
     let moved = copy.ok(&["slide", "move", "Hill", "5,4", "to", "1"]);
     assert_eq!(words(&copy), ["Four", "Five", "One", "Two", "Three"]);
-    assert_eq!(moved.data["changed"][1]["number"], 2);
+    assert_eq!(of(&moved.data, "slide")[1]["number"], 2);
     let first = slides(&copy)[0]["id"].clone();
     let copied = copy.ok(&["slide", "duplicate", "Hill", "1-2"]);
     assert_eq!(words(&copy), ["Four", "Five", "Four", "Five", "One", "Two", "Three"]);
-    let made = &copied.data["changed"][0];
+    let made = of(&copied.data, "slide")[0].clone();
     assert_eq!((made["copy_of"].clone(), made["number"].as_u64()), (first, Some(3)));
     assert_eq!(made["id"], slides(&copy)[2]["id"]);
     let last = id_start(&slides(&copy)[6]["id"]);
     let deleted = copy.ok(&["slide", "delete", "Hill", "3", "4", &last]);
     assert_eq!(words(&copy), ["Four", "Five", "One", "Two"]);
-    assert_eq!(deleted.data["changed"].as_array().map(Vec::len), Some(3));
+    assert_eq!(of(&deleted.data, "slide").len(), 3);
     // Each was one step.
     copy.ok(&["undo"]);
     assert_eq!(words(&copy).len(), 7);
