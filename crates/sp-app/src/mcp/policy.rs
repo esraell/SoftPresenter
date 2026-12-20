@@ -687,6 +687,11 @@ mod tests {
             &["media", "input", "mute", "Camera", "on"],
             &["audio", "pause", "on"],
             &["settings", "set", "keys_on_buttons=on"],
+            &["ndi", "status"],
+            &["ndi", "install"],
+            // A screen's switch: an assistant switches one off with `output=off` only.
+            &["screen", "set", "Main", "on=on"],
+            &["screen", "set", "Main", "on=off"],
         ] {
             assert!(kind_of(&words(shape)).is_err(), "{shape:?} should be refused");
         }

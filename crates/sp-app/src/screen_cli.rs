@@ -409,6 +409,9 @@ impl crate::App {
         let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
         let connected = self.connected_displays();
         let found = self.decklink_found();
+        // Sending over NDI is turned on at the computer (`AtComputer::Ndi`); `on=on` brings back
+        // an NDI screen as `output=ndi:` would, so it is refused where that is.
+        let ndi_elsewhere = self.only_at_the_computer(crate::remote::policy::AtComputer::Ndi).err();
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
         let index = find("screen", &names, &words[..at].join(" "))?;
@@ -475,6 +478,18 @@ impl crate::App {
                             "{} goes nowhere yet: say where first (output=display:NAME|window|ndi:NAME|decklink:NAME|automatic).",
                             screen.name
                         ));
+                    }
+                    if on
+                        && !screen.on
+                        && matches!(screen.output, Output::Ndi(_))
+                        && let Some(why) = &ndi_elsewhere
+                    {
+                        crate::control::note_refusal(
+                            why,
+                            crate::commands::codes::Code::RefusedHere,
+                            serde_json::json!({}),
+                        );
+                        return Err(why.clone());
                     }
                     said.push(match (on, screen.on == on) {
                         (true, true) => "on already".to_owned(),

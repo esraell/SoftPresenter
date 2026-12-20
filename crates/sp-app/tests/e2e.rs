@@ -4265,6 +4265,16 @@ fn video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_lin
         again.text
     );
     copy.ok(&["clear", "media"]);
+    // NDI as Settings › Integrations' card says it; installing it stays on that card, where its
+    // licence is read and accepted.
+    let ndi = copy.ok(&["ndi", "status"]);
+    for key in ["installed", "version", "way", "removable", "line", "under"] {
+        assert!(ndi.data.get(key).is_some(), "{key} in {:?}", ndi.data);
+    }
+    assert!(ndi.text.starts_with(ndi.data["line"].as_str().unwrap_or("?")), "{}", ndi.text);
+    copy.refused(&["ndi", "install"], "in Settings \u{203a} Integrations, where its licence is read");
+    copy.refused(&["ndi", "remove"], "sp ndi status says how it stands");
+    copy.refused(&["ndi"], "ndi status");
     copy.quit().assert_clean(&run);
     let bin = std::fs::read_to_string(run.data.join("media.json")).expect("the bin's file");
     assert_eq!(bin.matches("PC (Wide)").count(), 2, "both tiles kept: {bin}");
@@ -4489,6 +4499,37 @@ fn sp_switches_a_screens_voxlive_captions() {
     assert_eq!(on(&copy), Value::Bool(true));
     assert_eq!(copy.ok(&["screen", "set", "Room", "on=on"]).text, "The screen Room: on already.");
     copy.refused(&["screen", "set", "Stream", "on=on"], "Stream goes nowhere yet");
+    copy.quit().assert_clean(&run);
+}
+
+/// `screen set SCREEN on=` from the remote page: a page may use a screen's switch, but an NDI
+/// screen switched off is brought back at the computer, as `output=ndi:` is (sending over NDI
+/// is turned on there); switching one off, or one already on, is a page's to do.
+#[test]
+fn a_page_switches_a_screen_but_brings_an_ndi_one_back_only_at_the_computer() {
+    let Some(run) = Run::new("a_page_switches_a_screen_but_brings_an_ndi_one_back_only_at_the_computer") else {
+        return;
+    };
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e12","name":"Feed","output":{"ndi":"Feed"},"on":false}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let copy = run.start(&[]);
+    let on = |copy: &Copy<'_>, at: usize| copy.ok(&["screens"]).data[at]["on"].clone();
+    assert_eq!(on(&copy, 1), Value::Bool(false));
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let off = page.command(&mut socket, 1, &["screen", "set", "Room", "on=off"]);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(on(&copy, 0), Value::Bool(false));
+    let back = page.command(&mut socket, 2, &["screen", "set", "Room", "on=on"]);
+    assert_eq!(back["ok"], true, "{back}");
+    let refused = page.command(&mut socket, 3, &["screen", "set", "Feed", "on=on"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["text"], "Sending a screen over NDI is done at the computer, not from the remote page.");
+    assert_eq!(on(&copy, 1), Value::Bool(false), "a refusal changes nothing");
+    let already = page.command(&mut socket, 4, &["screen", "set", "Feed", "on=off"]);
+    assert_eq!(already["text"], "The screen Feed: off already.", "{already}");
     copy.quit().assert_clean(&run);
 }
 
@@ -8039,6 +8080,13 @@ fn audio_is_added_played_moved_through_and_stopped() {
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(copy.status()["audio"]["seconds"], paused["seconds"], "the place is held while paused");
         copy.ok(&["audio", "pause"]);
+        assert_eq!(copy.status()["audio"]["paused"], false);
+        // `on` and `off` say which, as a controller's switch does: sent twice at once, once.
+        assert_eq!(copy.ok(&["audio", "pause", "on"]).text, "Paused Tone.");
+        assert_eq!(copy.ok(&["audio", "pause", "on"]).text, "Tone is paused already.");
+        assert_eq!(copy.status()["audio"]["paused"], true);
+        assert_eq!(copy.ok(&["audio", "pause", "off"]).text, "Playing Tone on.");
+        assert_eq!(copy.ok(&["audio", "pause", "off"]).text, "Tone is playing already.");
         assert_eq!(copy.status()["audio"]["paused"], false);
         copy.ok(&["audio", "stop"]);
         let stopped = copy.status()["audio"].clone();

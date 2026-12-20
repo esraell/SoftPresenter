@@ -202,9 +202,10 @@ impl crate::App {
         match (args.get(1).map(|word| word.to_lowercase()).as_deref(), args.len()) {
             (Some("status"), 2) => {}
             (Some("install" | "update" | "remove"), _) => {
-                return Err("NDI is installed, updated and removed in Settings \u{203a} Integrations, where its \
-                            licence is read and accepted; sp ndi status says how it stands."
-                    .to_owned());
+                let why = "NDI is installed, updated and removed in Settings \u{203a} Integrations, where its \
+                           licence is read and accepted; sp ndi status says how it stands.";
+                crate::control::note_refusal(why, crate::commands::codes::Code::RefusedHere, json!({}));
+                return Err(why.to_owned());
             }
             _ => return Err("ndi status".to_owned()),
         }

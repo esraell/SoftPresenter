@@ -5277,7 +5277,9 @@ impl crate::App {
                     Some("off") if args.len() == 3 => false,
                     _ => return Err("audio pause [on|off]".to_owned()),
                 };
-                let playing = state.audio_playing;
+                // The player's own state, not the tab's copy of it, which is brought up to date
+                // only each tick: a second `pause on` sent at once is told "already".
+                let playing = self.player.playing();
                 let id = playing.track.ok_or("No track is playing or paused.")?;
                 let name = state.audio.track(id).map_or_else(|| "The audio".to_owned(), |track| track.name.clone());
                 let data = serde_json::json!({"track": name, "paused": playing.paused});
