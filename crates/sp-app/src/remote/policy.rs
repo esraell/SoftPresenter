@@ -383,67 +383,124 @@ mod tests {
         line.split_whitespace().map(str::to_owned).collect()
     }
 
-    /// What the remote page sends (`remoteSend` in page/app.js), each a row a signed-in page may
-    /// send, and those that run the room's screens a room phone's too: words that are no row are
-    /// refused, so the page's own words must stay rows.
+    /// What the remote page sends (`remoteSend` in page/app.js and the prototype's remote.js):
+    /// each a row a page signed in with the password may send, and a room phone too, whose page
+    /// is the same less Settings. Words that are no row are refused, so the page's own words must
+    /// stay rows.
     #[test]
     fn the_remote_pages_own_commands_are_rows() {
-        let room_too = [
+        let rev = "00ff00ff00ff00ff";
+        let sent = [
             &["next"][..],
             &["previous"],
+            &["next", "--aim", "item-uid"],
+            &["previous", "--aim", "3", "--rev", rev],
             &["go", "1", "2"],
+            &["go", "Amazing Grace", "2"],
+            &["go", "--aim", "item-uid", "2"],
+            &["go", "--aim", "3", "--rev", rev, "2"],
             &["clear", "all"],
             &["clear", "media"],
             &["clear", "slide"],
             &["clear", "messages"],
+            &["songs"],
+            &["slides", "item", "2"],
+            &["slides", "song-uid"],
+            &["slides", "3"],
+            &["library", "Hymns"],
+            &["playlist", "open", "Sunday"],
+            &["playlist", "open", "2", "--rev", rev],
+            &["audio"],
             &["audio", "pause"],
             &["audio", "play", "Prelude"],
             &["audio", "next"],
             &["audio", "previous"],
+            &["audio", "crossfade", "3"],
+            &["audio", "mute", "on"],
+            &["audio", "seek", "+15"],
+            &["audio", "seek", "83"],
+            &["audio", "volume", "80"],
+            &["audio", "through", "on"],
+            &["audio", "shuffle", "off"],
+            &["audio", "loop", "on"],
             &["message", "hide"],
+            &["message", "show", "Welcome"],
             &["message", "show", "--text", "Welcome all"],
             &["stage", "message", "Two minutes"],
             &["stage", "message", "clear"],
             &["timer", "start", "Countdown"],
+            &["timer", "stop", "Countdown"],
             &["timer", "reset", "Countdown"],
+            &["video", "play"],
+            &["video", "pause"],
+            &["video", "restart"],
             &["video", "seek", "30"],
-            &["playlist", "open", "Sunday"],
-            &["audience", "off"],
-            &["stage", "on"],
-            &["identify", "on"],
-            &["test", "off"],
-            &["songs"],
-        ];
-        let control_only = [
-            &["audio"][..],
-            &["audio", "crossfade", "3"],
-            &["audio", "mute", "on"],
-            &["audio", "seek", "+15"],
-            &["audio", "volume", "80"],
-            &["continuous", "on"],
-            &["groups"],
-            &["library", "Hymns"],
-            &["macro", "run", "Start"],
-            &["media-playlist", "play", "Loop"],
-            &["media", "show", "2"],
-            &["notices", "answer", "3", "outside:reload"],
-            &["notices", "clear"],
-            &["notices", "seen"],
-            &["prop", "show", "Logo"],
+            &["video", "mute", "on"],
+            &["video", "loop", "on"],
+            &["video", "loop", "off"],
             &["video", "end", "loop"],
             &["video", "ends-at", "here"],
             &["video", "ends-at", "reset"],
             &["video", "starts-at", "here"],
             &["video", "starts-at", "reset"],
-            &["video", "mute", "on"],
+            &["version", "use", "Offering", "--keep"],
+            &["version", "off"],
+            &["audience", "off"],
+            &["stage", "on"],
+            &["identify", "on"],
+            &["continuous", "on"],
+            &["test", "off"],
+            &["test", "bars"],
+            &["groups"],
+            &["macro", "run", "Start"],
+            &["media-playlist", "play", "Loop"],
+            &["media", "show", "2"],
+            &["prop", "show", "Logo"],
+            &["prop", "hide", "Logo"],
+            &["notices", "answer", "3", "outside:reload"],
+            &["notices", "clear"],
+            &["notices", "seen"],
         ];
         let owned = |line: &[&str]| line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
-        for line in room_too.iter().chain(control_only.iter()) {
+        for line in sent {
             assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
-        }
-        for line in room_too {
             assert_eq!(refusal(Role::Room, &owned(line)), None, "{line:?} for a room phone");
         }
+    }
+
+    /// What the Companion module sends, as a device paired to run the show (its controller.ts
+    /// and main.ts): the slides, a layer cleared, the sound desk's readout and its mutes, and the
+    /// live values.
+    #[test]
+    fn the_companion_modules_commands_are_a_paired_devices() {
+        let sent = [
+            "next",
+            "previous",
+            "clear all",
+            "clear slide",
+            "clear media",
+            "clear props",
+            "clear messages",
+            "clear audio",
+            "clear announcements",
+            "mixer status",
+            "mixer mute 3",
+            "mixer mute 1 2 16",
+            "mixer unmute 3",
+            "mixer unmute 1 2",
+            "value set fundraiser.raised 15200",
+            r#"value set-many {"fundraiser.raised":15200}"#,
+            "value clear Offering",
+            "value next needs",
+            "value prev needs",
+            "value current needs 3",
+        ];
+        for line in sent {
+            assert_eq!(refusal_by(Role::Buttons, Via::Paired, &words(line)), None, "{line}");
+        }
+        // A value's text is sent as one word, spaces and all.
+        let text = ["value", "set", "Offering", "Twenty pounds, given today"].map(str::to_owned);
+        assert_eq!(refusal_by(Role::Buttons, Via::Paired, &text), None);
     }
 
     fn refused(line: &str) -> bool {
