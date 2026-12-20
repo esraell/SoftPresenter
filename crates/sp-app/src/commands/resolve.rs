@@ -345,6 +345,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
                 "notices.answer-keychain"
             } else if answered("reports:") {
                 "notices.answer-reports"
+            } else if answered("agent:") {
+                "notices.answer-agent"
             } else {
                 "notices.answer"
             })
@@ -570,6 +572,7 @@ pub(crate) mod tests {
             ("slide web Amazing 2 NONE", "slide.web-off"),
             ("notices answer 3 MIRROR:deny", "notices.answer-mirror"),
             ("notices answer 3 Reports:off", "notices.answer-reports"),
+            ("notices answer 3 AGENT:allow", "notices.answer-agent"),
             ("settings set continuous=on LANGUAGE=en", "settings.set-language"),
             ("deck set 1 9 Logo --picture=logo.png", "deck.set-picture"),
             ("LIBRARY Tidy --apply --keep-numbers", "library.tidy-apply"),

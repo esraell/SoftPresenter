@@ -71,10 +71,10 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
     }
 }
 
-/// The refusal of a command that can't be undone, while Full control is the choice: the question
-/// that will ask for it in SoftPresenter's own window isn't built yet.
-pub const NOT_UNDOABLE: &str =
-    "This can't be undone, so it is done at the computer, never by an AI assistant, even with full control.";
+/// The refusal of a command that can't be undone and that SoftPresenter's window has no question
+/// for, while Full control is the choice (one it has a question for waits on the person's yes
+/// there: `confirm`).
+pub const NOT_UNDOABLE: &str = "This can't be undone, and SoftPresenter's window has no question for it, so it is done at the computer, never by an AI assistant, even with full control.";
 
 /// The refusal of a command whose outcome comes later than its reply, while Full control is the
 /// choice (the tools' own such commands, a Bible download among them, stay open).
@@ -97,8 +97,9 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///   - a row kept at the computer (`Reach::Computer`), one that takes a file or a secret, or one
 ///     a page with Control may send but the catalog's decision refuses it (`commands::policy`:
 ///     a files output, by its id);
-///   - one that can't be undone (or is confirmed with `--yes`), or whose outcome comes after its
-///     reply.
+///   - one that can't be undone (or is confirmed with `--yes`) unless the window has a question
+///     for it, whose yes is then asked there, last, and `--yes` is not taken from the assistant
+///     (`confirm`); or one whose outcome comes after its reply.
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
@@ -139,9 +140,12 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if row.reach == Reach::Computer || takes_kept || refused_to_control {
         return Err((Code::RefusedHere, AT_THE_COMPUTER.to_owned()));
     }
-    // `--yes` is how a command that can't be undone is confirmed: an agent types it as easily.
+    // `--yes` is how a command that can't be undone is confirmed at the computer: an agent types it
+    // as easily, so it is never taken from one. A command the window has a question for goes on,
+    // to wait on the person's yes there (`App::window_yes`, after every other check); any other
+    // stays at the computer.
     let yes = args.iter().any(|word| word.trim().eq_ignore_ascii_case("--yes"));
-    if yes || row.undo == Undo::Irreversible {
+    if (yes || row.undo == Undo::Irreversible) && !crate::remote::asks::asks_in_window(args) {
         return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
     if row.finishes != Finishes::Now {
@@ -408,8 +412,10 @@ mod tests {
         ] {
             assert_eq!(code(never), Err(Code::RefusedHere), "{never:?}");
         }
-        // What can't be undone, however it is confirmed.
-        assert_eq!(code(&["song", "delete", "River", "--yes"]), Err(Code::RefusedHere));
+        // What can't be undone goes on to wait on a yes in the window when it has a question
+        // there, `--yes` or not; else it stays at the computer, however it is confirmed.
+        assert!(code(&["song", "delete", "River", "--yes"]).is_ok());
+        assert!(code(&["song", "delete", "River"]).is_ok());
         assert_eq!(code(&["timer", "new", "Sermon", "--YES"]), Err(Code::RefusedHere));
         // The menu bar and a web page on a slide.
         assert_eq!(code(&["menu", "Import"]), Err(Code::RefusedHere));
@@ -447,8 +453,10 @@ mod tests {
                 let args = crate::commands::resolve::tests::received(row, example);
                 let decided = decide_full(&args);
                 let tools = kind_of(&args).is_ok() && super::super::grant::never_for_agents(&args).is_none();
+                // One that can't be undone is open only to wait on the window's question for it.
+                let asked = crate::remote::asks::asks_in_window(&args);
                 let strict = row.reach == Reach::Computer
-                    || row.undo == Undo::Irreversible
+                    || (row.undo == Undo::Irreversible && !asked)
                     || row.finishes != Finishes::Now
                     || row
                         .params
@@ -464,6 +472,35 @@ mod tests {
             }
         }
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
+    }
+
+    /// Under Full control a command that can't be undone is open only when SoftPresenter's window
+    /// has a question for it, to wait on the person's yes there (`confirm`): every other such
+    /// row of the catalog stays refused, so none goes on with no question to ask.
+    #[test]
+    fn what_cant_be_undone_is_open_only_with_a_question_in_the_window() {
+        use crate::commands::catalog::{CATALOG, Undo};
+        let mut asked = Vec::new();
+        for row in CATALOG.iter().filter(|row| row.undo == Undo::Irreversible) {
+            for example in row.examples {
+                let args = crate::commands::resolve::tests::received(row, example);
+                if decide_full(&args).is_ok() && kind_of(&args).is_err() {
+                    assert!(
+                        crate::remote::asks::asks_in_window(&args),
+                        "{}: {example} is open with no question",
+                        row.id
+                    );
+                    asked.push(row.id);
+                }
+            }
+        }
+        for id in ["song.delete", "theme.delete", "media.delete", "screen.delete"] {
+            assert!(asked.contains(&id), "{id} waits on the window's question: {asked:?}");
+        }
+        // With `--yes` or without, and whatever the case of the words: the same question.
+        for line in [&["song", "delete", "River", "--yes"][..], &["Song", "Delete", "River"]] {
+            assert!(decide_full(&words(line)).is_ok(), "{line:?}");
+        }
     }
 
     /// Hold and the rate are asked of every command that changes what is up by its kind: each

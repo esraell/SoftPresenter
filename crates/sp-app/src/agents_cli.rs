@@ -1,7 +1,9 @@
 //! `sp agents …`: the AI assistants' own commands, at the computer only (reach `Computer` in the
 //! catalog: no page, device or assistant may send them, at any level). What is going on
-//! (`agents`, `agents status`), Hold (`agents hold on|off`), Stop assistants (`agents stop`), and
-//! undoing one assistant session's changes (`agents undo SESSION`). `agents log` is answered by
+//! (`agents`, `agents status`), Hold (`agents hold on|off`), Live lock (`agents live-lock on|off`:
+//! each change an assistant makes to what is up waits on a yes in the window, `mcp::confirm`),
+//! Stop assistants (`agents stop`), and undoing one assistant session's changes (`agents undo
+//! SESSION`). `agents log` is answered by
 //! `sp` itself, from the data folder, without the app (`mcp::audit`).
 //!
 //! Undo by session walks the one history (`ShowHistory`) newest first and takes back, as one
@@ -19,7 +21,8 @@ use crate::commands::codes::Code;
 use crate::control::Reply;
 
 /// The words `agents` takes.
-pub const USAGE: &str = "agents [status] | agents hold on|off | agents stop | agents undo SESSION | agents log";
+pub const USAGE: &str =
+    "agents [status] | agents hold on|off | agents live-lock on|off | agents stop | agents undo SESSION | agents log";
 
 /// The fewest characters of a session's id that name it in `agents undo`.
 const SHORTEST_ID: usize = 4;
@@ -39,6 +42,9 @@ impl crate::App {
             ("hold", [on]) if on.eq_ignore_ascii_case("on") || on.eq_ignore_ascii_case("off") => {
                 self.agents_hold(on.eq_ignore_ascii_case("on"))
             }
+            ("live-lock", [on]) if on.eq_ignore_ascii_case("on") || on.eq_ignore_ascii_case("off") => {
+                self.agents_live_lock(on.eq_ignore_ascii_case("on"))
+            }
             ("stop", []) => self.agents_stop(),
             ("undo", [session]) => self.agents_undo(session),
             ("log", _) => Err("sp agents log reads the assistants' log at the computer, without the app.".to_owned()),
@@ -52,6 +58,7 @@ impl crate::App {
         let now = Instant::now();
         let view = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state.mcp;
         let (level, held, sessions) = (view.level_word(), view.held_since().is_some(), view.sessions(now));
+        let live_lock = view.live_lock();
         let kept = self.history.sessions();
         let mut lines = vec![
             format!("AI assistants: {}.", level_words(level)),
@@ -59,6 +66,11 @@ impl crate::App {
                 "Hold is on: AI assistants can't put anything on the screens, move on, take anything off or delete anything (sp agents hold off).".to_owned()
             } else {
                 "Hold is off.".to_owned()
+            },
+            if live_lock {
+                "Live lock is on: each change an AI assistant makes to what is on the screens waits on a yes in the window (sp agents live-lock off).".to_owned()
+            } else {
+                "Live lock is off.".to_owned()
             },
         ];
         if sessions.is_empty() {
@@ -80,6 +92,7 @@ impl crate::App {
         let data = json!({
             "level": level,
             "hold": held,
+            "live_lock": live_lock,
             "sessions": sessions.iter().map(|holder| json!({
                 "id": holder.who.id,
                 "kind": holder.who.kind,
@@ -109,10 +122,36 @@ impl crate::App {
         Ok(Reply::with(text, json!({"hold": on, "changed": changed})))
     }
 
+    /// `agents live-lock on|off`: whether each change an assistant makes to what is up waits on
+    /// the person's yes in the window. Turned off, the questions it asked end.
+    fn agents_live_lock(&mut self, on: bool) -> Result<Reply, String> {
+        let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+        let state = &mut running.home_state;
+        let changed = state.mcp.set_live_lock(on);
+        for number in state.mcp.take_ended_asks(Instant::now()) {
+            state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
+        running.home_window.request_redraw();
+        let text = match (on, changed) {
+            (true, true) => {
+                "Live lock is on: each change an AI assistant makes to what is on the screens (go, next, clear, show) waits on a yes in SoftPresenter's window, until sp agents live-lock off."
+            }
+            (true, false) => "Live lock is on already.",
+            (false, true) => "Live lock is off: AI assistants change what is on the screens as their level allows.",
+            (false, false) => "Live lock wasn't on.",
+        };
+        Ok(Reply::with(text, json!({"live_lock": on, "changed": changed})))
+    }
+
     /// `agents stop`: what the top bar's Stop assistants key does.
     fn agents_stop(&mut self) -> Result<Reply, String> {
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
-        let ended = running.home_state.mcp.stop();
+        let state = &mut running.home_state;
+        let ended = state.mcp.stop();
+        // The questions assistants asked end with it, and come out of the window's list.
+        for number in state.mcp.take_ended_asks(Instant::now()) {
+            state.notices.settle(crate::outside::Waiting::Agent(number));
+        }
         running.home_window.request_redraw();
         let text = if ended {
             "Full control ended for every AI assistant; the level is back to the one chosen before it."

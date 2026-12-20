@@ -122,7 +122,7 @@ impl crate::App {
 }
 
 /// The reply marked as a dry run's, refused or not.
-fn marked(mut reply: Reply) -> Reply {
+pub(crate) fn marked(mut reply: Reply) -> Reply {
     if !reply.data.is_object() {
         reply.data = json!({});
     }

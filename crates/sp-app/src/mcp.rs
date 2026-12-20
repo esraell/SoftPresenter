@@ -9,6 +9,8 @@
 //! - `skills`: the two skills it serves (MCP's Skills extension).
 //! - `policy`: the app's side: which commands an assistant may send, and what each needs.
 //! - `untrusted`: which facts in a tool's result hold words from the library or people, marked.
+//! - `confirm`: the person's yes in SoftPresenter's window, for what can't be undone and, while
+//!   Live lock is on, each change to the screens.
 //! - `pane`: Settings › AI assistants (MCP).
 //! - `connect`: adding SoftPresenter to Claude Desktop and Claude Code with one click (the card's
 //!   buttons) or one command (`sp mcp connect|disconnect|status`).
@@ -19,6 +21,7 @@
 //! words.
 
 pub mod audit;
+pub(crate) mod confirm;
 pub mod connect;
 mod grant;
 pub mod pane;
@@ -193,10 +196,16 @@ impl crate::App {
                     let unasked = McpCall { asked: false, ..call.clone() };
                     let asked = McpCall { asked: true, ..call.clone() };
                     let reader = Reader::Assistant { switches, full };
+                    // What would wait on the person's yes in this window is said so, with the
+                    // question it would ask, and no token: nothing is asked.
+                    let in_window =
+                        |app: &Self, kind| app.dry_run_window_yes(kind, &request.args, session.as_ref(), reader);
                     match policy::decide_at(switches, full, &request.args, &unasked) {
-                        Ok(_) => self.dry_run(&request.args, request.if_rev.as_ref(), false, reader),
-                        Err(_) if policy::decide_at(switches, full, &request.args, &asked).is_ok() => {
-                            self.dry_run(&request.args, request.if_rev.as_ref(), true, reader)
+                        Ok(kind) => in_window(self, kind)
+                            .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), false, reader)),
+                        Err(_) if let Ok(kind) = policy::decide_at(switches, full, &request.args, &asked) => {
+                            in_window(self, kind)
+                                .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), true, reader))
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
@@ -291,6 +300,21 @@ impl crate::App {
                 let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
             }
             Ok(kind) => {
+                // Last, once every other check let it by: the person's yes in this window for
+                // what needs one (`confirm`: what can't be undone, and each change to the screens
+                // while Live lock is on). Until then the assistant is told `needs_confirmation`,
+                // with the question and its token; nothing is carried out.
+                let reader = level.map_or(Reader::Computer, |(switches, full)| Reader::Assistant { switches, full });
+                let args = match self.window_yes(kind, &request.args, &call, session.as_ref(), reader, now) {
+                    Ok(args) => args,
+                    Err(waiting) => {
+                        let word = waiting.code.as_deref().unwrap_or("refused");
+                        crate::applog::event("mcp", &format!("{tool}: not done yet ({word})"));
+                        audit::keep(&audit::record(&call, &request.args, &tool, &waiting));
+                        let _ = reply.send(waiting);
+                        return;
+                    }
+                };
                 self.keep_removed();
                 let acting = crate::showstate::act_as(crate::showstate::Who::Assistant);
                 // Each step it takes in the history is its session's, to undo by session.
@@ -300,21 +324,20 @@ impl crate::App {
                 };
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
-                    self.mcp_screen_setup(&request.args, &call)
-                        .unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
-                } else if policy::first_word_is(&request.args, "undo") {
+                    self.mcp_screen_setup(&args, &call).unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
+                } else if policy::first_word_is(&args, "undo") {
                     // Its own session's newest change, never whoever's is newest (`redo` is
                     // refused in `policy::decide_full`).
                     self.assistant_undo(session.as_ref().map(|who| who.id.as_str()))
                 } else {
-                    self.control(el, &request.args)
+                    self.control(el, &args)
                 };
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
                 self.history.by = crate::By::Computer;
-                if kind != policy::Kind::Reads && !crate::control::only_reads(&request.args) {
-                    crate::showstate::command_done(&request.args, answer.ok, answer.code.as_deref());
+                if kind != policy::Kind::Reads && !crate::control::only_reads(&args) {
+                    crate::showstate::command_done(&args, answer.ok, answer.code.as_deref());
                 }
                 drop(acting);
                 let changed = answer.ok && kind != policy::Kind::Reads;

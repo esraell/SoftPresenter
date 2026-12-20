@@ -31,9 +31,10 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
   - Never open, even then: keys, passwords and sign-ins; who can connect (Remote Control,
     pairing, this choice); installing or updating software; other programs' settings; new places
     to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
-    takes `--yes`), commands whose outcome comes after their reply, files, the menu bar's
-    items, a web page on a slide, and whatever the command catalog keeps at the computer for
-    every page and assistant (sending a screen over NDI among it).
+    takes `--yes`) unless SoftPresenter's window has a question for it (see [What can't be
+    undone](#what-cant-be-undone-a-yes-in-the-window)), commands whose outcome comes after their
+    reply, files, the menu bar's items, a web page on a slide, and whatever the command catalog
+    keeps at the computer for every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at
     once and puts the choice back to the one made before; so does choosing another level.
@@ -63,6 +64,41 @@ a message or a passage), deletes something (a message or a prop deleted while it
 the screens with it) or sets up a screen, is refused with `held`, at every level. Editing and reading go on, so an
 assistant can prepare during a service; an edit to what is showing (a slide's words) still
 reaches the screens, as it does from the computer.
+
+**Live lock** (`sp agents live-lock on|off`, at the computer): while on, every assistant's
+command that puts something on the screens, moves on or takes something off waits on the
+person's yes in SoftPresenter's window, at every level, as below. Kept in memory only; turned
+off, the questions it asked end.
+
+### What can't be undone: a yes in the window
+
+For an assistant, `--yes` is not consent: it types it as easily as any other word. A command
+that can't be undone and that the window has a question for (deleting a song, a theme, media, a
+media playlist or a screen; removing a Bible or a songbook; disconnecting VoxLive, Canva Sync or
+TimelyChurch; reading a song again from its file over SoftPresenter's version, or keeping
+SoftPresenter's) is let through under Full control only to wait on the person's yes in the window;
+any other stays at the computer. Each change to the screens while Live lock is on waits the same
+way. Once every other check has let it by (the level, the never-list, Hold, the rate):
+
+- The app answers `needs_confirmation`, with `data.confirm: {token, question}`. The question is
+  worded from what the command names now, with who asks: “Claude Code” asks: Delete “Old Hymn”?
+  2 playlists use it. … This can't be undone.
+- The same question goes into the window's notices, with Allow and Don't Allow (or
+  `sp notices answer N agent:allow|agent:deny` at the computer). No remote page and no assistant
+  can answer it.
+- The assistant sends the same call again with `confirm` set to the token (a parameter of
+  `run_command` and of every tool that asks first). Before the person answers, it is told
+  `needs_confirmation` again, with the same token. After Allow it is carried out, once; after
+  Don't Allow it is refused (`refused_assistant`).
+- The token is good for that session and those words only (with `--yes` or without), once, for
+  two minutes (one for Live lock's). If what the question named changed meanwhile (the song
+  edited, renamed or replaced, the question's words different), the call is refused as `changed`.
+  Its time running out, Stop assistants and Revoke end it too, and take the question out of the
+  notices.
+- A dry run is told `needs_confirmation` with the question and no token, and nothing is asked.
+
+A command the window has no question for (removing a live value's source or a data output,
+recalling a sound desk scene, clearing a Stream Deck's keys) stays refused.
 
 **Undo one session's changes** (`sp agents undo SESSION`, at the computer; `sp agents status`
 lists the sessions): takes back what that session changed, newest first, until a change someone

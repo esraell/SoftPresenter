@@ -63,6 +63,15 @@ fn seen_of(reply: &Reply) -> Value {
     if let Some(wait) = reply.retry_after_ms {
         seen.insert("retry_after_ms".into(), json!(wait));
     }
+    // A command waiting on the person's yes in SoftPresenter's window: the question asked there,
+    // and the token to send again with the same call once they have answered.
+    if let Some(confirm) = reply.data.get("confirm").filter(|_| reply.code() == Some(Code::NeedsConfirmation)) {
+        let mut shown = json!({"question": plain_line(confirm["question"].as_str().unwrap_or_default(), 2000)});
+        if let Some(token) = confirm["token"].as_str().filter(|token| token.len() <= CONFIRM_MOST) {
+            shown["token"] = json!(token);
+        }
+        seen.insert("confirm".into(), shown);
+    }
     Value::Object(seen)
 }
 
@@ -172,6 +181,8 @@ struct Stamp {
     client: Option<String>,
     session: Option<String>,
     via: Option<&'static str>,
+    /// The call's `confirm` token, while it is carried out (`confirming`).
+    confirm: Option<String>,
 }
 
 thread_local! {
@@ -216,6 +227,10 @@ fn stamped(call: &McpCall) -> McpCall {
         call.session_id.clone_from(&stamp.session_id);
         call.client.clone_from(&stamp.client);
         call.session.clone_from(&stamp.session);
+        // A check or a dry run is never sent with it: neither carries anything out.
+        if !call.check && !call.dry_run {
+            call.confirm.clone_from(&stamp.confirm);
+        }
         if let Some(via) = stamp.via {
             call.tool = format!("{via}:{}", call.tool);
         }
@@ -862,7 +877,7 @@ pub fn listed() -> Vec<Value> {
                 "name": tool.name,
                 "title": tool.title,
                 "description": tool.description,
-                "inputSchema": (tool.schema)(),
+                "inputSchema": with_confirm(tool),
                 "annotations": {
                     "title": tool.title,
                     "readOnlyHint": tool.need == Need::Reads,
@@ -875,6 +890,62 @@ pub fn listed() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// The most characters a `confirm` token may have (the app's are 22).
+pub const CONFIRM_MOST: usize = 64;
+
+/// A tool's schema, with `confirm` for one that may be told `needs_confirmation` (what changes
+/// the screens or takes something out, and `run_command`): the token that reply gave, sent again
+/// with the same call once the person has answered in SoftPresenter's window.
+fn with_confirm(tool: &Tool) -> Value {
+    let mut schema = (tool.schema)();
+    if matches!(tool.need, Need::Asks | Need::Command)
+        && let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut)
+    {
+        properties.insert(
+            "confirm".to_owned(),
+            json!({
+                "type": "string",
+                "maxLength": CONFIRM_MOST,
+                "description": "Only after a needs_confirmation reply: its data.confirm.token, sent with the same call again once the person has answered the question in SoftPresenter's window. Good once, for two minutes."
+            }),
+        );
+    }
+    schema
+}
+
+/// The token a call carries in `confirm` (taken out of its arguments, which the tool checks
+/// without it), for a tool that may be told `needs_confirmation`: `Err` with the words for one
+/// that isn't a token.
+pub fn take_confirm(tool: &Tool, arguments: &mut Args) -> Result<Option<String>, String> {
+    if !matches!(tool.need, Need::Asks | Need::Command) {
+        return Ok(None);
+    }
+    match arguments.remove("confirm") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(token))
+            if (1..=CONFIRM_MOST).contains(&token.len())
+                && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            Ok(Some(token))
+        }
+        Some(_) => Err(bad("confirm is the token a needs_confirmation reply gave (data.confirm.token).".to_owned())),
+    }
+}
+
+/// While it is kept, what is sent carries this `confirm` token (its call's, `take_confirm`), never
+/// with a check or a dry run.
+pub struct Confirming(Option<String>);
+
+pub fn confirming(token: Option<String>) -> Confirming {
+    Confirming(STAMP.with(|stamp| std::mem::replace(&mut stamp.borrow_mut().confirm, token)))
+}
+
+impl Drop for Confirming {
+    fn drop(&mut self) {
+        STAMP.with(|stamp| stamp.borrow_mut().confirm = self.0.take());
+    }
 }
 
 /// What a tool answers: its words, its facts (an object, or nothing), and whether it failed.

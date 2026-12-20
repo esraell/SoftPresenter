@@ -1639,12 +1639,19 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "notices answer N ANSWER",
-                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain", "notices.answer-reports"],
+                &[
+                    "notices.answer",
+                    "notices.answer-mirror",
+                    "notices.answer-keychain",
+                    "notices.answer-reports",
+                    "notices.answer-agent",
+                ],
                 &[
                     "answer question N with one of its answers (outside:reload,",
                     "outside:keep, mirror:allow, mirror:deny, drop:add,",
                     "drop:library), as its button does; keychain:try-again is the",
-                    "Try Again on the entry about saved sign-ins (at the computer)",
+                    "Try Again on the entry about saved sign-ins, and agent:allow or",
+                    "agent:deny an AI assistant's question (at the computer)",
                 ],
             ),
             line(
@@ -1879,6 +1886,11 @@ pub const SECTIONS: &[Section] = &[
                     "refuse assistants' commands that change what is up (go, next,",
                     "clear, show, delete), or not; editing and reading go on",
                 ],
+            ),
+            line(
+                "agents live-lock on|off",
+                &["agents.live-lock"],
+                &["ask in the window before each assistant's change to what is up", "(go, next, clear, show), or not"],
             ),
             line(
                 "agents stop",
@@ -2228,10 +2240,10 @@ mod tests {
         // layouts and 2 for props, 1 for the lists with revisions, 1 for `until`, 1 for `agents
         // log`, 1 for the lists with each thing's id (`media --ids`…) and 3 for live values on a
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
-        // `atem audio`), and 4 for the assistants' own controls (`agents`, `agents hold|stop|undo`),
-        // less the one that gives the general names (`presentation …`), which names words, not a
-        // shape of its own.
-        assert_eq!(commands, 349, "the help's command lines");
+        // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
+        // hold|live-lock|stop|undo`), less the one that gives the general names (`presentation
+        // …`), which names words, not a shape of its own.
+        assert_eq!(commands, 350, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

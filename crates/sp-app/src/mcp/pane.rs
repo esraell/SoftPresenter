@@ -56,6 +56,12 @@ pub struct View {
     /// Hold: every assistant's commands that change what is up refused (`sp agents hold on|off`), in
     /// memory only.
     hold: super::grant::Hold,
+    /// Live lock: each assistant's command that changes what is up waits on a yes in the window
+    /// (`sp agents live-lock on|off`), in memory only.
+    live_lock: bool,
+    /// The questions asked in the window for assistants' commands (`super::confirm`), in memory
+    /// only.
+    asks: super::confirm::Asks,
     /// The sessions the window has been told hold Full control, by id, since it was chosen.
     told_sessions: Vec<String>,
     /// The question that chooses Full control is open, in the card.
@@ -223,6 +229,8 @@ impl View {
         self.grants.set_offered(false);
         self.told_sessions.clear();
         self.asking = false;
+        // Every question an assistant asked in the window ends, with its notice.
+        self.asks.end_all();
         // The notices that said who had it are taken out: they are no longer so.
         self.withdrawn.append(&mut self.full_notices);
         if was {
@@ -353,6 +361,51 @@ impl View {
     /// Whether Hold is on, and since when.
     pub fn held_since(&self) -> Option<Instant> {
         self.hold.since()
+    }
+
+    /// Turns Live lock on or off (`sp agents live-lock on|off`, at the computer). Whether it
+    /// changed. Turned off, the questions it asked end.
+    pub fn set_live_lock(&mut self, on: bool) -> bool {
+        let changed = self.live_lock != on;
+        self.live_lock = on;
+        if !on {
+            self.asks.end_live();
+        }
+        if changed {
+            crate::applog::event("mcp", if on { "Live lock on" } else { "Live lock off" });
+        }
+        changed
+    }
+
+    /// Whether Live lock is on.
+    pub fn live_lock(&self) -> bool {
+        self.live_lock
+    }
+
+    /// An assistant's command that needs the person's yes in the window (`super::confirm`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn meet_ask(
+        &mut self,
+        session: &str,
+        words: &[String],
+        seal: &str,
+        question: &str,
+        why: super::confirm::Why,
+        confirm: Option<&str>,
+        now: Instant,
+    ) -> Result<super::confirm::Met, String> {
+        self.asks.meet(session, words, seal, question, why, confirm, now)
+    }
+
+    /// The person's answer in the window to question `number`: whether it was open.
+    pub fn answer_ask(&mut self, number: u64, yes: bool, now: Instant) -> bool {
+        self.asks.answer(number, yes, now)
+    }
+
+    /// The questions whose notices are to come out of the window's list now: answered, ended or
+    /// out of time.
+    pub fn take_ended_asks(&mut self, now: Instant) -> Vec<u64> {
+        self.asks.take_ended(now)
     }
 
     /// The sessions held now, with the time each has left (`sp agents status`).
@@ -653,8 +706,8 @@ fn full_lists() -> ([&'static str; 4], [&'static str; 4]) {
             t("mcp.full.never.connect", "Decide who can connect, or give itself more"),
             t("mcp.full.never.outside", "Install software, change other apps, or send data to new places"),
             t(
-                "mcp.full.never.gone",
-                "Delete what can\u{2019}t be brought back, open files or web pages, or quit SoftPresenter",
+                "mcp.full.never.gone_unasked",
+                "Delete what can\u{2019}t be brought back without asking you in this window, open files or web pages, or quit SoftPresenter",
             ),
         ],
     )

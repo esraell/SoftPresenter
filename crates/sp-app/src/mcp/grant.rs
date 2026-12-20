@@ -889,6 +889,8 @@ mod tests {
             ("notices answer 3 reports:on", Never::Grant),
             ("notices answer 4 agent:allow", Never::Grant),
             ("agents hold off", Never::Grant),
+            ("agents live-lock on", Never::Grant),
+            ("agents live-lock off", Never::Grant),
             ("agents allow s-1", Never::Grant),
             ("agents log --since 10:00", Never::Grant),
             ("agents hello Claude", Never::Grant),

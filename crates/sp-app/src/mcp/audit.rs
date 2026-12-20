@@ -496,8 +496,12 @@ mod tests {
             "agents status",
             "agents hold on",
             "agents hold off",
+            "agents live-lock on",
+            "agents live-lock off",
             "agents stop",
             "agents undo 0a1b2c3d4e5f6071",
+            "notices answer 1 agent:allow",
+            "notices answer 1 agent:deny",
         ] {
             let args = words(typed);
             assert!(crate::mcp::policy::kind_of(&args).is_err(), "{typed}");
@@ -505,7 +509,12 @@ mod tests {
             for role in [Role::Control, Role::Buttons, Role::Room, Role::Read, Role::Main] {
                 assert!(crate::remote::policy::refusal(role, &args).is_some(), "{typed} open to {role:?}");
             }
-            if typed.starts_with("agents log") || typed.starts_with("agents undo") || typed == "agents hold off" {
+            if typed.starts_with("agents log")
+                || typed.starts_with("agents undo")
+                || typed.starts_with("agents live-lock")
+                || typed.starts_with("notices answer")
+                || typed == "agents hold off"
+            {
                 assert!(super::super::grant::never_kind(&args).is_some(), "{typed}");
             }
             let spec = crate::commands::resolve::resolve(&args).expect("a row").spec;

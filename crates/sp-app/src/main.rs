@@ -10324,7 +10324,8 @@ impl App {
             outside::Waiting::Mirror(_)
             | outside::Waiting::Reports
             | outside::Waiting::Drop(_)
-            | outside::Waiting::AsWritten(_) => return,
+            | outside::Waiting::AsWritten(_)
+            | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
                 |song| crate::i18n::quoted(&song.title),
@@ -10656,6 +10657,11 @@ impl App {
             self.import_as_written(id);
             return;
         }
+        // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
+        if let outside::Waiting::Agent(number) = what {
+            self.agent_answered(number, reload);
+            return;
+        }
         let result = match (what, reload) {
             (outside::Waiting::Song(index), true) => self.reload_song(index),
             (outside::Waiting::Song(index), false) => self.keep_song(index),
@@ -10665,7 +10671,8 @@ impl App {
                 outside::Waiting::Mirror(_)
                 | outside::Waiting::Reports
                 | outside::Waiting::Drop(_)
-                | outside::Waiting::AsWritten(_),
+                | outside::Waiting::AsWritten(_)
+                | outside::Waiting::Agent(_),
                 _,
             ) => return,
         };
@@ -17803,7 +17810,8 @@ impl App {
                 let Some(incoming) = self.hold_until(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
                 // A change sent with `if_rev` is done only if what it names is as it was read.
-                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref(), control::revs::Reader::Computer) {
+                if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref(), control::revs::Reader::Computer)
+                {
                     let _ = reply.send(refused);
                     return;
                 }

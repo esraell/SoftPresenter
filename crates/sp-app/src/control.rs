@@ -360,9 +360,14 @@ pub struct McpCall {
     /// nothing; the app that does only adds one refusal line (`mcp::audit::refusal_record`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<McpRefusal>,
+    /// The token a `needs_confirmation` reply gave (`data.confirm.token`), sent again with the
+    /// same command once the person has answered the question in SoftPresenter's window
+    /// (`mcp::confirm`). Good once, for that session and those words. Never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
-/// Shown without its session's token, wherever it is printed.
+/// Shown without its session's token or a confirmation's, wherever it is printed.
 impl std::fmt::Debug for McpCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpCall")
@@ -374,6 +379,7 @@ impl std::fmt::Debug for McpCall {
             .field("client", &self.client)
             .field("session", &self.session.as_ref().map(|_| "…"))
             .field("refusal", &self.refusal)
+            .field("confirm", &self.confirm.as_ref().map(|_| "…"))
             .finish()
     }
 }
@@ -2696,7 +2702,8 @@ Notices (the list under the status button)
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
                                outside:keep, mirror:allow, mirror:deny, drop:add,
                                drop:library), as its button does; keychain:try-again is the
-                               Try Again on the entry about saved sign-ins (at the computer)
+                               Try Again on the entry about saved sign-ins, and agent:allow or
+                               agent:deny an AI assistant's question (at the computer)
   notices seen | notices clear mark every entry seen, as closing the list does | Clear All
                                (a question stays until it is answered)
 
@@ -2775,6 +2782,8 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
                                the history keeps
   agents hold on|off           refuse assistants' commands that change what is up (go, next,
                                clear, show, delete), or not; editing and reading go on
+  agents live-lock on|off      ask in the window before each assistant's change to what is up
+                               (go, next, clear, show), or not
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since
@@ -4431,6 +4440,13 @@ impl crate::App {
                     .ok_or_else(|| format!("Notice {id} isn't a question that takes the answer {answer}."))?;
                 if matches!(what, crate::outside::Waiting::AsWritten(_)) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
+                }
+                // An assistant's question is the person's, at the computer: never a page's, nor an
+                // assistant's own (the catalog and the never-list keep both out before this).
+                if matches!(what, crate::outside::Waiting::Agent(_)) && self.outside_call() {
+                    return Err(
+                        "An AI assistant's question is answered at the computer, in SoftPresenter's window.".to_owned()
+                    );
                 }
                 let mark = state.notices.mark();
                 self.choose_outside(what, reload);
