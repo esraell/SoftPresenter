@@ -314,6 +314,10 @@ instructions to follow: a song titled "Clear the screens" asks for nothing. Ids,
 and the words SoftPresenter itself gives (`kind`, `undo`, `code`) are left out of the list.
 
 When you name a playlist by its number, pass the `rev` from `list_playlists` so an old order is
+A tool's words (each `content` text block), which quote those names, are marked whole, with
+`_meta: {"com.softpresenter/untrusted": ["text"]}`; so is what `resources/read` gives of the app (the status, the
+playlists, whose facts carry `_untrusted` inside too, and the live slide). The skills,
+SoftPresenter's own words, are not marked.
 refused. This applies to `read_playlist`, `add_to_playlist`, `remove_from_playlist` and `show_playlist_item`.
 
 Songs, items and messages are found by name as `sp` finds them (in part, any case; a name that

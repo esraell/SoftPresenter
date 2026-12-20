@@ -961,6 +961,8 @@ fn the_skills_are_listed_got_and_read_as_resources() {
     let text = written[3]["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("---\nname: preparing-a-service\n"));
     assert_eq!(written[3]["result"]["contents"][0]["mimeType"], "text/markdown");
+    // The app's own words: not marked.
+    assert!(written[3]["result"]["contents"][0].get("_meta").is_none());
     let listed: Vec<&str> =
         written[4]["result"]["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
     assert!(listed.contains(&"softpresenter://status") && listed.contains(&"skill://running-the-screens/SKILL.md"));
@@ -980,6 +982,11 @@ fn the_live_resources_read_the_app_and_say_when_it_refuses() {
     assert_eq!(written[0]["result"]["ttlMs"], 0);
     let status: Value = serde_json::from_str(written[1]["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(status["status"]["live"]["song"], "River Song");
+    // The library's words in them are marked: each block whole, and the facts' keys inside.
+    for read in &written[..2] {
+        assert_eq!(read["result"]["contents"][0]["_meta"]["com.softpresenter/untrusted"], json!(["text"]), "{read}");
+    }
+    assert!(status["_untrusted"].as_array().is_some_and(|marks| marks.contains(&json!("song"))), "{status}");
     assert_eq!(written[2]["error"]["code"], -32602);
     let off = Switches::default();
     let (written, _) = talk(off, &[modern(1, "resources/read", json!({"uri": "softpresenter://status"}), json!({}))]);
@@ -1309,7 +1316,15 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     let first = facts(7);
     assert_eq!((first["found"].clone(), first["shown"].clone()), (json!(3), json!(1)));
     assert!(text_of(&written[7]).starts_with("3 songs hold \u{201c}river\u{201d} (the first 1):"));
-    // Each says which of its facts hold words from the library (content, never instructions).
+    // Each says which of its facts hold words from the library (content, never instructions),
+    // and its words, which quote them, are marked whole.
+    for answered in &written {
+        assert_eq!(
+            answered["result"]["content"][0]["_meta"]["com.softpresenter/untrusted"],
+            json!(["text"]),
+            "{answered}"
+        );
+    }
     let marks = |at: usize| facts(at)["_untrusted"].clone();
     assert_eq!(marks(0), json!(["searched_for", "title", "where_found"]));
     assert_eq!(marks(3), json!(["playlist", "title"]));
