@@ -246,7 +246,8 @@ the tools keep:
   Sunday`, `message show`, `screen set`, `video …` and `value set` go the same way. Muting or
   unmuting a sound desk's channel, which no tool does, is asked about as typed ("Run mixer mute
   “3” in SoftPresenter now? (Mute one channel or several, together or not at all.)") and sent as
-  typed once the person says yes.
+  typed once the person says yes. Any other form that no tool carries out is sent unasked, so
+  the app refuses it.
 - **What the list refuses** is refused, with the app's reason, whatever form it was sent in. A
   parameter that is a file or a secret is refused before anything is sent, and never repeated
   back.
@@ -286,6 +287,40 @@ when it ends, whether or not the assistant waits for it), and for each request r
 `[mcp]` line never has the words of a song or anything else the assistant sent (the app's other
 lines are as for any change: a song that couldn't be saved is named, whoever made it). Switching
 the two switches is logged too.
+
+### The assistants' log
+
+Beside the app's log, `agent-actions.jsonl` in the data folder keeps a line, as JSON, for each
+request an assistant sent that changes something (done or not), and for each request the app
+refused, reads and checks included; what only reads isn't kept. What `sp mcp` turns down itself,
+before anything reaches the app (a client that can't ask questions, the person's No, a parameter
+that is a file or a secret, more than 120 calls a minute), isn't in it. Each line has:
+
+| Field | Holds |
+|---|---|
+| `at` | When, in milliseconds since 1970 |
+| `who` | `kind` (`assistant`), `id` (a random id each `sp mcp` makes when it starts: it names the session and grants nothing) and `client` (the name the assistant's app gave, cleaned) |
+| `tool` | The tool, as `run_command:show_song` when `run_command` carried the command out through `show_song` |
+| `cmd` | The command's id in the catalog (`playlist.add`) |
+| `params` | The command's words, without secrets |
+| `code` | `ok`, or the code it was refused or failed with |
+| `asked`, `checked` | The person said yes first; only asked whether it would be allowed |
+| `summary` | The reply's words on one line, at most 200 characters |
+| `changed` | What the reply says it changed, by id, when that is short |
+
+- **No secrets.** A command that holds a key, a password, an address or a sign-in keeps only its
+  first two words (`remote password …`); keys and codes are left out as the app's log leaves them
+  out; the word after an option named for a secret, a password or a token, and the value of a
+  setting so named (`api_token=…`), are left out; a command SoftPresenter doesn't have keeps its
+  first word only. Each word is kept on one line, without control or format characters, cut to
+  200 characters, and the words to 32; a reply's data is never kept, only its words.
+- **Kept small.** At 10 MB the file is moved to `agent-actions.1.jsonl`, and that one to `.2`:
+  three files at most. It is readable by the computer's user alone.
+- **Never sent.** Song titles and words may be in it, so no problem report or anonymous report
+  carries it: they read only the app's log, by its name.
+- **Read at the computer:** `sp agents log [--last N] [--json]` ([cli.md](cli.md#ai-assistants-mcp)),
+  answered by `sp` itself from the data folder, with the app open or not. No assistant or remote
+  page can read it.
 
 ## Skills, questions and long jobs
 
@@ -345,7 +380,8 @@ answered by the app within a second or two.
   otherwise with 2025-11-25.
 - Each tool call is one or a few `sp` commands, sent over the control socket as `sp` sends them,
   with an `mcp` field saying it comes from an assistant, which tool, and whether the person said
-  yes. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
+  yes, and, for [the assistants' log](#the-assistants-log), the `sp mcp` session's random id and
+  the assistant app's name. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
   still running refuses the server's requests rather than carrying them out unchecked.
 - At most 120 tool calls a minute; more are refused for a moment.
 - The server's own words (questions, refusals) are in English, as `sp`'s are.
@@ -367,6 +403,7 @@ which may hold words meant to steer it and is trusted with nothing.
 | An older SoftPresenter running unchecked commands | The socket's protocol version: an older app refuses the server's requests |
 | Flooding the app | 120 calls a minute; the app answers one command at a time, never on the screens' thread |
 | Adding SoftPresenter breaks an assistant's settings | Only on a click or a typed command; only `mcpServers.softpresenter` changes and the result is checked before it is written; an invalid file is never written; a copy of the file as it was is kept; written whole and renamed, never through a link; an entry starting another program is replaced only on Replace |
+| The assistants' log leaks what it holds | No secrets in it (above); the user's alone (mode 600 on a Mac and Linux); never in a report; read only by `sp agents log` at the computer, which no assistant or page can send |
 | `run_command` reaches what the tools can't | The app's list decides for it as for any tool; what needs a yes goes through the same question, binding and seal as the tool that does it; nothing is sent as answered yes but through a question |
 | An assistant (or a remote page) adds itself | `mcp` is answered by `sp` itself, never by the app; the remote page's list and the assistants' list both refuse it |
 

@@ -14,6 +14,7 @@ use crate::commands::codes::Code;
 use crate::control::{McpCall, Reply};
 
 mod meta;
+pub(crate) use meta::row_for;
 #[cfg(test)]
 pub(crate) use meta::split_line;
 pub use meta::{Route, command_words, route, run_now};

@@ -2175,12 +2175,16 @@ are (only when typed; never by an assistant or a remote page):
 | `sp mcp status [--json]` | The two switches, and for each tile (Claude, ChatGPT, Gemini, Grok, then Cursor and VS Code) and each of its apps whether it is found here and has SoftPresenter (not added yet, added, added starting another program). With `--json`: `allowed`, `screens`, `program`, and `tiles`, each with `id`, `name`, `state` (`not_found`, `not_added`, `added`, `partly`, `other_command`, `trouble`), `said` and its `apps` (`id`, `name`, `found`, `place`, `state`, `command`, `said`) |
 | `sp mcp connect WHICH [--replace]` | Adds SoftPresenter to every app of a tile found here, as its Add does: `claude` (Claude Desktop and Claude Code), `chatgpt` (Codex), `gemini` (Antigravity), `grok` (Grok Build), `cursor`, `vscode`; or one app alone: `desktop`, `code`, `codex`, `antigravity`, `grok-build`. An entry starting another program is left as it is (exit code 1) unless `--replace` |
 | `sp mcp disconnect WHICH` | Takes SoftPresenter's own entries out of those apps again, and nothing else |
+| `sp agents log [--last N] [--json]` | What AI assistants changed, and every request of theirs the app refused, from `agent-actions.jsonl` in the data folder: the last 20 lines unless `--last N` (1 to 10000), oldest first, each with the time, the assistant app and its session, the tool, the command's words, the outcome's code and the reply's first words. With `--json`: a list of the records as kept (`at`, `who`, `tool`, `cmd`, `params`, `code`, `asked`, `checked`, `summary`, `changed`). See [mcp.md](mcp.md#the-assistants-log) |
 
     $ sp mcp connect claude
     Added. Quit and reopen Claude Desktop and Claude Code to use it.
     Claude Desktop: Changed ~/Library/Application Support/Claude/claude_desktop_config.json; the file as it was is beside it, as claude_desktop_config.json.before-softpresenter.
     $ sp mcp connect code
     Claude Code has a “softpresenter” entry that starts another program (/Applications/Old/sp). sp mcp connect code --replace points it at this copy.
+    $ sp agents log --last 2
+    2026-12-20 09:41:07  Claude Code 3f9a1c22  create_playlist  playlist new Sunday  ok: Made the playlist Sunday.
+    2026-12-20 09:42:30  Claude Code 3f9a1c22  run_command  remote password …  refused_assistant: Remote Control and its password are set at the computer, never by an AI assistant.
 
 Or by hand:
 

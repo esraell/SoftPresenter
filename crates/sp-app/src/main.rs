@@ -18854,6 +18854,9 @@ fn main() -> ExitCode {
         // `softpresenter mcp` (`sp mcp`): the MCP server an AI assistant starts, talking to it
         // over the standard input and output and to the running app over the control socket.
         Some("mcp") => return mcp::serve(),
+        // `softpresenter agents log [--last N] [--json]`: what AI assistants changed, and were
+        // refused, from the data folder's log, answered here without the app, at the computer only.
+        Some("agents") if args.get(1).map(String::as_str) == Some("log") => return mcp::audit::run_cli(&args[1..]),
         // `softpresenter decklink-check …`: lists the DeckLink devices, and with `play` sends a
         // test picture to one, from a terminal, without the app.
         Some("decklink-check") => return sp_decklink::check::run(&args[1..], "softpresenter decklink-check"),

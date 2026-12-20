@@ -1662,6 +1662,14 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line("mcp disconnect APP", &["mcp.disconnect"], &["take it out again"]),
+            line(
+                "agents log [--last N] [--json]",
+                &["agents.log"],
+                &[
+                    "what assistants changed, and what they were refused, from",
+                    "agent-actions.jsonl in the data folder (the last 20 unless N)",
+                ],
+            ),
         ],
     },
 ];
@@ -1848,7 +1856,7 @@ mod tests {
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step and 9 for the overlay pages, less the one that gives the general names (`presentation …`), which names
         // words, not a shape of its own.
-        assert_eq!(commands, 317, "the help's command lines");
+        assert_eq!(commands, 318, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

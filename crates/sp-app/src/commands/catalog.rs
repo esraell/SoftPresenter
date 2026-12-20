@@ -3010,6 +3010,14 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "app", of: Kind::App }])
         .says("Take SoftPresenter out of an assistant app.")
         .ex(&["mcp disconnect code"]),
+    row("agents.log", Settings, &["agents", "log"], Read, Computer)
+        .since(UNRELEASED)
+        .params(&[
+            Param::Optional(&Param::Number { key: "--last", min: 1.0, max: 10000.0, unit: Unit::Count }),
+            Param::Optional(&Param::Flag { word: "--json" }),
+        ])
+        .says("What AI assistants changed, and what they were refused, from the data folder's log.")
+        .ex(&["agents log", "agents log --last 50"]),
 ];
 
 /// The reasons [`KNOWN_DRIFT`] gives most often.
@@ -3086,6 +3094,7 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("source.test", "only_reads", SOURCE_TEST_LOGGED),
     ("source.test-address", "only_reads", SOURCE_TEST_LOGGED),
     ("mcp.status", "only_reads", SP_ITSELF),
+    ("agents.log", "only_reads", SP_ITSELF),
     ("slide.style.keys", "only_reads", READ_LOGGED),
     ("song.arrangements", "only_reads", READ_LOGGED),
     ("song.info", "only_reads", READ_LOGGED),
@@ -3117,6 +3126,7 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("library.list", "redraws_after", READ_REDRAWN),
     ("library.tidy", "redraws_after", READ_REDRAWN),
     ("mcp.status", "redraws_after", SP_ITSELF),
+    ("agents.log", "redraws_after", SP_ITSELF),
     ("media", "redraws_after", READ_REDRAWN),
     ("media-playlist.items", "redraws_after", READ_REDRAWN),
     ("menu", "redraws_after", READ_REDRAWN),

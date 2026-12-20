@@ -17,6 +17,7 @@
 //! switches and the policy before anything is done, and logs each one as `[mcp]` without its
 //! words.
 
+pub mod audit;
 pub mod connect;
 mod grant;
 pub mod pane;
@@ -120,6 +121,8 @@ impl crate::App {
                 let reply_now = if code == Code::NotReady {
                     reply_now.retry_after(std::time::Duration::from_secs(1))
                 } else {
+                    // Every refusal goes in the assistants' log, reads and checks too.
+                    audit::keep(&audit::record(&call, &request.args, &tool, &reply_now));
                     reply_now
                 };
                 let _ = reply.send(reply_now);
@@ -173,6 +176,7 @@ impl crate::App {
                 if audio.is_some() || capture.is_some() {
                     // Its reply waits for the track or camera while the window goes on.
                     let logged = kind != policy::Kind::Reads;
+                    let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
@@ -183,6 +187,7 @@ impl crate::App {
                         if logged {
                             let outcome = if answer.ok { "done" } else { "not done" };
                             crate::applog::event("mcp", &format!("{tool}: {outcome}"));
+                            audit::keep(&audit::record(&call, &args, &tool, &answer));
                         }
                         let _ = reply.send(answer);
                     };
@@ -204,6 +209,9 @@ impl crate::App {
                             None => format!("{tool}: {}", if answer.ok { "done" } else { "not done" }),
                         };
                         crate::applog::event("mcp", &line);
+                        // What changes something goes in the assistants' log (`audit`), done or
+                        // not; what only reads doesn't, as above.
+                        audit::keep(&audit::record(&call, &request.args, &tool, &answer));
                     }
                     let _ = reply.send(answer);
                 }

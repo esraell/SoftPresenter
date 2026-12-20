@@ -140,15 +140,33 @@ fn row(id: &str) -> Result<&'static Spec, String> {
 /// words it starts with, one with the most; of several, the first. For answers and the log only:
 /// nothing is allowed or refused by it.
 pub(crate) fn row_for(words: &[String]) -> Option<&'static Spec> {
-    let mut best: Option<&'static Spec> = None;
+    let mut best: Option<(&'static Spec, (usize, bool))> = None;
     for spec in CATALOG {
         let starts = spec.words.len() <= words.len()
             && spec.words.iter().zip(words).all(|(fixed, given)| given.trim().eq_ignore_ascii_case(fixed));
-        if starts && best.is_none_or(|best| spec.words.len() > best.words.len()) {
-            best = Some(spec);
+        // Rows with the same words told apart by an option they start with (`go --aim`): a row
+        // whose first param is one fits only when that option comes next.
+        let leading = match spec.params.first() {
+            Some(
+                Param::Name { key, .. }
+                | Param::Number { key, .. }
+                | Param::Choice { key, .. }
+                | Param::Words { key, .. }
+                | Param::File { key, .. }
+                | Param::Secret { key, .. },
+            ) if key.starts_with("--") => Some(*key),
+            Some(Param::Flag { word }) => Some(*word),
+            _ => None,
+        };
+        let fits = leading
+            .is_none_or(|key| words.get(spec.words.len()).is_some_and(|next| next.trim().eq_ignore_ascii_case(key)));
+        // The most words, then the row its option told apart, then the first.
+        let score = (spec.words.len(), leading.is_some());
+        if starts && fits && best.is_none_or(|(_, best)| score > best) {
+            best = Some((spec, score));
         }
     }
-    best
+    best.map(|(spec, _)| spec)
 }
 
 /// The structured form: a row's words with its params, given by key, as they are typed. The words
@@ -318,14 +336,21 @@ pub enum Route {
     AsTyped,
 }
 
+/// The commands no tool asks about, by their first word, which `run_command` asks about as
+/// typed. Any other change to the screens or removal goes through its tool, or not at all.
+const ASKED_AS_TYPED: &[&str] = &["mixer"];
+
 /// The way for a command's words. The app decides again in every case: this only chooses
-/// whether the person is asked first.
+/// whether the person is asked first. A change no tool asks about and not one of
+/// [`ASKED_AS_TYPED`] is sent unasked, so the app refuses it (and logs that it did): a form
+/// the policy lets by and no tool carries out never gets a question worded only from its words.
 pub fn route(words: Vec<String>) -> Route {
     match policy::kind_of(&words) {
         Ok(Kind::Removes | Kind::Live | Kind::SetsUp) => {
             match curated(&words).and_then(|(name, args)| find(name).map(|tool| (tool, args))) {
                 Some((tool, args)) => Route::Ask(tool, args),
-                None => Route::AsTyped,
+                None if words.first().is_some_and(|first| ASKED_AS_TYPED.contains(&first.as_str())) => Route::AsTyped,
+                None => Route::Now(words),
             }
         }
         _ => Route::Now(words),
@@ -720,10 +745,6 @@ mod tests {
         list.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    /// The commands no tool asks about, by their first word, which `run_command` asks about as
-    /// typed. Any other change to the screens or removal goes through its tool.
-    const ASKED_AS_TYPED: &[&str] = &["mixer"];
-
     #[test]
     fn a_line_is_split_as_the_catalogs_examples_are_written() {
         assert_eq!(split_line("go \"Amazing Grace\" 2").unwrap(), ["go", "Amazing Grace", "2"]);
@@ -830,6 +851,8 @@ mod tests {
         assert_eq!(row_for(&words(&["PLAYLIST"])).map(|spec| spec.id), Some("playlist"));
         assert_eq!(row_for(&words(&["next"])).map(|spec| spec.id), Some("next"));
         assert!(row_for(&words(&["frobnicate"])).is_none());
+        assert_eq!(row_for(&words(&["go", "e698", "2"])).map(|spec| spec.id), Some("go"));
+        assert_eq!(row_for(&words(&["go", "--aim", "2"])).map(|spec| spec.id), Some("go.aim"));
     }
 
     /// Every change to the screens and every removal open to assistants has the tool that asks

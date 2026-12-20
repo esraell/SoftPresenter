@@ -2610,6 +2610,9 @@ AI assistants (answered by sp itself, without the app; docs/mcp.md)
                                chatgpt, cursor, copilot, antigravity or grok (--replace points an
                                entry that starts another program at this copy)
   mcp disconnect APP           take it out again
+  agents log [--last N] [--json]
+                               what assistants changed, and what they were refused, from
+                               agent-actions.jsonl in the data folder (the last 20 unless N)
 
 Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several
 things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can
