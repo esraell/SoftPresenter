@@ -201,7 +201,7 @@ mod tests {
         (Area::Messages, 6),
         (Area::Props, 10),
         (Area::Macros, 8),
-        (Area::Settings, 100),
+        (Area::Settings, 101),
         (Area::Stage, 10),
         (Area::Values, 25),
         (Area::Bible, 10),
