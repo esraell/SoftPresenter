@@ -296,7 +296,7 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "keep",
         ],
     ),
-    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set", "input"]),
+    ("media", &["", "--ids", "show", "move", "delete", "next", "previous", "prev", "back", "set", "input"]),
     // The video inputs the window's Add a video input offers.
     ("inputs", &[""]),
     // The page's status button mirrors the app's: the list, seen, Clear All, and a question's
@@ -379,15 +379,15 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // The playlist in front's items, or a playlist's by its number; an item opened, or a
     // playlist shown in the window.
     ("playlist", &["", "go", "open", "list", "#"]),
-    ("media", &["", "show", "next", "previous", "prev", "back"]),
-    ("media-playlist", &["", "play", "stop"]),
+    ("media", &["", "--ids", "show", "next", "previous", "prev", "back"]),
+    ("media-playlist", &["", "--ids", "play", "stop"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     // A sync makes a new announcements video, and the divider page is kept.
     ("canva", &["", "status", "pages"]),
     ("catalog", &["", "status", "languages", "search", "list", "newer"]),
     ("songbooks", &[""]),
     ("songbook", &[""]),
-    ("themes", &[""]),
+    ("themes", &["", "--ids"]),
     ("screens", &[""]),
     ("timers", &[""]),
     ("messages", &[""]),

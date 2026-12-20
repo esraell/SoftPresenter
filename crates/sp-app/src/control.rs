@@ -1560,8 +1560,10 @@ pub fn only_reads(args: &[String]) -> bool {
         "source" => alone || (args.len() == 2 && word(1) == "list"),
         "outputs" => alone,
         "output" => alone || (args.len() == 2 && word(1) == "list"),
-        "media" | "settings" | "menu" | "backdrop" => alone,
-        "media-playlist" => alone || word(1) == "items",
+        "settings" | "menu" | "backdrop" => alone,
+        // The lists, with each one's id too (`--ids`).
+        "media" => alone || (args.len() == 2 && word(1) == "--ids"),
+        "media-playlist" => alone || word(1) == "items" || (args.len() == 2 && word(1) == "--ids"),
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
         // `video status [--layer media|announcements]`, and `video level` alone: every video's.
@@ -2998,7 +3000,12 @@ impl crate::App {
             "catalog" => self.ctl_catalog(args),
             "songbooks" => self.ctl_songbooks(),
             "songbook" => self.ctl_songbook(args),
-            "themes" => Ok(self.ctl_named_list("themes", |s| s.theme_names.clone())),
+            // `--ids`: each with its id too (`#ID` names it), the names as they were beside.
+            "themes" => Ok(if args.get(1).is_some_and(|word| word == "--ids") {
+                self.ctl_themes_with_ids()
+            } else {
+                self.ctl_named_list("themes", |s| s.theme_names.clone())
+            }),
             "screens" => Ok(self.ctl_screens()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
@@ -3854,6 +3861,7 @@ impl crate::App {
             .map(|timer| {
                 let kind = crate::make_cli::kind_words(&timer.kind, state.clock.known());
                 serde_json::json!({
+                    "id": timer.id,
                     "name": timer.name,
                     "kind": kind,
                     "running": timer.running(),
@@ -3962,6 +3970,7 @@ impl crate::App {
             .iter()
             .map(|m| {
                 serde_json::json!({
+                    "id": m.id,
                     "name": m.name,
                     "text": m.text,
                     "showing": live == Some(m.id),
@@ -3983,7 +3992,7 @@ impl crate::App {
         let data: Vec<serde_json::Value> = state
             .props
             .iter()
-            .map(|p| serde_json::json!({"name": p.name, "on": on(p.id), "clears_after": p.auto_clear}))
+            .map(|p| serde_json::json!({"id": p.id, "name": p.name, "on": on(p.id), "clears_after": p.auto_clear}))
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
@@ -4008,7 +4017,9 @@ impl crate::App {
         let data: Vec<serde_json::Value> = state
             .macros
             .iter()
-            .map(|m| serde_json::json!({"name": m.name, "steps": steps(m), "runs_when_opening": m.on_startup}))
+            .map(|m| {
+                serde_json::json!({"id": m.id, "name": m.name, "steps": steps(m), "runs_when_opening": m.on_startup})
+            })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
@@ -4051,6 +4062,21 @@ impl crate::App {
             })
             .collect();
         Reply::with(numbered(&names), serde_json::json!(data))
+    }
+
+    /// `themes --ids`: the names, and each theme's id, in the order `themes` numbers them.
+    fn ctl_themes_with_ids(&self) -> Reply {
+        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else {
+            return Reply::with("", serde_json::json!({"names": [], "themes": []}));
+        };
+        let themes: Vec<serde_json::Value> = state
+            .theme_names
+            .iter()
+            .zip(&state.theme_ids)
+            .enumerate()
+            .map(|(at, (name, id))| serde_json::json!({"number": at + 1, "id": id, "name": name}))
+            .collect();
+        Reply::with(numbered(&state.theme_names), serde_json::json!({"names": state.theme_names, "themes": themes}))
     }
 
     fn ctl_named_list(&self, _kind: &str, names: impl Fn(&crate::home::HomeState) -> Vec<String>) -> Reply {
@@ -4361,6 +4387,7 @@ impl crate::App {
                 let see_through = screen.look.see_through.filter(|_| audience && screen.look.key_of.is_none());
                 let format = crate::screens::decklink_format(screen, &state.decklink);
                 serde_json::json!({
+                    "id": screen.id,
                     "name": screen.name,
                     "kind": if audience { "audience" } else { "stage" },
                     "doing": doing,
@@ -4423,7 +4450,7 @@ impl crate::App {
             .libraries
             .iter()
             .zip(&counts)
-            .map(|(l, (songs, missing))| serde_json::json!({"name": l.name, "songs": songs, "missing": missing}))
+            .map(|(l, (songs, missing))| serde_json::json!({"id": l.id, "name": l.name, "songs": songs, "missing": missing}))
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
@@ -5096,6 +5123,28 @@ impl crate::App {
                 self.handle_media_request();
                 Ok(Reply::done(format!("Deleted {name} from the media bin (the file stays where it is).")))
             }
+            // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
+            // a video or an input; the names as they were beside.
+            Some("--ids") => {
+                let names = self.media_names();
+                let media: Vec<serde_json::Value> = self
+                    .show
+                    .media()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, item)| {
+                        let kind = if item.ndi_source().is_some() {
+                            "input"
+                        } else if crate::media::is_video(&item.path) {
+                            "video"
+                        } else {
+                            "picture"
+                        };
+                        serde_json::json!({"number": at + 1, "id": item.id, "name": item.name, "kind": kind})
+                    })
+                    .collect();
+                Ok(Reply::with(numbered(&names), serde_json::json!({"names": names, "media": media})))
+            }
             _ => {
                 let names = self.media_names();
                 Ok(Reply::with(numbered(&names), serde_json::json!(names)))
@@ -5126,6 +5175,16 @@ impl crate::App {
             Some("stop") => {
                 self.stop_media_playlist();
                 Ok(Reply::done("Stopped the media playlist."))
+            }
+            // `media-playlist --ids`: each with its id too; the names as they were beside.
+            Some("--ids") => {
+                let names: Vec<String> = lists.iter().map(|(_, name)| name.clone()).collect();
+                let playlists: Vec<serde_json::Value> = lists
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (id, name))| serde_json::json!({"number": at + 1, "id": id, "name": name}))
+                    .collect();
+                Ok(Reply::with(numbered(&names), serde_json::json!({"names": names, "playlists": playlists})))
             }
             _ => {
                 let names: Vec<String> = lists.into_iter().map(|(_, name)| name).collect();

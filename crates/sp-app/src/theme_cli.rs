@@ -541,7 +541,7 @@ impl crate::App {
                         ));
                         boxes.push(serde_json::json!({"name": name, "role": look.role.label(), "font": look.font_family, "size": look.size, "frame": look.rect}));
                     }
-                    data.push(serde_json::json!({"name": template.name, "songs": template.songs, "bible": template.bible, "boxes": boxes}));
+                    data.push(serde_json::json!({"id": template.id, "name": template.name, "songs": template.songs, "bible": template.bible, "boxes": boxes}));
                 }
                 // Each version's own templates, as the Theme Editor's switch shows them.
                 let mut versions = Vec::new();

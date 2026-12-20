@@ -334,8 +334,10 @@ impl crate::App {
         if let Some(notes) = &slide.notes {
             lines.push(format!("    notes: {}", notes.replace('\n', " / ")));
         }
+        let template_id = slide.template.filter(|_| template.is_some());
         let data = serde_json::json!({
-            "song": read.title, "slide": index + 1, "group": group.name, "objects": objects,
+            "song": read.title, "slide": index + 1, "id": slide.id, "song_id": read.at.map(|_| presentation.id),
+            "template_id": template_id, "group": group.name, "objects": objects,
             "enabled": slide.enabled, "label": slide.label, "notes": slide.notes, "hot_key": slide.hot_key,
             "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "macros": ran, "advance": slide.advance,
         });
