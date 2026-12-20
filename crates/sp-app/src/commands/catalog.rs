@@ -54,6 +54,13 @@ pub struct Spec {
     pub examples: &'static [&'static str],
     /// The version it first shipped in.
     pub since: &'static str,
+    /// How many words after the row's own the log keeps (`control::shown_args`), when the rest may
+    /// hold a key: an address with a token in it, a value's words, a pairing code. `None` keeps
+    /// them all; a secret is never kept.
+    pub logs: Option<usize>,
+    /// Written to the log though it only reads: it reaches out (a source's address), or what it
+    /// changes wasn't traced (`control::only_reads`).
+    pub logged: bool,
 }
 
 /// Words to show, in English, with their key in the language tables.
@@ -357,6 +364,8 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         summary: Words { key: id, en: "" },
         examples: &[],
         since: SINCE,
+        logs: None,
+        logged: false,
     }
 }
 
@@ -387,6 +396,16 @@ impl Spec {
 
     const fn since(self, since: &'static str) -> Self {
         Spec { since, ..self }
+    }
+
+    /// The log keeps the row's words and the next `words` only (see [`Spec::logs`]).
+    const fn logs_only(self, words: usize) -> Self {
+        Spec { logs: Some(words), ..self }
+    }
+
+    /// Written to the log though it only reads (see [`Spec::logged`]).
+    const fn logged(self) -> Self {
+        Spec { logged: true, ..self }
     }
 }
 
@@ -727,28 +746,40 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["status --wait 5", "status --wait 5 --since 0123456789abcdef"]),
     row("songs", Songs, &["songs"], Read, Everyone).says("Every song in the library.").ex(&["songs"]),
     row("slides", Slides, &["slides"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[SONG])
         .says("A song's slides.")
         .ex(&["slides \"Amazing Grace\"", "slides 3"]),
-    row("playlists", Playlists, &["playlists"], Read, Everyone).says("The playlists.").ex(&["playlists"]),
+    row("playlists", Playlists, &["playlists"], Read, Everyone)
+        .says("The playlists.")
+        .ex(&["playlists", "playlists --rev"]),
     row("playlist", Playlists, &["playlist"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[Param::Optional(&PLAYLIST)])
         .says("A playlist's items: the one in front, or the one named.")
         .ex(&["playlist", "playlist 2", "playlist Sunday"]),
-    row("media", Media, &["media"], Read, Everyone).says("The pictures and videos of the media bin.").ex(&["media"]),
+    row("media", Media, &["media"], Read, Everyone)
+        .touches(REDRAW)
+        .says("The pictures and videos of the media bin.")
+        .ex(&["media"]),
     row("themes", Themes, &["themes"], Read, Everyone).says("The themes.").ex(&["themes"]),
     row("screens", Screens, &["screens"], Read, Everyone).says("Each screen and what it is doing.").ex(&["screens"]),
     row("timers", Timers, &["timers"], Read, Everyone).says("The timers.").ex(&["timers"]),
     row("messages", Messages, &["messages"], Read, Everyone).says("The messages.").ex(&["messages"]),
     row("props", Props, &["props"], Read, Everyone).says("The props.").ex(&["props"]),
     row("macros", Macros, &["macros"], Read, Everyone).says("The macros.").ex(&["macros"]),
-    row("audio", Media, &["audio"], Read, Everyone).says("What the audio player is playing.").ex(&["audio"]),
-    row("menu", Settings, &["menu"], Read, Everyone).says("The menu bar's items.").ex(&["menu"]),
+    row("audio", Media, &["audio"], Read, Everyone)
+        .touches(REDRAW)
+        .says("What the audio player is playing.")
+        .ex(&["audio"]),
+    row("menu", Settings, &["menu"], Read, Everyone).touches(REDRAW).says("The menu bar's items.").ex(&["menu"]),
     row("slides.item", Slides, &["slides", "item"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[ITEM_NUMBER, IN_PLAYLIST])
         .says("The slides of a playlist's item: a song, or a saved Bible passage.")
         .ex(&["slides item 2", "slides item 2 in Sunday"]),
     row("slides.full", Slides, &["slides"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[SONG, Param::Flag { word: "--full" }])
         .says("Every slide of a song with its objects and looks, in one go.")
         .ex(&["slides \"Amazing Grace\" --full"]),
@@ -899,6 +930,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Take the stage screens' words off.")
         .ex(&["stage message clear"]),
     row("stage.layouts", Stage, &["stage", "layouts"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The stage layouts.")
         .ex(&["stage layouts"]),
     row("stage.layout", Stage, &["stage", "layout"], Live, Everyone)
@@ -906,6 +939,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Which layout a stage screen shows.")
         .ex(&["stage layout Stage Lyrics"]),
     row("stage.objects", Stage, &["stage", "objects"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[LAYOUT])
         .says("A stage layout's objects, what each shows and where.")
         .ex(&["stage objects Lyrics"]),
@@ -1006,6 +1041,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Whether an input tile's sound is heard when it is up.")
         .ex(&["media input mute Pulpit on"]),
     row("backdrop", Media, &["backdrop"], Read, Everyone)
+        .touches(REDRAW)
         .says("The picture the screens show where they would be black.")
         .ex(&["backdrop"]),
     row("backdrop.set", Media, &["backdrop", "set"], Configure, Computer)
@@ -1019,6 +1055,12 @@ pub const CATALOG: &[Spec] = &[
     row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin)
         .says("Take the backdrop off.")
         .ex(&["backdrop clear"]),
+    // Alone, the media playlists' names, which the help doesn't show apart.
+    row("media-playlist", Media, &["media-playlist"], Read, Everyone)
+        .touches(REDRAW)
+        .since(UNRELEASED)
+        .says("The media playlists.")
+        .ex(&["media-playlist"]),
     row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone)
         .params(&[MEDIA_PLAYLIST])
         .says("Play a media playlist behind the words.")
@@ -1095,12 +1137,14 @@ pub const CATALOG: &[Spec] = &[
         .says("A live value's settings, or its name.")
         .ex(&["value edit Offering decimals=2", "value edit Offering name=Giving"]),
     row("value.set", Values, &["value", "set"], Live, Everyone)
+        .logs_only(1)
         .params(&[VALUE_PATH, TEXT])
         .touches(&[])
         .since(UNRELEASED)
         .says("What a live value, or a part of one, holds.")
         .ex(&["value set fundraiser.raised 15200", "value set Offering 20"]),
     row("value.set-many", Values, &["value", "set-many"], Live, Everyone)
+        .logs_only(0)
         .params(&[Param::Words { key: "json", most: 1 }])
         .touches(&[])
         .since(UNRELEASED)
@@ -1151,6 +1195,7 @@ pub const CATALOG: &[Spec] = &[
     // A new outside connection, an address or a file, and headers that may hold a token: the
     // computer's alone. `shown_args` keeps only its verb and name in the log.
     row("source.add", Values, &["source", "add"], Prepare, Computer)
+        .logs_only(1)
         .params(SOURCE_NEW)
         .touches(&[])
         .finishes(Connection)
@@ -1161,12 +1206,14 @@ pub const CATALOG: &[Spec] = &[
             r#"source add --json '{"name":"feed","kind":"fetch","address":"https://example.org/total.json"}'"#,
         ]),
     row("source.edit", Values, &["source", "edit"], Edit, Computer)
+        .logs_only(1)
         .params(SOURCE_CHANGE)
         .touches(&[])
         .since(UNRELEASED)
         .says("A source's settings.")
         .ex(&["source edit feed --every 60"]),
     row("source.remove", Values, &["source", "remove"], Remove, Admin)
+        .logs_only(1)
         .params(&[SOURCE])
         .undo(Irreversible)
         .touches(&[])
@@ -1174,12 +1221,14 @@ pub const CATALOG: &[Spec] = &[
         .says("Remove a source; its values keep what they last showed.")
         .ex(&["source remove feed"]),
     row("source.pause", Values, &["source", "pause"], Configure, Admin)
+        .logs_only(1)
         .params(&[SOURCE])
         .touches(&[])
         .since(UNRELEASED)
         .says("Pause a source; its values keep what they last showed.")
         .ex(&["source pause feed"]),
     row("source.resume", Values, &["source", "resume"], Configure, Admin)
+        .logs_only(1)
         .params(&[SOURCE])
         .touches(&[])
         .since(UNRELEASED)
@@ -1189,6 +1238,8 @@ pub const CATALOG: &[Spec] = &[
     // agent given Full control may test a source by name, never an address
     // (`mcp::grant::never_kind`).
     row("source.test", Values, &["source", "test"], Read, Admin)
+        .logs_only(1)
+        .logged()
         .params(&[SOURCE])
         .finishes(Connection)
         .since(UNRELEASED)
@@ -1196,6 +1247,8 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["source test feed"]),
     // Reads any address or file it is given.
     row("source.test-address", Values, &["source", "test"], Read, Computer)
+        .logs_only(1)
+        .logged()
         .params(SOURCE_NEW)
         .finishes(Connection)
         .since(UNRELEASED)
@@ -1215,30 +1268,35 @@ pub const CATALOG: &[Spec] = &[
         .says("The same.")
         .ex(&["output list"]),
     row("output.add-osc", Values, &["output", "add", "osc"], Prepare, NotButtons)
+        .logs_only(0)
         .params(OUTPUT_OSC)
         .touches(&[])
         .since(UNRELEASED)
         .says("A new output sending what is on screen over OSC.")
         .ex(&["output add osc 192.168.1.20:8000 --keys song,slide --rate 10"]),
     row("output.add-files", Values, &["output", "add", "files"], Prepare, Computer)
+        .logs_only(0)
         .params(&[Param::File { key: "folder", exists: true }, PAUSED])
         .touches(&[])
         .since(UNRELEASED)
         .says("A new output writing what is on screen to text files in a folder.")
         .ex(&["output add files /Volumes/Graphics/now"]),
     row("output.add-webhook", Values, &["output", "add", "webhook"], Prepare, NotButtons)
+        .logs_only(0)
         .params(OUTPUT_WEBHOOK)
         .touches(&[])
         .since(UNRELEASED)
         .says("A new output posting events to a web address; its secret is shown once.")
         .ex(&["output add webhook https://hooks.example.org/now --events slide.changed"]),
     row("output.set", Values, &["output", "set"], Edit, NotButtons)
+        .logs_only(1)
         .params(&[OUTPUT, Param::Words { key: "settings", most: usize::MAX }])
         .touches(&[])
         .since(UNRELEASED)
         .says("An output's settings.")
         .ex(&["output set osc-1 rate=5"]),
     row("output.remove", Values, &["output", "remove"], Remove, NotButtons)
+        .logs_only(1)
         .params(&[OUTPUT])
         .undo(Irreversible)
         .touches(&[])
@@ -1246,12 +1304,14 @@ pub const CATALOG: &[Spec] = &[
         .says("Remove an output.")
         .ex(&["output remove webhook-1"]),
     row("output.pause", Values, &["output", "pause"], Configure, NotButtons)
+        .logs_only(1)
         .params(&[OUTPUT])
         .touches(&[])
         .since(UNRELEASED)
         .says("Pause an output; it sends nothing until it is resumed.")
         .ex(&["output pause osc-1"]),
     row("output.resume", Values, &["output", "resume"], Configure, NotButtons)
+        .logs_only(1)
         .params(&[OUTPUT])
         .touches(&[])
         .since(UNRELEASED)
@@ -1259,6 +1319,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["output resume osc-1"]),
     // Changes nothing kept, but sends a sample past the computer.
     row("output.test", Values, &["output", "test"], Setup, NotButtons)
+        .logs_only(1)
         .params(&[OUTPUT])
         .touches(&[])
         .finishes(Connection)
@@ -1349,11 +1410,16 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Track)
         .says("Play a track.")
         .ex(&["audio play Prelude"]),
-    // Bare, the play/pause button; `on` and `off` say which, and one already so changes nothing.
+    // Bare, the play/pause button.
     row("audio.pause", Media, &["audio", "pause"], Live, Everyone)
-        .params(&[Param::Optional(&ON_OFF)])
-        .says("Pause the track, or play it on: bare, as the play/pause button does.")
-        .ex(&["audio pause", "audio pause on", "audio pause off"]),
+        .says("Pause the track, or play it on, as the play/pause button does.")
+        .ex(&["audio pause"]),
+    // `on` and `off` say which, and one already so changes nothing.
+    row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone)
+        .params(&[ON_OFF])
+        .since(UNRELEASED)
+        .says("Pause the track (on), or play it on (off).")
+        .ex(&["audio pause on", "audio pause off"]),
     row("audio.stop", Media, &["audio", "stop"], Live, Everyone).says("Stop the track.").ex(&["audio stop"]),
     row("audio.volume", Media, &["audio", "volume"], Live, Everyone)
         .params(&[PERCENT])
@@ -1397,6 +1463,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Add tracks to the audio player.")
         .ex(&["audio add prelude.mp3", "audio add prelude.mp3 to Walk-in"]),
     row("audio.playlists", Media, &["audio", "playlists"], Read, Everyone)
+        .touches(REDRAW)
         .says("The audio playlists.")
         .ex(&["audio playlists"]),
     row("audio.playlist.new", Media, &["audio", "playlist", "new"], Prepare, NotButtons)
@@ -1448,6 +1515,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Take pictures and videos out of a media playlist.")
         .ex(&["media-playlist remove 2 from Loop"]),
     row("media-playlist.items", Media, &["media-playlist", "items"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[MEDIA_PLAYLIST])
         .says("What is in a media playlist, what is off, and how long each is shown.")
         .ex(&["media-playlist items Loop"]),
@@ -1482,9 +1550,11 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["media-playlist delete Loop --yes"]),
     // VoxLive.
     row("voxlive", Settings, &["voxlive"], Read, Everyone)
+        .touches(REDRAW)
         .says("Whether VoxLive is connected, and how many screens it has.")
         .ex(&["voxlive"]),
     row("voxlive.screens", Show, &["voxlive", "screens"], Read, Everyone)
+        .touches(REDRAW)
         .says("The church's VoxLive screens.")
         .ex(&["voxlive screens"]),
     row("voxlive.connect", Settings, &["voxlive", "connect"], Secret, Computer)
@@ -1497,6 +1567,8 @@ pub const CATALOG: &[Spec] = &[
         .says("A VoxLive screen's captions on screen, in place of a verse.")
         .ex(&["voxlive show 1"]),
     row("voxlive.look", Settings, &["voxlive", "look"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[VOXLIVE_SCREEN])
         .says("A VoxLive screen's look.")
         .ex(&["voxlive look 1"]),
@@ -1523,6 +1595,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["voxlive retry"]),
     // Canva Sync.
     row("canva", Settings, &["canva"], Read, Everyone)
+        .touches(REDRAW)
         .says("Canva Sync: signed in or not, the presentation, a sync under way, the last video made.")
         .ex(&["canva", "canva status"]),
     row("canva.sync", Settings, &["canva", "sync"], Prepare, NotButtons)
@@ -1549,6 +1622,8 @@ pub const CATALOG: &[Spec] = &[
         .says("The Canva presentation to make the announcements video from.")
         .ex(&["canva presentation https://www.canva.com/design/EXAMPLE/view"]),
     row("canva.pages", Settings, &["canva", "pages"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The presentation's pages.")
         .ex(&["canva pages"]),
     row("canva.divider", Settings, &["canva", "divider"], Configure, NotButtons)
@@ -1568,6 +1643,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["canva retry"]),
     // TimelyChurch.
     row("timelychurch", Settings, &["timelychurch"], Read, Everyone)
+        .touches(REDRAW)
         .says("Whether TimelyChurch is connected, to which church, and when it last checked.")
         .ex(&["timelychurch"]),
     row("timelychurch.connect", Settings, &["timelychurch", "connect"], Secret, Computer)
@@ -1580,9 +1656,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Check TimelyChurch for changes now.")
         .ex(&["timelychurch check"]),
     row("timelychurch.services", Settings, &["timelychurch", "services"], Read, Everyone)
+        .touches(REDRAW)
         .says("The playlists made from TimelyChurch's services.")
         .ex(&["timelychurch services"]),
     row("timelychurch.newer", Settings, &["timelychurch", "newer"], Read, Everyone)
+        .touches(REDRAW)
         .says("What TimelyChurch has newer, waiting.")
         .ex(&["timelychurch newer"]),
     row("timelychurch.use-newer", Settings, &["timelychurch", "use-newer"], Edit, NotButtons)
@@ -1954,14 +2032,18 @@ pub const CATALOG: &[Spec] = &[
         .says("Look a passage up and put it in a playlist, as Add to does.")
         .ex(&["bible \"John 3:16\" --add", "bible \"John 3:16\" --add to Sunday"]),
     row("bible.text", Bible, &["bible", "text"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[REFERENCE])
         .says("A passage's verses in the page's translations, leaving the page as it is.")
         .ex(&["bible text \"John 3:16\""]),
     row("bible.search", Bible, &["bible", "search"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[TEXT])
         .says("Verses with those words, in the first translation.")
         .ex(&["bible search \"living water\""]),
     row("bible.rows", Bible, &["bible", "rows"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The translations the Bible page shows, first to last.")
         .ex(&["bible rows"]),
     row("bible.rows-set", Bible, &["bible", "rows"], Configure, NotButtons)
@@ -1969,6 +2051,8 @@ pub const CATALOG: &[Spec] = &[
         .says("The translations the Bible page shows.")
         .ex(&["bible rows ASV WEB"]),
     row("bible.options", Bible, &["bible", "options"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The Bible page's options.")
         .ex(&["bible options"]),
     row("bible.options-set", Bible, &["bible", "options"], Configure, NotButtons)
@@ -1976,9 +2060,13 @@ pub const CATALOG: &[Spec] = &[
         .says("The Bible page's options: verse numbers, breaks, translation names, the reference.")
         .ex(&["bible options verses=on reference=passage"]),
     row("bible.history", Bible, &["bible", "history"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The passages looked up.")
         .ex(&["bible history"]),
     row("bible.view", Bible, &["bible", "view"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("Whether the Bible page shows the chapter as a page or the slides.")
         .ex(&["bible view"]),
     row("bible.view-set", Bible, &["bible", "view"], Configure, NotButtons)
@@ -1986,6 +2074,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Show the chapter as a page to read, or the passage's slides.")
         .ex(&["bible view page"]),
     row("bible.books", Bible, &["bible", "books"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("Whether the Bible page offers the books as a keypad or as lists.")
         .ex(&["bible books"]),
     row("bible.books-set", Bible, &["bible", "books"], Configure, NotButtons)
@@ -1993,6 +2083,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Offer the books as a keypad, or as lists.")
         .ex(&["bible books lists"]),
     row("bible.language", Bible, &["bible", "language"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The language the operator reads the Bible page in.")
         .ex(&["bible language"]),
     row("bible.language-set", Bible, &["bible", "language"], Configure, NotButtons)
@@ -2068,6 +2160,7 @@ pub const CATALOG: &[Spec] = &[
             "song import talk.pdf --name \"Sermon slides\" --theme Evening --playlist Sunday",
         ]),
     row("songs.report", Import, &["songs", "report"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[
             Param::Optional(&Param::Words { key: "--from", most: 1 }),
             Param::Optional(&Param::Words { key: "--to", most: 1 }),
@@ -2091,6 +2184,8 @@ pub const CATALOG: &[Spec] = &[
         .says("The libraries, with how many songs each has.")
         .ex(&["libraries"]),
     row("library", Songs, &["library"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[LIBRARY])
         .says("A library's songs.")
         .ex(&["library 2", "library Hymns"]),
@@ -2179,9 +2274,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete a library; its songs stay.")
         .ex(&["library delete Hymns"]),
     row("playlist.list", Playlists, &["playlist", "list"], Read, Everyone)
+        .touches(REDRAW)
         .says("The playlists, as the window lists them.")
         .ex(&["playlist list"]),
     row("library.list", Songs, &["library", "list"], Read, Everyone)
+        .touches(REDRAW)
         .says("The libraries, as the window lists them.")
         .ex(&["library list"]),
     row("library.move", Songs, &["library", "move"], Edit, NotButtons)
@@ -2199,6 +2296,8 @@ pub const CATALOG: &[Spec] = &[
     // Rewrites every song's file and can read the folder they came from: at the computer, even
     // to look.
     row("library.tidy", Songs, &["library", "tidy"], Read, Computer)
+        .touches(REDRAW)
+        .logged()
         .params(&[
             Param::Optional(&Param::Flag { word: "--keep-numbers" }),
             Param::Optional(&Param::File { key: "--titles-from", exists: true }),
@@ -2237,6 +2336,8 @@ pub const CATALOG: &[Spec] = &[
             "song transition \"Amazing Grace\" none",
         ]),
     row("song.info", Songs, &["song", "info"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[SONG])
         .says("A song's details: artist, author, publisher, year, CCLI number.")
         .ex(&["song info \"Amazing Grace\""]),
@@ -2263,6 +2364,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Songs with those words in their title or slides.")
         .ex(&["search grace"]),
     row("song.arrangements", Songs, &["song", "arrangements"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[SONG])
         .says("A song's arrangements.")
         .ex(&["song arrangements \"Amazing Grace\""]),
@@ -2293,13 +2396,16 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song arrangement \"Amazing Grace\" chorus-after"]),
     // The song catalog.
     row("catalog", Songs, &["catalog"], Read, Everyone)
+        .touches(REDRAW)
         .says("The catalog's languages downloaded: songs, sizes, when fetched and checked.")
-        .ex(&["catalog"]),
+        .ex(&["catalog", "catalog status", "catalog languages"]),
     row("catalog.search", Songs, &["catalog", "search"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[TEXT, Param::Optional(&Param::Number { key: "--limit", min: 1.0, max: f64::MAX, unit: Unit::Count })])
         .says("Songs of the catalog with those words in their title or first lines.")
         .ex(&["catalog search grace", "catalog search grace --limit 5"]),
     row("catalog.list", Songs, &["catalog", "list"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[
             Param::Name { key: "language", of: Kind::Language },
             Param::Optional(&Param::Words { key: "from", most: 2 }),
@@ -2314,6 +2420,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Put a catalog song in the library.")
         .ex(&["catalog add abc123", "catalog add abc123 --second ru"]),
     row("catalog.newer", Songs, &["catalog", "newer"], Read, Everyone)
+        .touches(REDRAW)
         .says("Songs of the library with a newer version waiting, or dropped.")
         .ex(&["catalog newer"]),
     row("catalog.use-newer", Songs, &["catalog", "use-newer"], Edit, NotButtons)
@@ -2341,6 +2448,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["catalog remove en --yes"]),
     // Decides what to download; --ask asks the source, from the computer.
     row("catalog.sizes", Settings, &["catalog", "sizes"], Read, Admin)
+        .touches(REDRAW)
         .params(&[
             Param::Optional(&Param::Words { key: "languages", most: usize::MAX }),
             Param::Optional(&Param::Flag { word: "--ask" }),
@@ -2363,6 +2471,8 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["songbook remove Hymnal --yes"]),
     // Themes.
     row("theme.templates", Themes, &["theme", "templates"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[THEME])
         .says("A theme's templates.")
         .ex(&["theme templates Classic"]),
@@ -2392,6 +2502,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Whether a template is used for songs, for the Bible, both, or neither.")
         .ex(&["theme template Classic Lyrics for=songs"]),
     row("version.list", Themes, &["version", "list"], Read, Everyone)
+        .touches(REDRAW)
         .says("The theme versions, the themes that have each, and the one on.")
         .ex(&["version list"]),
     row("version.add", Themes, &["version", "add"], Prepare, NotButtons)
@@ -2432,6 +2543,8 @@ pub const CATALOG: &[Spec] = &[
         .says("A playlist's song or passage goes on screen in that version.")
         .ex(&["playlist item 2 show-with Offering", "playlist item 2 show-with usual in Sunday"]),
     row("song.text", Songs, &["song", "text"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .params(&[SONG])
         .says("A song as song text.")
         .ex(&["song text \"Amazing Grace\""]),
@@ -2483,10 +2596,12 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song import talk.pptx", "song import talk.pptx --as pictures"]),
     // Changing a slide.
     row("slide", Slides, &["slide"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[SONG, SLIDE])
         .says("A slide's objects: words, place and look.")
         .ex(&["slide \"Amazing Grace\" 2", "slide 3 2"]),
     row("slide.item", Slides, &["slide", "item"], Read, Everyone)
+        .touches(REDRAW)
         .params(&[ITEM_NUMBER, SLIDE, IN_PLAYLIST])
         .says("The same for a slide of a playlist's item.")
         .ex(&["slide item 2 1", "slide item 2 1 in Sunday"]),
@@ -2501,6 +2616,8 @@ pub const CATALOG: &[Spec] = &[
         .says("An object's look, on one slide or all of them.")
         .ex(&["slide style \"Amazing Grace\" 2 size=90", "slide style \"Amazing Grace\" all size=90"]),
     row("slide.style.keys", Slides, &["slide", "style", "keys"], Read, Everyone)
+        .touches(REDRAW)
+        .logged()
         .says("The settings slide style takes.")
         .ex(&["slide style keys"]),
     row("slide.frame", Slides, &["slide", "frame"], Edit, NotButtons)
@@ -2689,7 +2806,10 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Delete a screen.")
         .ex(&["screen delete Stage --yes"]),
-    row("settings", Settings, &["settings"], Read, Everyone).says("The choices kept between runs.").ex(&["settings"]),
+    row("settings", Settings, &["settings"], Read, Everyone)
+        .touches(REDRAW)
+        .says("The choices kept between runs.")
+        .ex(&["settings"]),
     row("groups", Settings, &["groups"], Read, Everyone)
         .says("Each group's colour, and the letter key that jumps to it.")
         .ex(&["groups"]),
@@ -2773,11 +2893,14 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "item", of: Kind::MenuItem }])
         .says("Choose a menu bar item, as a click on it does.")
         .ex(&["menu ShowLiveSong"]),
+    // `--start`, not offered to people, is what a second start of the app sends (`one_copy`).
     row("front", Settings, &["front"], Machine, Computer)
+        .params(&[Param::Optional(&Param::Flag { word: "--start" })])
         .says("Bring the window to the front, restored if it was minimised.")
         .ex(&["front"]),
     // Updates.
     row("update", Updates, &["update"], Read, Computer)
+        .touches(REDRAW)
         .says("What the last check for a newer version found, and when.")
         .ex(&["update", "update status"]),
     row("update.check", Updates, &["update", "check"], Machine, Computer)
@@ -2808,6 +2931,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["update daily on", "update daily off"]),
     // Notices.
     row("notices", Settings, &["notices"], Read, Everyone)
+        .touches(REDRAW)
         .says("The notices: information, trouble and questions, each with its answers.")
         .ex(&["notices"]),
     row("notices.answer", Settings, &["notices", "answer"], Edit, NotButtons)
@@ -2829,6 +2953,12 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does.")
         .ex(&["notices answer 1 keychain:try-again"]),
+    // Whether this computer sends anonymous reports is decided at the computer.
+    row("notices.answer-reports", Settings, &["notices", "answer"], Configure, Computer)
+        .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
+        .since(UNRELEASED)
+        .says("Send anonymous reports, or not, as the question's button does.")
+        .ex(&["notices answer 1 reports:on"]),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
         .says("Mark every notice seen, as closing the list does.")
         .ex(&["notices seen"]),
@@ -2837,9 +2967,11 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["notices clear"]),
     // Anonymous reports.
     row("reports", Settings, &["reports"], Read, Admin)
+        .touches(REDRAW)
         .says("Whether anonymous reports are on, and how many have gone this run.")
         .ex(&["reports"]),
     row("reports.show", Settings, &["reports", "show"], Read, Admin)
+        .touches(REDRAW)
         .says("The next report, exactly as it would be sent.")
         .ex(&["reports show"]),
     row("reports.switch", Settings, &["reports"], Configure, Computer)
@@ -2852,6 +2984,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["reports reset-id"]),
     // Remote Control.
     row("remote", Remote, &["remote"], Read, Admin)
+        .touches(REDRAW)
         .says("Remote Control: on or off, its address, the pages connected and the devices remembered.")
         .ex(&["remote", "remote status"]),
     row("remote.switch", Remote, &["remote"], Configure, Computer)
@@ -2910,6 +3043,7 @@ pub const CATALOG: &[Spec] = &[
     // computer (plain HTTP on 127.0.0.1, no password), set at the computer, and a pairing to read
     // for one on another computer, as `remote.pair-read` is.
     row("remote.overlays", Remote, &["remote", "overlays"], Read, Admin)
+        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Where the overlay pages are, on this computer and over Remote Control, and how many read now.")
         .ex(&["remote overlays", "remote overlays status"]),
@@ -2943,6 +3077,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Take the corner mark's picture away.")
         .ex(&["remote overlays logo off"]),
     row("remote.overlays-custom", Remote, &["remote", "overlays", "custom"], Read, Admin)
+        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Where your own overlay pages go, and those there, each with its address.")
         .ex(&["remote overlays custom"]),
@@ -2953,12 +3088,14 @@ pub const CATALOG: &[Spec] = &[
     // SoftPresenter Room boxes this computer drives: attached and let go at the computer
     // (`CLOSED`).
     row("room", Remote, &["room"], Read, Admin)
+        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Each room attached: connected or not, and what it last applied.")
         .ex(&["room", "room list"]),
     // Who drives a box's screens, with the code and key check it shows. `shown_args` keeps only
     // the address in the log.
     row("room.attach", Remote, &["room", "attach"], Configure, Computer)
+        .logs_only(1)
         .params(&[ADDRESS, Param::Words { key: "--code", most: 1 }, Param::Words { key: "--check", most: 1 }])
         .finishes(Connection)
         .since(UNRELEASED)
@@ -2971,6 +3108,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["room detach Hall"]),
     // AirPlay.
     row("mirror", Settings, &["mirror"], Read, Admin)
+        .touches(REDRAW)
         .says("AirPlay: on or off, the name devices see, who is showing a screen, who waits.")
         .ex(&["mirror", "mirror status"]),
     row("mirror.switch", Settings, &["mirror"], Configure, Computer)
@@ -3013,10 +3151,6 @@ pub const CATALOG: &[Spec] = &[
 ];
 
 /// The reasons [`KNOWN_DRIFT`] gives most often.
-const READ_REDRAWN: &str = "only reads, by its help (its handler not traced), but redraws_after doesn't list it, so \
-     the window is drawn again after it";
-const READ_LOGGED: &str =
-    "only reads, by its help, but only_reads doesn't list it, so it is written to the log as a change";
 const READ_NOT_BUTTONS: &str =
     "only reads, but Buttons' words for the command leave it out, so a device paired to run the show is refused";
 const READ_BY_NUMBER: &str = "only reads, but Buttons takes it by number only (a name might be one of the command's own \
@@ -3027,10 +3161,6 @@ const TIMELYCHURCH_CLOSED: &str = "only reads, but `timelychurch` is closed to p
      (the audit's D3)";
 const TIMELYCHURCH_CHOICE: &str = "closed with the whole of `timelychurch` (CLOSED), while `catalog use-newer|keep-mine`, \
      the same choice for the catalog's songs, is open to Control";
-const SP_ITSELF: &str = "answered by `sp` itself, without the app, so the app's lists don't know it";
-const SOURCE_TEST_LOGGED: &str = "changes nothing (its help says so), but reads whatever address the source has or is \
-     given, so only_reads logs it; the table has no access for a read that reaches out, which the log must keep once \
-     only_reads is made from `access`";
 
 /// Where a hand-kept list disagrees with the table today: the row, the check, and why. Each is
 /// for Phase B (making the lists from the table) or for the owner to decide; fixing one takes it
@@ -3073,85 +3203,6 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("timelychurch.newer", "remote_buttons", TIMELYCHURCH_CLOSED),
     ("timelychurch.services", "remote_buttons", TIMELYCHURCH_CLOSED),
     ("video.status", "remote_buttons", READ_NOT_BUTTONS),
-    // What is written to the log.
-    ("bible.books", "only_reads", READ_LOGGED),
-    ("bible.history", "only_reads", READ_LOGGED),
-    ("bible.language", "only_reads", READ_LOGGED),
-    ("bible.options", "only_reads", READ_LOGGED),
-    ("bible.rows", "only_reads", READ_LOGGED),
-    ("bible.view", "only_reads", READ_LOGGED),
-    ("canva.pages", "only_reads", READ_LOGGED),
-    ("library", "only_reads", READ_LOGGED),
-    ("library.tidy", "only_reads", "without --apply it only lists the changes; logged as a change"),
-    ("source.test", "only_reads", SOURCE_TEST_LOGGED),
-    ("source.test-address", "only_reads", SOURCE_TEST_LOGGED),
-    ("mcp.status", "only_reads", SP_ITSELF),
-    ("slide.style.keys", "only_reads", READ_LOGGED),
-    ("song.arrangements", "only_reads", READ_LOGGED),
-    ("song.info", "only_reads", READ_LOGGED),
-    ("song.text", "only_reads", READ_LOGGED),
-    ("stage.layouts", "only_reads", READ_LOGGED),
-    ("stage.objects", "only_reads", READ_LOGGED),
-    ("theme.templates", "only_reads", READ_LOGGED),
-    ("voxlive.look", "only_reads", READ_LOGGED),
-    // When the window is drawn again.
-    ("audio", "redraws_after", READ_REDRAWN),
-    ("audio.playlists", "redraws_after", READ_REDRAWN),
-    ("backdrop", "redraws_after", READ_REDRAWN),
-    ("bible.books", "redraws_after", READ_REDRAWN),
-    ("bible.history", "redraws_after", READ_REDRAWN),
-    ("bible.language", "redraws_after", READ_REDRAWN),
-    ("bible.options", "redraws_after", READ_REDRAWN),
-    ("bible.rows", "redraws_after", READ_REDRAWN),
-    ("bible.search", "redraws_after", READ_REDRAWN),
-    ("bible.text", "redraws_after", READ_REDRAWN),
-    ("bible.view", "redraws_after", READ_REDRAWN),
-    ("canva", "redraws_after", READ_REDRAWN),
-    ("canva.pages", "redraws_after", READ_REDRAWN),
-    ("catalog", "redraws_after", READ_REDRAWN),
-    ("catalog.list", "redraws_after", READ_REDRAWN),
-    ("catalog.newer", "redraws_after", READ_REDRAWN),
-    ("catalog.search", "redraws_after", READ_REDRAWN),
-    ("catalog.sizes", "redraws_after", READ_REDRAWN),
-    ("library", "redraws_after", READ_REDRAWN),
-    ("library.list", "redraws_after", READ_REDRAWN),
-    ("library.tidy", "redraws_after", READ_REDRAWN),
-    ("mcp.status", "redraws_after", SP_ITSELF),
-    ("media", "redraws_after", READ_REDRAWN),
-    ("media-playlist.items", "redraws_after", READ_REDRAWN),
-    ("menu", "redraws_after", READ_REDRAWN),
-    ("mirror", "redraws_after", READ_REDRAWN),
-    ("notices", "redraws_after", READ_REDRAWN),
-    ("playlist", "redraws_after", READ_REDRAWN),
-    ("playlist.list", "redraws_after", READ_REDRAWN),
-    ("remote", "redraws_after", READ_REDRAWN),
-    ("remote.overlays", "redraws_after", READ_REDRAWN),
-    ("remote.overlays-custom", "redraws_after", READ_REDRAWN),
-    ("reports", "redraws_after", READ_REDRAWN),
-    ("reports.show", "redraws_after", READ_REDRAWN),
-    ("room", "redraws_after", READ_REDRAWN),
-    ("settings", "redraws_after", READ_REDRAWN),
-    ("slide", "redraws_after", READ_REDRAWN),
-    ("slide.item", "redraws_after", READ_REDRAWN),
-    ("slide.style.keys", "redraws_after", READ_REDRAWN),
-    ("slides", "redraws_after", READ_REDRAWN),
-    ("slides.full", "redraws_after", READ_REDRAWN),
-    ("slides.item", "redraws_after", READ_REDRAWN),
-    ("song.arrangements", "redraws_after", READ_REDRAWN),
-    ("song.info", "redraws_after", READ_REDRAWN),
-    ("song.text", "redraws_after", READ_REDRAWN),
-    ("songs.report", "redraws_after", READ_REDRAWN),
-    ("stage.layouts", "redraws_after", READ_REDRAWN),
-    ("stage.objects", "redraws_after", READ_REDRAWN),
-    ("theme.templates", "redraws_after", READ_REDRAWN),
-    ("timelychurch", "redraws_after", READ_REDRAWN),
-    ("timelychurch.newer", "redraws_after", READ_REDRAWN),
-    ("timelychurch.services", "redraws_after", READ_REDRAWN),
-    ("update", "redraws_after", READ_REDRAWN),
-    ("version.list", "redraws_after", READ_REDRAWN),
-    ("voxlive", "redraws_after", READ_REDRAWN),
-    ("voxlive.look", "redraws_after", READ_REDRAWN),
-    ("voxlive.screens", "redraws_after", READ_REDRAWN),
 ];
 
 #[cfg(test)]
@@ -3269,7 +3320,7 @@ mod tests {
             for example in spec.examples {
                 let args = received(spec, example);
                 let reads = crate::control::only_reads(&args);
-                if reads != (spec.access == Access::Read) {
+                if reads != (spec.access == Access::Read && !spec.logged) {
                     say(spec.id, "only_reads", format!("{example}: only_reads {reads}"));
                 }
                 let redraws = crate::control::redraws_after(&args);

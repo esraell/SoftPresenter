@@ -299,7 +299,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "media-playlist play NAME | media-playlist stop",
-                &["media-playlist.play", "media-playlist.stop"],
+                &["media-playlist", "media-playlist.play", "media-playlist.stop"],
                 &[],
             ),
             line("message show NAME | message hide", &["message.show", "message.hide"], &[]),
@@ -411,7 +411,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off",
-                &["audio.play", "audio.pause", "audio.stop", "audio.volume", "audio.mute"],
+                &["audio.play", "audio.pause", "audio.pause-set", "audio.stop", "audio.volume", "audio.mute"],
                 &[],
             ),
             line(
@@ -1442,7 +1442,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "notices answer N ANSWER",
-                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain"],
+                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain", "notices.answer-reports"],
                 &[
                     "answer question N with one of its answers (outside:reload,",
                     "outside:keep, mirror:allow, mirror:deny, drop:add,",
