@@ -4455,6 +4455,11 @@ fn builds_templates_stage_layouts_and_props_from_the_command_line() {
     copy.ok(&["undo"]);
     let unlinked = copy.ok(&["object", "info", "stage", "Band", &id]);
     assert!(!unlinked.data.to_string().contains("twenty_four_hour"), "undone: {}", unlinked.text);
+    // A stage Timer item's timer and format, kept with the layout.
+    copy.ok(&["timer", "new", "Sermon", "countdown", "5"]);
+    copy.ok(&["object", "set", "stage", "Band", "timer", "shows=Sermon", "timer_format=ms"]);
+    let timer = copy.ok(&["object", "info", "stage", "Band", "timer"]).data.to_string();
+    assert!(timer.contains("minutes_seconds"), "{timer}");
 
     // Props, as the Props tab's Rename, Duplicate and settings and the list's moves change them.
     copy.ok(&["prop", "new", "Logo"]);
@@ -4496,6 +4501,25 @@ fn builds_templates_stage_layouts_and_props_from_the_command_line() {
     let parking = messages.data.as_array().and_then(|all| all.iter().find(|m| m["name"] == "Parking")).cloned();
     assert_eq!(parking.map(|m| m["look"].clone()), Some(serde_json::json!("lower_third")), "{:?}", messages.data);
     copy.refused(&["message", "set", "Parking", "look=sideways"], "look is band, box or lower_third");
+
+    // On air: with a slide on screen a template change waits for the next slide, as the Theme
+    // Editor's do; a prop and a message on screen show a change when they are next shown.
+    copy.ok(&["song", "new", "Hill Road", "--words", "[Verse 1]\nMorning light\n\n[Verse 2]\nEvening star"]);
+    copy.ok(&["theme", "main", "Evening"]);
+    copy.ok(&["go", "Hill Road"]);
+    let words_before = copy.status()["live"]["words"].clone();
+    let held = copy.ok(&["theme", "template", "add", "Evening"]);
+    say(&format!("on air, theme template add: {}", held.text));
+    assert!(held.text.contains("A slide is on screen"), "{}", held.text);
+    assert_eq!(copy.status()["live"]["words"], words_before, "the slide on screen stays as it was");
+    copy.ok(&["prop", "show", "Crest"]);
+    let pictured = copy.ok(&["prop", "set", "Crest", "picture=Crest.png"]);
+    say(&format!("on air, prop set picture=: {}", pictured.text));
+    assert!(pictured.text.contains("It is on screen"), "{}", pictured.text);
+    copy.ok(&["message", "show", "Parking"]);
+    let looked = copy.ok(&["message", "set", "Parking", "look=box"]);
+    say(&format!("on air, message set look=: {}", looked.text));
+    assert!(looked.text.contains("It is on screen"), "{}", looked.text);
 
     copy.quit().assert_clean(&run);
 }

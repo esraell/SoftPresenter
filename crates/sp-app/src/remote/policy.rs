@@ -701,6 +701,9 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         ("stage", "layout") if crate::stage_editor::layout_verb(args).is_some() => Some(3),
         // And the Props tab's Rename, Duplicate and settings, and the list's moves.
         ("prop", "rename" | "duplicate" | "move" | "set") => Some(2),
+        // A message's look, the Messages tab's Look: made a setting after room phones were given
+        // what they have. Its words, name and how long it stays remain theirs.
+        ("message", "set") => args.iter().skip(2).position(|w| w.to_lowercase().starts_with("look=")).map(|at| at + 3),
         _ => None,
     }
 }
@@ -2731,6 +2734,24 @@ mod tests {
         ("theme", "template", &["add", "duplicate", "delete", "rename", "move"]),
         ("stage", "layout", &["new", "duplicate", "delete", "rename", "move"]),
     ];
+
+    /// A message's look is the admin's, set from Control: a room phone keeps a message's words,
+    /// name and how long it stays (`message set`), but not its look, however it is written.
+    #[test]
+    fn a_room_phone_sets_a_messages_words_but_not_its_look() {
+        for line in
+            ["message set Parking look=band", "message set Parking text=hi LOOK=box", "MESSAGE SET Car park look=box"]
+        {
+            assert!(room(line).is_some(), "{line}");
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            assert!(buttons(line).is_some(), "{line}");
+        }
+        for line in
+            ["message set Parking text=hi", "message set Parking leaves=10 name=Car", "message set look text=hi"]
+        {
+            assert_eq!(room(line), None, "{line}");
+        }
+    }
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
     /// pages are set at the computer: `refused_here` to every page and Stream Deck key, in every
