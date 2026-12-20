@@ -91,6 +91,7 @@
   "remote.pair.left": ["Die Kopplung ist offen: noch {n} Sekunde.", "Die Kopplung ist offen: noch {n} Sekunden."],
   "remote.pair.ended": "Die Kopplung ist geschlossen.",
   "remote.pair.switch_on": "Schalte zuerst die Fernsteuerung ein: sp remote on.",
+  "remote.pair.agent_not_built": "Ein Programm als Agent zu koppeln, gibt es noch nicht. Ein KI-Assistent auf diesem Computer verbindet sich über sp mcp.",
   "remote.listen.this_computer": "Die Fernsteuerung ist nur auf diesem Computer erreichbar: Ein Programm hier kann sich verbinden, andere Geräte nicht.",
   "remote.listen.network": "Die Fernsteuerung ist in jedem Netzwerk erreichbar, mit dem dieser Computer verbunden ist.",
   "remote.listen.disconnected": ["{n} Verbindung wurde geschlossen.", "{n} Verbindungen wurden geschlossen."],

@@ -91,6 +91,7 @@
   "remote.pair.left": ["El emparejamiento está abierto: queda {n} segundo.", "El emparejamiento está abierto: quedan {n} segundos."],
   "remote.pair.ended": "El emparejamiento está cerrado.",
   "remote.pair.switch_on": "Activa primero el control remoto: sp remote on.",
+  "remote.pair.agent_not_built": "Emparejar un programa como agente aún no está disponible. Un asistente de IA en este ordenador se conecta con sp mcp.",
   "remote.listen.this_computer": "El control remoto escucha solo en este ordenador: un programa de aquí puede conectarse; otros dispositivos no.",
   "remote.listen.network": "El control remoto escucha en todas las redes a las que está conectado este ordenador.",
   "remote.listen.disconnected": ["Se cerró {n} conexión.", "Se cerraron {n} conexiones."],

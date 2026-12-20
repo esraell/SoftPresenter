@@ -1146,6 +1146,18 @@ impl Remote {
             ["--read"] => Role::Read,
             // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
             ["--main"] => Role::Main,
+            // A program on the network paired as an agent with Full control (a role of its own,
+            // its token as a bearer, 12 hours, revoked by `remote forget`) isn't built: refused,
+            // so nothing is paired as something else. An assistant on this computer has `sp mcp`.
+            ["--agent"] => {
+                return Ok(Reply::refused(
+                    crate::commands::codes::Code::Failed,
+                    t(
+                        "remote.pair.agent_not_built",
+                        "Pairing a program as an agent isn't built yet. An AI assistant on this computer connects through sp mcp.",
+                    ),
+                ));
+            }
             _ => return Err(PAIR_USAGE.to_owned()),
         };
         // The fingerprint said is the key of the server listening now; a new key switches it
@@ -2607,6 +2619,11 @@ mod tests {
         assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control));
         // The words are read as sp writes them: any case.
         assert_eq!(trial.pair(&["--EDITING"]).expect("opened").data["role"], "control");
+        // Pairing a program as an agent isn't built: said so, and nothing is opened for it.
+        let agent = trial.pair(&["--agent"]).expect("an answer");
+        assert!(!agent.ok && agent.code.as_deref() == Some("failed"), "{agent:?}");
+        assert!(agent.text.contains("isn't built yet") && agent.text.contains("sp mcp"), "{}", agent.text);
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control), "the one open stays");
         let read = trial.pair(&["--read"]).expect("opened");
         assert_eq!(read.data["role"], "read");
         assert!(read.text.contains("It only reads what is on the screens"), "{}", read.text);
