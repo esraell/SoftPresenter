@@ -59,8 +59,6 @@ const SOCKET_PATH_MOST: usize = 100;
 // ---------------------------------------------------------------------------------------------
 // The rules each pinning test names
 
-const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
-const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
 
@@ -483,42 +481,42 @@ fn a_menu_item_with_nothing_to_act_on_answers_nothing_done() {
     copy.quit();
 }
 
-/// `slide style keys` offers `caps=small_caps` and `line_transform=line_returns_as_slashes`,
-/// which `slide style` refuses, and leaves out `caps=lowercase`, which it takes.
+/// §1.21: `slide style keys` offers the values `slide style` takes, and every one it offers is
+/// taken.
 #[test]
-fn today_slide_style_keys_offers_values_that_slide_style_refuses() {
-    let Some(run) = Run::new("today_slide_style_keys_offers_values_that_slide_style_refuses") else { return };
-    let why = pinned(STALE_STYLE_KEYS);
+fn slide_style_keys_offers_the_values_slide_style_takes() {
+    let Some(run) = Run::new("slide_style_keys_offers_the_values_slide_style_takes") else { return };
     let copy = run.start();
     let keys = copy.ok(&["slide", "style", "keys"]);
-    assert!(keys.text().contains("small_caps") && keys.text().contains("line_returns_as_slashes"), "{why}: {keys:?}");
-    assert!(!keys.text().contains("lowercase"), "{why}: {keys:?}");
+    assert!(!keys.text().contains("small_caps") && !keys.text().contains("line_returns_as_slashes"), "{keys:?}");
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
-    for offered in ["caps=small_caps", "line_transform=line_returns_as_slashes"] {
-        let refused = copy.sp(&["slide", "style", "River", "1", offered]);
-        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
-        assert!(refused.text().contains("isn't a value slide style takes"), "{why}: {offered}: {refused:?}");
+    for (key, values) in [
+        ("caps", "none|all_caps|lowercase|title_case|start_case"),
+        ("line_transform", "none|remove_line_returns|replace_line_returns|one_word_per_line|one_character_per_line"),
+    ] {
+        assert!(keys.text().contains(&format!("{key}={values}")), "{key}: {keys:?}");
+        for value in values.split('|') {
+            copy.ok(&["slide", "style", "River", "1", &format!("{key}={value}")]);
+        }
     }
-    copy.ok(&["slide", "style", "River", "1", "caps=lowercase"]);
     copy.quit();
 }
 
-/// `help settings` offers `start_with=` and `start_audience=`, which `settings set` refuses, and
-/// leaves out `interface_size=`, which it takes.
+/// §1.21: `help settings` offers the keys `settings set` takes: not `start_with=` and
+/// `start_audience=` (macros now, refused), and `interface_size=` and `slide_size=`, taken.
 #[test]
-fn today_the_settings_help_offers_keys_that_settings_set_refuses() {
-    let Some(run) = Run::new("today_the_settings_help_offers_keys_that_settings_set_refuses") else { return };
-    let why = pinned(STALE_SETTINGS_HELP);
+fn the_settings_help_offers_the_keys_settings_set_takes() {
+    let Some(run) = Run::new("the_settings_help_offers_the_keys_settings_set_takes") else { return };
     let copy = run.start();
     let help = copy.ok(&["help", "settings"]);
-    assert!(help.text().contains("start_with=") && help.text().contains("start_audience="), "{why}: {help:?}");
-    assert!(!help.text().contains("interface_size="), "{why}: {help:?}");
-    for (offered, now) in [("start_with=nothing", "is a macro now"), ("start_audience=off", "is a macro step now")] {
-        let refused = copy.sp(&["settings", "set", offered]);
-        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
-        assert!(refused.text().contains(now), "{why}: {offered}: {refused:?}");
+    assert!(!help.text().contains("start_with=") && !help.text().contains("start_audience="), "{help:?}");
+    assert!(help.text().contains("interface_size=") && help.text().contains("slide_size="), "{help:?}");
+    for (refused, now) in [("start_with=nothing", "is a macro now"), ("start_audience=off", "is a macro step now")] {
+        let answer = copy.sp(&["settings", "set", refused]);
+        assert!(!answer.ok() && answer.text().contains(now), "{refused}: {answer:?}");
     }
     copy.ok(&["settings", "set", "interface_size=100"]);
+    copy.ok(&["settings", "set", "slide_size=medium"]);
     copy.quit();
 }
 

@@ -545,7 +545,7 @@ impl crate::App {
     }
 
     fn macro_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages, show|hide message NAME, \
+        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages|audio|announcements, show|hide message NAME, \
                      show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, \
                      announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual";
         let names = self.macro_names();

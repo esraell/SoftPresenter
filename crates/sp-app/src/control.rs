@@ -2260,9 +2260,9 @@ Layers and controls
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
-                               steps: clear all|slide|media|props|messages, show|hide message
-                               NAME, show|hide prop NAME, start|stop|reset timer NAME,
-                               audience on|off, song SONG, media ITEM, announce SONG|media
+                               steps: clear all|slide|media|props|messages|audio|announcements,
+                               show|hide message NAME, show|hide prop NAME, start|stop|reset timer
+                               NAME, audience on|off, song SONG, media ITEM, announce SONG|media
                                ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual
   macro step NAME N STEP       step N does STEP instead, at the same point
   macro move NAME N to M       step N becomes step M
@@ -2561,6 +2561,7 @@ Screens and settings
                                background=solid|see-through alpha=straight|premultiplied
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
+                               rate=29.97|30|59.94|60|25|50 (an NDI screen's pictures a second)
                                voxlive=on|off (off: nothing in place of VoxLive's captions)
                                on=on|off (its switch: off, it keeps where it goes)
   screen SCREEN voxlive on|off the same, the short way
@@ -2568,7 +2569,7 @@ Screens and settings
   settings                     the choices kept between runs
   groups                       each group's colour, and the letter key that jumps to it
   settings set key=value…      transition=KIND[:SECONDS] media_transition=… copyright=never|first|
-                               last|every ccli_licence=TEXT start_audience=on|off continuous=on|off
+                               last|every ccli_licence=TEXT continuous=on|off
                                end_mark=on|off (a mark under a song's last slide as sung)
                                end_look_mark=star|dash|degree|bullet|dot|small-square|square
                                end_look_size=40-160 end_look_colour=words|#RRGGBB
@@ -2576,9 +2577,10 @@ Screens and settings
                                theme's end mark look) church_languages=ru,en (top first)
                                a transition that moves takes a DIRECTION: from-left, from-right,
                                from-top or from-bottom (transition=push:0.6:from-left)
-                               start_with=nothing|media-playlist:NAME|announcements:SONG
                                view=grid|words|table slide_size=small|medium|large columns=2-7
                                language=auto|en|es|ru|uk|de (the app's own words)
+                               interface_size=auto|80|90|100|125|150|175 (how large the windows
+                               draw everything, in %)
                                room_name=NAME (on a screens-only copy's waiting screen)
                                keys_on_buttons=on|off (a tag beside each button with its key)
   keys                         every show key and what it does, the key layout and the click
