@@ -290,6 +290,36 @@ pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> 
     }
 }
 
+/// The bytes of a binary value (`REG_BINARY`) under the signed-in user's own part of the
+/// registry, such as the mark Task Manager's Startup apps leaves on a program turned off there:
+/// read at once, with no program started. None where there is no such value, and on other
+/// systems.
+pub fn user_bytes(key: &str, name: &str) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows::user_bytes(key, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
+        None
+    }
+}
+
+/// Removes one value from a key under the signed-in user's own part of the registry, and nothing
+/// else (the key stays): true when it was there. On other systems it does nothing.
+pub fn remove_user_value(key: &str, name: &str) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        windows::remove_user_value(key, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
+        Ok(false)
+    }
+}
+
 /// The texts in a list as Windows hands one over (`REG_MULTI_SZ`, or the languages of
 /// `GetUserPreferredUILanguages`): wide characters, each text ended by a NUL, the list by one
 /// more; an empty text is passed over.

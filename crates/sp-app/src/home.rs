@@ -754,6 +754,10 @@ pub struct HomeState {
     pub continuous: bool,
     /// The daily check for a newer version is on (Settings › About).
     pub updates_daily: bool,
+    /// Settings › About's Start when this computer starts, as the system had it when last read
+    /// (read again every few seconds while the page shows, never kept between runs), and why the
+    /// last change wasn't made, if it wasn't.
+    pub start_at_login: Option<(std::time::Instant, bool, Option<String>)>,
     /// The end of a song is marked on the audience screens (`end_mark`).
     pub end_mark: bool,
     /// A test pattern shown on the audience screens in place of everything else.
@@ -2609,6 +2613,7 @@ impl Default for HomeState {
             renaming_header: None,
             continuous: false,
             updates_daily: true,
+            start_at_login: None,
             end_mark: false,
             test_pattern: None,
             props: Vec::new(),

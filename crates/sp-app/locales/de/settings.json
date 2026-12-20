@@ -468,5 +468,11 @@
   "settings.updates.clear_first": "Leere zuerst die Bildschirme und drücke dann noch einmal Aktualisieren und neu starten.",
   "settings.updates.not_started": "Das Update konnte nicht gestartet werden. Es wurde nichts geändert.",
   "settings.updates.daily": "Einmal am Tag suchen",
+  "settings.start_at_login": "Mit dem Computer starten",
+  "settings.start_at_login.about": "SoftPresenter öffnet sich von selbst, wenn sich jemand an diesem Computer anmeldet.",
+  "settings.start_at_login.test_copy": "Nicht in einer Testkopie (einer mit eigenem Datenordner oder Socket)",
+  "settings.start_at_login.not_installed.mac": "Nur SoftPresenter im Ordner „Programme“ kann mit dem Computer starten",
+  "settings.start_at_login.not_installed": "Nur ein auf diesem Computer installierter SoftPresenter kann mit ihm starten",
+  "settings.start_at_login.failed": "Nicht geändert: {why}",
   "settings.updates.daily.about": "SoftPresenter sucht selbst nach einer neueren Version, nie während etwas auf den Bildschirmen ist. Es sendet nur seine Versionsnummer."
 }

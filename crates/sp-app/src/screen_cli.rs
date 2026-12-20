@@ -870,10 +870,12 @@ impl crate::App {
                      ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table \
                      slide_size=small|medium|large columns=2-7 \
                      language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
-                     keys_on_buttons=on|off";
+                     keys_on_buttons=on|off live_edit=on|off start_at_login=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
+            // Read from the system, never remembered.
+            let start_at_login = crate::start_at_login::is_on();
             let transition = |t: Option<sp_model::Transition>| {
                 t.map_or("Dissolve".to_owned(), |t| crate::service_cli::transition_words(Some(&t)))
             };
@@ -913,11 +915,26 @@ impl crate::App {
                     if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
                 ),
                 format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
+                format!(
+                    "live edit: {}",
+                    if state.live_edit {
+                        "on (a change to a slide on screen shows there at once; off again when SoftPresenter quits)"
+                    } else {
+                        "off (a change to a slide on screen shows there when it is next shown)"
+                    }
+                ),
+                start_at_login_words(&start_at_login),
             ];
             let mut data = serde_json::to_value(&prefs).unwrap_or_default();
             // The size as View › Size names it (`null` when `columns` says how many go across).
             data["slide_size"] = serde_json::json!(prefs.slide_size.map(|size| SLIDE_SIZE_NAMES[size_step(size)]));
             data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
+            // The Edit view's Live Edit: the window's own, until the app quits, not kept with the
+            // settings.
+            data["live_edit"] = serde_json::json!(state.live_edit);
+            // Settings › About's Start when this computer starts, as the system has it (`null`
+            // when it can't be read).
+            data["start_at_login"] = serde_json::json!(start_at_login.ok());
             return Ok(Reply::with(lines.join("\n"), data));
         }
         if !args[1].eq_ignore_ascii_case("set") || args.len() < 3 {
@@ -928,6 +945,8 @@ impl crate::App {
         // The main theme's end of song look, and the church's languages: not the window's own
         // choices but a theme's and the setup's, given once all the settings are read.
         let (mut end_look, mut end_look_changed, mut church) = (self.end_look_now(), false, None);
+        // Start when this computer starts: the system's own, changed once every key is read.
+        let mut start_at_login = None;
         for setting in args.get(2..).unwrap_or_default() {
             let (key, value) = setting.split_once('=').ok_or_else(|| format!("{setting} isn't key=value. {usage}"))?;
             match key.to_lowercase().as_str() {
@@ -999,6 +1018,15 @@ impl crate::App {
                     let on = on_off(key, value)?;
                     said.push(format!("keys on buttons {}", if on { "on" } else { "off" }));
                     changes.push(Box::new(move |state| state.keys_on_buttons = on));
+                }
+                // The Edit view's Live Edit checkbox, which follows it: with it on, a change to a
+                // slide on screen (from the window, `sp`, a page or an assistant) shows there at
+                // once; off, when the slide is next shown. Off again at every start, as the
+                // checkbox is.
+                "live_edit" => {
+                    let on = on_off(key, value)?;
+                    said.push(format!("Live Edit {}", if on { "on" } else { "off" }));
+                    changes.push(Box::new(move |state| state.live_edit = on));
                 }
                 "start_with" => {
                     return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \
@@ -1083,7 +1111,20 @@ impl crate::App {
                     said.push(format!("church languages {}", languages.join(", ")));
                     church = Some(languages);
                 }
+                // Settings › About › Start when this computer starts: the computer's sign-in
+                // items, which a test copy, or one not installed, leaves as they are.
+                "start_at_login" => start_at_login = Some(on_off(key, value)?),
                 other => return Err(format!("{other} isn't a setting. {usage}")),
+            }
+        }
+        // The system's first: when it refuses, nothing else is changed either.
+        if let Some(on) = start_at_login {
+            let now = crate::start_at_login::set(on)?;
+            let words = if now { "on" } else { "off" };
+            let kept = if now == on { "" } else { " (the computer kept it so)" };
+            said.push(format!("start with the computer {words}{kept}"));
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.start_at_login = None;
             }
         }
         if let Some(running) = self.running.as_mut() {
@@ -1139,6 +1180,18 @@ fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceS
 
 /// The Interface size setting as `sp settings` says it, with what the home window draws at now:
 /// "interface size: automatic (160% now)".
+/// `settings`' line for Start when this computer starts: as the system has it, and why this
+/// copy can't change it, when it can't.
+fn start_at_login_words(on: &Result<bool, String>) -> String {
+    let now = match on {
+        Ok(true) => "on".to_owned(),
+        Ok(false) => "off".to_owned(),
+        Err(why) => format!("not known ({why})"),
+    };
+    let refused = crate::start_at_login::refusal().map_or(String::new(), |why| format!(" ({})", why.reply()));
+    format!("start with the computer: {now}{refused}")
+}
+
 fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) -> String {
     let now = (now * 100.0).round();
     match size {

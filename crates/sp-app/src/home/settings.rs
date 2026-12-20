@@ -1329,6 +1329,7 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
                 }
             });
         }
+        start_at_login_row(ui, state);
         // A pre-release says so under Updates, as the setup's first step does.
         if let Some((heading, about)) = crate::updates::pre_release_words(crate::updates::VERSION) {
             let updates = t("settings.about.prerelease.updates", "Check Now, above, tells you when one is out.");
@@ -1399,6 +1400,45 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
         None => {}
     }
     crate::reports::ui::settings_card(ui, state);
+}
+
+/// Settings › About's Start when this computer starts (`start_at_login`): on or off as the
+/// system has it, read again every few seconds while the page shows (not every frame), and
+/// changed on the system at once with a click. A copy that may not change it (a test copy, or
+/// one not installed) shows the row faint, with why.
+fn start_at_login_row(ui: &mut egui::Ui, state: &mut HomeState) {
+    use crate::start_at_login;
+    let label = t("settings.start_at_login", "Start when this computer starts");
+    let id = ui.scope_id().with("start at login");
+    if let Some(why) = start_at_login::refusal() {
+        let why = why.words();
+        parts::row_greyed(ui, label, why, on_off_size(ui), |ui, place| {
+            let off = t("settings.off", "Off");
+            flat_button(ui, place, id, off, FontId::proportional(12.5), Flat::Plain, false).greyed(why);
+        });
+        return;
+    }
+    let read = || start_at_login::is_on().unwrap_or(false);
+    let stale = state.start_at_login.as_ref().is_none_or(|(at, _, _)| at.elapsed().as_secs() >= 3);
+    if stale {
+        let failed = state.start_at_login.take().and_then(|(_, _, failed)| failed);
+        state.start_at_login = Some((std::time::Instant::now(), read(), failed));
+    }
+    let (on, failed) = state.start_at_login.as_ref().map_or((false, None), |(_, on, failed)| (*on, failed.clone()));
+    let about =
+        t("settings.start_at_login.about", "SoftPresenter opens by itself when someone signs in to this computer.");
+    let note = failed.map_or_else(
+        || about.to_owned(),
+        |why| tf("settings.start_at_login.failed", "Not changed: {why}", &[("why", &why)]),
+    );
+    row(ui, label, &note, on_off_size(ui), |ui, place| {
+        if on_off(ui, place, id, on).hint(about).clicked() {
+            let changed = start_at_login::set(!on);
+            let now = changed.as_ref().map_or_else(|_| read(), |now| *now);
+            state.start_at_login = Some((std::time::Instant::now(), now, changed.err()));
+            ui.ctx().request_repaint();
+        }
+    });
 }
 
 /// Settings › Groups: each group's colour, name, the key that jumps to it and how many slides of

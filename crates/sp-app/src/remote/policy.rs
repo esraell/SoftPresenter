@@ -214,6 +214,7 @@ pub enum AtComputer {
     FindSongs,
     DeckPicture,
     OutputFiles,
+    StartAtLogin,
 }
 
 impl AtComputer {
@@ -306,6 +307,10 @@ impl AtComputer {
             AtComputer::OutputFiles => t(
                 "outputs.at_computer_files",
                 "A files output names a folder on the computer: it is set up there, not from the remote page.",
+            ),
+            AtComputer::StartAtLogin => t(
+                "remote.at_computer.start_at_login",
+                "Starting SoftPresenter with the computer is set at the computer, not from the remote page.",
             ),
         }
     }
@@ -682,6 +687,8 @@ mod tests {
         "reports off",
         "reports show",
         "settings set continuous=on LANGUAGE=en",
+        "settings set start_at_login=on",
+        "settings set continuous=on START_AT_LOGIN=off",
         "notices forget 3",
         "remote off",
         "remote password",
@@ -1890,6 +1897,32 @@ mod tests {
         "audio playlist new Walk-in",
         "audio playlist delete Walk-in",
         "stage frame L 1 x=1",
+        // Editing what is shown, as the editors do (the owner, 20 Dec 2026): objects, builds,
+        // props, a theme's templates, stage layouts and a message's look; none deleted.
+        "object add slide Amazing 1 text Welcome",
+        "object set prop Logo Bar fill=#c00000",
+        "object duplicate template Classic Lyrics Logo",
+        "object order prop Logo Bar front",
+        "object rename stage Band 3 Clock",
+        "object hide prop Logo Bar",
+        "object lock template Classic Lyrics Logo off",
+        "object build prop P Sun in dissolve",
+        "theme template add Classic",
+        "theme template duplicate Classic Lyrics",
+        "theme template duplicate Classic Lyrics to Offering",
+        "theme template rename Classic Lyrics to Words",
+        "theme template move Classic Lyrics up",
+        "stage layout new",
+        "stage layout duplicate Lyrics as Band",
+        "stage layout rename Lyrics to Words",
+        "stage layout move Band 1",
+        "prop rename Logo to Welcome",
+        "prop duplicate Logo",
+        "prop move Logo up",
+        "prop set Logo clears=off",
+        "prop set Logo picture=Welcome.png",
+        "message set N look=lower_third",
+        "message set N text=hi look=box",
         "catalog add ru:song~1a2b",
         "catalog use-newer Amazing",
         "notices seen",
@@ -1941,22 +1974,8 @@ mod tests {
         "audio playlist use Walk-in",
         "audio playlist rename Walk-in to Prelude",
         "canva stop",
-        "object build prop P Sun in dissolve",
-        "theme template add Classic",
-        "theme template duplicate Classic Lyrics to Offering",
         "theme template delete Classic Lyrics in Offering",
-        "theme template rename Classic Lyrics to Words",
-        "theme template move Classic Lyrics up",
-        "stage layout new",
-        "stage layout duplicate Lyrics as Band",
         "stage layout delete Band",
-        "stage layout rename Lyrics to Words",
-        "stage layout move Band 1",
-        "prop rename Logo to Welcome",
-        "prop duplicate Logo",
-        "prop move Logo up",
-        "prop set Logo clears=off",
-        "prop set Logo picture=Welcome.png",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -1964,6 +1983,7 @@ mod tests {
         "settings reset",
         "settings set language=es",
         "settings set continuous=on LANGUAGE=en",
+        "settings set start_at_login=on",
         "remote",
         "remote on",
         "remote off",
@@ -2006,8 +2026,10 @@ mod tests {
 
     /// The rows open to Control that a room phone may not send, by id: settings, deleting what
     /// is kept on the box, the window's own show moves, the sound desk, a Stream Deck, the show
-    /// keys, live values, how each screen goes out, and the editing a room phone's page never
-    /// does. Pinned, so a row closed or opened to room phones is a decision made here.
+    /// keys, live values (an object linked to one among them), how each screen goes out, and the
+    /// shapes made after room phones were given what they have. Editing objects, props, a theme's
+    /// templates and stage layouts is a room phone's (the owner, 20 Dec 2026). Pinned, so a row
+    /// closed or opened to room phones is a decision made here.
     const ROOM_CLOSED: &[&str] = &[
         "screens",
         "words.hide",
@@ -2018,11 +2040,7 @@ mod tests {
         "show-picked",
         "video.level",
         "video.level-set",
-        "stage.layout-new",
-        "stage.layout-duplicate",
         "stage.layout-delete",
-        "stage.layout-rename",
-        "stage.layout-move",
         "media.delete",
         "inputs",
         "media.input.add",
@@ -2046,11 +2064,6 @@ mod tests {
         "output.test",
         "message.delete",
         "prop.delete",
-        "prop.rename",
-        "prop.duplicate",
-        "prop.move",
-        "prop.set",
-        "prop.set-picture",
         "prop.link",
         "macro.delete",
         "macro.startup",
@@ -2083,24 +2096,11 @@ mod tests {
         "song.loop",
         "theme.main",
         "theme.delete",
-        "theme.template-add",
-        "theme.template-duplicate",
-        "theme.template-copy-to",
         "theme.template-delete",
-        "theme.template-rename",
-        "theme.template-move",
         "theme.link",
         "slide.add-blank",
         "slide.add-media",
-        "object.add",
-        "object.set",
         "object.delete",
-        "object.duplicate",
-        "object.order",
-        "object.rename",
-        "object.hide",
-        "object.lock",
-        "object.build",
         "displays",
         "decklink",
         "screen.add",

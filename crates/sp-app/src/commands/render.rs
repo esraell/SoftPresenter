@@ -1514,7 +1514,7 @@ pub const SECTIONS: &[Section] = &[
             line("groups", &["groups"], &["each group's colour, and the letter key that jumps to it"]),
             line(
                 "settings set key=value…",
-                &["settings.set", "settings.set-language"],
+                &["settings.set", "settings.set-language", "settings.set-start-at-login"],
                 &[
                     "transition=KIND[:SECONDS] media_transition=… copyright=never|first|",
                     "last|every ccli_licence=TEXT continuous=on|off",
@@ -1531,6 +1531,10 @@ pub const SECTIONS: &[Section] = &[
                     "draw everything, in %)",
                     "room_name=NAME (on a screens-only copy's waiting screen)",
                     "keys_on_buttons=on|off (a tag beside each button with its key)",
+                    "live_edit=on|off (the Edit view's Live Edit: a change to a slide",
+                    "on screen shows there at once; off at every start)",
+                    "start_at_login=on|off (the computer opens SoftPresenter when",
+                    "someone signs in; at the computer only)",
                 ],
             ),
             line("keys", &["keys"], &["every show key and what it does, the key layout and the click"]),

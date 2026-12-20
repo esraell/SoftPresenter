@@ -145,18 +145,18 @@ its number but not its name, say, or a transition with no direction.
 | `object list` | `object list slide "Amazing Grace" 2` | The objects of a slide, a prop, a template or a stage layout, with their ids. | Computer, Control, Buttons, Room, Read | Nothing |
 | `object info` | `object info prop Welcome Title` | One object and every setting it keeps. | Computer, Control, Buttons, Room, Read | Nothing |
 | `object keys` | `object keys` | The settings object set and object add take. | Computer, Control, Buttons, Room, Read | Nothing |
-| `object add` | `object add slide "Amazing Grace" 2 text "Welcome" size=80` | An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text. | Computer, Control | Something kept; undo takes it back |
+| `object add` | `object add slide "Amazing Grace" 2 text "Welcome" size=80` | An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text. | Computer, Control, Room | Something kept; undo takes it back |
 | `object add` | `object add prop Welcome web example.org` | A live web page box. | Computer | Something kept; undo takes it back |
-| `object set` | `object set prop Welcome Bar fill=#c00000 corners=20 x=100` | An object's settings, as the inspector's tabs have them. | Computer, Control | Something kept; undo takes it back |
+| `object set` | `object set prop Welcome Bar fill=#c00000 corners=20 x=100` | An object's settings, as the inspector's tabs have them. | Computer, Control, Room | Something kept; undo takes it back |
 | `object set` | `object set prop Welcome "Web page" url=example.org` | A web page box's address. | Computer | Something kept; undo takes it back |
 | `object delete` | `object delete prop Welcome Bar` | Delete an object. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
-| `object duplicate` | `object duplicate template Evening Lyrics Logo` | Make a copy of an object beside it. | Computer, Control | Something kept; undo takes it back |
-| `object order` | `object order prop Welcome Bar front` | Move an object up or down the stack, or to a place in it. | Computer, Control | Something kept; undo takes it back |
-| `object rename` | `object rename stage Band 3 "Big clock"` | Rename an object. | Computer, Control | Something kept; undo takes it back |
-| `object hide` | `object hide prop Welcome Bar` | Hide an object, or show it again. | Computer, Control | Something kept; undo takes it back |
-| `object lock` | `object lock template Evening Lyrics Logo` | Lock an object so a click on the slide leaves it, or unlock it. | Computer, Control | Something kept; undo takes it back |
+| `object duplicate` | `object duplicate template Evening Lyrics Logo` | Make a copy of an object beside it. | Computer, Control, Room | Something kept; undo takes it back |
+| `object order` | `object order prop Welcome Bar front` | Move an object up or down the stack, or to a place in it. | Computer, Control, Room | Something kept; undo takes it back |
+| `object rename` | `object rename stage Band 3 "Big clock"` | Rename an object. | Computer, Control, Room | Something kept; undo takes it back |
+| `object hide` | `object hide prop Welcome Bar` | Hide an object, or show it again. | Computer, Control, Room | Something kept; undo takes it back |
+| `object lock` | `object lock template Evening Lyrics Logo` | Lock an object so a click on the slide leaves it, or unlock it. | Computer, Control, Room | Something kept; undo takes it back |
 | `object builds` | `object builds slide "Amazing Grace" 2` | How each object of a slide or a prop comes on and goes off, and the order clicks set them going. | Computer, Control, Buttons, Room, Read | Nothing |
-| `object build` | `object build prop Welcome Sun in fly side=left seconds=1 start=click` | How an object of a slide or a prop comes on or goes off, as the Animation tab sets it. | Computer, Control | Something kept; undo takes it back |
+| `object build` | `object build prop Welcome Sun in fly side=left seconds=1 start=click` | How an object of a slide or a prop comes on or goes off, as the Animation tab sets it. | Computer, Control, Room | Something kept; undo takes it back |
 | `view words` | `view words` | Edit Words: a song's words as text to change. | Computer, Control, Room | What is on screen or playing |
 
 ## Playlists
@@ -266,12 +266,12 @@ its number but not its name, say, or a transition with no direction.
 | `theme delete` | `theme delete Easter --yes` | Delete a theme. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
 | `theme box` | `theme box Classic Lyrics 1 size=80 x=0` | A template box's look and place. | Computer, Control, Room | Something kept |
 | `theme template` | `theme template Classic Lyrics for=songs` | Whether a template is used for songs, for the Bible, both, or neither. | Computer, Control, Room | Something kept |
-| `theme template add` | `theme template add Classic` | A template, as the Theme Editor's Add makes it: with the main box of the one it follows. | Computer, Control | Something kept |
-| `theme template duplicate` | `theme template duplicate Classic Lyrics` | A copy of a template, after it. | Computer, Control | Something kept |
-| `theme template duplicate` | `theme template duplicate Classic Lyrics to Offering` | A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of. | Computer, Control | Something kept |
+| `theme template add` | `theme template add Classic` | A template, as the Theme Editor's Add makes it: with the main box of the one it follows. | Computer, Control, Room | Something kept |
+| `theme template duplicate` | `theme template duplicate Classic Lyrics` | A copy of a template, after it. | Computer, Control, Room | Something kept |
+| `theme template duplicate` | `theme template duplicate Classic Lyrics to Offering` | A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of. | Computer, Control, Room | Something kept |
 | `theme template delete` | `theme template delete Classic "Lyrics copy"` | Delete a template at once, as the Theme Editor does; undo puts it back. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
-| `theme template rename` | `theme template rename Classic Lyrics to Words` | Rename a template. | Computer, Control | Something kept |
-| `theme template move` | `theme template move Classic Lyrics up` | Move a template up or down the list, or to a place in it. | Computer, Control | Something kept |
+| `theme template rename` | `theme template rename Classic Lyrics to Words` | Rename a template. | Computer, Control, Room | Something kept |
+| `theme template move` | `theme template move Classic Lyrics up` | Move a template up or down the list, or to a place in it. | Computer, Control, Room | Something kept |
 | `version list` | `version list` | The theme versions, the themes that have each, and the one on. | Computer, Control, Buttons, Room, Read | Nothing |
 | `version add` | `version add Offering to Classic` | Give a theme a version, starting from copies of its templates. | Computer, Control, Room | Adds something new |
 | `version rename` | `version rename Offering Giving` | Rename a theme version. | Computer, Control, Room | Something kept |
@@ -317,7 +317,7 @@ its number but not its name, say, or a transition with no direction.
 | `message show` | `message show Welcome` | Show a message. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `message hide` | `message hide` | Take the message that is up off, or that message only. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `message new` | `message new Welcome "Welcome, friends"` | A new message. | Computer, Control, Room | Adds something new |
-| `message set` | `message set Welcome text=Hello leaves=10` | A message's words, how long it stays, its name, or its look. | Computer, Control, Room (some shapes) | Something kept |
+| `message set` | `message set Welcome text=Hello leaves=10` | A message's words, how long it stays, its name, or its look. | Computer, Control, Room | Something kept |
 | `message delete` | `message delete Welcome` | Delete a message. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `message show` | `message show --text "Parking lot full"` | Show words once, as Quick message. | Computer, Control, Room, Assistants | What is on screen or playing |
 
@@ -331,11 +331,11 @@ its number but not its name, say, or a transition with no direction.
 | `prop new` | `prop new Logo` | A new prop. | Computer, Control, Room | Adds something new |
 | `prop new` | `prop new Logo logo.png` | A new prop showing a picture file. | Computer | Adds something new |
 | `prop delete` | `prop delete Logo` | Delete a prop. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
-| `prop rename` | `prop rename Logo to Welcome` | Rename a prop. | Computer, Control | Something kept |
-| `prop duplicate` | `prop duplicate Logo` | A copy of a prop, after it. | Computer, Control | Adds something new |
-| `prop move` | `prop move Logo up` | Move a prop up or down the list, or to a place in it. | Computer, Control | Something kept |
-| `prop set` | `prop set Logo clears=10` | A prop's name, and whether it clears itself after a number of seconds. | Computer, Control | Something kept |
-| `prop set` | `prop set Logo picture="Welcome.png"` | A picture from the media bin, which becomes all the prop shows. | Computer, Control | Something kept; undo takes it back |
+| `prop rename` | `prop rename Logo to Welcome` | Rename a prop. | Computer, Control, Room | Something kept |
+| `prop duplicate` | `prop duplicate Logo` | A copy of a prop, after it. | Computer, Control, Room | Adds something new |
+| `prop move` | `prop move Logo up` | Move a prop up or down the list, or to a place in it. | Computer, Control, Room | Something kept |
+| `prop set` | `prop set Logo clears=10` | A prop's name, and whether it clears itself after a number of seconds. | Computer, Control, Room | Something kept |
+| `prop set` | `prop set Logo picture="Welcome.png"` | A picture from the media bin, which becomes all the prop shows. | Computer, Control, Room | Something kept; undo takes it back |
 
 ## Macros
 
@@ -445,6 +445,7 @@ its number but not its name, say, or a transition with no direction.
 | `groups` | `groups` | Each group's colour, and the letter key that jumps to it. | Computer, Control, Buttons, Room, Read | Nothing |
 | `settings set` | `settings set transition=fade:1` | Set choices kept between runs: transitions, the copyright line, the end mark, the view. | Computer, Control | A setting |
 | `settings set` | `settings set language=de` | The app's own language. | Computer | A setting |
+| `settings set` | `settings set start_at_login=on` | Whether the computer opens SoftPresenter when someone signs in to it. | Computer | The app or the computer |
 | `keys` | `keys` | Every show key and what it does, the key layout and how a click shows a slide. | Computer, Control, Buttons | Nothing |
 | `keys set` | `keys set esc clear_slide` | What a key that runs the show does. | Computer, Control | A setting |
 | `keys add` | `keys add b` | A key added to the list, doing nothing until it is set. | Computer, Control | A setting |
@@ -497,11 +498,11 @@ its number but not its name, say, or a transition with no direction.
 | `stage objects` | `stage objects Lyrics` | A stage layout's objects, what each shows and where. | Computer, Control, Buttons, Room | Nothing |
 | `stage picture` | `stage picture Lyrics main` | A picture of what an audience screen shows, live, on a stage layout. | Computer, Control, Room | Something kept |
 | `stage frame` | `stage frame Lyrics 1 x=0 y=0 w=960 h=540` | Where one of a stage layout's objects sits. | Computer, Control, Room | Something kept |
-| `stage layout new` | `stage layout new` | A stage layout, as the Stage editor's New makes it. | Computer, Control | Something kept |
-| `stage layout duplicate` | `stage layout duplicate Lyrics` | A copy of a stage layout, after it. | Computer, Control | Something kept |
+| `stage layout new` | `stage layout new` | A stage layout, as the Stage editor's New makes it. | Computer, Control, Room | Something kept |
+| `stage layout duplicate` | `stage layout duplicate Lyrics` | A copy of a stage layout, after it. | Computer, Control, Room | Something kept |
 | `stage layout delete` | `stage layout delete Band` | Delete a stage layout at once, as the Stage editor does; undo puts it back. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
-| `stage layout rename` | `stage layout rename Lyrics to Words` | Rename a stage layout. | Computer, Control | Something kept |
-| `stage layout move` | `stage layout move Band up` | Move a stage layout up or down the list, or to a place in it. | Computer, Control | Something kept |
+| `stage layout rename` | `stage layout rename Lyrics to Words` | Rename a stage layout. | Computer, Control, Room | Something kept |
+| `stage layout move` | `stage layout move Band up` | Move a stage layout up or down the list, or to a place in it. | Computer, Control, Room | Something kept |
 
 ## Values
 

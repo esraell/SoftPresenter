@@ -4548,6 +4548,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the screens), `sp update agree [on|off]` (Update When I Quit, Don't Update), `sp update
     cancel`, and `sp update daily on|off` (Check once a day). No remote page, Stream Deck key or
     AI assistant can send them.
+- **Start when this computer starts.** Settings › About, under Check once a day: On, and the
+  computer opens SoftPresenter when someone signs in to it; Off, and it doesn't. The switch shows
+  what the computer has, read from it (again every few seconds while the page is open), not a
+  setting the app keeps. On a Mac it is a launch agent that opens the app (macOS 11 and later);
+  on Windows a value under the user's Run key, which Task Manager's Startup apps lists (turned
+  off there, the switch shows Off, and On here turns it back on); on Linux a file in
+  `~/.config/autostart`. Off takes away that one thing and nothing else. A test copy, and a copy
+  run from where it isn't installed (on a Mac, from outside Applications), show the row faint
+  with why, and change nothing. `sp settings set start_at_login=on|off` at the computer does the
+  same; no page or AI assistant can.
 - The version a build shows (the Mac's About panel, Settings › About, the log's first line, a new
   issue's text, `sp update`, the MCP server's name) is a development build's full one,
   0.9.0-dev.15, where it has one; a release shows 0.9.0. The Mac bundle keeps the plain 0.9.0 as

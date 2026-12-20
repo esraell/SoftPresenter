@@ -284,7 +284,9 @@ process, and nextest gives each test a process of its own). One test alone:
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
   `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
-  the registry), in its `trust` part checking a program's Authenticode signature with revocation
+  the registry), for Start when this computer starts reading Task Manager's mark on the app's
+  own value under the user's `CurrentVersion\Run` key and removing that value or that mark, and
+  only those (`RegGetValueW` and `RegDeleteKeyValueW`), in its `trust` part checking a program's Authenticode signature with revocation
   and reading its signer's name, key usages and chain (`WinVerifyTrust`,
   `WTHelperProvDataFromStateData`, `WTHelperGetProvSignerFromChain`,
   `WTHelperGetProvCertFromChain`, `CertGetNameStringW` and `CertGetEnhancedKeyUsage`) and a

@@ -137,6 +137,7 @@ mod sources;
 mod stage;
 mod stage_editor;
 mod stall;
+mod start_at_login;
 mod streamdeck;
 mod studio;
 mod studio_cards;

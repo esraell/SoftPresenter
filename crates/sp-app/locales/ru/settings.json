@@ -469,5 +469,11 @@
   "settings.updates.clear_first": "Сначала очистите экраны, затем снова нажмите «Обновить и перезапустить».",
   "settings.updates.not_started": "Не удалось начать обновление. Ничего не изменено.",
   "settings.updates.daily": "Проверять раз в день",
+  "settings.start_at_login": "Запускать вместе с компьютером",
+  "settings.start_at_login.about": "SoftPresenter открывается сам, когда кто-то входит в систему на этом компьютере.",
+  "settings.start_at_login.test_copy": "Не в тестовой копии (со своей папкой данных или сокетом)",
+  "settings.start_at_login.not_installed.mac": "Запускаться вместе с компьютером может только SoftPresenter из папки «Программы»",
+  "settings.start_at_login.not_installed": "Запускаться вместе с компьютером может только SoftPresenter, установленный на нём",
+  "settings.start_at_login.failed": "Не изменено: {why}",
   "settings.updates.daily.about": "SoftPresenter сам ищет новую версию, но никогда, пока что-то идёт на экранах. Он отправляет только номер своей версии."
 }
