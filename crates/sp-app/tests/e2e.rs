@@ -2282,6 +2282,12 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     let layer = copy.ok(&["video", "status", "--layer", "announcements"]);
     assert_eq!(layer.data["end_action"], "next", "{layer:?}");
     copy.refused(&["video", "status"], "No video is playing behind the words");
+    // Mute without --layer mutes what the row's SOUND key mutes: the video the row shows, this
+    // layer's.
+    copy.ok(&["video", "mute", "on"]);
+    let layer = copy.ok(&["video", "status", "--layer", "announcements"]);
+    assert_eq!(layer.data["muted"], true, "the row's video is muted: {layer:?}");
+    copy.ok(&["video", "mute", "off"]);
     copy.ok(&["video", "pause", "--layer", "announcements"]);
     let began = Instant::now();
     while copy.ok(&["video", "status", "--layer", "announcements"]).data["playing"] != false {

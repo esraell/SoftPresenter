@@ -7117,7 +7117,7 @@ impl RowVideo {
 /// The video whose keys the preview block's row has: the announcement's while the layer shows
 /// it over the slides (it covers the media), then the one on the media layer, then the
 /// announcement's that a lobby screen alone shows.
-fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::VideoLive)> {
+pub(crate) fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::VideoLive)> {
     let announced =
         state.announcement_media.as_ref().and_then(|shown| Some((shown.video.as_ref()?, shown.over_slides)));
     match (announced, state.video_live.as_ref()) {

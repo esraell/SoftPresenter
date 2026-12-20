@@ -277,9 +277,22 @@ impl crate::App {
             }
             return self.ctl_video_level(args);
         }
-        let layer = layer.unwrap_or(RowVideo::Media);
+        let mute = args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"));
+        // The row's SOUND key mutes the video the row shows (the Announcements layer's over the
+        // slides first, `row_video`), and only with none there the video input on the Media
+        // layer: `video mute` without --layer mutes what that key mutes.
+        let layer = match layer {
+            Some(layer) => layer,
+            None if mute => self
+                .running
+                .as_ref()
+                .and_then(|running| crate::studio::row_video(&running.home_state))
+                .map_or(RowVideo::Media, |(of, _)| of),
+            None => RowVideo::Media,
+        };
         if layer == RowVideo::Media
-            && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"))
+            && mute
+            && self.layer_video(RowVideo::Media).0.is_none()
             && let Some(id) = self.live_ndi_item().map(|item| item.id)
         {
             let muted = on_off(args.get(2))?;
@@ -299,6 +312,7 @@ impl crate::App {
                 let mut data = live.points_json(level);
                 data["position"] = serde_json::json!(live.position);
                 data["playing"] = serde_json::json!(live.playing);
+                data["muted"] = serde_json::json!(live.muted);
                 let (start, end) = live.bounds();
                 let end = end.map_or_else(|| "unknown".to_owned(), |end| format!("{end:.2} s"));
                 let action = if live.in_playlist { "" } else { live.end_action.code() };
