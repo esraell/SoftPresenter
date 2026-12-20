@@ -4268,7 +4268,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Programs reading the state see each screen's output and its health (`good`, `starting`, `off`,
   `trouble`, with a reason code) and whether VoxLive, TimelyChurch and Canva are connected and
   syncing; a screen's health changing is said as an event
-  ([remote-api.md](remote-api.md#the-state-part-by-part)).
+  ([remote-api.md](remote-api.md#the-state-part-by-part)). A room phone isn't sent either.
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

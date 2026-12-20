@@ -641,8 +641,10 @@ is the whole guide.
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck
 or an AI assistant, as a source reads any address or file it is given; their list has each
-source's name, kind and state only. A source's address, headers and subscription are left out
-of the log, and its file or address out of `status`.
+source's name, kind and state only. A source that isn't there is `not_found` (`data.param`
+`"source"`), words or settings written wrong `usage`, and a name already taken or more sources
+than there may be `failed` ([codes](#codes-and-exit-codes)). A source's address, headers and
+subscription are left out of the log, and its file or address out of `status`.
 `status --json` has `sources`: each one's `name`, `kind`, `paused`, `phase` (`connecting`,
 `live`, `backoff`, `paused`), `last_update_ms` and `last_contact_ms` (milliseconds since 1970),
 `retry_in_ms`, `error` (a code) and `error_text`, `failures`, and `set_error` when what it sent
@@ -706,6 +708,13 @@ then (`trouble` `this_computer`). Sending to a program on this computer is set u
 computer. Every one of them, and an AI assistant, may list the outputs, and nothing more; their list has each output's
 id, kind and state, never where it sends. An output's address, folder and settings are left out of the log: only the command, and
 the kind or id, are written there.
+
+Each refusal carries its [code](#codes-and-exit-codes): a device paired or a deck's key setting
+one up is `refused_role`, an assistant `refused_assistant`; a files output from a page, or an
+output from a page to this computer itself, `refused_here`; an id that isn't there `not_found`
+(`data.param` is `"output"`); words written wrong, a bad address or a setting of another kind
+among them, `usage`; a test of an output that is being tested already `busy`; and more than 16
+outputs `failed`.
 
 **What an OSC output sends.** Each part of what is on screen, when it changes, as
 `/softpresenter/now/KEY`: a string as `s`, a whole number as `i` (one too big for 32 bits, such
@@ -1865,8 +1874,10 @@ Stream Deck shows the decks and their keys, and sends these same commands.
 | `deck off [SERIAL]`, `deck on [SERIAL]` | Leaves a deck alone, so another program (Companion, the deck's own) can have it, or uses it again. Kept for the next start. The serial may be left out while one deck is plugged in |
 
 A key's commands run as a paired device's do (the Buttons role, unless the deck's layout says
-otherwise). From a page with the password, `deck list`, `page`, `set`, `clear` and `brightness`
-can be sent; a device paired to run the show sends `deck list` and `deck page` only. A key's
+otherwise). One refused, or one that fails, is written in the app's log with its
+[code](#codes-and-exit-codes), as its reply would carry it (`key 3 (refused_role): …`). From a
+page with the password, `deck list`, `page`, `set`, `clear` and `brightness` can be sent; a
+device paired to run the show sends `deck list` and `deck page` only. A key's
 picture (a file on the computer) and `deck on` / `deck off` are done at the computer.
 
 ## Notices

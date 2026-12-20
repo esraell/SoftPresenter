@@ -386,7 +386,10 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   page signed in with the password: Control alone isn't enough, so a program paired with editing
   allowed, and a key of a Stream Deck at the computer in a Control layout, are refused ("A paired
   device or a Stream Deck key can't use “output add”: outputs are set up at the computer, or
-  from a page signed in with the password."). A files output is the computer's, for every role.
+  from a page signed in with the password.", `refused_role`). A files output is the computer's,
+  for every role, and so is an output to this computer itself (`refused_here`). An id that isn't
+  there is `not_found` (`data.param` `"output"`), words written wrong (a bad address among them)
+  `usage`, and a test of an output already being tested `busy`.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -535,8 +538,15 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
-- **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
-  role limits what it may **send**, not what it is shown.
+- **What it sees:** a room phone is sent the [snapshot](#snapshot) as any page is, less two
+  parts: [`outputs`](#the-state-part-by-part) (each screen's output, its target and its health,
+  for a program watching them) and [`integrations`](#the-state-part-by-part) (the services the
+  computer connects to). For a room phone they don't exist: they are in no snapshot, change or
+  resume, a subscribe naming them gets the other parts it named, `/api/v1/state/outputs` answers
+  `404` as for a part there isn't, and an `expect` naming one is refused as one naming an unknown
+  part. Every other role (Control, Buttons, Read) is sent them. The `screens` part, which its page
+  runs the screens from, still says what each screen is doing, and a `screen.health` event it
+  subscribes to still reaches it.
 
 ## The rules every request goes through
 
@@ -762,7 +772,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `announcements.step` | `title` |
 | `notice.added` | `id`, `kind`, `text` |
 | `value.changed` | `names`: the live values whose words on screen changed |
-| `command.done` | `args_word` (the command's first word), `ok`, `code` (`null` for now): a command that may change something was carried out |
+| `command.done` | `args_word` (the command's first word), `ok`, `code` (the reply's [code](#codes), `null` when it was done): a command that may change something was carried out |
 
 Words are somebody's typing, as in the parts, and no event carries a file's path. The last
 1,024 events are kept for a reader that comes back.
@@ -874,7 +884,8 @@ exit code, and `sp help --json` gives the table as `codes`. Over HTTP each has i
 
 A page that sends a command is told the codes the same way, inside `reply`. The ones a page meets:
 `refused_role` (its role can't), `refused_here` (done at the computer only), `changed` (its
-`expect` no longer holds), `needs_confirmation` (the `ask` reply), `rate_limited` and `busy`
+`expect` no longer holds, or a playlist order it sent with `--rev` moved since; `data.moved` names
+the parts to read again), `needs_confirmation` (the `ask` reply), `rate_limited` and `busy`
 (send it again in a moment), `timeout`, `signed_out`, and any of a command's own (`not_found`,
 `ambiguous` with `data.candidates`, `usage`, `failed`). An HTTP refusal whose place gave no code
 of its own carries its status's: `400`, `405`, `413`, `415` and `421` are `bad_request`; `401`
@@ -954,8 +965,9 @@ since this page last showed it. Look again, then try.” and `data` such as
 same refusal with all the named parts in `moved`, as does a missing or different epoch.
 Show the refreshed state before the operator tries again.
 
-An unknown part gets `ok: false` and “This page asked about a part SoftPresenter doesn't have:
-{part}.” with the part's name. A malformed `expect` is refused with the command's id before the
+An unknown part gets `ok: false`, `bad_request` and “This page asked about a part SoftPresenter
+doesn't have: {part}.” with the part's name; so does, from a room phone, `outputs` or
+`integrations`, which it is never sent. A malformed `expect` is refused with the command's id before the
 app sees it. The Buttons role is refused if it sends `expect`. Omit the field for the usual
 command behaviour. Refusal text follows the app's language.
 
@@ -1038,7 +1050,8 @@ The key's fingerprint, made into the form curl pins (`sp remote pair` prints the
   `{"api": 1, "epoch": "Hk3…", "version": 41, "now": 1795370000123, "parts": {…}}`.
 - `GET /api/v1/state/{part}`: one part,
   `{"api": 1, "epoch": "Hk3…", "version": 41, "now": …, "part": "timers", "value": […]}`; `404`
-  for a part there isn't.
+  for a part there isn't, and for a part the reader's role isn't sent (`outputs` and
+  `integrations` to a room phone; `/api/v1/state` leaves them out for it too).
 - `GET /api/v1/now`: the same for the [`now` part](#the-state-part-by-part).
 - Each answer has `ETag: "<epoch>.<version>"` and `Cache-Control: no-store`. Send the tag back
   as `If-None-Match` and, while nothing has changed, the answer is `304 Not Modified` with no
@@ -1279,7 +1292,8 @@ message used by the typing field and `message show --text` and `false` for saved
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.
 
 **`outputs`** — each screen's output, by id, for a program that watches whether the screens
-are going out (a dashboard, a stream's health light), read by its codes rather than words:
+are going out (a dashboard, a stream's health light), read by its codes rather than words. Never
+sent to a room phone ([the Room role](#rooms-the-qr-join-and-the-room-role)), nor is `integrations`:
 
     {"outputs": [{"id": "6f0c…", "name": "Lyrics stream", "kind": "audience",
                   "output": {"type": "ndi", "target": "Lyrics"}, "on": true,
@@ -1639,8 +1653,9 @@ role;
 anyone on the network who sees the room's code (on the wall, or on a livestream) and opens it
 first while the screens are clear becomes the room phone, and the room phone before is closed
 (the last to scan wins; the operator draws a new code with `sp remote room open`, or forgets the
-phone with `sp remote room release`); the room phone is sent the whole snapshot (the playlists,
-the library's song titles, what is on screen, notices), as any page is, and may type any words onto
+phone with `sp remote room release`); the room phone is sent the snapshot (the playlists,
+the library's song titles, what is on screen, what each screen is doing, notices), as any page
+is, less the `outputs` and `integrations` parts, and may type any words onto
 the screens, show any picture or video in the media bin, and change songs and playlists (not
 delete songs, media, Bibles, themes or libraries);
 while Remote Control is on for the network, its announcement tells anyone on the network that
