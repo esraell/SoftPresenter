@@ -665,13 +665,13 @@ impl crate::App {
                 // end if that comes first; without one it plays to its end.
                 let video_seconds = index.filter(|_| is_video).and_then(|index| self.playlist_video_seconds(id, index));
                 // Its time counts while it is seen playing: from its first picture on the
-                // screens, not while paused, and only with another item to go on to.
+                // screens, not while paused or waiting for the sound's output, and only with
+                // another item to go on to.
                 let has_others = round.is_some_and(|round| round.others());
                 let played = self.announcing.as_mut().map_or(Duration::ZERO, |on| {
-                    let plays = on
-                        .video
-                        .as_ref()
-                        .is_some_and(|video| video.ready() && video.playing() && video.problem().is_none());
+                    let plays = on.video.as_ref().is_some_and(|video| {
+                        video.ready() && video.playing() && !video.waiting_for_output() && video.problem().is_none()
+                    });
                     on.video_time.look(Instant::now(), is_video && plays && has_others)
                 });
                 let timed = crate::media::video_timed(played, video_seconds);

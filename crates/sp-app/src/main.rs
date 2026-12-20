@@ -5037,7 +5037,13 @@ impl App {
             ));
         }
         let (id, player) = self.video.as_ref()?;
-        if *id != item.id || !player.ready() || !player.playing() || player.problem().is_some() {
+        // A video waiting for the sound's output (a display asleep) hasn't started: no countdown.
+        if *id != item.id
+            || !player.ready()
+            || !player.playing()
+            || player.waiting_for_output()
+            || player.problem().is_some()
+        {
             return None;
         }
         // It ends at its end point, if it has one.
@@ -5110,9 +5116,14 @@ impl App {
             let refused = shown_id.is_some() && self.video_refused == shown_id;
             let wont_play = !ended && (overdue || refused);
             // Its own time counts while it is seen playing: from its first picture on the
-            // screens, not while paused, and only with another item to go on to.
+            // screens, not while paused or waiting for the sound's output, and only with another
+            // item to go on to.
             let plays = self.video.as_ref().is_some_and(|(id, player)| {
-                Some(*id) == shown_id && player.ready() && player.playing() && player.problem().is_none()
+                Some(*id) == shown_id
+                    && player.ready()
+                    && player.playing()
+                    && !player.waiting_for_output()
+                    && player.problem().is_none()
             });
             let played = self
                 .media_cycle

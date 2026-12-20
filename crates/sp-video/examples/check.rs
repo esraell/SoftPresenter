@@ -14,6 +14,17 @@
 //!     ffmpeg -f lavfi -i "color=c=black:s=320x180:r=30:d=2,format=rgb24,geq=r='40+N*3':g=0:b=0" red.mp4
 //!     ffmpeg -f lavfi -i "color=c=black:s=320x180:r=30:d=2,format=rgb24,geq=r=0:g=0:b='40+N*3'" blue.mp4
 //!     cargo run -p sp-video --example check -- --handover red.mp4 blue.mp4
+//!
+//! With `--lined-up FIRST NEXT`, plays FIRST looping, lines NEXT up to follow it, and once NEXT
+//! is ready, with `CHECK_PAUSE=1`, pauses FIRST for a second, moves it to 0.2 s and plays it
+//! again. Twice a second it says where FIRST is, whether it waits for the sound's output, and
+//! which file plays, and it says when NEXT takes over: a video with sound waiting for the output
+//! (a display asleep, or just played again) must go on to play and hand over. It runs for
+//! CHECK_SECONDS, or FIRST's length and 6 s.
+//!
+//! With `--loop-from SECONDS FILE`, plays FILE looping from SECONDS to its end for CHECK_SECONDS
+//! (or 12 s), and says how many times it went round, and how often and how long it waited for
+//! the sound's output: a loop between points waits once, when first played, not at each pass.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -29,6 +40,16 @@ fn main() {
         && flag == "--handover"
     {
         return handover(Path::new(first), Path::new(next));
+    }
+    if let [flag, first, next] = args.as_slice()
+        && flag == "--lined-up"
+    {
+        return lined_up(Path::new(first), Path::new(next));
+    }
+    if let [flag, from, file] = args.as_slice()
+        && flag == "--loop-from"
+    {
+        return loop_from(from.parse().unwrap_or(0.5), Path::new(file));
     }
     for arg in std::env::args().skip(1) {
         let path = Path::new(&arg);
@@ -184,6 +205,119 @@ fn handover(first: &Path, next: &Path) {
             seen[at].1
         );
     }
+}
+
+fn lined_up(first: &Path, next: &Path) {
+    let begin = sp_video::Begin { looping: true, ..Default::default() };
+    let mut player = match sp_video::Player::open(first, sp_video::Lend::Rows, begin) {
+        Ok(player) => player,
+        Err(e) => return println!("{}: {e}", first.display()),
+    };
+    let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
+    let pause = std::env::var("CHECK_PAUSE").is_ok_and(|on| on == "1");
+    let run = std::env::var("CHECK_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map_or_else(|| Duration::from_secs_f64(player.duration().unwrap_or(2.0) + 6.0), Duration::from_secs_f64);
+    player.set_volume(0.0);
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    println!("{} with {engine}, pause and play: {pause}, for {run:?}", first.display());
+    let started = Instant::now();
+    let at = || started.elapsed().as_secs_f64();
+    player.play();
+    println!("{:7.3} play: waiting for the sound's output {}", at(), player.waiting_for_output());
+    let (mut lined_up, mut ready, mut paused, mut played_again, mut said) = (false, None, None, false, Duration::ZERO);
+    while started.elapsed() < run {
+        if !lined_up && started.elapsed() > Duration::from_millis(300) {
+            if let Err(e) = player.play_next(next) {
+                return println!("{}: {e}", next.display());
+            }
+            lined_up = true;
+            println!("{:7.3} lined up {}", at(), name(next));
+        }
+        if lined_up && ready.is_none() && player.next_file().is_some() && player.next_waiting().is_none() {
+            ready = Some(Instant::now());
+            println!("{:7.3} {} is ready to take over", at(), name(next));
+        }
+        if pause && paused.is_none() && ready.is_some() {
+            player.pause();
+            paused = Some(Instant::now());
+            println!("{:7.3} paused at {:.3}", at(), player.position());
+        }
+        if !played_again && paused.is_some_and(|since| since.elapsed() >= Duration::from_secs(1)) {
+            player.seek(0.2);
+            player.play();
+            played_again = true;
+            println!(
+                "{:7.3} moved to 0.2 and played again: waiting for the sound's output {}, {} lined up",
+                at(),
+                player.waiting_for_output(),
+                player.next_file().map(name).unwrap_or_default()
+            );
+        }
+        let wait = player.tick();
+        if let Some(handed) = player.take_handed_over() {
+            println!("{:7.3} hand-over: {:?}", at(), handed.map(|path| name(&path)));
+        }
+        if started.elapsed() >= said {
+            said += Duration::from_millis(500);
+            println!(
+                "{:7.3} {} at {:.3}, playing {}, waiting for the sound's output {}",
+                at(),
+                name(player.path()),
+                player.position(),
+                player.playing(),
+                player.waiting_for_output()
+            );
+        }
+        spin(wait.min(Duration::from_millis(5)));
+    }
+}
+
+fn loop_from(from: f64, file: &Path) {
+    let range = sp_video::PlaybackRange { starts_at: Some(from), ends_at: None };
+    let begin = sp_video::Begin { looping: true, range };
+    let mut player = match sp_video::Player::open(file, sp_video::Lend::Rows, begin) {
+        Ok(player) => player,
+        Err(e) => return println!("{}: {e}", file.display()),
+    };
+    let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
+    let run = std::env::var("CHECK_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map_or(Duration::from_secs(12), Duration::from_secs_f64);
+    player.set_volume(0.0);
+    let started = Instant::now();
+    player.play();
+    let (mut last, mut rounds, mut waits, mut waiting_since, mut longest) =
+        (0.0, 0, 0, None::<Instant>, Duration::ZERO);
+    while started.elapsed() < run {
+        let wait = player.tick();
+        let position = player.position();
+        if position + 0.3 < last {
+            rounds += 1;
+            println!("{:7.3} went round: {last:.3} to {position:.3}", started.elapsed().as_secs_f64());
+        }
+        last = position;
+        match (player.waiting_for_output(), waiting_since) {
+            (true, None) => {
+                waits += 1;
+                waiting_since = Some(Instant::now());
+                println!("{:7.3} waits for the sound's output at {position:.3}", started.elapsed().as_secs_f64());
+            }
+            (false, Some(since)) => {
+                longest = longest.max(since.elapsed());
+                waiting_since = None;
+                println!("{:7.3} the wait ended after {:?}", started.elapsed().as_secs_f64(), since.elapsed());
+            }
+            _ => {}
+        }
+        spin(wait.min(Duration::from_millis(5)));
+    }
+    println!(
+        "{} from {from} to its end with {engine}: went round {rounds} times in {run:?}; waited for the sound's output {waits} times, the longest {longest:?}",
+        file.display()
+    );
 }
 
 #[cfg(target_os = "macos")]

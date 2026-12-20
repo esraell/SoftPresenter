@@ -83,9 +83,13 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 const ASK_OUTPUT_EVERY: Duration = Duration::from_secs(1);
 /// A start that waited this long before it failed is an output that can't start yet (a display
 /// asleep, on a macOS that says so after its wait), not one that can't be asked: the check tries
-/// again after [`ASK_OUTPUT_EVERY`], and the videos go on waiting rather than play at once into
-/// the wait that freezes the window.
+/// again after [`TRY_STUCK_AGAIN_AFTER`], and the videos go on waiting rather than play at once
+/// into the wait that freezes the window.
 const START_STUCK: Duration = Duration::from_secs(1);
+/// How long after a stuck start the check tries again (another output chosen meanwhile is tried
+/// at once). Each try holds the process's lock on the device for as long as it waits (10 s on
+/// macOS 11.6): tried again at once, the lock would be held almost all the time a video waits.
+const TRY_STUCK_AGAIN_AFTER: Duration = Duration::from_secs(10);
 
 /// The output's cycles, counted by every check's callback: any cycle says the output runs.
 static CYCLES: AtomicU64 = AtomicU64::new(0);
@@ -320,6 +324,12 @@ fn ask_output_again(last_cycle: Instant, asked: Instant, now: Instant) -> bool {
         && now.saturating_duration_since(asked) >= ASK_OUTPUT_EVERY
 }
 
+/// Whether the check starts the output again, at `now`: another output was chosen (`changed`),
+/// or a start stuck since `stuck_since` is tried again, [`TRY_STUCK_AGAIN_AFTER`] after.
+fn start_again(changed: bool, stuck_since: Option<Instant>, now: Instant) -> bool {
+    changed || stuck_since.is_some_and(|since| now.saturating_duration_since(since) >= TRY_STUCK_AGAIN_AFTER)
+}
+
 fn watch() -> Result<(), String> {
     let mut first = None;
     loop {
@@ -334,6 +344,7 @@ fn watch() -> Result<(), String> {
             Err(Failed::Stuck) => None,
         };
         let (mut seen, mut last_cycle, mut asked) = (CYCLES.load(Ordering::Relaxed), Instant::now(), Instant::now());
+        let stuck_since = started.is_none().then(Instant::now);
         loop {
             let now = Instant::now();
             let cycles = CYCLES.load(Ordering::Relaxed);
@@ -349,10 +360,11 @@ fn watch() -> Result<(), String> {
             }
             drop(shared);
             // No cycle for a while: another output chosen meanwhile is checked instead, and a
-            // start that got stuck is tried again.
+            // start that got stuck is tried again a while after.
             if ask_output_again(last_cycle, asked, now) {
                 asked = now;
-                if started.is_none() || default_output().is_ok_and(|now_output| now_output != device) {
+                let changed = default_output().is_ok_and(|now_output| now_output != device);
+                if start_again(changed, stuck_since, now) {
                     break;
                 }
             }
@@ -403,6 +415,20 @@ mod tests {
         // Ran, then stopped: asked again a second after its last cycle.
         assert!(!ask_output_again(at(60_000), at(1_000), at(60_500)));
         assert!(ask_output_again(at(60_000), at(1_000), at(61_000)));
+    }
+
+    /// A stuck start is tried again only ten seconds after (each try holds the device's lock while
+    /// it waits), and another output chosen meanwhile at once; a start that runs is never
+    /// started again on its own output.
+    #[test]
+    fn a_stuck_start_is_tried_again_after_ten_seconds_another_output_at_once() {
+        let stuck = Instant::now();
+        assert!(!start_again(false, Some(stuck), stuck + Duration::from_secs(1)));
+        assert!(!start_again(false, Some(stuck), stuck + Duration::from_millis(9_999)));
+        assert!(start_again(false, Some(stuck), stuck + TRY_STUCK_AGAIN_AFTER));
+        assert!(start_again(true, Some(stuck), stuck + Duration::from_secs(1)), "another output");
+        assert!(start_again(true, None, stuck), "another output, from one that ran");
+        assert!(!start_again(false, None, stuck + Duration::from_secs(60)), "started, on its own output");
     }
 
     /// A start refused at once means the output can't be asked: the videos play as before. One

@@ -40,6 +40,7 @@ use objc2_image_io::{
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
+use crate::gate::Gate;
 use crate::{Frame, Lent, PixelOrder};
 
 /// Video pictures wider than this are copied at half size.
@@ -335,13 +336,9 @@ pub struct Player {
     seeking: Option<Seeking>,
     /// Its length, read with the file.
     length: Option<f64>,
-    /// Whether it has a sound track: then it is told to play only once the output runs.
-    has_sound: bool,
-    /// What it was asked to do, and what the player was told.
-    asked: Asked,
-    /// When the sound's output was last seen running, if just before it was made (see
-    /// [`Player::output_seen_running`]).
-    output_seen: Option<Instant>,
+    /// What it was asked to do, what the player was told, and when its sound last ran: whether
+    /// it waits for the sound's output when asked to play.
+    gate: Gate,
     /// Waiting for the sound's output to be seen running before the player is told to play.
     waiting: Option<OutputWait>,
     /// Its file's name, for the log.
@@ -378,54 +375,6 @@ fn place(clock: f64, seeking: Option<Seeking>, now: Instant) -> f64 {
 
 /// A video with sound that has waited this long for its output says so in the log.
 const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);
-
-/// The output seen running this recently still runs (the check keeps it running a second after
-/// it is seen: see `output`), so a video made just after is told to play at once.
-const OUTPUT_STILL_RUNS: Duration = Duration::from_millis(500);
-
-/// What a video was asked to do, and what its player was told, apart from the player itself.
-#[derive(Default)]
-struct Asked {
-    /// Asked to play, and not paused or played to its end since: what [`Player::playing`] says.
-    to_play: bool,
-    /// The player itself has been told to play, and not stopped since.
-    told: bool,
-    /// Played to its end (not looping), and not moved since.
-    ended: bool,
-    /// When the player last stopped playing its sound (paused, or at its end): the output still
-    /// ran then.
-    sound_stopped: Option<Instant>,
-}
-
-impl Asked {
-    fn playing(&self) -> bool {
-        self.to_play && !self.ended
-    }
-
-    /// The player stops at `now`: paused, or played to its `end`. Either way it waits to be asked
-    /// to play again, also once moved.
-    fn stop(&mut self, now: Instant, end: bool) {
-        if self.told {
-            self.sound_stopped = Some(now);
-        }
-        self.to_play = false;
-        self.told = false;
-        self.ended |= end;
-    }
-
-    /// Whether its sound plays at `now`, or stopped a moment before (at its end, just before the
-    /// video lined up takes over): so the sound's output still runs.
-    fn sound_runs(&self, now: Instant) -> bool {
-        self.told || self.sound_stopped.is_some_and(|at| now.saturating_duration_since(at) < OUTPUT_STILL_RUNS)
-    }
-}
-
-/// Whether a video asked to play waits for the sound's output first: one with sound, not playing
-/// already, unless the output was seen running a moment ago (`output_seen`).
-fn waits_for_output(has_sound: bool, told_to_play: bool, output_seen: Option<Instant>, now: Instant) -> bool {
-    let output_runs = output_seen.is_some_and(|seen| now.saturating_duration_since(seen) < OUTPUT_STILL_RUNS);
-    has_sound && !told_to_play && !output_runs
-}
 
 /// A video with sound waiting for the sound's output to be seen running before its player is
 /// made, or told to play (see [`output`]): the system's player, asked to play sound that the
@@ -559,9 +508,7 @@ impl Player {
             sound,
             seeking: None,
             length,
-            has_sound,
-            asked: Asked::default(),
-            output_seen: None,
+            gate: Gate::new(has_sound),
             waiting: None,
             name,
             notes: Vec::new(),
@@ -589,12 +536,10 @@ impl Player {
     /// Plays it: at once without sound, or once its sound's output is seen running (see
     /// [`output`]); meanwhile it waits on its picture, and [`Player::tick`] tells the player.
     pub fn play(&mut self) {
-        if self.asked.ended {
+        if self.gate.ended() {
             self.seek(0.0);
         }
-        self.asked.to_play = true;
-        let output_seen = self.output_seen.take();
-        if !waits_for_output(self.has_sound, self.asked.told, output_seen, Instant::now()) {
+        if self.gate.play(Instant::now()) {
             self.tell_to_play();
         } else if self.waiting.is_none() {
             self.waiting = Some(OutputWait::begin());
@@ -604,13 +549,13 @@ impl Player {
     /// The sound's output has just been seen running (as it was made, or by the video playing
     /// before it, which hands over to it): the next [`Player::play`] doesn't wait for it again.
     pub fn output_seen_running(&mut self) {
-        self.output_seen = Some(Instant::now());
+        self.gate.output_seen_running(Instant::now());
     }
 
     /// Whether its sound plays now, or stopped a moment ago (at its end, just before the video
     /// lined up takes over): so the sound's output runs.
     pub fn plays_sound(&self) -> bool {
-        self.has_sound && self.asked.sound_runs(Instant::now())
+        self.gate.plays_sound(Instant::now())
     }
 
     /// Whether it was asked to play and waits for the sound's output to run.
@@ -621,11 +566,11 @@ impl Player {
     fn tell_to_play(&mut self) {
         // SAFETY: a plain call on a live object, on its thread.
         unsafe { self.player.play() };
-        self.asked.told = true;
+        self.gate.told();
     }
 
     pub fn pause(&mut self) {
-        self.asked.stop(Instant::now(), false);
+        self.gate.stop(Instant::now(), false);
         self.waiting = None;
         // SAFETY: a plain call on a live object, on its thread.
         unsafe { self.player.pause() };
@@ -636,7 +581,7 @@ impl Player {
 
     /// Whether it plays, as it was asked: also while it waits for its sound's output.
     pub fn playing(&self) -> bool {
-        self.asked.playing()
+        self.gate.playing()
     }
 
     /// Something to say in the log once: that it waits for its sound's output, and when it
@@ -668,7 +613,7 @@ impl Player {
     /// Goes to a time as [`Player::seek`] does, keeping the sound already handed to the screens
     /// that send sound: for going round at the end, where all of it has been played.
     fn go_to(&mut self, to: f64) {
-        self.asked.ended = false;
+        self.gate.moved();
         let to = to.max(0.0);
         self.seeking = Some(Seeking { to, at: Instant::now() });
         // SAFETY: plain values; zero tolerance asks for the exact time.
@@ -715,7 +660,7 @@ impl Player {
 
     /// True once a video that doesn't loop has played to its end.
     pub fn ended(&self) -> bool {
-        self.asked.ended
+        self.gate.ended()
     }
 
     /// Why the video can't play, once the system has tried and failed.
@@ -749,7 +694,7 @@ impl Player {
             } else {
                 // SAFETY: a plain call on a live object, on its thread.
                 unsafe { self.player.pause() };
-                self.asked.stop(Instant::now(), true);
+                self.gate.stop(Instant::now(), true);
             }
             return Duration::from_millis(50);
         }
@@ -1256,39 +1201,6 @@ mod tests {
         // One format of several that can is enough; a video with no format to read is taken to.
         assert!(may_carry_alpha(&[(code(b"avc1"), false), (code(b"ap4h"), false)]));
         assert!(may_carry_alpha(&[]));
-    }
-
-    /// A video played to its end isn't playing, also once moved (a seek, a loop switched on):
-    /// it waits to be asked to play, as after a pause. (Said to be playing, it stood still at
-    /// the seek while its time was counted as played.) Its sound stopped there a moment ago, so
-    /// the output still runs for the video that takes over.
-    #[test]
-    fn a_video_played_to_its_end_waits_to_be_asked_to_play_also_once_moved() {
-        let now = Instant::now();
-        let mut asked = Asked { to_play: true, told: true, ..Asked::default() };
-        assert!(asked.playing() && asked.sound_runs(now));
-        asked.stop(now, true);
-        assert!(!asked.playing() && asked.ended);
-        asked.ended = false;
-        assert!(!asked.playing(), "moved after its end, it stays still until asked to play");
-        assert!(asked.sound_runs(now + Duration::from_millis(100)), "its sound stopped a moment ago");
-        assert!(!asked.sound_runs(now + OUTPUT_STILL_RUNS));
-        let mut paused = Asked { to_play: true, ..Asked::default() };
-        paused.stop(now, false);
-        assert!(!paused.playing() && !paused.ended && !paused.sound_runs(now), "never told to play: no sound ran");
-    }
-
-    /// A video with sound waits for the sound's output when asked to play, unless it plays
-    /// already or the output was just seen running: as it was made after a wait, or by the video
-    /// it takes over from, so a hand-over has no gap. A silent one never waits.
-    #[test]
-    fn a_video_with_sound_waits_for_the_output_unless_it_was_just_seen_running() {
-        let now = Instant::now();
-        assert!(waits_for_output(true, false, None, now));
-        assert!(!waits_for_output(false, false, None, now), "silent");
-        assert!(!waits_for_output(true, true, None, now), "playing already");
-        assert!(!waits_for_output(true, false, Some(now - Duration::from_millis(100)), now), "seen a moment ago");
-        assert!(waits_for_output(true, false, Some(now - OUTPUT_STILL_RUNS), now), "seen too long ago");
     }
 
     /// Where a video is comes from its clock, but just after a seek it is where the seek goes
