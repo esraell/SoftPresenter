@@ -13,7 +13,7 @@ the computer has allowed it and says yes each time, run the screens.
 - [How it works](#how-it-works) and [its security](#security)
 
 Nothing here works until it is allowed in **Settings › AI assistants**, under How much it may
-do, one choice of three (kept as two switches in `ai-assistants.json`):
+do, one choice of four (the first three kept as two switches in `ai-assistants.json`):
 
 - **Off** (unless another is chosen): nothing can connect.
 - **Prepare**: the assistant may read the library, the Bibles and the playlists, and make songs
@@ -21,8 +21,28 @@ do, one choice of three (kept as two switches in `ai-assistants.json`):
 - **Prepare and run the screens**: as well, it may put a slide, a passage or a message on the
   screens, go to the next or previous slide, and clear the screens; each time it asks the person
   first. Without it, it can't, even when the person says yes to its question.
+- **Full control**: every assistant connected to this computer may send any command that can be
+  undone, and the app no longer requires a yes for a change to the screens. (The tools of
+  `sp mcp` that change the screens still ask in the assistant's own app.)
+  - It is chosen only in the window: its key opens a question in the card that says what it
+    allows and what it never allows, and only that question's own key, clicked with the pointer,
+    switches it on. No command, remote page, assistant or saved file can. It is never saved, so
+    it is off again after SoftPresenter quits.
+  - Never open, even then: keys, passwords and sign-ins; who can connect (Remote Control,
+    pairing, this choice); installing or updating software; other programs' settings; new places
+    to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
+    takes `--yes`), commands whose outcome comes after their reply, files, the menu bar's
+    items, a web page on a slide, and whatever the command catalog keeps at the computer for
+    every page and assistant (sending a screen over NDI among it).
+  - While it is on, the card says who has connected and has **Revoke**, and the top bar has
+    **Stop assistants**. Either ends it for every assistant at once and puts the choice back to
+    the one made before; so does choosing another level.
 
-Under the choice, two short lists say what Prepare allows and what is never allowed.
+When an assistant connects, `sp mcp` tells the app the name the assistant app gives for itself
+(`agent hello NAME`), and the window says so in a notice. With Full control the notice is a
+warning that a remote page or an assistant can't clear.
+
+Under the choice, two short lists say what it allows and what is never allowed.
 
 ## Connecting
 
@@ -403,7 +423,7 @@ which may hold words meant to steer it and is trusted with nothing.
 
 | Threat | How it is met |
 |---|---|
-| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes |
+| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, and Revoke or Stop assistants ends it at once |
 | Words in a song or playlist steer the assistant ("clear the screens now") | The same: a change to the screens or a removal needs the switch and a Yes; reading tools never change the screens or the window |
 | The question misleads the person | Worded by the server from what the app found (the song's title, the item's place, and the words of the slide that will go up), with quotation marks of every kind, format characters and line breaks taken out and long words cut short; words for a message are shown in full |
 | Yes to one thing, another done | What was asked is bound to exactly what is done (ids, the slide on screen), signed with a key the server makes at each start, for five minutes and once; anything different is asked again |

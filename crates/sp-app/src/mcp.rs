@@ -49,6 +49,10 @@ impl Switches {
 
     /// Keeps the switches for the next start.
     pub fn save(self) -> Result<(), String> {
+        // A test draws the page and clicks its keys: it never writes this computer's settings.
+        if cfg!(test) {
+            return Ok(());
+        }
         let path = switches_file().ok_or("Could not find where to keep settings on this computer.")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -69,6 +73,15 @@ fn shown_tool(tool: &str) -> String {
         .take(48)
         .collect();
     if kept.trim().is_empty() { "(unnamed)".to_owned() } else { kept }
+}
+
+/// The name in `agent hello NAME` (empty when none was given); `None` for any other command.
+fn hello_name(args: &[String]) -> Option<&str> {
+    match args {
+        [agent, hello] if agent == "agent" && hello == "hello" => Some(""),
+        [agent, hello, name] if agent == "agent" && hello == "hello" => Some(name),
+        _ => None,
+    }
 }
 
 /// The jobs an assistant's tools started (a Bible download), by number, with the tool: the log
@@ -106,14 +119,19 @@ impl crate::App {
         let Incoming { request, reply } = incoming;
         let call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);
-        let switches = self.running.as_ref().map(|running| running.home_state.mcp.switches);
+        // The level chosen in Settings › AI assistants: the two switches, and Full control, which
+        // only the window's own question sets (`pane`).
+        let level = self.running.as_ref().map(|running| {
+            let view = &running.home_state.mcp;
+            (view.switches, view.full_control())
+        });
         // A refusal `sp mcp` made itself, for the assistants' log: one refusal line is added,
-        // while assistants are let in, and nothing else is done. It comes only this way, on the
-        // control socket with an assistant's `mcp` field, which pages, keys and `run_command`
-        // never set.
+        // while assistants are let in (at any level), and nothing else is done. It comes only
+        // this way, on the control socket with an assistant's `mcp` field, which pages, keys and
+        // `run_command` never set.
         if let Some(refusal) = &call.refusal {
-            let record = switches
-                .filter(|switches| switches.allowed)
+            let record = level
+                .filter(|(switches, full)| switches.allowed || *full)
                 .and_then(|_| audit::refusal_record(&call, refusal, &request.args, &tool));
             let answer = match record {
                 Some(record) => {
@@ -125,13 +143,29 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
-        let decided = match switches {
-            Some(switches) => policy::decide(switches, &request.args, &call).map_err(|why| {
-                let code = policy::refusal_code(&why);
-                (code, why)
-            }),
-            None => Err((Code::NotReady, "SoftPresenter is still starting; try again in a moment.".to_owned())),
+        // `agent hello NAME`, which `sp mcp` sends once when an assistant connects: the window
+        // says who (a notice), and it is told the level. It grants nothing.
+        if let (Some((switches, full)), Some(name)) = (level, hello_name(&request.args)) {
+            let answer = if switches.allowed || full {
+                self.assistant_heard(Some(name));
+                let word = self.running.as_ref().map_or("off", |running| running.home_state.mcp.level_word());
+                Reply::with("Hello.", serde_json::json!({ "level": word }))
+            } else {
+                Reply::refused(Code::RefusedAssistant, policy::SWITCHED_OFF)
+            };
+            let _ = reply.send(answer);
+            return;
+        }
+        let decided = match level {
+            Some((switches, full)) => policy::decide_at(switches, full, &request.args, &call),
+            None => {
+                Err((Code::NotReady, "SoftPresenter is still starting; try again in a moment.".to_owned(), "not ready"))
+            }
         };
+        // With Full control, whoever sends a request holds it: the window says so, named or not.
+        if decided.is_ok() && !call.check && level.is_some_and(|(_, full)| full) {
+            self.assistant_heard(None);
+        }
         // Done only if what it names is as the assistant read it (`if_rev`); a check carries
         // nothing out, so it has nothing to compare.
         if decided.is_ok()
@@ -143,8 +177,8 @@ impl crate::App {
             return;
         }
         match decided {
-            Err((code, why)) => {
-                crate::applog::event("mcp", &format!("{tool}: refused ({})", policy::refusal_word(&why)));
+            Err((code, why, word)) => {
+                crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
                 let reply_now = Reply::refused(code, why);
                 let reply_now = if code == Code::NotReady {
                     reply_now.retry_after(std::time::Duration::from_secs(1))
@@ -161,8 +195,9 @@ impl crate::App {
                 let _ = reply.send(checked.unwrap_or_else(|why| crate::control::refusal_of(why, "screen")));
             }
             Ok(_) if call.check => {
-                // With the level the person chose, which `list_commands` asks for.
-                let screens = switches.is_some_and(|switches| switches.screens);
+                // With the level the person chose, which `list_commands` asks for: Full control
+                // changes the screens too.
+                let screens = level.is_some_and(|(switches, full)| full || switches.screens);
                 let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
             }
             Ok(kind) => {
@@ -253,6 +288,22 @@ impl crate::App {
         }
     }
 
+    /// An assistant connected (`name`, from its hello), or sent a request while Full control is
+    /// the choice: the window's notice, when it is news (`pane::View::heard_from`). One with
+    /// full control is a warning that no page and no assistant can clear.
+    fn assistant_heard(&mut self, name: Option<&str>) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if let Some(connected) = state.mcp.heard_from(name) {
+            if connected.full {
+                state.notices.secure(crate::notices::Kind::Warning, connected.words);
+            } else {
+                state.notices.info(connected.words);
+            }
+            running.home_window.request_redraw();
+        }
+    }
+
     /// True while a command that didn't come from the computer's own user runs (a remote
     /// page's, or an AI assistant's): the handlers that would open a file or folder, or say
     /// where the user's things are, don't then.
@@ -289,6 +340,30 @@ mod tests {
             jobs.started(job, "install_bible");
         }
         assert!(jobs.started.len() <= 50);
+    }
+
+    #[test]
+    fn a_hello_is_two_words_and_a_name() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(hello_name(&words(&["agent", "hello", "claude-code"])), Some("claude-code"));
+        assert_eq!(hello_name(&words(&["agent", "hello"])), Some(""));
+        assert_eq!(hello_name(&words(&["agent", "hello", "a", "b"])), None);
+        assert_eq!(hello_name(&words(&["agent", "grant", "a"])), None);
+        assert_eq!(hello_name(&words(&["status"])), None);
+    }
+
+    /// A saved file can't choose Full control: it isn't one of the switches, and whatever a file
+    /// says of it is not read.
+    #[test]
+    fn a_saved_file_never_chooses_full_control() {
+        let read: Switches = serde_json::from_str(
+            r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
+        )
+        .unwrap();
+        assert_eq!(read, Switches { allowed: true, screens: true });
+        let view = pane::View::default();
+        assert!(!view.full_control());
+        assert!(!serde_json::to_string(&read).unwrap().contains("full"));
     }
 
     #[test]

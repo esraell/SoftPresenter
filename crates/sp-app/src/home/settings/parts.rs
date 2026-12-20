@@ -781,8 +781,8 @@ pub enum Picture {
     Flag(crate::i18n::Language),
     /// A small screen: this computer's.
     Computer,
-    /// How much an assistant may do: a screen alone (0), lines beside it (1), or lines going to
-    /// a lit one (2).
+    /// How much an assistant may do: a screen alone (0), lines beside it (1), lines going to
+    /// a lit one (2), or lines going to two lit ones, one behind the other (3: everything).
     Level(u8),
 }
 
@@ -805,7 +805,8 @@ impl Picture {
             Picture::Flag(_) | Picture::Computer => 30.0,
             Picture::Level(0) => 34.0,
             Picture::Level(1) => 68.0,
-            Picture::Level(_) => 86.0,
+            Picture::Level(2) => 86.0,
+            Picture::Level(_) => 94.0,
         }
     }
 
@@ -1013,11 +1014,22 @@ fn paint_picture(painter: &egui::Painter, picture: Picture, at: Pos2, ink: Color
                     lines(at.x);
                     screen(at.x + 34.0, false);
                 }
-                _ => {
+                2 => {
                     lines(at.x);
                     let arrow = pos2(at.x + 40.0, at.y + 10.5);
                     painter.text(arrow, Align2::LEFT_CENTER, "\u{2192}", FontId::proportional(13.0), TEXT_DIM);
                     screen(at.x + 52.0, true);
+                }
+                _ => {
+                    lines(at.x);
+                    let arrow = pos2(at.x + 40.0, at.y + 10.5);
+                    painter.text(arrow, Align2::LEFT_CENTER, "\u{2192}", FontId::proportional(13.0), TEXT_DIM);
+                    // Two lit screens, the nearer over the farther: every screen, and the rest.
+                    let far = Rect::from_min_size(pos2(at.x + 60.0, at.y), vec2(34.0, 17.0));
+                    painter.rect_filled(far, 3.0, TEXT_FAINT);
+                    let near = Rect::from_min_size(pos2(at.x + 52.0, at.y + 4.0), vec2(34.0, 17.0));
+                    painter.rect_filled(near, 3.0, ink);
+                    painter.rect_stroke(near, 3.0, Stroke::new(1.0, DARK), StrokeKind::Outside);
                 }
             }
         }

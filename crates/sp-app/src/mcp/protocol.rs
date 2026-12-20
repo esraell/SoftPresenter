@@ -233,6 +233,10 @@ pub struct Server<A: App> {
     calls: VecDeque<Instant>,
     /// The tasks the client cancelled (their downloads go on; they are said to be cancelled).
     cancelled: VecDeque<String>,
+    /// The assistant app's name for itself, as `initialize` gave it.
+    client: Option<String>,
+    /// The app has been told who connected (`agent hello`), so its window can say so.
+    greeted: bool,
 }
 
 impl<A: App> Server<A> {
@@ -245,7 +249,30 @@ impl<A: App> Server<A> {
             asked: 0,
             calls: VecDeque::new(),
             cancelled: VecDeque::new(),
+            client: None,
+            greeted: false,
         }
+    }
+
+    /// Tells the app who connected, once it can be reached: `agent hello NAME`, with the name
+    /// the assistant app gave for itself (`clientInfo`, at `initialize` or in the request's
+    /// `_meta`). The window then names the assistant in a notice. It asks for nothing and is
+    /// given nothing; the app decides every request as before.
+    fn greet(&mut self, params: &Value) {
+        if self.greeted {
+            return;
+        }
+        let named = params
+            .pointer("/_meta/io.modelcontextprotocol~1clientInfo/name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| self.client.clone())
+            .unwrap_or_default();
+        let call = crate::control::McpCall { tool: "hello".to_owned(), ..Default::default() };
+        let words = ["agent".to_owned(), "hello".to_owned(), named];
+        // Refused while assistants are switched off: said again with the next request, so one
+        // that connected before a level was chosen is still named.
+        self.greeted = self.app.send(&words, &call).is_ok_and(|reply| reply.ok);
     }
 
     /// Reads and answers messages until the client's stream ends.
@@ -308,6 +335,10 @@ impl<A: App> Server<A> {
             Ok(context) => context,
             Err(problem) => return Some(error_reply(Some(id), problem)),
         };
+        // The first request that reaches the app says who is asking.
+        if matches!(method, "tools/call" | "resources/read") {
+            self.greet(params);
+        }
         let result = match method {
             "server/discover" => Ok(discover()),
             "tools/list" => Ok(json!({"tools": tools::listed(), "ttlMs": 300_000, "cacheScope": "public"})),
@@ -343,7 +374,9 @@ impl<A: App> Server<A> {
         let version = LEGACY.iter().find(|have| **have == asked).copied().unwrap_or(LEGACY[0]);
         let form = params.pointer("/capabilities/elicitation").is_some_and(form_mode);
         self.session = Some(Session { form });
-        if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
+        // Kept for the hello (`greet`), and named in the assistants' log (`tools::set_client`).
+        self.client = params.pointer("/clientInfo/name").and_then(Value::as_str).map(str::to_owned);
+        if let Some(name) = &self.client {
             tools::set_client(name);
         }
         Ok(json!({

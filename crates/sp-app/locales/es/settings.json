@@ -113,6 +113,8 @@
   "settings.state.ai.prepare.short": "Prepara",
   "settings.state.ai.run": "Lleva pantallas",
   "settings.state.ai.run.short": "Pantallas",
+  "settings.state.ai.full": "Control total",
+  "settings.state.ai.full.short": "Total",
   "settings.state.people": [
     "{n} persona",
     "{n} personas"

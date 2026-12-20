@@ -15,6 +15,8 @@ struct FakeApp {
     switches: Switches,
     running: bool,
     sent: RefCell<Vec<(Vec<String>, McpCall)>>,
+    /// The hellos it was sent (`agent hello NAME`), apart from the tools' commands.
+    hellos: RefCell<Vec<Vec<String>>>,
     /// What `status` says is on screen (changed to try a plan that changed).
     live_slide: RefCell<u64>,
     /// Polls of `job 7` still to answer "still going".
@@ -35,6 +37,7 @@ impl FakeApp {
             switches,
             running: true,
             sent: RefCell::new(Vec::new()),
+            hellos: RefCell::new(Vec::new()),
             live_slide: RefCell::new(2),
             job_polls: RefCell::new(1),
             listing_name: "Sunday",
@@ -130,6 +133,11 @@ impl tools::App for FakeApp {
     fn send(&self, args: &[String], call: &McpCall) -> Result<Reply, String> {
         if !self.running {
             return Err(tools::NOT_OPEN.to_owned());
+        }
+        // The hello a session opens with is the app's to answer, and not one of a tool's commands.
+        if args.first().is_some_and(|word| word == "agent") {
+            self.hellos.borrow_mut().push(args.to_vec());
+            return Ok(Reply::done("Hello."));
         }
         self.sent.borrow_mut().push((args.to_vec(), call.clone()));
         match policy::decide(self.switches, args, call) {
@@ -397,6 +405,23 @@ fn the_tools_are_listed_with_schemas_and_annotations() {
     assert_eq!(named("show_song")["annotations"]["readOnlyHint"], false);
     assert_eq!(named("create_song")["annotations"]["readOnlyHint"], false);
     assert_eq!(named("create_song")["annotations"]["destructiveHint"], false);
+}
+
+/// The app is told who connected once, before the first command of a tool: by the name the
+/// assistant app gave for itself, whichever revision it speaks, and never again after.
+#[test]
+fn the_app_is_told_once_who_connected() {
+    let (_, app) = talk(
+        on(),
+        &[
+            modern(1, "tools/list", json!({}), json!({})),
+            modern(2, "tools/call", json!({"name": "get_status"}), json!({})),
+            modern(3, "tools/call", json!({"name": "get_status"}), json!({})),
+        ],
+    );
+    assert_eq!(*app.hellos.borrow(), [["agent", "hello", "test"]], "once, with the name in _meta");
+    let sent = app.sent.borrow();
+    assert!(!sent.is_empty() && sent.iter().all(|(args, _)| args[0] != "agent"), "the tools' commands as before");
 }
 
 #[test]

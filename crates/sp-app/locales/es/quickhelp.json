@@ -98,6 +98,7 @@
   "quickhelp.mcp.off": "Ningún asistente de IA puede conectarse.",
   "quickhelp.mcp.prepare": "Un asistente puede buscar canciones y pasajes y preparar listas. No puede cambiar las pantallas.",
   "quickhelp.mcp.run": "Un asistente también puede cambiar lo que hay en pantalla, preguntándote cada vez.",
+  "quickhelp.mcp.full": "Un asistente puede manejar y cambiar casi todo en SoftPresenter sin preguntar. Se te pregunta una vez antes de activarlo.",
   "quickhelp.media.tile": "Mostrar esta imagen o este vídeo en la capa multimedia, detrás de la letra.",
   "quickhelp.media.locate": "Elegir dónde está ahora esta imagen o este vídeo. Las diapositivas y listas que lo muestran lo siguen mostrando.",
   "quickhelp.mirror.name": "El nombre que ven los teléfonos y los iPad cuando buscan una pantalla en la que duplicar la suya.",

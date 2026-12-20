@@ -15001,6 +15001,25 @@ impl App {
                             _ => Part::WhatIsCopied,
                         });
                     }
+                    // Testing aid: AI assistants as a made-up picture of Full control, drawn
+                    // only (`mcp::pane::Staged`; no assistant is given anything): its question
+                    // open (mcp-full-ask), on with an assistant connected (mcp-full), just
+                    // revoked (mcp-revoked); or the home window with it on, the notice of the
+                    // assistant in the open list and Stop assistants in the top bar (mcp-notice).
+                    "mcp-full-ask" | "mcp-full" | "mcp-revoked" | "mcp-notice" => {
+                        use crate::mcp::pane::Staged;
+                        state.preferences_pane = home::Pane::AiAssistants;
+                        state.mcp.stage(match pane.as_str() {
+                            "mcp-full-ask" => Staged::Ask,
+                            "mcp-revoked" => Staged::Revoked,
+                            _ => Staged::Full,
+                        });
+                        if pane == "mcp-notice" {
+                            state.preferences_open = false;
+                            state.notices.secure(notices::Kind::Warning, mcp::pane::staged_notice());
+                            egui::Popup::open_id(&running.egui_ctx, notices::list_id());
+                        }
+                    }
                     // NDI's page; with a state after it (ndi-newer, ndi-install, ndi-licence…),
                     // as `ndi_download::NdiDownload::demo` draws it, with made-up numbers.
                     name if name == "ndi" || name.starts_with("ndi-") => {

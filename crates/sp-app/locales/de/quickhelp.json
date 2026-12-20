@@ -98,6 +98,7 @@
   "quickhelp.mcp.off": "Kein KI-Assistent kann sich verbinden.",
   "quickhelp.mcp.prepare": "Ein Assistent kann Lieder und Bibelstellen finden und Abläufe vorbereiten. Die Bildschirme kann er nicht ändern.",
   "quickhelp.mcp.run": "Ein Assistent kann auch ändern, was auf den Bildschirmen ist, und fragt dich jedes Mal.",
+  "quickhelp.mcp.full": "Ein Assistent kann fast alles in SoftPresenter steuern und ändern, ohne zu fragen. Vor dem Einschalten wirst du einmal gefragt.",
   "quickhelp.media.tile": "Dieses Bild oder Video auf der Medienebene zeigen, hinter dem Text.",
   "quickhelp.media.locate": "Wählen, wo dieses Bild oder Video jetzt ist. Die Folien und Listen, die es zeigen, zeigen es weiter.",
   "quickhelp.mirror.name": "Der Name, den Handys und iPads sehen, wenn sie einen Bildschirm für die Bildschirmsynchronisierung suchen.",

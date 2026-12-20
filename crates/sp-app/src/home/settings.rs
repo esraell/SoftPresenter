@@ -199,10 +199,11 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
         }
         Pane::AiAssistants => {
             let switches = state.mcp.switches;
-            let (key, english) = match (switches.allowed, switches.screens) {
-                (false, _) => return Some(off()),
-                (true, false) => tk("settings.state.ai.prepare", "Can prepare"),
-                (true, true) => tk("settings.state.ai.run", "Runs screens"),
+            let (key, english) = match (state.mcp.shows_full(), switches.allowed, switches.screens) {
+                (true, _, _) => tk("settings.state.ai.full", "Full control"),
+                (false, false, _) => return Some(off()),
+                (false, true, false) => tk("settings.state.ai.prepare", "Can prepare"),
+                (false, true, true) => tk("settings.state.ai.run", "Runs screens"),
             };
             // Its shortest is On: the light says as much, and the hover the whole.
             Some(Readout {
@@ -2218,6 +2219,10 @@ mod tests {
         assert_eq!(said(&state, Pane::AiAssistants), Some(("Can prepare".to_owned(), true)));
         state.mcp.switches.screens = true;
         assert_eq!(said(&state, Pane::AiAssistants), Some(("Runs screens".to_owned(), true)));
+        // Drawn as on (a capture run's picture: only the window's own question switches it on).
+        let mut full = HomeState::default();
+        full.mcp.stage(crate::mcp::pane::Staged::Full);
+        assert_eq!(said(&full, Pane::AiAssistants), Some(("Full control".to_owned(), true)));
         assert_eq!(said(&state, Pane::PhoneRemote), Some(("Off".to_owned(), false)));
         state.remote.on = true;
         assert_eq!(said(&state, Pane::PhoneRemote), Some(("0 people".to_owned(), true)));
