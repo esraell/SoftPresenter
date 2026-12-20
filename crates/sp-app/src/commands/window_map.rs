@@ -379,8 +379,7 @@ routes! {
         AudioRequest::Play(_) => Media, Command("audio.play");
         AudioRequest::TogglePause => Media, Command("audio.pause");
         AudioRequest::Stop => Media, Command("audio.stop");
-        // part: ±15 s; Previous's restart of the track is `audio seek 0`, which `audio previous`
-        // doesn't do (A6, A7).
+        // part: ±15 s (A7); Previous's restart of the track is `audio previous` too (A6).
         AudioRequest::Skip(_) => Media, Command("audio.seek");
         AudioRequest::Seek(_) => Media, Command("audio.seek");
         // part: up to 100 %, the window to 150 % (A11).

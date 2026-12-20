@@ -752,7 +752,9 @@ fn today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist() {
     copy.quit();
 }
 
-/// The window's Previous restarts the track; `audio previous` needs a track playing.
+/// The window's Previous, with no track loaded, lines up the track before the one ready (a choice
+/// the Audio tab keeps to itself); `audio previous` needs a track playing. Its restart after three
+/// seconds is the window's own rule (`AudioRequest::previous_restarts`, tested in `home`).
 #[test]
 fn today_audio_previous_needs_a_track_playing() {
     let Some(run) = Run::new("today_audio_previous_needs_a_track_playing") else { return };

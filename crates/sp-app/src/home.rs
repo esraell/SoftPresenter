@@ -6820,6 +6820,16 @@ pub enum AudioRequest {
     Remove(sp_model::Uuid),
 }
 
+impl AudioRequest {
+    /// What Previous does first with a track playing this far in, in the Audio tab and from
+    /// `audio previous`: more than three seconds in, it starts the track again; `None` before
+    /// that, when the track before is played.
+    pub fn previous_restarts(position: std::time::Duration) -> Option<AudioRequest> {
+        let seconds = position.as_secs_f32();
+        (seconds > 3.0).then_some(AudioRequest::Skip(-(seconds + 1.0)))
+    }
+}
+
 /// A change to the media bin asked for: pictures to choose and add, or one to remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaRequest {
@@ -12026,6 +12036,14 @@ mod tests {
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].bible, Some(kjv));
         assert_eq!(page.rows[0].verse, Some(sp_model::Role::primary()), "the first translation in the main box");
+    }
+
+    #[test]
+    fn previous_starts_a_track_again_after_three_seconds() {
+        let at = std::time::Duration::from_secs_f32;
+        assert_eq!(AudioRequest::previous_restarts(at(2.9)), None);
+        assert_eq!(AudioRequest::previous_restarts(at(3.0)), None);
+        assert_eq!(AudioRequest::previous_restarts(at(10.0)), Some(AudioRequest::Skip(-11.0)));
     }
 
     #[test]

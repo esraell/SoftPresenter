@@ -823,6 +823,14 @@ impl crate::App {
     fn audio_step(&mut self, forward: bool) -> Result<Reply, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let playing = state.audio_playing.track.ok_or("No track is playing.")?;
+        // Back, as the Audio tab's Previous: more than three seconds in, the track starts again.
+        let position = self.player.playing().position;
+        if !forward && let Some(restart) = crate::home::AudioRequest::previous_restarts(position) {
+            let name = state.audio.track(playing).map_or_else(|| "the track".to_owned(), |track| track.name.clone());
+            self.with_state(|state| state.audio_request = Some(restart));
+            self.handle_audio();
+            return Ok(Reply::done(format!("Back to the start of {name}.")));
+        }
         let (list, at) = state.audio.place_of(playing).ok_or("The track playing isn't in a playlist.")?;
         let tracks = &list.tracks;
         if tracks.is_empty() {

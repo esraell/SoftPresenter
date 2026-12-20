@@ -2707,8 +2707,8 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             .hint(t("tools.audio.previous", "Previous track (the start of this one first)"))
             .clicked()
         {
-            if loaded && playing.position.as_secs_f32() > 3.0 {
-                request = Some(AudioRequest::Skip(-(playing.position.as_secs_f32() + 1.0)));
+            if let Some(restart) = AudioRequest::previous_restarts(playing.position).filter(|_| loaded) {
+                request = Some(restart);
             } else if let Some(at) = place.filter(|_| !list.is_empty()) {
                 let before = list[(at + list.len() - 1) % list.len()];
                 if loaded {
