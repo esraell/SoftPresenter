@@ -88,6 +88,11 @@ impl Wire for Stdio {
 /// `sp mcp`: serves until the client closes the standard input. It never starts the app.
 pub fn serve() -> std::process::ExitCode {
     let mut wire = Stdio { input: std::io::stdin().lock(), output: std::io::stdout() };
+    // This process's own id, for the app's log of what assistants do: it names, never grants.
+    let mut id = [0u8; 8];
+    if aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut id).is_ok() {
+        tools::set_session_id(hex(&id));
+    }
     let mut server = Server::new(tools::Socket);
     server.run(&mut wire);
     std::process::ExitCode::SUCCESS
@@ -337,6 +342,9 @@ impl<A: App> Server<A> {
         let version = LEGACY.iter().find(|have| **have == asked).copied().unwrap_or(LEGACY[0]);
         let form = params.pointer("/capabilities/elicitation").is_some_and(form_mode);
         self.session = Some(Session { form });
+        if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
+            tools::set_client(name);
+        }
         Ok(json!({
             "protocolVersion": version,
             "capabilities": {"tools": {}, "resources": {}},
@@ -350,6 +358,11 @@ impl<A: App> Server<A> {
     fn context(&self, params: &Value) -> Result<Context, Fault> {
         let meta = params.get("_meta");
         let version = meta.and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"));
+        if let Some(name) =
+            meta.and_then(|meta| meta.pointer("/io.modelcontextprotocol~1clientInfo/name")).and_then(Value::as_str)
+        {
+            tools::set_client(name);
+        }
         match version {
             Some(Value::String(version)) if version == MODERN => {
                 let capabilities = meta
@@ -429,8 +442,36 @@ impl<A: App> Server<A> {
             Need::Reads | Need::Prepares => tools::run(tool, &arguments, &self.app).result(),
             Need::Long => self.download(tool, &arguments, context),
             Need::Asks => return self.ask_first(id, tool, &arguments, params, context, wire).map(Ok),
+            Need::Command => return self.run_command(id, tool, &arguments, params, context, wire).map(Ok),
         };
         Some(Ok(answer))
+    }
+
+    /// `run_command`: a command that reads or makes something is sent as it is, never marked as
+    /// answered yes; a change to the screens or a removal is asked about and carried out by the
+    /// tool that does it, exactly as a call to that tool is (`ask_first`, as that tool), or, when
+    /// no tool does it, asked about as typed. The app decides again each time.
+    fn run_command(
+        &mut self,
+        id: &Value,
+        tool: &Tool,
+        arguments: &Map<String, Value>,
+        params: &Value,
+        context: &Context,
+        wire: &mut dyn Wire,
+    ) -> Option<Value> {
+        let words = match tools::command_words(arguments) {
+            Ok(words) => words,
+            Err(problem) => return Some(Answer::failed(problem).result()),
+        };
+        match tools::route(words) {
+            tools::Route::Now(words) => Some(tools::run_now(tool, &words, &self.app).result()),
+            tools::Route::Ask(delegate, delegated) => {
+                let _via = tools::via(tool.name);
+                self.ask_first(id, delegate, &delegated, params, context, wire)
+            }
+            tools::Route::AsTyped => self.ask_first(id, tool, arguments, params, context, wire),
+        }
     }
 
     /// A tool that asks the person first: planned, checked with the app, asked, planned again
@@ -663,7 +704,7 @@ impl<A: App> Server<A> {
     }
 
     fn playlists_resource(&self, tool: &str) -> Result<String, String> {
-        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false, screen_setup: None };
+        let call = crate::control::McpCall { tool: tool.to_owned(), ..Default::default() };
         let listed = self.app.send(&["playlists".to_owned()], &call)?;
         if !listed.ok {
             return Err(listed.text);
@@ -675,7 +716,7 @@ impl<A: App> Server<A> {
     }
 
     fn live_resource(&self, tool: &str) -> Result<String, String> {
-        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false, screen_setup: None };
+        let call = crate::control::McpCall { tool: tool.to_owned(), ..Default::default() };
         let status = self.app.send(&["status".to_owned()], &call)?;
         if !status.ok {
             return Err(status.text);
@@ -746,7 +787,11 @@ fn question(words: &str) -> Value {
 
 /// Why a tool that asks first is refused by a client that can't ask.
 fn cannot_ask(tool: &Tool) -> String {
-    let what = if tool.screens { "changes the screens" } else { "takes anything out" };
+    let what = match tool.need {
+        Need::Command => "changes the screens, or takes anything out,",
+        _ if tool.screens => "changes the screens",
+        _ => "takes anything out",
+    };
     format!(
         "SoftPresenter only {what} after asking the person at the computer, and this assistant can't ask questions (its MCP client doesn't offer elicitation). Do it in SoftPresenter itself, or use an assistant that can ask, such as Claude Code."
     )

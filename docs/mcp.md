@@ -202,6 +202,9 @@ screens now?") and goes ahead only on Yes.
 | `set_video_level` | How loud every video plays, on either layer, from 0 to 100, as VOLUME under the preview sets it | both switches; asks |
 | `show_message` | A message kept in SoftPresenter, or a few words given, over the slides (words given are kept as SoftPresenter's quick message, in place of the words it had, as the words typed at the top of the Messages tab are) | both switches; asks |
 | `set_live_value`, `clear_live_value` | Sets an existing live value, or a part of it such as `fundraiser.raised`, to `value` (at most 500 characters and 10 lines, all of it shown in the question); or empties it | both switches; asks |
+| `list_commands` | Every `sp` command the switches let this assistant send now, from the command catalog (`sp help --json`): each with its usage, what it does, whether it asks first, and the example forms open now; `query` keeps those whose id, words or summary hold it | the first switch |
+| `describe_command` | One command of the catalog by its `id` (`playlist.add`): its words, parameters and their types, examples, what it changes, what `sp undo` does with it, who may send it, and whether this assistant may now and with a question or not | the first switch |
+| `run_command` | Any `sp` command, as `words` (`["go", "River Song", "2"]`), a `command` line (`go "River Song" 2`), or an `id` and `params` (`{"id": "go", "params": {"song": "River Song", "slide": 2}}`). It is held to the same rules as the tools above: see [Every command](#every-command-run_command) | the first switch; asks for what changes the screens or takes something out |
 
 Each tool answers in words and, where it has them, with the same facts as JSON
 (`structuredContent`), which some assistants are shown in place of the words. The facts say what
@@ -224,6 +227,31 @@ on screen, the words changed), it asks again.
 `softpresenter://status` (what `get_status` gives, as JSON), `softpresenter://playlists` (the
 playlists, and the items of the one in front) and `softpresenter://slide/live` (the words on the
 screens now).
+
+### Every command: run_command
+
+`list_commands`, `describe_command` and `run_command` reach every command the assistants' list
+lets by, not only those with a tool of their own. They are made from the command catalog, so a
+command added to `sp` and to the list shows up without a new tool. `run_command` keeps every rule
+the tools keep:
+
+- **What reads or makes something** (`songs`, `playlist new Sunday`, `song new …`) is sent as it
+  is, never marked as answered yes; the app checks it against the switches and the list, exactly
+  as it checks a tool's command. A reply's change token (`status`'s) is left out, as `get_status`
+  leaves it out.
+- **What changes the screens or takes something out** is asked about and carried out by the tool
+  that does it: `run_command` with `go "River Song" 2` asks `show_song`'s question, bound to the
+  song's id and the slide's words, and carries out `show_song`'s command, as a call to
+  `show_song` does. `next`, `clear media`, `bible John 3:16 --show`, `playlist remove 2 from
+  Sunday`, `message show`, `screen set`, `video …` and `value set` go the same way. Muting or
+  unmuting a sound desk's channel, which no tool does, is asked about as typed ("Run mixer mute
+  “3” in SoftPresenter now? (Mute one channel or several, together or not at all.)") and sent as
+  typed once the person says yes.
+- **What the list refuses** is refused, with the app's reason, whatever form it was sent in. A
+  parameter that is a file or a secret is refused before anything is sent, and never repeated
+  back.
+- The app's log names the tool as `run_command`, or `run_command:show_song` when `run_command`
+  carried a command out through that tool.
 
 ## What is refused, and why
 
@@ -339,6 +367,7 @@ which may hold words meant to steer it and is trusted with nothing.
 | An older SoftPresenter running unchecked commands | The socket's protocol version: an older app refuses the server's requests |
 | Flooding the app | 120 calls a minute; the app answers one command at a time, never on the screens' thread |
 | Adding SoftPresenter breaks an assistant's settings | Only on a click or a typed command; only `mcpServers.softpresenter` changes and the result is checked before it is written; an invalid file is never written; a copy of the file as it was is kept; written whole and renamed, never through a link; an entry starting another program is replaced only on Replace |
+| `run_command` reaches what the tools can't | The app's list decides for it as for any tool; what needs a yes goes through the same question, binding and seal as the tool that does it; nothing is sent as answered yes but through a question |
 | An assistant (or a remote page) adds itself | `mcp` is answered by `sp` itself, never by the app; the remote page's list and the assistants' list both refuse it |
 
 What the switches don't cover, plainly:

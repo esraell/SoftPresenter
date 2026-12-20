@@ -132,7 +132,7 @@ impl tools::App for FakeApp {
             Ok(_) => {}
         }
         if call.check {
-            return Ok(Reply::done("Allowed."));
+            return Ok(Reply::with("Allowed.", json!({"screens": self.switches.screens})));
         }
         let first = args[0].as_str();
         let second = args.get(1).map(String::as_str).unwrap_or_default();
@@ -402,7 +402,10 @@ fn a_reading_tool_goes_to_the_app_marked_as_the_tools() {
     assert!(result["structuredContent"]["status"].get("token").is_none(), "the change token isn't for the model");
     let sent = app.sent.borrow();
     assert_eq!(sent[0].0, ["status"]);
-    assert_eq!(sent[0].1, McpCall { tool: "get_status".to_owned(), asked: false, check: false, screen_setup: None });
+    assert_eq!(
+        sent[0].1,
+        McpCall { tool: "get_status".to_owned(), asked: false, check: false, screen_setup: None, ..McpCall::default() }
+    );
 }
 
 #[test]
@@ -713,7 +716,8 @@ fn with_the_screens_switch_off_nothing_is_asked_and_the_app_says_how_to_allow_it
     assert!(text_of(&written[0]).contains("Prepare and run the screens"));
     assert!(!app.sent_any("go"));
     // The app refuses even an answered yes when the switch is off.
-    let call = McpCall { tool: "show_song".to_owned(), asked: true, check: false, screen_setup: None };
+    let call =
+        McpCall { tool: "show_song".to_owned(), asked: true, check: false, screen_setup: None, ..McpCall::default() };
     assert!(policy::decide(reading_only(), &["go".to_owned(), SONG_ID.to_owned()], &call).is_err());
 }
 
@@ -1180,4 +1184,208 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     let first = facts(7);
     assert_eq!((first["found"].clone(), first["shown"].clone()), (json!(3), json!(1)));
     assert!(text_of(&written[7]).starts_with("3 songs hold \u{201c}river\u{201d} (the first 1):"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The meta-tools: list_commands, describe_command and run_command
+
+fn run_command(id: u64, arguments: Value) -> Value {
+    modern(id, "tools/call", json!({"name": "run_command", "arguments": arguments}), elicits())
+}
+
+fn meta_tool(id: u64, name: &str, arguments: Value) -> Value {
+    modern(id, "tools/call", json!({"name": name, "arguments": arguments}), json!({}))
+}
+
+/// Every example of the catalog, as its words.
+fn every_example() -> Vec<Vec<String>> {
+    crate::commands::catalog::CATALOG
+        .iter()
+        .flat_map(|spec| spec.examples.iter())
+        .filter_map(|example| tools::split_line(example).ok())
+        .collect()
+}
+
+/// At every level, for every command of the catalog, `run_command` with no yes given carries out
+/// nothing the person must say yes to: nothing is sent as answered yes but to check it, and what
+/// the app carries out only reads or prepares.
+#[test]
+fn run_command_carries_out_nothing_that_needs_a_yes_without_one() {
+    let examples = every_example();
+    assert!(examples.len() > 300, "{}", examples.len());
+    for switches in [Switches::default(), reading_only(), on()] {
+        for words in &examples {
+            let (written, app) = talk(switches, &[run_command(1, json!({"words": words}))]);
+            assert_eq!(written.len(), 1, "{words:?}");
+            for (args, call) in app.sent.borrow().iter() {
+                assert!(!call.asked || call.check, "{words:?}: {args:?} was sent as answered yes with no yes given");
+                if !call.check && policy::decide(switches, args, call).is_ok() {
+                    let kind = policy::kind_of(args).expect("let by");
+                    assert!(
+                        matches!(kind, policy::Kind::Reads | policy::Kind::Prepares),
+                        "{words:?}: {args:?} carried out without a yes"
+                    );
+                }
+            }
+            if switches == Switches::default() {
+                assert_eq!(written[0]["result"]["isError"], true, "{words:?}");
+            }
+        }
+    }
+}
+
+/// With the person's yes, what `run_command` carries out is what was asked about, through the
+/// tool that asks about it: the same kind of command, and only after a question.
+#[test]
+fn run_command_carries_out_only_what_was_asked_about() {
+    let init = legacy(
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": {"elicitation": {}}, "clientInfo": {"name": "t", "version": "1"}}),
+    );
+    let yes = json!({"jsonrpc": "2.0", "id": "softpresenter-ask-1", "result": {"action": "accept", "content": {"confirm": true}}});
+    let mut asked = 0;
+    for words in every_example() {
+        let Ok(kind) = policy::kind_of(&words) else { continue };
+        let call = legacy(2, "tools/call", json!({"name": "run_command", "arguments": {"words": words}}));
+        let (written, app) = talk(on(), &[init.clone(), call, yes.clone()]);
+        let question = written.iter().any(|message| message["method"] == "elicitation/create");
+        asked += usize::from(question);
+        for (args, _) in app.sent.borrow().iter().filter(|(_, call)| call.asked && !call.check) {
+            assert!(question, "{words:?}: {args:?} carried out as answered yes with no question");
+            assert_eq!(policy::kind_of(args).ok(), Some(kind), "{words:?} was carried out as {args:?}");
+        }
+    }
+    assert!(asked >= 4, "{asked} questions");
+}
+
+/// A change to the screens through run_command asks the question its tool asks, and carries
+/// out the tool's own command (the song by its id) once the person says yes.
+#[test]
+fn run_command_asks_as_the_tool_that_does_it() {
+    let (direct, _) = talk(on(), &[show_song(1, json!({}), elicits())]);
+    let mut server = Server::new(FakeApp::new(on()));
+    let mut script = Script::new(&[run_command(1, json!({"command": "go \"River Song\""}))]);
+    server.run(&mut script);
+    let result = &script.written[0]["result"];
+    assert_eq!(result["resultType"], "input_required", "{result}");
+    assert_eq!(
+        result["inputRequests"]["confirm"]["params"]["message"],
+        direct[0]["result"]["inputRequests"]["confirm"]["params"]["message"]
+    );
+    assert!(!server.app.sent_any("go"), "nothing before the answer");
+    let state = result["requestState"].as_str().unwrap().to_owned();
+    let yes = json!({"confirm": {"action": "accept", "content": {"confirm": true}}});
+    let mut again = Script::new(&[modern(
+        2,
+        "tools/call",
+        json!({"name": "run_command", "arguments": {"command": "go \"River Song\""}, "inputResponses": yes, "requestState": state}),
+        elicits(),
+    )]);
+    server.run(&mut again);
+    assert_eq!(again.written[0]["result"]["isError"], false, "{:#?}", again.written);
+    let gone: Vec<_> =
+        server.app.sent.borrow().iter().filter(|(args, call)| args[0] == "go" && !call.check).cloned().collect();
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].0, ["go", SONG_ID, "1"], "the tool's own command, by the song's id");
+    assert!(gone[0].1.asked);
+    // The structured form goes the same way.
+    let (written, app) =
+        talk(on(), &[run_command(1, json!({"id": "go", "params": {"song": "River Song", "slide": 2}}))]);
+    assert_eq!(written[0]["result"]["resultType"], "input_required");
+    assert!(!app.sent_any("go"));
+    // No yes, no change: a client that can't ask is refused.
+    let (written, app) = talk(on(), &[meta_tool(1, "run_command", json!({"words": ["next"]}))]);
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(text_of(&written[0]).contains("can't ask"), "{}", text_of(&written[0]));
+    assert!(!app.sent_any("next"));
+}
+
+/// What the level refuses, run_command is refused too, and what reads is sent as it is.
+#[test]
+fn run_command_is_held_to_the_level_and_reads_as_it_is() {
+    let (written, app) = talk(reading_only(), &[run_command(1, json!({"words": ["next"]}))]);
+    assert!(text_of(&written[0]).contains("Prepare and run the screens"), "{}", text_of(&written[0]));
+    assert!(!app.sent_any("next"));
+    let (written, _) = talk(Switches::default(), &[run_command(1, json!({"words": ["songs"]}))]);
+    assert!(text_of(&written[0]).contains("switched off"));
+    let (written, app) = talk(on(), &[run_command(1, json!({"command": "remote password hunter2"}))]);
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(text_of(&written[0]).contains("at the computer"), "{}", text_of(&written[0]));
+    assert!(app.carried_out().iter().all(|args| args[0] != "remote" || policy::kind_of(args).is_err()));
+    // Reading: sent unasked, the change token left out as get_status leaves it.
+    let (written, app) = talk(reading_only(), &[run_command(1, json!({"words": ["status"]}))]);
+    let result = &written[0]["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["id"], "status");
+    assert!(result["structuredContent"]["data"].get("token").is_none());
+    assert_eq!(result["structuredContent"]["data"]["live"]["song"], "River Song");
+    let sent = app.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].1.asked && !sent[0].1.check);
+    assert_eq!(sent[0].1.tool, "run_command");
+}
+
+/// list_commands lists what the level opens, with what asks first; describe_command says it of
+/// one command; both are refused while assistants are switched off.
+#[test]
+fn list_and_describe_say_what_the_level_opens() {
+    let listed = |switches| {
+        let (written, _) = talk(switches, &[meta_tool(1, "list_commands", json!({}))]);
+        written[0]["result"].clone()
+    };
+    let ids = |result: &Value| -> Vec<String> {
+        result["structuredContent"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let prepare = listed(reading_only());
+    assert_eq!(prepare["structuredContent"]["level"], "prepare");
+    let prepare_ids = ids(&prepare);
+    for id in ["status", "songs", "playlist.new", "playlist.remove"] {
+        assert!(prepare_ids.iter().any(|have| have == id), "{id} not listed at Prepare: {prepare_ids:?}");
+    }
+    for id in ["next", "go", "remote.password", "settings.set", "song.delete"] {
+        assert!(!prepare_ids.iter().any(|have| have == id), "{id} listed at Prepare");
+    }
+    let screens = listed(on());
+    assert_eq!(screens["structuredContent"]["level"], "screens");
+    let next = screens["structuredContent"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["id"] == "next")
+        .expect("next at Prepare and run the screens")
+        .clone();
+    assert_eq!(next["asks_first"], true);
+    assert_eq!(next["forms"], json!(["next"]));
+    assert!(ids(&screens).len() > prepare_ids.len());
+    let off = listed(Switches::default());
+    assert_eq!(off["isError"], true);
+    let (written, _) = talk(reading_only(), &[meta_tool(1, "list_commands", json!({"query": "playlist"}))]);
+    let some = ids(&written[0]["result"]);
+    assert!(some.iter().any(|id| id == "playlist.new") && some.len() < prepare_ids.len(), "{some:?}");
+
+    let described = |switches, id: &str| {
+        let (written, _) = talk(switches, &[meta_tool(1, "describe_command", json!({"id": id}))]);
+        written[0]["result"].clone()
+    };
+    let next = described(reading_only(), "next");
+    assert_eq!(next["structuredContent"]["assistants"], json!({"may_now": false, "needs": "screens"}));
+    assert_eq!(next["structuredContent"]["words"], json!(["next"]));
+    let next = described(on(), "next");
+    assert_eq!(next["structuredContent"]["assistants"]["asks_first"], true);
+    let password = described(on(), "remote.password");
+    assert_eq!(password["structuredContent"]["assistants"]["may_now"], false);
+    assert!(password["structuredContent"]["assistants"]["why_not"].as_str().unwrap().contains("at the computer"));
+    assert_eq!(password["structuredContent"]["reach"], "computer");
+    let songs = described(reading_only(), "songs");
+    assert_eq!(songs["structuredContent"]["assistants"]["asks_first"], false);
+    assert!(text_of(&json!({"result": songs})).contains("Who may:"));
+    let unknown = described(on(), "no.such");
+    assert_eq!(unknown["isError"], true);
+    assert_eq!(unknown["structuredContent"]["code"], "bad_request");
 }

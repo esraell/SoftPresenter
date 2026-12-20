@@ -235,6 +235,15 @@ pub struct McpCall {
     /// The screen and changes as they were when the setup question was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_setup: Option<String>,
+    /// Which `sp mcp` sent it: a random id that process makes when it starts, for the assistants'
+    /// log (`agent-actions.jsonl`). It names; it grants nothing and is no secret (any program
+    /// running as the user could send another), so it never stands in for a grant's token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The assistant app's own name for itself, as its client said it (`clientInfo`), for the
+    /// same log: words from another program, cleaned before they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// One reply: whether it worked, what to tell the person, and the same as data for programs.
@@ -7303,7 +7312,13 @@ mod tests {
             let _ = incoming.reply.send(Reply::done("heard"));
         })
         .expect("listening");
-        let call = McpCall { tool: "show_song".to_owned(), asked: true, check: true, screen_setup: None };
+        let call = McpCall {
+            tool: "show_song".to_owned(),
+            asked: true,
+            check: true,
+            screen_setup: None,
+            ..McpCall::default()
+        };
         let reply = send_as(|| Some(path.clone()), &names(&["status"]), Some(&call)).expect("a reply");
         assert!(reply.ok);
         say_to(&path, &["status"]).expect("a reply");

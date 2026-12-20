@@ -130,7 +130,9 @@ impl crate::App {
                 let _ = reply.send(checked.unwrap_or_else(|why| crate::control::refusal_of(why, "screen")));
             }
             Ok(_) if call.check => {
-                let _ = reply.send(Reply::done("Allowed."));
+                // With the level the person chose, which `list_commands` asks for.
+                let screens = switches.is_some_and(|switches| switches.screens);
+                let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
             }
             Ok(kind) => {
                 self.keep_removed();

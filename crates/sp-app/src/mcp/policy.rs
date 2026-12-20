@@ -357,11 +357,11 @@ mod tests {
     }
 
     fn yes() -> McpCall {
-        McpCall { tool: "test".to_owned(), asked: true, check: false, screen_setup: None }
+        McpCall { tool: "test".to_owned(), asked: true, check: false, screen_setup: None, ..McpCall::default() }
     }
 
     fn not_asked() -> McpCall {
-        McpCall { tool: "test".to_owned(), asked: false, check: false, screen_setup: None }
+        McpCall { tool: "test".to_owned(), asked: false, check: false, screen_setup: None, ..McpCall::default() }
     }
 
     #[test]
@@ -462,7 +462,13 @@ mod tests {
     #[test]
     fn song_reports_need_prepare_and_are_read_only() {
         let args = words(&["songs", "report", "--from", "2026-11-01", "--csv"]);
-        let call = McpCall { tool: "song_report".to_owned(), asked: false, check: false, screen_setup: None };
+        let call = McpCall {
+            tool: "song_report".to_owned(),
+            asked: false,
+            check: false,
+            screen_setup: None,
+            ..McpCall::default()
+        };
         assert_eq!(decide(Switches { allowed: true, screens: false }, &args, &call), Ok(Kind::Reads));
         assert_eq!(decide(Switches::default(), &args, &call), Err(SWITCHED_OFF.to_owned()));
         assert!(kind_of(&words(&["songs", "report", "--to", "some-file"])).is_err());

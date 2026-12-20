@@ -1724,7 +1724,8 @@ pub fn json() -> Value {
     })
 }
 
-fn row(spec: &Spec) -> Value {
+/// One row as data, as `sp help --json` and an assistant's `describe_command` give it.
+pub fn row(spec: &Spec) -> Value {
     let help: Vec<Value> = lines_of(spec.id)
         .map(|line| {
             json!({
