@@ -7718,6 +7718,65 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song made, copied or brought in from the command line goes into the library while a playlist
+/// is listed, and the playlist stays open on what it had: the song shown, the item open, what is
+/// on screen and what comes next. With the library listed that shows it, it is opened.
+#[test]
+fn a_song_made_copied_or_imported_leaves_the_playlist_open() {
+    let Some(run) = Run::new("a_song_made_copied_or_imported_leaves_the_playlist_open") else { return };
+    let write = |title: &str, folder: &Path| {
+        std::fs::create_dir_all(folder).expect("the folder");
+        let file = folder.join(format!("{title}.txt"));
+        let words = song_text(&[("Verse 1", &format!("{title} one")), ("Verse 2", &format!("{title} two"))]);
+        std::fs::write(&file, words).expect("the song's file");
+        file.to_string_lossy().into_owned()
+    };
+    let (songs, hymns) = (run.file("songs"), run.file("Hymns"));
+    let [alpha, beta, epsilon] = ["Alpha", "Beta", "Epsilon"].map(|title| write(title, &songs));
+    write("Zeta", &hymns);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &alpha, &beta]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Sunday"]);
+    for on_screen in [false, true] {
+        copy.ok(&["playlist", "open", "Sunday"]);
+        copy.ok(&["playlist", "go", "Alpha"]);
+        if on_screen {
+            copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+        }
+        let before = status_lines(&copy);
+        assert!(before.iter().any(|line| line == "Song shown in the window: Alpha"), "{before:?}");
+        let hymns = hymns.to_string_lossy().into_owned();
+        for (args, done) in [
+            (&["song", "new", "Gamma", "--words", "Gamma words"][..], true),
+            (&["song", "duplicate", "Alpha"], true),
+            (&["song", "duplicate", "Beta", "as", "Delta"], true),
+            (&["song", "import", &epsilon], !on_screen),
+            // In a library of its own, and one here already that the playlist has.
+            (&["song", "import", &hymns], !on_screen),
+            (&["song", "import", &beta], false),
+        ] {
+            let reply = run.sp(args);
+            assert_eq!(reply.ok, done, "{args:?}: {}", reply.text);
+            assert_eq!(status_lines(&copy), before, "{args:?}");
+            // The left column follows the song shown as the window is next drawn.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(status_lines(&copy), before, "{args:?}");
+        }
+        copy.ok(&["next"]);
+        copy.assert_live("Alpha", if on_screen { 2 } else { 1 });
+        copy.ok(&["clear"]);
+    }
+    // All Presentations listed: what is made is opened, as it always was.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["song", "new", "Theta", "--words", "Theta words"]);
+    assert_eq!(copy.status()["selected_song"], "Theta");
+    copy.ok(&["song", "duplicate", "Theta"]);
+    assert_eq!(copy.status()["selected_song"], "Theta copy");
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp song new` makes the song in the library only, even with a playlist listed in the left
 /// column: only the window's New Presentation sheet puts a new one into the playlist listed too.
 #[test]

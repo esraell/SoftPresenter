@@ -311,7 +311,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
   end when none is open), and opens there, its slides at the top of the slides, as a file
-  dropped below that item does; nothing goes on screen. `sp song new` makes it in the library only.
+  dropped below that item does; nothing goes on screen. `sp song new` makes it in the library only,
+  and a playlist listed stays open on what it had; so it does with `sp song duplicate`, `sp song
+  import`, Import Folder… and the first start's song files. With a library listed that has the new
+  song, the song opens there.
 - **Importing files.** The **Import files** button and File › **Import…** (on a Mac) open the
   same file chooser. Choose songs, songbooks, song packs, presentations, PDFs, pictures or videos
   together and each comes in according to its format. Imported items go into the playlist listed
@@ -851,8 +854,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen, at once, keeping it clear of the bar at the top and of the fade at the bottom; it
   stays where it was scrolled otherwise. Only what is in view is drawn, so a playlist of
   thousands of slides scrolls like a short one, and each song's slides are drawn with that
-  song's own theme. A song chosen that the playlist doesn't have (one made with `sp song new`,
-  one found with the find box) is shown by itself, with the left column back on a library.
+  song's own theme. A song chosen that the playlist doesn't have (one
+  found with the find box, or chosen with `sp select`) is shown by itself, with the left column back on a library.
 - **The keys act on the open item.** While the open item is the one on screen, Next (Space,
   the right arrow) and Previous (the left arrow) step through it. Once ↑, ↓ or a click on a
   row has opened another item, the next Next or Previous starts that item at its first slide:

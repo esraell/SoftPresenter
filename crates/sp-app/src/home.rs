@@ -2904,8 +2904,9 @@ impl HomeState {
     /// moves down past it ([`HomeState::item_put_in`]), so the item on screen below is still
     /// known as itself. Made from a library (no item), the copy opens and is the song picked out
     /// there, alone, the songs being the list last clicked, as a click on its row leaves it, so
-    /// Delete and Command-D act on the copy. `copy` and `key` are the copy's place in the show
-    /// and the name a playlist knows it by.
+    /// Delete and Command-D act on the copy; made so (by `sp`) while a playlist is listed, the
+    /// playlist stays open on what it had ([`HomeState::opens_made_song`]). `copy` and `key` are
+    /// the copy's place in the show and the name a playlist knows it by.
     pub fn copy_beside(
         &mut self,
         original: usize,
@@ -2925,6 +2926,9 @@ impl HomeState {
             }
         }
         let Some(item) = item else {
+            if !self.opens_made_song(copy) {
+                return false;
+            }
             self.picked_songs = vec![copy];
             self.song_anchor = Some(copy);
             self.picking = Picking::Songs;
@@ -3434,6 +3438,14 @@ impl HomeState {
         if chosen_goes {
             self.renaming_song = None;
         }
+    }
+
+    /// Whether a song just made or brought in, with no playlist for it to go into, is opened:
+    /// when the library listed shows it. With a playlist listed, or another library, that stays
+    /// open on what it had: nothing the operator didn't ask to move moves them out of it.
+    pub fn opens_made_song(&self, song: usize) -> bool {
+        let listed = self.library_shown.and_then(|id| self.libraries.iter().find(|library| library.id == id));
+        !self.playlist_open && listed.is_none_or(|library| self.song_keys.get(song).is_some_and(|key| library.has(key)))
     }
 
     /// The song beside the one chosen in the list in front that isn't one of `gone`: the next

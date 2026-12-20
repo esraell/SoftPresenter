@@ -11378,9 +11378,10 @@ impl App {
     /// and videos they show into the library's Media folder and the media bin; a large bundle is
     /// read on a thread of its own, and its songs come in when it has been. The first song's
     /// slides are shown, unless they were dropped on a playlist that isn't the one open in the
-    /// left column ([`shown_where_dropped`]). A song the library already has, word for word
-    /// under the same title, isn't added again (it still goes into the library or playlist
-    /// named). The window's notice says what happened.
+    /// left column ([`shown_where_dropped`]), or no playlist was named and the list in the left
+    /// column isn't a library that shows it ([`home::HomeState::opens_made_song`]). A song the
+    /// library already has, word for word under the same title, isn't added again (it still goes
+    /// into the library or playlist named). The window's notice says what happened.
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
         let _stall = stall::inside(stall::Doing::Importing);
         let started = Instant::now();
@@ -11697,7 +11698,13 @@ impl App {
                 }
             }
         }
-        let shown = self.add_imported_to_playlist(to, done);
+        let mut shown = self.add_imported_to_playlist(to, done);
+        // With no playlist for them to go into, only in the library listed, when it shows them.
+        if to.playlist.is_none()
+            && let (Some(first), Some(running)) = (done.first, self.running.as_ref())
+        {
+            shown = running.home_state.opens_made_song(first);
+        }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
         // in it now, and the notice says so.
@@ -12550,7 +12557,8 @@ impl App {
     /// from a file dropped on it, or a new song made with it listed): it goes in before it is
     /// chosen, so the left column stays on the playlist, with the new item open in it. Slides
     /// made from a file dropped on a playlist that isn't the one open in the left column go into
-    /// it, and the window stays as the operator has it ([`shown_where_dropped`]). Returns the
+    /// it, and the window stays as the operator has it ([`shown_where_dropped`]), as it does when
+    /// the song has no playlist to go into (`sp song new`) while one is listed. Returns the
     /// playlist's name if it went in.
     fn add_song_to(
         &mut self,
@@ -12565,7 +12573,7 @@ impl App {
             let item = service::Item::song(key.clone(), title);
             (place_made_song(&mut self.deck_drops, &mut running.home_state, spot, item), shown)
         } else {
-            (None, true)
+            (None, self.running.as_ref().is_none_or(|running| !running.home_state.playlist_open))
         };
         if shown {
             self.apply(vec![Command::Select(index)]);
