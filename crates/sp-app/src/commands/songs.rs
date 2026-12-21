@@ -1861,6 +1861,29 @@ mod tests {
         assert!(text.starts_with("River changed"), "{text}");
     }
 
+    /// `song text SONG FILE` reads its file at the computer when it is planned, a dry run's plan
+    /// too. It is the computer's alone, so every page and assistant is refused it before any
+    /// plan is made, dry run or not: the guard behind the policy (`App::only_at_the_computer`)
+    /// is set only while a page's or an assistant's real call runs.
+    #[test]
+    fn a_words_file_is_read_for_the_computer_alone() {
+        use crate::commands::policy::{Principal, decide};
+        use crate::remote::policy::{Role, Via};
+        let words: Vec<String> = ["song", "text", "River", "/etc/hosts"].map(str::to_owned).to_vec();
+        assert_eq!(resolve(&words).map(|parsed| parsed.spec.id), Some("song.text-file"));
+        assert!(decide(Principal::Computer, &words).is_ok());
+        let mut others = vec![Principal::Assistant];
+        for role in [Role::Control, Role::Buttons, Role::Room, Role::Main, Role::Read] {
+            for via in [Via::Password, Via::Paired, Via::Deck] {
+                others.push(Principal::Page { role, via });
+            }
+        }
+        for who in others {
+            assert!(decide(who, &words).is_err(), "{who:?}");
+        }
+        assert!(crate::mcp::policy::decide_full(&words).is_err(), "nor under Full control");
+    }
+
     /// A song found by its name whose file changed outside the app is read again before it is
     /// changed, as finding it always did, and the change is worked out from what was read. A
     /// catalog song's Keep Mine, and Keep, find it as the app has it, and read nothing.

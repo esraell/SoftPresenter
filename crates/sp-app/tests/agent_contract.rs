@@ -1310,7 +1310,8 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
         &["song", "arrangement", "Rivers", "delete", "Short"],
         &["song", "words", "Rivers", "[Verse 1]\nNew words\n\n[Chorus]\nNew chorus"],
         &["song", "text", "Rivers", file.as_str()],
-        &["song", "delete", "How Great", "--yes"],
+        // A song in Sunday: compared with the real call's own delete.
+        &["song", "delete", "Amazing Grace", "--yes"],
     ] {
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
         let dry = copy.sp(&dry);
@@ -1324,6 +1325,17 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
             dry.reply,
             real.reply
         );
+        // A song a playlist uses: the plan counts it, and Sunday keeps its item as it was (the
+        // real call names no playlist either), so only the song is named, removed.
+        if words[..2] == ["song", "delete"] {
+            let named = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+            assert_eq!(dry.data()["plan"]["playlists"], 1, "{}", dry.reply);
+            assert!(
+                named.len() == 1 && named[0]["kind"] == "song" && named[0]["removed"] == true,
+                "the song is named, removed: {}",
+                dry.reply
+            );
+        }
         tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
     }
     // Nothing waits on a choice here, and no song has a newer catalog version: both refused,

@@ -189,8 +189,10 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     (the song's new title in them). It names nothing for a change that leaves the song as it is
     (a theme it has already), nor for a library. A song whose file changed outside SoftPresenter
     is read again by the real call first, and the change is worked out from what was read.
-    `song arrangement … set` with a new name gives the new arrangement an id of its own each
-    time, so the real call's `rev` differs from the dry run's.
+    What a change makes anew gets an id of its own each time, so the real call's `rev` then
+    differs from the dry run's: an arrangement (`song arrangement … set` with a new name, and
+    `chorus-after`, `song words` or `song text` when they make the song's automatic
+    arrangement), and the slides and groups `song words` or `song text` add.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.
