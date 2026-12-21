@@ -6771,6 +6771,9 @@ impl VideoLive {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VideoRequest {
     TogglePause,
+    /// Play it, or pause it, whichever it does now (`video play` and `video pause`): never the
+    /// other way round, even if it ended a moment before.
+    Playing(bool),
     Restart,
     EndAction(sp_model::VideoEnd),
     StartsAt(Option<f64>),

@@ -1675,7 +1675,6 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
         }
     } else {
         eprintln!("agent_contract: the video rows aren't tried here: this computer's FFmpeg makes no test video");
-        tried.extend(video_rows.map(str::to_owned));
     }
     // No track plays here: pausing one, or moving in one, is refused by the dry run as by the
     // real call.
@@ -1708,6 +1707,8 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
         .filter(|id| {
             ["audio.", "media.", "media-playlist.", "video.", "backdrop."].iter().any(|start| id.starts_with(start))
         })
+        // Those that need a video, on a computer that can't make one: not tried, and said above.
+        .filter(|id| made || !video_rows.contains(&id.as_str()))
         .collect();
     assert_eq!(tried, planned, "each media row a dry run plans is compared here");
     copy.quit();
@@ -2670,6 +2671,64 @@ fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
     // Stop assistants ends it, and takes the question out of the window.
     copy.ok(&["agents", "stop"]);
     assert_eq!(asked_in_window(&copy, &question), None, "Stop takes the question away");
+    copy.quit();
+}
+
+/// E6: an assistant's `media delete` and `media-playlist delete` wait on the yes in the window
+/// too, asked by name in the window's own words, and a yes deletes just what was named. One named
+/// by its place, with another item there by the time of the yes, is `changed` and nothing goes.
+#[test]
+fn a_media_delete_waits_on_a_yes_and_takes_out_just_what_was_asked_about() {
+    let Some(run) = Run::new("a_media_delete_waits_on_a_yes_and_takes_out_just_what_was_asked_about") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let mut add = vec!["media".to_owned(), "add".to_owned()];
+    for (name, rgb) in [("Olive.png", [90, 110, 60]), ("Sky.png", [40, 90, 200]), ("Sea.png", [20, 60, 120])] {
+        let path = run.root.join(name);
+        image::RgbImage::from_pixel(64, 36, image::Rgb(rgb)).save(&path).expect("the picture");
+        add.push(path.to_string_lossy().into_owned());
+    }
+    copy.ok(&add.iter().map(String::as_str).collect::<Vec<_>>());
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "new", "Rest"]);
+    let holds = |words: &[&str], name: &str| copy.ok(words).reply.to_string().contains(name);
+    let bin = |name: &str| holds(&["media", "--ids"], name);
+    let list = |name: &str| holds(&["media-playlist", "--ids"], name);
+    let (token, _) = hello(&copy, "claude-code");
+    // Asked by name; until the yes, kept, its `--yes` or not.
+    let delete = ["media", "delete", "Sea.png", "--yes"];
+    let (asked, question) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
+    assert!(
+        question.starts_with("\u{201c}claude-code\u{201d} asks: Delete \u{201c}Sea.png\u{201d} from the media bin?"),
+        "{question}"
+    );
+    assert!(bin("Sea.png"), "kept until the yes");
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let done = confirmed(&copy, &token, &delete, &asked);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(done["data"]["changed"][0]["name"], "Sea.png", "{done}");
+    assert_eq!((bin("Sea.png"), bin("Sky.png"), bin("Olive.png")), (false, true, true), "only the one asked about");
+    // By its place: Olive is asked about, then another item is first.
+    let first = ["media", "delete", "1"];
+    let (asked, question) = waits_on_a_yes(&unhurried(&copy, &token, &first));
+    assert!(question.contains("Delete \u{201c}Olive.png\u{201d} from the media bin?"), "{question}");
+    copy.ok(&["media", "move", "Olive.png", "later"]);
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let changed = confirmed(&copy, &token, &first, &asked);
+    assert_eq!(changed["code"], "changed", "{changed}");
+    assert!(bin("Sky.png") && bin("Olive.png"), "neither deleted");
+    // A media playlist.
+    let delete = ["media-playlist", "delete", "Loop"];
+    let (asked, question) = waits_on_a_yes(&unhurried(&copy, &token, &delete));
+    assert!(question.contains("Delete the media playlist \u{201c}Loop\u{201d}?"), "{question}");
+    assert!(list("Loop"), "kept until the yes");
+    let notice = asked_in_window(&copy, &question).expect("asked");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    let done = confirmed(&copy, &token, &delete, &asked);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!((list("Loop"), list("Rest")), (false, true), "only the one asked about");
     copy.quit();
 }
 

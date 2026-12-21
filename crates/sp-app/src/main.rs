@@ -723,11 +723,16 @@ fn ask_of_video(
     use home::VideoRequest;
     let before = live.settings;
     match request {
+        VideoRequest::Playing(on) if on == player.playing() => {}
         VideoRequest::TogglePause if player.playing() => {
             player.pause();
             showstate::emit("media.paused", serde_json::json!({"name": live.name}));
         }
-        VideoRequest::TogglePause => {
+        VideoRequest::Playing(false) => {
+            player.pause();
+            showstate::emit("media.paused", serde_json::json!({"name": live.name}));
+        }
+        VideoRequest::TogglePause | VideoRequest::Playing(true) => {
             player.play();
             showstate::emit("media.resumed", serde_json::json!({"name": live.name}));
         }

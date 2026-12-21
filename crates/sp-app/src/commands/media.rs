@@ -181,9 +181,10 @@ enum Against {
     Bin(Vec<MediaItem>),
     /// The bin's items by their ids, and the one behind the words.
     Shown(Vec<Uuid>, Option<usize>),
-    /// A layer's video, by its bin item, and whether it is playing when that decides the plan
-    /// (`video play` and `pause`); never where it is.
-    Video(RowVideo, Option<Uuid>, Option<bool>),
+    /// A layer's video, by its bin item. Never where it is or whether it is playing: its decoder
+    /// changes both by itself (it may end between plan and apply), and `video play` and `pause`
+    /// look again as they are carried out ([`playing_already`]).
+    Video(RowVideo, Option<Uuid>),
 }
 
 impl Against {
@@ -205,10 +206,7 @@ impl Against {
             }
             Against::Bin(_) => Against::Bin(seen.bin.to_vec()),
             Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
-            Against::Video(layer, _, playing) => {
-                let video = seen.videos.on(*layer);
-                Against::Video(*layer, video.id, playing.and(video.player.map(|(playing, ..)| playing)))
-            }
+            Against::Video(layer, _) => Against::Video(*layer, seen.videos.on(*layer).id),
         }
     }
 
@@ -1353,6 +1351,20 @@ fn level_plan(args: &[String]) -> Option<Result<Planned, String>> {
     })
 }
 
+/// The reply of `video play` (`true`) or `video pause` when the video does that already.
+fn playing_already(playing: bool) -> &'static str {
+    if playing { "The video is playing already." } else { "The video is paused already." }
+}
+
+/// The reply when a video asked to play or pause does so already, `playing` as it is now: asked
+/// again as the plan is carried out, for a video ends by itself.
+fn done_already(request: VideoRequest, playing: Option<bool>) -> Option<&'static str> {
+    match request {
+        VideoRequest::Playing(on) if playing == Some(on) => Some(playing_already(on)),
+        _ => None,
+    }
+}
+
 /// `video play|pause|restart|seek|loop|mute|end|starts-at|ends-at [--layer media|announcements]`,
 /// asked of a layer's video as the preview block's row's keys ask it: the media layer's unless
 /// `--layer` names the other, and for `mute` without it, the video the row's SOUND key mutes
@@ -1390,10 +1402,11 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
     let video = seen.videos.on(layer);
     let Some((playing, position, length)) = video.player else { return Err(none.to_owned()) };
     let live = video.live;
-    let against = |playing: Option<bool>| Against::Video(layer, video.id, playing);
-    let name = live.map(|live| live.name.clone());
+    let against = Against::Video(layer, video.id);
     let data = |does: &str, more: Value| {
-        let mut data = json!({ "does": does, "layer": code, "video": name });
+        // Not its name: a device paired as buttons plans these too, and `video status`, which
+        // tells it, is refused to that role.
+        let mut data = json!({ "does": does, "layer": code });
         if let (Some(fields), Some(more)) = (data.as_object_mut(), more.as_object()) {
             fields.extend(more.clone());
         }
@@ -1401,7 +1414,7 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
     };
     let end_words =
         |end: VideoEnd| tf("control.plan.media.video_end", "At the video's end: {end}.", &[("end", end.code())]);
-    let (request, said, words, data, playing) = match word.as_str() {
+    let (request, said, words, data) = match word.as_str() {
         "end" => {
             let end = match args.get(2).map(String::as_str) {
                 Some("stop") => VideoEnd::Stop,
@@ -1411,7 +1424,7 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
                 _ => return Err(USAGE.to_owned()),
             };
             let data = data("end_action", json!({ "end": end.code() }));
-            (VideoRequest::EndAction(end), String::new(), end_words(end), data, None)
+            (VideoRequest::EndAction(end), String::new(), end_words(end), data)
         }
         point @ ("starts-at" | "ends-at") => {
             let live = live.ok_or(none)?;
@@ -1452,21 +1465,21 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
                 (false, None) => t("control.plan.media.video_ends_reset", "End the video at its own end.").to_owned(),
             };
             let data = data(if starts { "starts_at" } else { "ends_at" }, json!({ "at": at }));
-            (request, said, words, data, None)
+            (request, said, words, data)
         }
-        "play" if playing => return Ok(same("The video is playing already.".to_owned(), None, against(Some(true)))),
-        "pause" if !playing => return Ok(same("The video is paused already.".to_owned(), None, against(Some(false)))),
+        "play" if playing => return Ok(same(playing_already(true).to_owned(), None, against)),
+        "pause" if !playing => return Ok(same(playing_already(false).to_owned(), None, against)),
         "play" => {
             let words = t("control.plan.media.video_play", "Play the video.").to_owned();
-            (VideoRequest::TogglePause, "Playing the video.".to_owned(), words, data("play", json!({})), Some(playing))
+            (VideoRequest::Playing(true), "Playing the video.".to_owned(), words, data("play", json!({})))
         }
         "pause" => {
             let words = t("control.plan.media.video_pause", "Pause the video.").to_owned();
-            (VideoRequest::TogglePause, "Paused the video.".to_owned(), words, data("pause", json!({})), Some(playing))
+            (VideoRequest::Playing(false), "Paused the video.".to_owned(), words, data("pause", json!({})))
         }
         "restart" => {
             let words = t("control.plan.media.video_restart", "Play the video from its start.").to_owned();
-            (VideoRequest::Restart, "The video starts again.".to_owned(), words, data("restart", json!({})), None)
+            (VideoRequest::Restart, "The video starts again.".to_owned(), words, data("restart", json!({})))
         }
         "seek" => {
             let to: f64 = args.get(2).and_then(|w| w.parse().ok()).filter(|s: &f64| *s >= 0.0).ok_or(USAGE)?;
@@ -1486,12 +1499,12 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
             let words =
                 tf("control.plan.media.video_seek", "Move the video to {seconds} seconds.", &[("seconds", shown)]);
             let said = format!("The video is at {shown} seconds.");
-            (VideoRequest::Seek(to), said, words, data("seek", json!({ "to": to })), None)
+            (VideoRequest::Seek(to), said, words, data("seek", json!({ "to": to })))
         }
         "loop" => {
             let end = VideoEnd::from_looping(on_off(args.get(2))?);
             let data = data("end_action", json!({ "end": end.code() }));
-            (VideoRequest::EndAction(end), String::new(), end_words(end), data, None)
+            (VideoRequest::EndAction(end), String::new(), end_words(end), data)
         }
         "mute" => {
             let on = on_off(args.get(2))?;
@@ -1501,11 +1514,11 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
                 t("control.plan.media.video_unmute", "Let the video's sound be heard.")
             };
             let said = format!("The video's sound is {}.", if on { "off" } else { "on" });
-            (VideoRequest::Muted(on), said, words.to_owned(), data("mute", json!({ "muted": on })), None)
+            (VideoRequest::Muted(on), said, words.to_owned(), data("mute", json!({ "muted": on })))
         }
         _ => return Err(USAGE.to_owned()),
     };
-    Ok(planned(Change::Video { layer, request, said }, against(playing), words, data))
+    Ok(planned(Change::Video { layer, request, said }, against, words, data))
 }
 
 impl crate::App {
@@ -1642,6 +1655,11 @@ impl crate::App {
                 Ok(Reply::with(format!("Every video's level is {level}."), json!({ "level": level })))
             }
             Change::Video { layer, request, said } => {
+                // It may have ended, or begun, since it was planned: then it is so already.
+                let playing = self.layer_video(layer).1.map(sp_video::Player::playing);
+                if let Some(said) = done_already(request, playing) {
+                    return Ok(Reply::done(said));
+                }
                 // Asked as the row's keys ask it, and carried out at once.
                 self.with_state(|state| layer.ask(state, request));
                 match layer {
@@ -2083,7 +2101,7 @@ mod tests {
         };
         let cases: &[(&[&str], &str)] = &[
             (&["video", "pause"], "The video is paused already."),
-            (&["video", "play"], "TogglePause: Playing the video."),
+            (&["video", "play"], "Playing(true): Playing the video."),
             (&["video", "restart"], "Restart: The video starts again."),
             (&["video", "seek", "30"], "The video is 24 seconds long."),
             (&["video", "seek", "-1"], crate::show_cli::VIDEO_USAGE),
@@ -2110,15 +2128,33 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "planned otherwise:\n{}", wrong.join("\n"));
-        // Found paused; carried out once it plays (or once another video is up): refused.
+        // Planned as the video plays, carried out just after it ended (or the other way round):
+        // never refused for that, and never turned round into the other.
+        let now = |bench: &Bench| bench.video.as_ref().map(|(_, player)| player.0);
         let play = bench.plan(&["video", "play"]).expect("planned");
         let seek = bench.plan(&["video", "seek", "7"]).expect("planned");
         playing_video(&mut bench);
-        let moved = play.against.moved(&bench.seen()).expect("refused");
-        assert_eq!(moved.0.data["moved"], json!(["video"]));
-        assert!(seek.against.moved(&bench.seen()).is_none(), "where it is or whether it plays doesn't move a seek");
+        let pause = bench.plan(&["video", "pause"]).expect("planned");
+        let request = |planned: &Planned| match &planned.change {
+            Change::Video { request, .. } => *request,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(request(&pause), VideoRequest::Playing(false));
+        assert_eq!(done_already(request(&pause), now(&bench)), None, "still playing: paused");
+        assert_eq!(done_already(request(&play), now(&bench)), Some("The video is playing already."));
+        assert!(play.against.moved(&bench.seen()).is_none(), "it plays now: not refused");
+        paused_video(&mut bench);
+        assert_eq!(done_already(request(&pause), now(&bench)), Some("The video is paused already."), "it ended");
+        assert!(pause.against.moved(&bench.seen()).is_none(), "it ended: not refused");
+        assert_eq!(done_already(request(&play), now(&bench)), None, "still paused: played");
+        assert!(seek.against.moved(&bench.seen()).is_none());
+        assert_eq!(done_already(request(&seek), now(&bench)), None);
+        // The video gone, or another up: refused.
         bench.video = None;
-        assert!(seek.against.moved(&bench.seen()).is_some(), "the video gone");
+        for planned in [play, pause, seek] {
+            let moved = planned.against.moved(&bench.seen()).expect("refused");
+            assert_eq!(moved.0.data["moved"], json!(["video"]));
+        }
     }
 
     /// Every media row on plan and apply, by its id, planned on the bench: what it would do, in

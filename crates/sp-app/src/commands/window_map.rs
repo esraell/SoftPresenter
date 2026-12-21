@@ -354,6 +354,8 @@ routes! {
     of_video, video_arm, VIDEO_ARMS: VideoRequest {
         // part: `video play` and `video pause` say which; the key toggles.
         VideoRequest::TogglePause => Media, Command("video.pause");
+        // part: `video play` and `video pause` themselves; no key asks it.
+        VideoRequest::Playing(_) => Media, Command("video.pause");
         VideoRequest::Restart => Media, Command("video.restart");
         VideoRequest::EndAction(_) => Media, Command("video.end");
         VideoRequest::StartsAt(_) => Media, Command("video.starts-at");
@@ -918,6 +920,7 @@ mod tests {
         use VideoRequest as V;
         vec![
             V::TogglePause,
+            V::Playing(true),
             V::Restart,
             V::EndAction(VideoEnd::Stop),
             V::StartsAt(Some(1.0)),
