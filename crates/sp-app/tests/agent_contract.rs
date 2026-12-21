@@ -1395,6 +1395,57 @@ fn a_song_change_refused_on_an_outdated_song_reads_it_again_and_goes_through() {
     copy.quit();
 }
 
+/// Every id in this part of a song's file made new (each a UUID as text), so a copy of a group
+/// can join the song beside the one it was copied from.
+fn fresh_ids(value: &mut Value, made: &mut u32) {
+    match value {
+        Value::String(text) if text.len() == 36 && [8, 13, 18, 23].iter().all(|at| text.as_bytes()[*at] == b'-') => {
+            *made += 1;
+            *text = format!("{:08x}{}", 0x5eed_0000 + *made, &text[8..]);
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| fresh_ids(item, made)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| fresh_ids(field, made)),
+        _ => {}
+    }
+}
+
+/// `go SONG N` for a slide added to the song's file outside the app: the plan, reading the song
+/// as the app has it, refuses it; the real call then reads the song again (`App::perform`,
+/// `songs::read_again_named`) and puts the new slide on screen, which its `#id` finds too. A dry
+/// run reads nothing again: it says the refusal, and shows nothing.
+#[test]
+fn go_to_a_slide_added_outside_the_app_reads_the_song_again_and_shows_it() {
+    let Some(run) = Run::new("go_to_a_slide_added_outside_the_app_reads_the_song_again_and_shows_it") else {
+        return;
+    };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Chorus]\nAnd on"]);
+    copy.quit();
+    let copy = run.start();
+    let file = song_file_with(&run.data, "The river flows").expect("River's file");
+    let text = std::fs::read_to_string(&file).expect("River's file");
+    let mut song: Value = serde_json::from_str(&text).expect("River as data");
+    // A third group: the chorus's copy, with ids of its own.
+    let mut bridge = song["groups"][1].clone();
+    fresh_ids(&mut bridge, &mut 0);
+    bridge["name"] = json!("Bridge");
+    let id = bridge["slides"][0]["id"].as_str().expect("the new slide's id").to_owned();
+    song["groups"].as_array_mut().expect("River's groups").push(bridge);
+    std::fs::write(&file, serde_json::to_string_pretty(&song).expect("River as text")).expect("changed outside");
+
+    let dry = copy.sp(&["--dry-run", "go", "River", "3"]);
+    assert!(!dry.ok() && dry.text().contains("no slide 3"), "{}", dry.reply);
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "the dry run showed nothing");
+    let shown = copy.sp(&["go", "River", "3"]);
+    assert!(shown.ok(), "River read again, then its new slide shown: {}{}", shown.reply, run.context());
+    let live = copy.ok(&["status"]).data()["live"].clone();
+    assert_eq!((&live["song"], &live["slide"], &live["slides"]), (&json!("River"), &json!(3), &json!(3)), "{live}");
+    copy.ok(&["go", "River", "1"]);
+    copy.ok(&["go", "River", &format!("#{id}")]);
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 3, "the new slide by its id");
+    copy.quit();
+}
+
 /// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
 /// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
 /// and nothing is done. A dry run (version 4) of a change changes nothing, and is never kept by
