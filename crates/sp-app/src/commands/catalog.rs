@@ -2060,6 +2060,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["mixer", "mixer status"]),
     // A new outside connection, kept for each start.
     row("mixer.connect", Settings, &["mixer", "connect"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Optional(&ADDRESS)])
         .touches(&[])
         .finishes(Connection)
@@ -2067,6 +2068,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Hold the desk's control connection, now and at each start.")
         .ex(&["mixer connect 192.168.1.20", "mixer connect"]),
     row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[YES])
         .touches(&[])
         .since(UNRELEASED)
@@ -2123,6 +2125,7 @@ pub const CATALOG: &[Spec] = &[
     // What may be sent to the desk at all: each kind is off until turned on at the computer, so
     // that nothing sent from elsewhere can widen it.
     row("mixer.allow", Settings, &["mixer", "allow"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[
             Param::Choice { key: "kind", values: &["mutes", "levels", "pan", "softkeys", "scenes", "masters"] },
             ON_OFF,
@@ -2137,6 +2140,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["mixer ceiling"]),
     // The limit on every level sent: raising it is the computer's.
     row("mixer.ceiling-set", Settings, &["mixer", "ceiling"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Number { key: "db", min: -89.0, max: 10.0, unit: Unit::Decibels }])
         .touches(&[])
         .since(UNRELEASED)
@@ -2144,6 +2148,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["mixer ceiling -6"]),
     // Whether rules mute and unmute by themselves, with no one pressing anything.
     row("mixer.automation", Settings, &["mixer", "automation"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[ON_OFF])
         .touches(&[])
         .since(UNRELEASED)
@@ -2154,23 +2159,27 @@ pub const CATALOG: &[Spec] = &[
         .says("The follow rule: which camera opens which mics.")
         .ex(&["mixer follow"]),
     row("mixer.follow-set", Settings, &["mixer", "follow"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[CAMERA, Param::Words { key: "channels", most: usize::MAX }])
         .touches(&[])
         .since(UNRELEASED)
         .says("When the switcher puts a camera on program, unmute these channels and mute those.")
         .ex(&["mixer follow 1 unmute 1 2 mute 3"]),
     row("mixer.follow-off", Settings, &["mixer", "follow"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[CAMERA, Param::Flag { word: "off" }])
         .touches(&[])
         .since(UNRELEASED)
         .says("Take a camera's row out of the follow rule.")
         .ex(&["mixer follow 1 off"]),
     row("mixer.follow-clear", Settings, &["mixer", "follow", "clear"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Take every camera's row out of the follow rule.")
         .ex(&["mixer follow clear"]),
     row("mixer.name", Settings, &["mixer", "name"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[STRIP, Param::Optional(&Param::Words { key: "name", most: 1 })])
         .touches(&[])
         .since(UNRELEASED)
@@ -2182,6 +2191,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The stereo-linked pairs, as set to match the desk.")
         .ex(&["mixer link"]),
     row("mixer.link-set", Settings, &["mixer", "link"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[STRIP, Param::Optional(&Param::Flag { word: "off" })])
         .touches(&[])
         .since(UNRELEASED)
@@ -2195,6 +2205,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["atem", "atem status"]),
     // A new outside connection, kept for each start.
     row("atem.connect", Settings, &["atem", "connect"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[ADDRESS])
         .touches(&[])
         .finishes(Connection)
@@ -2203,6 +2214,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["atem connect 192.168.1.240"]),
     // To the address kept.
     row("atem.switch", Settings, &["atem"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ON_OFF])
         .touches(&[])
         .finishes(Connection)
@@ -2210,6 +2222,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Connect to nothing, keeping its address, or connect again.")
         .ex(&["atem off", "atem on"]),
     row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Disconnect from the switcher and forget its address.")
@@ -2221,18 +2234,21 @@ pub const CATALOG: &[Spec] = &[
     // Each kind is off until allowed at the computer, so that nothing sent from elsewhere can
     // widen it.
     row("atem.allow", Settings, &["atem", "allow"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_SWITCHES])
         .touches(&[])
         .since(UNRELEASED)
         .says("Allow kinds of action to be sent to the switcher.")
         .ex(&["atem allow cut", "atem allow all"]),
     row("atem.forbid", Settings, &["atem", "forbid"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_SWITCHES])
         .touches(&[])
         .since(UNRELEASED)
         .says("Stop kinds of action being sent to the switcher.")
         .ex(&["atem forbid stream record", "atem forbid all"]),
     row("atem.keyer", Settings, &["atem", "keyer"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[
             Param::Optional(&Param::Number { key: "keyer", min: 1.0, max: f64::MAX, unit: Unit::Place }),
             Param::AfterKey(&Param::Number { key: "fill", min: 1.0, max: f64::MAX, unit: Unit::Place }),
@@ -2247,71 +2263,83 @@ pub const CATALOG: &[Spec] = &[
     // goes on air is a show move; an input's name and where a keyer's pictures come from are
     // kept by the switcher.
     row("atem.cut", Settings, &["atem", "cut"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_ME])
         .touches(&[])
         .since(UNRELEASED)
         .says("Take preview to program at once.")
         .ex(&["atem cut", "atem cut me 2"]),
     row("atem.auto", Settings, &["atem", "auto"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_ME])
         .touches(&[])
         .since(UNRELEASED)
         .says("Take preview to program with the switcher's transition.")
         .ex(&["atem auto"]),
     row("atem.program", Settings, &["atem", "program"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_INPUT, ATEM_ME])
         .touches(&[])
         .since(UNRELEASED)
         .says("Put an input on program, by its number or name.")
         .ex(&["atem program 2", "atem program 2 me 2"]),
     row("atem.preview", Settings, &["atem", "preview"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_INPUT, ATEM_ME])
         .touches(&[])
         .since(UNRELEASED)
         .says("Put an input on preview, by its number or name.")
         .ex(&["atem preview 3"]),
     row("atem.dsk", Settings, &["atem", "dsk"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_KEYER, Param::Choice { key: "on", values: &["on", "off", "auto"] }])
         .touches(&[])
         .since(UNRELEASED)
         .says("A downstream keyer on or off air at once, or with its transition.")
         .ex(&["atem dsk on", "atem dsk 2 off", "atem dsk auto"]),
     row("atem.dsk-tie", Settings, &["atem", "dsk"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_KEYER, Param::Flag { word: "tie" }, ON_OFF])
         .touches(&[])
         .since(UNRELEASED)
         .says("Whether a downstream keyer goes on and off with the next transition.")
         .ex(&["atem dsk tie on", "atem dsk 2 tie off"]),
     row("atem.dsk-sources", Settings, &["atem", "dsk"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_KEYER, Param::Choice { key: "which", values: &["fill", "key"] }, ATEM_INPUT])
         .touches(&[])
         .since(UNRELEASED)
         .says("Where a downstream keyer's fill or key comes from.")
         .ex(&["atem dsk fill 7", "atem dsk 2 key 8"]),
     row("atem.dsk-premultiplied", Settings, &["atem", "dsk"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_KEYER, Param::Flag { word: "premultiplied" }, ON_OFF])
         .touches(&[])
         .since(UNRELEASED)
         .says("Whether a downstream keyer's key is premultiplied.")
         .ex(&["atem dsk premultiplied on"]),
     row("atem.usk", Settings, &["atem", "usk"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_KEYER, ON_OFF, ATEM_ME])
         .touches(&[])
         .since(UNRELEASED)
         .says("An upstream keyer on or off air.")
         .ex(&["atem usk on", "atem usk 2 off me 2"]),
     row("atem.macro-run", Settings, &["atem", "macro", "run"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Words { key: "macro", most: usize::MAX }])
         .touches(&[])
         .since(UNRELEASED)
         .says("Run one of the switcher's macros, by its name or number.")
         .ex(&["atem macro run 3", "atem macro run Intro"]),
     row("atem.macro-stop", Settings, &["atem", "macro", "stop"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Stop the switcher's macro that is running.")
         .ex(&["atem macro stop"]),
     row("atem.label", Settings, &["atem", "label"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[
             Param::Words { key: "input", most: 1 },
             Param::Words { key: "name", most: usize::MAX },
@@ -2322,12 +2350,14 @@ pub const CATALOG: &[Spec] = &[
         .says("An input's name on the switcher, and its short name.")
         .ex(&["atem label 1 Pulpit", "atem label 1 Pulpit short PULP"]),
     row("atem.stream", Settings, &["atem", "stream"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Choice { key: "do", values: &["start", "stop"] }])
         .touches(&[])
         .since(UNRELEASED)
         .says("Start or stop the switcher's stream.")
         .ex(&["atem stream start", "atem stream stop"]),
     row("atem.record", Settings, &["atem", "record"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Choice { key: "do", values: &["start", "stop"] }])
         .touches(&[])
         .since(UNRELEASED)
@@ -2340,6 +2370,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Each input's sound in the switcher's mixer: off, on or following the video, and its fader.")
         .ex(&["atem audio"]),
     row("atem.audio-set", Settings, &["atem", "audio"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[ATEM_INPUT, Param::Choice { key: "mix", values: &["on", "off", "afv"] }])
         .touches(&[])
         .since(UNRELEASED)

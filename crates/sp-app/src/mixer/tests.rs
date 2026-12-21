@@ -1119,3 +1119,86 @@ fn idle_wakes_measured_on_linux() {
     let after = switches();
     eprintln!("MEASURED: the mixer's threads were switched in {} times in 10 idle seconds", after - before);
 }
+
+/// Each of the desk's setup commands on plan and apply (`commands::settings::studio`): the plan
+/// changes nothing kept, opens no connection and leaves every write switch off; carried out, it
+/// says and keeps what the command does; and one made before what it changes moved is refused.
+#[test]
+fn a_plan_of_the_desks_setup_changes_nothing_and_does_what_the_command_does() {
+    use crate::commands::settings::studio::{apply_desk, plan_desk};
+    crate::i18n::with_language(crate::i18n::Language::English, || {
+        let (mut planned, mut commanded) = (mixer(), mixer());
+        for typed in [
+            "mixer allow mutes on",
+            "mixer allow scenes off",
+            "mixer ceiling -6",
+            "mixer automation on",
+            "mixer automation off",
+            "mixer follow 1 unmute 1 2 mute 3",
+            "mixer follow 2 unmute 3",
+            "mixer follow 1 mute 1",
+            "mixer follow 1 off",
+            "mixer follow clear",
+            "mixer name 1 Pastor",
+            "mixer name 1",
+            "mixer link 7",
+            "mixer link out1",
+            "mixer link 7 off",
+            "mixer disconnect",
+            "mixer disconnect --yes",
+            // Refused, as the command refuses them.
+            "mixer connect",
+            "mixer connect 8.8.8.8",
+            "mixer allow everything on",
+            "mixer ceiling 40",
+            "mixer automation maybe",
+            "mixer follow 1",
+            "mixer link main",
+            "mixer name nowhere Pastor",
+        ] {
+            let before = (planned.settings.clone(), planned.armed);
+            let plan = plan_desk(&planned, &words(typed));
+            assert_eq!((planned.settings.clone(), planned.armed), before, "{typed}: the plan changed nothing");
+            let done = match plan {
+                Ok(plan) => {
+                    assert!(plan.words().ends_with('.'), "{typed}: {}", plan.words());
+                    apply_desk(&mut planned, plan).map_err(|refusal| refusal.0.text)
+                }
+                Err(why) => Err(why),
+            };
+            let was = command(&mut commanded, &words(typed));
+            assert_eq!(
+                done.map(|reply| (reply.text, reply.data)),
+                was.map(|reply| (reply.text, reply.data)),
+                "{typed}"
+            );
+            assert_eq!((&planned.settings, planned.armed), (&commanded.settings, commanded.armed), "{typed}");
+            assert!(!planned.running(), "{typed}: no connection is opened");
+        }
+
+        let plan = plan_desk(&planned, &words("mixer ceiling -10")).expect("a plan");
+        planned.settings.ceiling_db = -3.0;
+        let refused = apply_desk(&mut planned, plan).expect_err("stale").0;
+        assert_eq!((refused.code.as_deref(), planned.settings.ceiling_db), (Some("changed"), -3.0));
+    });
+}
+
+/// `mixer connect` planned connects to nothing, says no address that wasn't typed, and leaves
+/// every write switch off; carried out, it connects.
+#[test]
+fn a_plan_to_connect_the_desk_connects_only_when_it_is_carried_out() {
+    use crate::commands::settings::studio::{apply_desk, plan_desk};
+    let fake = Fake::start(Mode::Answer);
+    let mut mixer = mixer();
+    let plan = plan_desk(&mixer, &words(&format!("mixer connect {}", fake.typed()))).expect("a plan");
+    assert!(!mixer.running() && mixer.settings.address.is_empty(), "the plan opened nothing and kept nothing");
+    apply_desk(&mut mixer, plan).map_err(|refusal| refusal.0.text).expect("connecting");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "connected: {:?}", mixer.status);
+    assert_eq!(mixer.settings.allow, Default::default(), "every write switch is still off");
+    assert!(fake.changes().is_empty(), "nothing was set on the desk");
+
+    let plan = plan_desk(&mixer, &words("mixer connect")).expect("a plan");
+    let said = format!("{} {}", plan.words(), plan.data());
+    assert!(!said.contains("127.0.0.1"), "the address kept isn't said: {said}");
+}

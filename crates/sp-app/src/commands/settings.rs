@@ -1,13 +1,14 @@
 //! The settings rows on plan and apply (`commands::perform`), a file for each group: the choices
-//! kept between runs, `settings set key=value…` ([`choices`]), and the keys that run the show,
-//! `keys set|add|remove|reset|layout|click` ([`keys`]).
+//! kept between runs, `settings set key=value…` ([`choices`]); the keys that run the show,
+//! `keys set|add|remove|reset|layout|click` ([`keys`]); and the studio's sound desk and video
+//! switcher, `mixer …` and `atem …` ([`studio`]).
 //!
 //! Each group reads its words in one place, which finds the change, or refuses it as the command
 //! always did, and changes nothing; and makes a change found in one other. The two halves here
 //! are those, and so are the handlers', which still take the words no row on plan fits (`keys
 //! layout other`, `settings set … start_at_login=on`): there is one way of making each change.
 //!
-//! What a plan says of a setting is what the command that reads it (`settings`, `keys`) says to
+//! What a plan says of a setting is what the command that reads it (`settings`, `keys`, `mixer`) says to
 //! whoever may change it. Nothing here opens a connection, reads a file or asks the system.
 
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use crate::i18n::tf;
 
 pub(crate) mod choices;
 pub(crate) mod keys;
+pub(crate) mod studio;
 
 /// The settings rows' two halves.
 pub const RUN: Run = Run { plan, apply };
@@ -29,6 +31,8 @@ pub const RUN: Run = Run { plan, apply };
 pub enum Planned {
     Choices(choices::Planned),
     Keys(keys::Planned),
+    Mixer(studio::Desk),
+    Atem(studio::Switcher),
 }
 
 impl Planned {
@@ -37,6 +41,8 @@ impl Planned {
         match self {
             Planned::Choices(planned) => planned.words(),
             Planned::Keys(planned) => planned.words(),
+            Planned::Mixer(planned) => planned.words(),
+            Planned::Atem(planned) => planned.words(),
         }
     }
 
@@ -45,6 +51,8 @@ impl Planned {
         match self {
             Planned::Choices(planned) => planned.data(),
             Planned::Keys(planned) => planned.data(),
+            Planned::Mixer(planned) => planned.data(),
+            Planned::Atem(planned) => planned.data(),
         }
     }
 
@@ -53,7 +61,7 @@ impl Planned {
     pub(crate) fn changed(&self) -> Vec<Value> {
         match self {
             Planned::Choices(planned) => planned.changed(),
-            Planned::Keys(_) => Vec::new(),
+            Planned::Keys(_) | Planned::Mixer(_) | Planned::Atem(_) => Vec::new(),
         }
     }
 }
@@ -62,6 +70,8 @@ impl Planned {
 fn command_of(id: &str) -> &'static str {
     match id.split('.').next() {
         Some("keys") => "keys",
+        Some("mixer") => "mixer",
+        Some("atem") => "atem",
         _ => "settings",
     }
 }
@@ -72,6 +82,8 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let command = command_of(parsed.spec.id);
     let planned = match command {
         "keys" => state.ok_or_else(not_ready).and_then(|state| keys::plan_on(state, &parsed.words)).map(Planned::Keys),
+        "mixer" => studio::plan_desk(&app.gear.mixer, &parsed.words).map(Planned::Mixer),
+        "atem" => studio::plan_switcher(&app.gear.atem, &parsed.words).map(Planned::Atem),
         _ => choices::plan_on(app, parsed.rest()).map(Planned::Choices),
     };
     planned
@@ -92,6 +104,8 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
             };
             keys::apply_on(&mut running.home_state, planned)
         }
+        Planned::Mixer(planned) => studio::apply_desk(&mut app.gear.mixer, planned),
+        Planned::Atem(planned) => studio::apply_switcher(&mut app.gear.atem, planned),
     }
 }
 

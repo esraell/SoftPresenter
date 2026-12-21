@@ -215,6 +215,12 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     setting with its value `now` and the one it would have (`to`). `data.changed` names the main
     theme, with the `rev` it would have, when the end of song look changes; other settings name
     nothing.
+
+    So are the mixer's setup (`mixer connect`, `disconnect`, `allow`, `ceiling`, `automation`,
+    `follow`, `name` and `link`) and what `atem` does (all but `atem` alone, `check` and `audio`
+    alone). `data.plan` has what would be `set` and what it is `now`, or what would be done on
+    the ATEM (`do`), which is refused, as when it is sent, while the ATEM isn't connected or the
+    action's switch is off. A dry run connects to nothing and sends nothing.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.

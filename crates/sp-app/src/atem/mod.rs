@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 pub use action::{Action, Switch, Switches};
 pub use checks::{FillSound, FormatMatch, KeyerProblem, KeyerWanted, OnAir};
 pub use cli::command;
+pub(crate) use cli::{Change, carry_out, change_of};
 pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
@@ -262,10 +263,7 @@ impl Atem {
     /// Does something on the switcher, without waiting for it: refused, with the reason, when
     /// it isn't connected, the action's switch is off, or this is the wrong moment for it.
     pub fn act(&self, action: Action) -> Result<(), String> {
-        let state = self.state()?;
-        if let Some(refusal) = action.refusal(&state, &self.config.allowed) {
-            return Err(refusal);
-        }
+        self.may(&action)?;
         match &self.client {
             Some(client) => {
                 client.act(action);
@@ -273,6 +271,11 @@ impl Atem {
             }
             None => Err(not_connected()),
         }
+    }
+
+    /// Whether an action may be done now, or why not; nothing is sent.
+    pub(crate) fn may(&self, action: &Action) -> Result<(), String> {
+        action.refusal(&self.state()?, &self.config.allowed).map_or(Ok(()), Err)
     }
 
     /// Reads an action from its words (an input or a macro may be named as the switcher names

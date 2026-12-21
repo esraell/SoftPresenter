@@ -850,3 +850,79 @@ fn probe_audio() {
     let _ = std::fs::remove_dir_all(&folder);
     println!("goodbye said after {:.1} s", began.elapsed().as_secs_f64());
 }
+
+/// Each switcher command on plan and apply (`commands::settings::studio`): the plan changes
+/// nothing kept, sends nothing and opens no connection, and is refused as the command is, by the
+/// action's own switch first of all, off as it comes; carried out, it does what the command does.
+#[test]
+fn a_plan_for_the_switcher_sends_nothing_and_does_what_the_command_does() {
+    use crate::commands::settings::studio::{apply_switcher, plan_switcher};
+    crate::i18n::with_language(crate::i18n::Language::English, || {
+        let fake = Fake::start(fake::studio(1));
+        let (mut atem, folder) = atem("plans", quiet());
+        for typed in ["atem on", "atem cut", "atem stream start", "atem connect nowhere"] {
+            let refused = plan_switcher(&atem, &args(typed)).expect_err(typed);
+            assert_eq!(refused, cli::command(&mut atem, &args(typed)).unwrap_err(), "{typed}");
+        }
+        let connect = plan_switcher(&atem, &args(&format!("atem connect {}", fake.address))).unwrap();
+        assert!(atem.known().is_none(), "the plan opened no connection");
+        assert_eq!(*atem.config(), Config::default(), "and kept nothing");
+        assert!(apply_switcher(&mut atem, connect).is_ok());
+        wait("the connection", || atem.known().is_some_and(|known| known.status == Status::Connected));
+        assert!(atem.config().allowed.read_only(), "every switch is off as it comes");
+
+        // Whatever is done on the switcher is refused by its own switch, as the command is.
+        for typed in [
+            "atem cut",
+            "atem auto",
+            "atem program 2",
+            "atem preview 3",
+            "atem dsk on",
+            "atem dsk tie on",
+            "atem dsk fill 7",
+            "atem dsk premultiplied on",
+            "atem usk on",
+            "atem macro run 1",
+            "atem macro stop",
+            "atem label 1 Pulpit",
+            "atem stream start",
+            "atem record start",
+            "atem audio 7 on",
+        ] {
+            let refused = plan_switcher(&atem, &args(typed)).expect_err(typed);
+            assert_eq!(refused, cli::command(&mut atem, &args(typed)).unwrap_err(), "{typed}");
+        }
+
+        let allow = plan_switcher(&atem, &args("atem allow preview")).unwrap();
+        assert!(atem.config().allowed.read_only(), "the plan turned nothing on");
+        assert!(apply_switcher(&mut atem, allow).is_ok_and(|said| said.text.ends_with("Allowed to do: preview.")));
+        let preview = plan_switcher(&atem, &args("atem preview Camera 3")).unwrap();
+        assert_eq!(preview.words(), "Do this on the ATEM: preview 3.");
+        assert!(fake.inner().received.is_empty(), "the plan sent nothing");
+        let stale = plan_switcher(&atem, &args("atem preview 2")).unwrap();
+        let sent = apply_switcher(&mut atem, preview).map_err(|refusal| refusal.0.text).unwrap();
+        assert_eq!(sent.text, "Sent to the ATEM: preview 3.");
+        wait("the preview", || !fake.inner().received.is_empty());
+        assert_eq!(fake.inner().received, [(*b"CPvI", vec![0, 0, 0, 3])]);
+
+        // The switch turned off after a plan was made: the plan doesn't go through.
+        let keyer = plan_switcher(&atem, &args("atem keyer 2 fill 7 key 8")).unwrap();
+        let forbid = plan_switcher(&atem, &args("atem forbid all")).unwrap();
+        assert!(apply_switcher(&mut atem, forbid).is_ok());
+        assert!(
+            apply_switcher(&mut atem, stale).is_err_and(|refusal| refusal.0.text.contains("switch (preview) is off"))
+        );
+        assert_eq!(fake.inner().received.len(), 1, "nothing more was sent");
+        cli::command(&mut atem, &args("atem keyer 1 fill 5 key 6")).unwrap();
+        let refused = apply_switcher(&mut atem, keyer).expect_err("the keyer moved since").0;
+        assert_eq!((refused.code.as_deref(), atem.wanted().keyer), (Some("changed"), 0));
+
+        for typed in ["atem off", "atem on", "atem disconnect"] {
+            let plan = plan_switcher(&atem, &args(typed)).unwrap();
+            assert!(!format!("{} {}", plan.words(), plan.data()).contains("127.0.0.1"), "{typed}: the address");
+            assert!(apply_switcher(&mut atem, plan).is_ok(), "{typed}");
+        }
+        assert_eq!((atem.config().address.as_str(), atem.known().is_none()), ("", true));
+        let _ = std::fs::remove_dir_all(folder);
+    });
+}

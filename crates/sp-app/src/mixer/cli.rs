@@ -30,32 +30,6 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
     let rest = &args[args.len().min(2)..];
     match word.as_deref() {
         None | Some("status") => Ok(status(mixer, outside)),
-        Some("connect") => {
-            let typed = match rest {
-                [] if mixer.settings.address.is_empty() => {
-                    return Err("Which mixer? sp mixer connect ADDRESS (its IP address on this network)".to_owned());
-                }
-                [] => None,
-                [address] => Some(address.as_str()),
-                _ => return Err(USAGE.to_owned()),
-            };
-            let to = mixer.connect(typed)?;
-            crate::applog::event("mixer", &format!("connecting to {to}"));
-            Ok(Reply::done(format!(
-                "Connecting to the mixer at {to}. SoftPresenter reads every mute and level first and sends nothing else until it has; sp mixer says how it went."
-            )))
-        }
-        Some("disconnect") => {
-            if !rest.iter().any(|word| word == "--yes") {
-                return Err(
-                    "This lets go of the mixer's control connection, so another program can take it, and SoftPresenter stops connecting to it. Add --yes to do it."
-                        .to_owned(),
-                );
-            }
-            mixer.disconnect();
-            crate::applog::event("mixer", "disconnected");
-            Ok(Reply::done("Let go of the mixer's control connection."))
-        }
         // One strip or several: every word is read before anything is sent, and the steps go
         // together or not at all, so a press for five mics never leaves some of them open.
         Some(word @ ("mute" | "unmute")) => {
@@ -155,40 +129,141 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             }
             send(mixer, Action::Scene(number))
         }
+        // The highest level SoftPresenter sends, for everyone.
+        Some("ceiling") if rest.is_empty() => Ok(ceiling(mixer)),
+        Some("follow") if rest.is_empty() => Ok(follow_rows(mixer)),
+        Some("link") if rest.is_empty() => Ok(links(mixer)),
+        _ => change_of(mixer, args).and_then(|change| carry_out(mixer, change)),
+    }
+}
+
+/// A change to what is kept about the mixer, or to its connection, found: nothing a step does to
+/// the desk itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Change {
+    /// To the address typed, or the one kept.
+    Connect(Option<String>),
+    /// `yes`: whether `--yes` was typed, without which it is refused.
+    Disconnect {
+        yes: bool,
+    },
+    /// A kind of step SoftPresenter may send, by the word typed for it.
+    Allow {
+        what: String,
+        on: bool,
+    },
+    /// The highest level sent, in dB.
+    Ceiling(f32),
+    Automation(bool),
+    /// A camera's row of the follow rule, in place of the one it had; none takes it out.
+    Follow {
+        input: u16,
+        row: Option<Row>,
+    },
+    FollowClear,
+    /// A strip's name; an empty one takes it off.
+    Name {
+        strip: Strip,
+        name: String,
+    },
+    /// A pair, by its first strip, set as stereo-linked or not.
+    Link {
+        first: Strip,
+        second: Strip,
+        linked: bool,
+    },
+}
+
+/// The change `mixer connect|disconnect|allow|ceiling|automation|follow|name|link …` asks for, or
+/// why there is none. Nothing is changed, and no connection opened.
+pub(crate) fn change_of(mixer: &Connection, args: &[String]) -> Result<Change, String> {
+    let word = args.get(1).map(|word| word.to_lowercase());
+    let rest = &args[args.len().min(2)..];
+    match word.as_deref() {
+        Some("connect") => {
+            let typed = match rest {
+                [] if mixer.settings.address.is_empty() => {
+                    return Err("Which mixer? sp mixer connect ADDRESS (its IP address on this network)".to_owned());
+                }
+                [] => None,
+                [address] => Some(address.clone()),
+                _ => return Err(USAGE.to_owned()),
+            };
+            super::store::address(typed.as_deref().unwrap_or(&mixer.where_to()))?;
+            Ok(Change::Connect(typed))
+        }
+        Some("disconnect") => Ok(Change::Disconnect { yes: rest.iter().any(|word| word == "--yes") }),
         Some("allow") => {
             let [what, on] = rest else { return Err(USAGE.to_owned()) };
             let on = on_off(on)?;
-            if !mixer.settings.allow.set(what, on) {
+            // Tried on a copy: whether there is such a switch.
+            if !mixer.settings.allow.clone().set(what, on) {
                 return Err(USAGE.to_owned());
             }
+            Ok(Change::Allow { what: what.clone(), on })
+        }
+        Some("ceiling") => {
+            let db = match rest {
+                [typed] => typed.to_lowercase().trim_end_matches("db").trim().parse::<f32>().ok(),
+                _ => None,
+            };
+            db.filter(|db| (-89.0..=10.0).contains(db))
+                .map(Change::Ceiling)
+                .ok_or_else(|| "mixer ceiling DB, from -89 to 10 (the mixer's own highest is +10 dB)".to_owned())
+        }
+        Some("automation" | "automations") => {
+            let [on] = rest else { return Err(USAGE.to_owned()) };
+            on_off(on).map(Change::Automation)
+        }
+        Some("follow") => followed(mixer, rest),
+        Some("link") => linked(mixer, rest),
+        Some("name") => {
+            let Some((strip, name)) = rest.split_first() else { return Err(USAGE.to_owned()) };
+            let strip = strip_of(mixer, strip)?;
+            let name = name.join(" ").trim().to_owned();
+            if name.chars().count() > 40 {
+                return Err("A name is at most 40 letters.".to_owned());
+            }
+            Ok(Change::Name { strip, name })
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// Makes the change, and says what it did.
+pub(crate) fn carry_out(mixer: &mut Connection, change: Change) -> Result<Reply, String> {
+    match change {
+        Change::Connect(typed) => {
+            let to = mixer.connect(typed.as_deref())?;
+            crate::applog::event("mixer", &format!("connecting to {to}"));
+            Ok(Reply::done(format!(
+                "Connecting to the mixer at {to}. SoftPresenter reads every mute and level first and sends nothing else until it has; sp mixer says how it went."
+            )))
+        }
+        Change::Disconnect { yes: false } => Err(
+            "This lets go of the mixer's control connection, so another program can take it, and SoftPresenter stops connecting to it. Add --yes to do it."
+                .to_owned(),
+        ),
+        Change::Disconnect { yes: true } => {
+            mixer.disconnect();
+            crate::applog::event("mixer", "disconnected");
+            Ok(Reply::done("Let go of the mixer's control connection."))
+        }
+        Change::Allow { what, on } => {
+            mixer.settings.allow.set(&what, on);
             mixer.save();
             Ok(Reply::with(
                 format!("SoftPresenter {} send {what} to the mixer.", if on { "may now" } else { "no longer may" }),
                 serde_json::json!({ "allow": mixer.settings.allow }),
             ))
         }
-        // The highest level SoftPresenter sends, for everyone: read, or set (−89 to +10 dB).
-        Some("ceiling") => {
-            let said = |db: f32| format!("No level above {db} dB is sent to the mixer.");
-            let db = match rest {
-                [] => {
-                    let db = mixer.settings.ceiling_db;
-                    return Ok(Reply::with(said(db), serde_json::json!({ "ceiling_db": db })));
-                }
-                [typed] => typed.to_lowercase().trim_end_matches("db").trim().parse::<f32>().ok(),
-                _ => None,
-            };
-            let Some(db) = db.filter(|db| (-89.0..=10.0).contains(db)) else {
-                return Err("mixer ceiling DB, from -89 to 10 (the mixer's own highest is +10 dB)".to_owned());
-            };
+        Change::Ceiling(db) => {
             mixer.settings.ceiling_db = db;
             mixer.save();
             crate::applog::event("mixer", &format!("the level ceiling is {db} dB"));
-            Ok(Reply::with(said(db), serde_json::json!({ "ceiling_db": db })))
+            Ok(ceiling(mixer))
         }
-        Some("automation" | "automations") => {
-            let [on] = rest else { return Err(USAGE.to_owned()) };
-            let on = on_off(on)?;
+        Change::Automation(on) => {
             mixer.arm(on);
             crate::applog::event("mixer", if on { "automations on" } else { "automations off" });
             Ok(Reply::done(match on {
@@ -198,15 +273,23 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                 false => "Mixer automations are off: rules and macros send nothing to the mixer.",
             }))
         }
-        Some("follow") => follow(mixer, rest),
-        Some("link") => link(mixer, rest),
-        Some("name") => {
-            let Some((strip, name)) = rest.split_first() else { return Err(USAGE.to_owned()) };
-            let strip = strip_of(mixer, strip)?;
-            let name = name.join(" ").trim().to_owned();
-            if name.chars().count() > 40 {
-                return Err("A name is at most 40 letters.".to_owned());
+        Change::Follow { input, row } => {
+            let rows = &mut mixer.settings.follow;
+            let at = rows.iter().position(|row| row.when == When::Program { input });
+            rows.retain(|row| row.when != When::Program { input });
+            if let Some(row) = row {
+                // In the place of the row it had.
+                rows.insert(at.unwrap_or(rows.len()).min(rows.len()), row);
             }
+            mixer.save();
+            Ok(follow_rows(mixer))
+        }
+        Change::FollowClear => {
+            mixer.settings.follow.retain(|row| !matches!(row.when, When::Program { .. }));
+            mixer.save();
+            Ok(follow_rows(mixer))
+        }
+        Change::Name { strip, name } => {
             match name.is_empty() {
                 true => mixer.settings.names.remove(&strip),
                 false => mixer.settings.names.insert(strip, name.clone()),
@@ -217,19 +300,36 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                 false => format!("{} is called {name}.", strip.key()),
             }))
         }
-        _ => Err(USAGE.to_owned()),
+        Change::Link { first, second, linked } => {
+            match linked {
+                false => mixer.settings.links.retain(|kept| *kept != first),
+                true if !mixer.settings.links.contains(&first) => mixer.settings.links.push(first),
+                true => {}
+            }
+            mixer.settings.links.sort();
+            mixer.save();
+            crate::applog::event(
+                "mixer",
+                &format!("{} and {} {}", first.key(), second.key(), if linked { "linked" } else { "not linked" }),
+            );
+            Ok(links(mixer))
+        }
     }
 }
 
-/// Stereo-linked pairs, read and set: `mixer link`, `mixer link 7` (ch7+8), `mixer link out1`,
-/// `mixer link 7 off`. The desk can't be asked which strips it has linked, and it answers and
+/// The highest level SoftPresenter sends, for everyone.
+fn ceiling(mixer: &Connection) -> Reply {
+    let db = mixer.settings.ceiling_db;
+    Reply::with(format!("No level above {db} dB is sent to the mixer."), serde_json::json!({ "ceiling_db": db }))
+}
+
+/// A stereo-linked pair to set: `mixer link 7` (ch7+8), `mixer link out1`, `mixer link 7 off`. The desk can't be asked which strips it has linked, and it answers and
 /// takes steps only for a pair's first, so a step for ch8 is sent to ch7 once the pair is set.
-fn link(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
+fn linked(mixer: &Connection, words: &[String]) -> Result<Change, String> {
     let usage = || {
         "mixer link | mixer link STRIP | mixer link STRIP off   (a pair of inputs side by side, 7 for ch7+8, or outputs, out1 for out1+2)".to_owned()
     };
     let off = match words {
-        [] => return Ok(links(mixer)),
         [_] => false,
         [_, off] if off.eq_ignore_ascii_case("off") => true,
         _ => return Err(usage()),
@@ -244,18 +344,7 @@ fn link(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
             usage()
         ));
     };
-    match off {
-        true => mixer.settings.links.retain(|linked| *linked != first),
-        false if !mixer.settings.links.contains(&first) => mixer.settings.links.push(first),
-        false => {}
-    }
-    mixer.settings.links.sort();
-    mixer.save();
-    crate::applog::event(
-        "mixer",
-        &format!("{} and {} {}", first.key(), second.key(), if off { "not linked" } else { "linked" }),
-    );
-    Ok(links(mixer))
+    Ok(Change::Link { first, second, linked: !off })
 }
 
 /// The stereo-linked pairs as they stand.
@@ -271,25 +360,19 @@ fn links(mixer: &Connection) -> Reply {
     Reply::with(text, serde_json::json!({ "links": keys }))
 }
 
-/// The follow rule's rows for cameras, read and set: `mixer follow`, `mixer follow 1 unmute 1
-/// mute 2 3`, `mixer follow 1 off`, `mixer follow clear`. Setting an input's row replaces the one
+/// The follow rule's rows for cameras to set: `mixer follow 1 unmute 1 mute 2 3`, `mixer follow 1 off`, `mixer follow clear`. Setting an input's row replaces the one
 /// it had. Only channels can be named, so a row can't touch Main LR, an output or a group.
-fn follow(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
+fn followed(mixer: &Connection, words: &[String]) -> Result<Change, String> {
     let usage = || FOLLOW_USAGE.to_owned();
-    let Some((first, rest)) = words.split_first() else { return Ok(follow_rows(mixer)) };
+    let Some((first, rest)) = words.split_first() else { return Err(usage()) };
     if first.eq_ignore_ascii_case("clear") && rest.is_empty() {
-        mixer.settings.follow.retain(|row| !matches!(row.when, When::Program { .. }));
-        mixer.save();
-        return Ok(follow_rows(mixer));
+        return Ok(Change::FollowClear);
     }
     let input = first.parse::<u16>().map_err(|_| usage())?;
-    let of_input = |row: &Row| row.when == When::Program { input };
     if let [off] = rest
         && off.eq_ignore_ascii_case("off")
     {
-        mixer.settings.follow.retain(|row| !of_input(row));
-        mixer.save();
-        return Ok(follow_rows(mixer));
+        return Ok(Change::Follow { input, row: None });
     }
     let (mut open, mut close): (Vec<Channel>, Vec<Channel>) = (Vec::new(), Vec::new());
     let mut into: Option<bool> = None;
@@ -317,16 +400,7 @@ fn follow(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
     if let Some(both) = open.iter().find(|channel| close.contains(channel)) {
         return Err(format!("{} can't be both unmuted and muted by one camera.", both.strip().key()));
     }
-    let row = Row::program(input, &open, &close);
-    match mixer.settings.follow.iter().position(of_input) {
-        Some(at) => {
-            mixer.settings.follow.retain(|row| !of_input(row));
-            mixer.settings.follow.insert(at.min(mixer.settings.follow.len()), row);
-        }
-        None => mixer.settings.follow.push(row),
-    }
-    mixer.save();
-    Ok(follow_rows(mixer))
+    Ok(Change::Follow { input, row: Some(Row::program(input, &open, &close)) })
 }
 
 /// The follow rule as it stands: each camera's row, and whether anything would be sent.

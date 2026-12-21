@@ -1528,10 +1528,11 @@ fn a_settings_changes_dry_run_names_what_the_real_call_then_names() {
 }
 
 /// What the app says of its settings.
-const SETTINGS_READ: [&[&str]; 2] = [&["settings"], &["keys"]];
+const SETTINGS_READ: [&[&str]; 6] =
+    [&["settings"], &["keys"], &["mixer", "ceiling"], &["mixer", "follow"], &["mixer", "link"], &["atem"]];
 
 /// How the settings rows' ids start.
-const SETTINGS_ROWS: &[&str] = &["settings.", "keys."];
+const SETTINGS_ROWS: &[&str] = &["settings.", "keys.", "mixer.", "atem."];
 
 /// Each settings row on plan and apply, tried in turn on a copy just made.
 const SETTINGS_TRIED: &[&[&str]] = &[
@@ -1552,6 +1553,39 @@ const SETTINGS_TRIED: &[&[&str]] = &[
     &["keys", "layout", "alternative"],
     &["keys", "click", "double"],
     &["keys", "reset"],
+    // The mixer's setup, with no mixer: each is kept, and nothing is there to connect to.
+    &["mixer", "connect"],
+    &["mixer", "allow", "mutes", "on"],
+    &["mixer", "ceiling", "-6"],
+    &["mixer", "automation", "off"],
+    &["mixer", "follow", "1", "unmute", "1", "2", "mute", "3"],
+    &["mixer", "follow", "1", "off"],
+    &["mixer", "follow", "clear"],
+    &["mixer", "name", "1", "Pastor"],
+    &["mixer", "link", "7"],
+    &["mixer", "disconnect", "--yes"],
+    // The switcher with none there: only what is kept is changed; the rest is refused.
+    &["atem", "connect", "nowhere"],
+    &["atem", "on"],
+    &["atem", "allow", "cut"],
+    &["atem", "forbid", "all"],
+    &["atem", "keyer", "2", "fill", "7", "key", "8"],
+    &["atem", "cut"],
+    &["atem", "auto"],
+    &["atem", "program", "2"],
+    &["atem", "preview", "3"],
+    &["atem", "dsk", "on"],
+    &["atem", "dsk", "tie", "on"],
+    &["atem", "dsk", "fill", "7"],
+    &["atem", "dsk", "premultiplied", "on"],
+    &["atem", "usk", "on"],
+    &["atem", "macro", "run", "3"],
+    &["atem", "macro", "stop"],
+    &["atem", "label", "1", "Pulpit"],
+    &["atem", "stream", "start"],
+    &["atem", "record", "start"],
+    &["atem", "audio", "7", "on"],
+    &["atem", "disconnect"],
 ];
 
 /// A song change refused for what the app has of the song, whose file changed outside the app:

@@ -7,7 +7,7 @@
 //! `keyer`.
 
 use super::state::{AtemState, AudioChannel, MixOption, Mixer, RecordState, StreamState};
-use super::{Atem, FormatMatch, KeyerWanted, Status, Switch};
+use super::{Action, Atem, FormatMatch, KeyerWanted, Status, Switch};
 use crate::control::Reply;
 
 const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem on|off | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop | atem audio | atem audio INPUT on|off|afv";
@@ -240,10 +240,100 @@ fn check(atem: &Atem) -> Result<Reply, String> {
     Ok(Reply::with(lines.join("\n"), data))
 }
 
-fn switches(atem: &mut Atem, words: &[String], on: bool) -> Result<Reply, String> {
-    let chosen: Vec<Switch> = match words {
-        [] => return Err(USAGE.to_owned()),
-        [all] if all == "all" => Switch::ALL.to_vec(),
+/// A change to what is kept about the switcher, to its connection, or on the switcher itself,
+/// found.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Change {
+    /// To the address typed.
+    Connect(String),
+    Disconnect,
+    /// The off switch, which keeps the address.
+    Switch(bool),
+    /// Kinds of action switched on or off.
+    Allow {
+        switches: Vec<Switch>,
+        on: bool,
+    },
+    /// Where our fill and key go.
+    Keyer(KeyerWanted),
+    /// Something done on the switcher.
+    Act(Action),
+}
+
+/// The change `atem …` asks for, or why there is none: an action on the switcher is refused here
+/// too when it isn't connected, the action's switch is off, or it is the wrong moment for it.
+/// Nothing is changed, sent or opened.
+pub(crate) fn change_of(atem: &Atem, args: &[String]) -> Result<Change, String> {
+    let word = args.get(1).map(|word| word.to_lowercase());
+    let rest = &args[args.len().min(2)..];
+    match word.as_deref() {
+        Some("connect") => {
+            let [typed] = rest else { return Err("atem connect ADDRESS".to_owned()) };
+            super::address(typed)?;
+            Ok(Change::Connect(typed.clone()))
+        }
+        Some("disconnect") => Ok(Change::Disconnect),
+        Some(word @ ("on" | "off")) if rest.is_empty() => {
+            let on = word == "on";
+            if on && atem.config().address.is_empty() {
+                return Err("No ATEM is set up: sp atem connect ADDRESS".to_owned());
+            }
+            Ok(Change::Switch(on))
+        }
+        Some("allow") => switches(rest).map(|switches| Change::Allow { switches, on: true }),
+        Some("forbid") => switches(rest).map(|switches| Change::Allow { switches, on: false }),
+        Some("keyer") => keyer(atem, rest).map(Change::Keyer),
+        None | Some("help") => Err(USAGE.to_owned()),
+        Some(_) => {
+            let words: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let action = atem.action(&words)?;
+            atem.may(&action)?;
+            Ok(Change::Act(action))
+        }
+    }
+}
+
+/// Makes the change, and says what it did.
+pub(crate) fn carry_out(atem: &mut Atem, change: Change) -> Result<Reply, String> {
+    match change {
+        Change::Connect(typed) => {
+            let to = atem.connect(&typed)?;
+            Ok(Reply::done(format!("Connecting to the ATEM at {to}; sp atem says how it went.")))
+        }
+        Change::Disconnect => {
+            atem.disconnect()?;
+            Ok(Reply::done("Disconnected from the ATEM."))
+        }
+        Change::Switch(on) => {
+            atem.switch(on)?;
+            Ok(Reply::done(match on {
+                true => "Connecting to the ATEM; sp atem says how it went.",
+                false => "The ATEM is off: SoftPresenter connects to nothing until sp atem on. Its address is kept.",
+            }))
+        }
+        Change::Allow { switches, on } => {
+            for switch in switches {
+                atem.allow(switch, on)?;
+            }
+            Ok(status(atem))
+        }
+        Change::Keyer(wanted) => {
+            atem.set_keyer(wanted)?;
+            Ok(status(atem))
+        }
+        Change::Act(action) => {
+            let said = action.said();
+            atem.act(action)?;
+            Ok(Reply::done(format!("Sent to the ATEM: {said}.")))
+        }
+    }
+}
+
+/// The switches `atem allow|forbid SWITCH…|all` names.
+fn switches(words: &[String]) -> Result<Vec<Switch>, String> {
+    match words {
+        [] => Err(USAGE.to_owned()),
+        [all] if all == "all" => Ok(Switch::ALL.to_vec()),
         words => words
             .iter()
             .map(|word| {
@@ -252,16 +342,12 @@ fn switches(atem: &mut Atem, words: &[String], on: bool) -> Result<Reply, String
                     format!("There is no switch named {word}. The switches: {}.", every.join(", "))
                 })
             })
-            .collect::<Result<_, _>>()?,
-    };
-    for switch in chosen {
-        atem.allow(switch, on)?;
+            .collect(),
     }
-    Ok(status(atem))
 }
 
 /// `atem keyer [N] fill INPUT key INPUT [straight]`: where our fill and key go.
-fn keyer(atem: &mut Atem, words: &[String]) -> Result<Reply, String> {
+fn keyer(atem: &Atem, words: &[String]) -> Result<KeyerWanted, String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (number, rest) = match words.split_first() {
         Some((first, rest)) if first.parse::<u8>().is_ok_and(|n| n >= 1) => {
@@ -275,48 +361,16 @@ fn keyer(atem: &mut Atem, words: &[String]) -> Result<Reply, String> {
         _ => return Err(USAGE.to_owned()),
     };
     let input = |word: &str| word.parse::<u16>().map_err(|_| USAGE.to_owned());
-    atem.set_keyer(KeyerWanted { keyer: number, fill: input(fill)?, key: input(key)?, premultiplied })?;
-    Ok(status(atem))
+    Ok(KeyerWanted { keyer: number, fill: input(fill)?, key: input(key)?, premultiplied })
 }
 
 /// Carries out `atem …` (`args[0]` is `atem`).
 pub fn command(atem: &mut Atem, args: &[String]) -> Result<Reply, String> {
     let word = args.get(1).map(|word| word.to_lowercase());
-    let rest = &args[args.len().min(2)..];
     match word.as_deref() {
         None | Some("status") => Ok(status(atem)),
-        Some("connect") => {
-            let [typed] = rest else { return Err("atem connect ADDRESS".to_owned()) };
-            let to = atem.connect(typed)?;
-            Ok(Reply::done(format!("Connecting to the ATEM at {to}; sp atem says how it went.")))
-        }
-        Some("disconnect") => {
-            atem.disconnect()?;
-            Ok(Reply::done("Disconnected from the ATEM."))
-        }
-        Some(word @ ("on" | "off")) if rest.is_empty() => {
-            let on = word == "on";
-            if on && atem.config().address.is_empty() {
-                return Err("No ATEM is set up: sp atem connect ADDRESS".to_owned());
-            }
-            atem.switch(on)?;
-            Ok(Reply::done(match on {
-                true => "Connecting to the ATEM; sp atem says how it went.",
-                false => "The ATEM is off: SoftPresenter connects to nothing until sp atem on. Its address is kept.",
-            }))
-        }
         Some("check") => check(atem),
-        Some("audio") if rest.is_empty() => audio(atem),
-        Some("allow") => switches(atem, rest, true),
-        Some("forbid") => switches(atem, rest, false),
-        Some("keyer") => keyer(atem, rest),
-        Some("help") => Err(USAGE.to_owned()),
-        Some(_) => {
-            let words: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-            let action = atem.action(&words)?;
-            let said = action.said();
-            atem.act(action)?;
-            Ok(Reply::done(format!("Sent to the ATEM: {said}.")))
-        }
+        Some("audio") if args.len() == 2 => audio(atem),
+        _ => change_of(atem, args).and_then(|change| carry_out(atem, change)),
     }
 }
