@@ -5,12 +5,13 @@
 //! (by the caller, before [`App::dry_run`]; a refusal there is marked `policy`), and nothing is
 //! carried out, kept by a key, asked about or shown in the window.
 //!
-//! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist, song
-//!   and library rows):
+//! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist, song,
+//!   library and slide rows):
 //!   its plan is made, as when it is sent, and said: what it would change, in words
 //!   (`data.plan`) and in `data.changed` as the real call's reply names it, or the very refusal
-//!   the command would get, with its code. Only the real call knows a new item's id, reads a
-//!   song again whose file changed outside the app, or puts a song's new title into the
+//!   the command would get, with its code. Only the real call knows a new item's id, the id a
+//!   new slide or copy gets (and so the revision of its song, which the plan leaves out), reads
+//!   a song again whose file changed outside the app, or puts a song's new title into the
 //!   playlists before it starts; `data.changed` can differ by those.
 //! - `policy`, for every other row: what needs no change is looked at, the things it names, if
 //!   it depends on them as they were read (`if_rev`), and that the things it names are there.

@@ -194,6 +194,21 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     differs from the dry run's: an arrangement (`song arrangement … set` with a new name, and
     `chorus-after`, `song words` or `song text` when they make the song's automatic
     arrangement), and the slides and groups `song words` or `song text` add.
+
+    A song's slides changed are planned the same way: `slide text`, `style`, `frame`, `add`
+    (with words, `--blank` or `--media`), `delete`, `duplicate`, `move`, `group`, `label`,
+    `notes`, `enable`, `disable`, `checked`, `hotkey`, `transition`, `go-next`, `template`,
+    `media`, `macro`, `timer` and `web`, and Edit Words opened (`view words`). `data.plan` has
+    the song as found (`id`, `title`, `rev`), the `slides` it changes (by number) with what it
+    sets, and `on_screen`: what the screens do while a slide of the song is on them (`now`;
+    `when_shown`, for a change to the objects of the slide on screen with Live Edit off;
+    `taken_off`, when the song no longer has a slide at its place), or null. `data.changed` names
+    each slide deleted, copied or moved, then the song with the `rev` it would have. A slide,
+    group or web page box the change makes gets its id only as it is made, so a copied slide is
+    named without its `id`, and the song without its `rev`, when the change makes one (`slide
+    add`, `duplicate`, `web`, and `group` with a new group). Several slides moved to where they
+    are already name nothing, nor does Edit Words. As for a song, one whose file changed outside
+    SoftPresenter is read again by the real call first.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.

@@ -10,7 +10,7 @@
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
 //! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
-//! song and library rows have no other arm. The show's handlers keep theirs for the words none
+//! song, library and slide rows have no other arm. The show's handlers keep theirs for the words none
 //! of its rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used,
 //! as ever) and for its rows not on plan yet (`go --aim`, `words show`, `announce SONG`…); a
 //! move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
@@ -61,6 +61,7 @@ pub enum Step {
     Playlist(super::playlists::Planned),
     Show(super::show::Planned),
     Song(super::songs::Planned),
+    Slides(super::slides::Planned),
 }
 
 impl Plan {
@@ -72,6 +73,7 @@ impl Plan {
             Step::Playlist(planned) => planned.words(),
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
+            Step::Slides(planned) => planned.words(),
         }
     }
 
@@ -81,6 +83,7 @@ impl Plan {
             Step::Playlist(planned) => planned.data(),
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
+            Step::Slides(planned) => planned.data(),
         }
     }
 
@@ -95,6 +98,7 @@ impl Plan {
             // A live move keeps nothing (`data.changed` names no song, playlist or screen).
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
+            Step::Slides(planned) => planned.changed(),
         }
     }
 }
@@ -235,6 +239,31 @@ mod tests {
         "playlist.item-show-with",
         "song.text-file",
         "song.keep",
+        "slide.text",
+        "slide.style",
+        "slide.frame",
+        "slide.add",
+        "slide.add-blank",
+        "slide.add-media",
+        "slide.delete",
+        "slide.duplicate",
+        "slide.move",
+        "slide.group",
+        "slide.label",
+        "slide.notes",
+        "slide.enable",
+        "slide.disable",
+        "slide.checked",
+        "slide.hotkey",
+        "slide.transition",
+        "slide.go-next",
+        "slide.template",
+        "slide.media",
+        "slide.macro",
+        "slide.timer",
+        "slide.web",
+        "slide.web-off",
+        "view.words",
     ];
 
     /// The rows that change something and aren't on plan and apply yet, by area. A row added
@@ -259,7 +288,12 @@ mod tests {
         // rewrites every song's file. `catalog add` and `catalog use-newer`: they read the
         // catalog's index, which is read from disk the first time and kept (`&mut` in effect).
         (Area::Songs, 9),
-        (Area::Slides, 36),
+        // The objects of a slide, a prop, a theme's template or a stage layout (`object add|set|
+        // delete|duplicate|order|rename|hide|lock|build …`, `add-web`, `set-url`): each is found
+        // by opening its target as its editor opens it (`App::open_objects`, `&mut`: a song is
+        // read again as it is found), and `object add` of a picture copies it into the app's
+        // pictures as it is made, so a plan, which takes the app as it is, can't find them yet.
+        (Area::Slides, 11),
         // `playlist passage`: a passage is read through the Bible shelf, which loads each
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
         // read one yet.

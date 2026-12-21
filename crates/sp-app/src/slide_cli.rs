@@ -61,20 +61,19 @@ fn item_words(words: &[String], with_slide: bool) -> Option<Result<ItemWords, St
 }
 
 impl crate::App {
-    /// `slide SONG N`, `slide text …`, `slide style …`, `slide frame …`.
+    /// `slide SONG N`, `slide item …`, `slide style keys`, `slide link …`. (A slide changed,
+    /// `slide text|style|frame|add|delete|move …`, is carried out by plan and apply:
+    /// `commands::slides`.)
     pub(crate) fn ctl_slide(&mut self, args: &[String]) -> Result<Reply, String> {
         // `slide SONG N` reads a slide whatever the song is called: no change is said in two
         // words, so a song named Timer, Macro or Text is read, not taken for a change.
         if reads_a_slide(args) {
             return self.ctl_slide_show(args.get(1..).unwrap_or_default());
         }
-        if let Some(result) = self.ctl_slide_change(args) {
-            return result;
-        }
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("text") => self.ctl_slide_text(args.get(2..).unwrap_or_default()),
-            Some("style") => self.ctl_slide_style(args.get(2..).unwrap_or_default()),
-            Some("frame") => self.ctl_slide_frame(args.get(2..).unwrap_or_default()),
+        let first = |at: usize| args.get(at).map(|w| w.to_lowercase());
+        match first(1).as_deref() {
+            // The settings `slide style` takes, whatever words follow.
+            Some("style") if first(2).as_deref() == Some("keys") => Ok(Reply::done(STYLE_KEYS.trim_end())),
             Some("link") => self.ctl_slide_link(args.get(2..).unwrap_or_default()),
             Some(_) => self.ctl_slide_show(args.get(1..).unwrap_or_default()),
             None => Err(SLIDE_USAGE.to_owned()),
@@ -346,159 +345,6 @@ impl crate::App {
             "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "macros": ran, "advance": slide.advance,
         });
         Ok((lines.join("\n"), data))
-    }
-
-    /// `slide text SONG N [OBJECT] WORDS`: one object's words. `\n` in WORDS is a line break.
-    fn ctl_slide_text(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "slide text SONG N [OBJECT] WORDS   (\\n in WORDS starts a new line)";
-        let (song, number, object, words) = match args {
-            [song, number, words] => (song, number, None, words),
-            [song, number, object, words] => (song, number, Some(object.as_str()), words),
-            _ => return Err(usage.to_owned()),
-        };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let index = slide_number(number, &presentation)?;
-        let (_, slide) = presentation.slide(index).ok_or("No such slide.")?;
-        let which = find_object(slide, object)?;
-        let words = words.replace("\\n", "\n");
-        let words = sp_model::decode_html_references(&words);
-        let mut changed = slide.clone();
-        if !matches!(changed.objects[which].kind, ObjectKind::Text { .. }) {
-            return Err(format!("Object {} has no words.", which + 1));
-        }
-        changed.objects[which].set_text(&words);
-        let name = object_name(&changed.objects[which]);
-        let song = presentation.with_slide(index, changed).ok_or("No such slide.")?;
-        let held = self.edit_slides(at, song, &[index]);
-        Ok(held_off_screens(
-            Reply::done(format!(
-                "{}, slide {}: {name} now says \"{}\".",
-                presentation.title,
-                index + 1,
-                words.replace('\n', " / ")
-            )),
-            held,
-        ))
-    }
-
-    /// `slide style SONG N|all [OBJECT] key=value … | reset`.
-    fn ctl_slide_style(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage =
-            "slide style SONG N|all [OBJECT] key=value … [--chars FROM-TO]   (or reset; settings: slide style keys)";
-        if args.first().is_some_and(|w| w.eq_ignore_ascii_case("keys")) {
-            return Ok(Reply::done(STYLE_KEYS.trim_end()));
-        }
-        let [song, which, rest @ ..] = args else { return Err(usage.to_owned()) };
-        let (rest, chars) = take_chars(rest)?;
-        let rest = &rest[..];
-        if rest.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let slides: Vec<usize> = if which.eq_ignore_ascii_case("all") {
-            (0..presentation.slide_count()).collect()
-        } else {
-            vec![slide_number(which, &presentation)?]
-        };
-        // An object named first, unless the first word is a setting or reset.
-        let (object, settings) = match rest {
-            [first, more @ ..] if !first.contains('=') && !first.eq_ignore_ascii_case("reset") => {
-                (Some(first.as_str()), more)
-            }
-            _ => (None, rest),
-        };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let mut song = presentation.as_ref().clone();
-        let mut said = Vec::new();
-        let mut touched = Vec::new();
-        for index in &slides {
-            let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
-            let mut changed = slide.clone();
-            // With all the slides, one without that object is passed over.
-            let which = if slides.len() > 1 {
-                find_object_if_there(&changed, object)?
-            } else {
-                Some(find_object(&changed, object)?)
-            };
-            let Some(which) = which else { continue };
-            touched.push(*index);
-            let ObjectKind::Text { text, style, spans } = &mut changed.objects[which].kind else {
-                return Err(format!("Object {} has no words to style.", which + 1));
-            };
-            said = match chars {
-                Some((from, to)) => style_words(text.chars().count(), spans, from, to, settings)?,
-                None => apply_settings(style, settings)?,
-            };
-            song = song.with_slide(*index, changed).ok_or("No such slide.")?;
-        }
-        if said.is_empty() {
-            return Err("No slide has that object.".to_owned());
-        }
-        let place = if slides.len() > 1 { "every slide".to_owned() } else { format!("slide {}", slides[0] + 1) };
-        let held = self.edit_slides(at, song, &touched);
-        Ok(held_off_screens(Reply::done(format!("{}, {place}: {}.", presentation.title, said.join(", "))), held))
-    }
-
-    /// `slide frame SONG N|all OBJECT x=… y=… w=… h=…`: where an object sits, in the slide's
-    /// pixels; with `all`, on every slide that has that object.
-    fn ctl_slide_frame(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "slide frame SONG N|all OBJECT x=… y=… w=… h=…   (or reset, back to the theme's place)";
-        let [song, number, object, settings @ ..] = args else { return Err(usage.to_owned()) };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let every = number.eq_ignore_ascii_case("all");
-        let slides: Vec<usize> =
-            if every { (0..presentation.slide_count()).collect() } else { vec![slide_number(number, &presentation)?] };
-        let theme = self.theme_of(at).clone();
-        let reset = settings.iter().any(|w| w.eq_ignore_ascii_case("reset"));
-        let mut song = presentation.as_ref().clone();
-        let mut last = None;
-        let mut touched = Vec::new();
-        for index in &slides {
-            let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
-            // With all the slides, one without that object is passed over.
-            let which = if every {
-                find_object_if_there(slide, Some(object))?
-            } else {
-                Some(find_object(slide, Some(object))?)
-            };
-            let Some(which) = which else { continue };
-            touched.push(*index);
-            let mut changed = slide.clone();
-            let placed = theme.place_on(slide, slide.objects[which].role.as_ref());
-            let target = &mut changed.objects[which];
-            target.frame = if reset { None } else { Some(set_frame(target.frame.unwrap_or(placed), settings)?) };
-            last = Some((object_name(target), target.frame.unwrap_or(placed), *index));
-            song = song.with_slide(*index, changed).ok_or("No such slide.")?;
-        }
-        let Some((name, frame, index)) = last else { return Err("No slide has that object.".to_owned()) };
-        let held = self.edit_slides(at, song, &touched);
-        // Said, though not refused: a box partly or wholly off the slide.
-        let (slide_w, slide_h) = (sp_model::SLIDE_WIDTH, sp_model::SLIDE_HEIGHT);
-        let outside = frame.x + frame.w <= 0.0 || frame.y + frame.h <= 0.0 || frame.x >= slide_w || frame.y >= slide_h;
-        let partly = frame.x < 0.0 || frame.y < 0.0 || frame.x + frame.w > slide_w || frame.y + frame.h > slide_h;
-        let warning = if outside {
-            format!(" It is off the slide ({slide_w:.0} x {slide_h:.0}), so it won't show.")
-        } else if partly {
-            format!(" Part of it is off the slide ({slide_w:.0} x {slide_h:.0}).")
-        } else {
-            String::new()
-        };
-        let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        Ok(held_off_screens(
-            Reply::done(format!(
-                "{}, {place}: {name} at x={:.0} y={:.0} w={:.0} h={:.0}.{warning}",
-                presentation.title, frame.x, frame.y, frame.w, frame.h
-            )),
-            held,
-        ))
     }
 
     /// `slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH |
@@ -797,7 +643,7 @@ pub fn find_object(slide: &Slide, typed: Option<&str>) -> Result<usize, String> 
 
 /// For a change made to every slide: the object on this one, `None` where it has none (the
 /// slide is passed over); a name that fits several objects is refused all the same.
-fn find_object_if_there(slide: &Slide, typed: Option<&str>) -> Result<Option<usize>, String> {
+pub(crate) fn find_object_if_there(slide: &Slide, typed: Option<&str>) -> Result<Option<usize>, String> {
     match typed.map(str::trim).filter(|t| !t.is_empty()) {
         Some(typed) => crate::commands::objects::find_if_there(&slide.objects, typed, "This slide"),
         None => Ok(find_object(slide, None).ok()),
@@ -821,9 +667,9 @@ pub fn parse_color(typed: &str) -> Option<Rgba> {
 
 /// Takes `--chars FROM-TO` (or `--chars=FROM-TO`) out of a command's words: the characters of
 /// the words to style, counted from 0 with TO not included, as the saved file counts them.
-type Chars = Option<(usize, usize)>;
+pub(crate) type Chars = Option<(usize, usize)>;
 
-fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
+pub(crate) fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
     let mut kept = Vec::new();
     let mut range = None;
     let mut words = words.iter();
@@ -852,7 +698,7 @@ fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
 /// Styles the characters from `from` to `to` of words `length` characters long: the settings
 /// a word can have (font, size, weight, italic, underline, strike, colour) go to a span there,
 /// `key=reset` clears one, and `reset` alone clears them all. Anything else is the box's.
-fn style_words(
+pub(crate) fn style_words(
     length: usize,
     spans: &mut Vec<sp_model::TextSpan>,
     from: usize,
