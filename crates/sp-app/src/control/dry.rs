@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::revs::Reader;
 use super::{Reply, find_by_id, forget_noted, playlist_order_words, refusal_of};
-use crate::commands::catalog::{CATALOG, Kind, Param, Spec};
+use crate::commands::catalog::{CATALOG, Kind, Param, Reach, Spec};
 use crate::commands::codes::Code;
 use crate::commands::perform::{Refusal, planned};
 use crate::commands::render;
@@ -57,6 +57,9 @@ impl crate::App {
     /// the playlists' order sent with it), then its plan, made as when it is sent.
     fn dry_run_planned(&self, parsed: &Parsed, if_rev: Option<&Value>, asks_first: bool, reader: Reader) -> Reply {
         let spec = parsed.spec;
+        if let Some(refused) = computers_alone(parsed, reader) {
+            return refused;
+        }
         if let Some(refused) = self.refused_by_if_rev(if_rev, reader) {
             return refused;
         }
@@ -214,6 +217,31 @@ pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
     marked(Reply::refused(code, text.into()), KIND)
 }
 
+/// A row that is the computer's alone, planned for a page or an assistant: refused as the
+/// decision refuses it, here too. The decision refuses it first; this holds even if it didn't,
+/// for a plan may read at the computer (`song text SONG FILE` reads its file), and nothing marks
+/// a dry run as a page's or an assistant's while its plan is made (`App::only_at_the_computer`
+/// guards their real calls).
+fn computers_alone(parsed: &Parsed, reader: Reader) -> Option<Reply> {
+    use crate::commands::policy::{Principal, Refusal as Refused, Why, allowed};
+    if parsed.spec.reach != Reach::Computer {
+        return None;
+    }
+    Some(match reader {
+        Reader::Computer => return None,
+        Reader::Page { role, via } => {
+            let refusal = allowed(Principal::Page { role, via }, parsed.spec, parsed)
+                .err()
+                .unwrap_or(Refused { code: Code::RefusedHere, why: Why::Command(parsed.spec.words.join(" ")) });
+            refused(refusal.code, refusal.words())
+        }
+        Reader::Assistant { full: true, .. } => refused(Code::RefusedHere, crate::mcp::policy::AT_THE_COMPUTER),
+        Reader::Assistant { full: false, .. } => {
+            refused(Code::RefusedAssistant, "That is done at the computer, never by an AI assistant.")
+        }
+    })
+}
+
 /// A param without its `Optional` and `AfterKey`.
 /// Whether a command the computer's own user sends would be refused for want of its yes: a row
 /// that takes `--yes` (what can't be undone: a delete, a disconnect, a mixer scene), sent without
@@ -314,6 +342,40 @@ mod tests {
         assert!(looked("timer.new").is_empty());
         assert_eq!(looked("timer.start"), ["timer"]);
         assert!(looked("slide.timer").iter().all(|key| *key != "timer"), "a slide's timer may be off");
+    }
+
+    /// A row that is the computer's alone, its plan made in a dry run (`song text SONG FILE`
+    /// reads its file): refused to every page and assistant before it is planned, whatever the
+    /// decision before it said; the computer's own user is let by, and so is every page with
+    /// a row open to it.
+    #[test]
+    fn a_dry_run_of_the_computers_own_row_is_refused_to_a_page_or_an_assistant() {
+        use crate::remote::policy::{Role, Via};
+        let typed = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
+        let file = planned(&typed(&["song", "text", "River", "/etc/hosts"])).expect("a planned row");
+        assert_eq!((file.spec.id, file.spec.reach), ("song.text-file", Reach::Computer));
+        assert!(computers_alone(&file, Reader::Computer).is_none());
+        let mut readers = Vec::new();
+        for role in [Role::Control, Role::Buttons, Role::Room, Role::Main, Role::Read] {
+            for via in [Via::Password, Via::Paired, Via::Deck] {
+                readers.push(Reader::Page { role, via });
+            }
+        }
+        for full in [false, true] {
+            for (allowed, screens) in [(false, false), (true, false), (true, true)] {
+                readers.push(Reader::Assistant { switches: crate::mcp::Switches { allowed, screens }, full });
+            }
+        }
+        for reader in readers {
+            let refusal = computers_alone(&file, reader).unwrap_or_else(|| panic!("{reader:?} let by"));
+            assert!(!refusal.ok, "{reader:?}");
+            let code = refusal.code.as_deref().unwrap_or_default();
+            assert!(code.starts_with("refused_"), "{reader:?}: {code}");
+            assert_eq!(refusal.data["dry_run"], KIND, "{reader:?}");
+        }
+        let rename = planned(&typed(&["song", "rename", "River", "to", "Rivers"])).expect("a planned row");
+        let page = Reader::Page { role: Role::Control, via: Via::Paired };
+        assert!(computers_alone(&rename, page).is_none(), "a row open to pages");
     }
 
     /// A refusal before the command is read is marked as a dry run's too.

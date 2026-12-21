@@ -53,8 +53,8 @@ pub(crate) trait Shelf {
     /// The refusal of a file read at the computer for a page or an assistant.
     fn file_at_the_computer(&self) -> Result<(), String>;
     /// Reads a song's file again when it changed outside the app, as finding it by its name
-    /// does (`App::find_song`).
-    fn read_again(&mut self, at: usize);
+    /// does (`App::find_song`): whether it was read again.
+    fn read_again(&mut self, at: usize) -> bool;
     /// A song changed through the window's own change for it.
     fn put(&mut self, at: usize, put: Put);
     /// A song deleted, as the window deletes it.
@@ -97,8 +97,8 @@ impl Shelf for crate::App {
         self.only_at_the_computer(crate::remote::policy::AtComputer::SongWordsFile)
     }
 
-    fn read_again(&mut self, at: usize) {
-        self.freshen(at, false);
+    fn read_again(&mut self, at: usize) -> bool {
+        self.freshen(at, false)
     }
 
     fn put(&mut self, at: usize, put: Put) {
@@ -688,6 +688,36 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
     Ok((edit.0, edit.1, true))
 }
 
+/// After any planned row's plan is refused, in a real call (never a dry run): each song its
+/// words name (a param that is a song, `go SONG N` and `song rename SONG to TITLE` alike) read
+/// again if its file changed outside the app, as finding it by its name reads it
+/// (`App::find_song`), so what the file gained (a group, an arrangement, a slide) is found.
+/// Whether one was read again, for the row to be planned once more (`App::perform`); a song not
+/// found, or one whose file is as it was, reads nothing.
+pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed) -> bool {
+    use super::catalog::{Kind, Param};
+    let Ok(params) = super::structured::params_of(parsed.spec, &parsed.words) else { return false };
+    let mut named = Vec::new();
+    for param in parsed.spec.params {
+        let mut param = param;
+        while let Param::Optional(inner) | Param::AfterKey(inner) = param {
+            param = *inner;
+        }
+        if let Param::Name { key, of: Kind::Song } = param
+            && let Some(typed) = params.get(*key).and_then(Value::as_str)
+        {
+            named.push(typed.to_owned());
+        }
+    }
+    let mut read = false;
+    for typed in named {
+        if let Ok(at) = shelf.song(&typed) {
+            read |= shelf.read_again(at);
+        }
+    }
+    read
+}
+
 pub(crate) const ARRANGEMENT_USAGE: &str = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
 
 /// An edit worked out from the song as it is (`song`, at `at`), as its handler worked it out:
@@ -1130,6 +1160,10 @@ fn shelving(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<Shelving, 
                     let index = shelf.song(typed)?;
                     let title = title_of(shelf, index);
                     let key = ready(shelf)?.song_keys.get(index).cloned().unwrap_or_default();
+                    // A song named twice is taken out once, as `add` puts it in once.
+                    if taken.iter().any(|(had, _)| *had == key) {
+                        continue;
+                    }
                     if have.contains(&key) {
                         have.retain(|kept| *kept != key);
                         taken.push((key, title));
@@ -1395,12 +1429,12 @@ mod tests {
             Ok(())
         }
 
-        fn read_again(&mut self, at: usize) {
+        fn read_again(&mut self, at: usize) -> bool {
             self.read_again.push(at);
-            if let Some(place) = self.outside.iter().position(|(song, _)| *song == at) {
-                let (_, read) = self.outside.remove(place);
-                self.show.replace_presentation(at, read);
-            }
+            let Some(place) = self.outside.iter().position(|(song, _)| *song == at) else { return false };
+            let (_, read) = self.outside.remove(place);
+            self.show.replace_presentation(at, read);
+            true
         }
 
         /// As the window's own changes make them (`App::handle_songs` and the rest): a theme or
@@ -1801,10 +1835,7 @@ mod tests {
             ),
             (&["library", "add", "River"], "library add SONG… to LIBRARY"),
             (&["library", "remove", "River", "from", "Hymns"], "River isn't in Hymns."),
-            (
-                &["library", "remove", "Amazing Grace", "Amazing Grace", "from", "Hymns"],
-                "Amazing Grace isn't in Hymns.",
-            ),
+            (&["library", "remove", "Amazing Grace", "River", "from", "Hymns"], "River isn't in Hymns."),
             (&["library", "open", "Choir"], "Choir"),
         ] {
             let why = plan_on(&bench, &parsed(words)).expect_err("refused");
@@ -1859,6 +1890,78 @@ mod tests {
         let (moved, text) = refused(&mut bench, planned, "library");
         assert_eq!(moved, json!(["song"]));
         assert!(text.starts_with("River changed"), "{text}");
+    }
+
+    /// A song named twice in one `library remove` is taken out once, as `library add` puts it in
+    /// once; one that isn't in the library still refuses them all.
+    #[test]
+    fn a_song_named_twice_is_taken_out_of_a_library_once() {
+        let mut bench = a_bench();
+        let twice = parsed(&["library", "remove", "Amazing Grace", "Amazing Grace", "from", "Hymns"]);
+        let planned = plan_on(&bench, &twice).expect("planned");
+        let Change::Library(Shelving::Remove { taken, .. }) = &planned.change else { panic!("a remove") };
+        assert_eq!(taken.len(), 1, "{taken:?}");
+        apply_on(&mut bench, planned, command(&twice)).expect("carried out");
+        assert!(library(&bench, "Hymns").is_empty());
+    }
+
+    /// A song row refused for what its song holds, in a real call: the song is read again when
+    /// its file changed outside the app, as its command read it before looking inside it, and the
+    /// row planned once more finds what the file added. Every planned row that names a song
+    /// finds it so; a row that names none, or a song that isn't there, reads nothing.
+    #[test]
+    fn a_song_refused_for_what_it_holds_is_read_again_and_planned_once_more() {
+        let mut bench = a_bench();
+        let mut outside = (*bench.show.presentations()[RIVER]).clone();
+        let first = outside.groups[0].id;
+        let evening = Uuid::from_u128(11);
+        outside.arrangements.push(sp_model::Arrangement {
+            id: evening,
+            name: "Evening".to_owned(),
+            groups: vec![first],
+            auto: false,
+        });
+        bench.outside.push((RIVER, Arc::new(outside)));
+        let use_it = parsed(&["song", "arrangement", "River", "use", "Evening"]);
+        assert!(plan_on(&bench, &use_it).is_err(), "not in River as the app has it");
+        assert!(read_again_named(&mut bench, &use_it), "River's file changed outside the app");
+        let planned = plan_on(&bench, &use_it).expect("found once River is read again");
+        apply_on(&mut bench, planned, command(&use_it)).expect("carried out");
+        assert_eq!(song(&bench, RIVER).arrangement, Some(evening));
+        // Nothing has changed outside since: nothing new is read.
+        assert!(!read_again_named(&mut bench, &use_it));
+        // Each planned row that names a song finds it to read again.
+        let file = std::env::temp_dir().join("words.txt").to_string_lossy().into_owned();
+        for words in [
+            &["song", "rename", "River", "to", "Rivers"][..],
+            &["song", "theme", "River", "Dark"],
+            &["song", "transition", "River", "cut"],
+            &["song", "info", "River", "artist=Ann"],
+            &["song", "loop", "River", "on"],
+            &["song", "words", "River", "[Verse 1]\nNew"],
+            &["song", "text", "River", file.as_str()],
+            &["song", "arrangement", "River", "set", "Short", "Chorus"],
+            &["song", "arrangement", "River", "delete", "Short"],
+            &["song", "arrangement", "River", "chorus-after"],
+            &["song", "delete", "River", "--yes"],
+            &["song", "keep", "River"],
+            &["catalog", "keep-mine", "River"],
+        ] {
+            bench.read_again.clear();
+            let words = parsed(words);
+            assert!(words.spec.run.is_some(), "{}", words.spec.id);
+            read_again_named(&mut bench, &words);
+            assert_eq!(bench.read_again, [RIVER], "{}", words.spec.id);
+        }
+        for words in [
+            &["song", "arrangement", "Nowhere", "use", "Evening"][..],
+            &["library", "add", "River", "to", "Youth"],
+            &["library", "remove", "River", "from", "Youth"],
+        ] {
+            bench.read_again.clear();
+            assert!(!read_again_named(&mut bench, &parsed(words)), "{words:?}");
+            assert!(bench.read_again.is_empty(), "{words:?}: nothing read again");
+        }
     }
 
     /// `song text SONG FILE` reads its file at the computer when it is planned, a dry run's plan

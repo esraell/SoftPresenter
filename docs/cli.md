@@ -188,8 +188,9 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     with the `rev` it would have, or `removed`, then each playlist whose items would change
     (the song's new title in them). It names nothing for a change that leaves the song as it is
     (a theme it has already), nor for a library. A song whose file changed outside SoftPresenter
-    is read again by the real call first, and the change is worked out from what was read.
-    What a change makes anew gets an id of its own each time, so the real call's `rev` then
+    is read again by the real call first, and the change is worked out from what was read; a
+    dry run refused for what the song holds (an arrangement or group added in the file) may
+    then go through. What a change makes anew gets an id of its own each time, so the real call's `rev` then
     differs from the dry run's: an arrangement (`song arrangement … set` with a new name, and
     `chorus-after`, `song words` or `song text` when they make the song's automatic
     arrangement), and the slides and groups `song words` or `song text` add.
