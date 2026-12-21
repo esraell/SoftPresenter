@@ -404,7 +404,13 @@ impl crate::App {
                 };
                 let Some(target) = ask.target() else {
                     // Not found: refused as the command would be, and nothing is asked.
-                    let mut checked = self.dry_run(args, None, false, reader);
+                    // (A Bible that isn't here is answered in the words below, not its plan's.)
+                    let bible = args.first().is_some_and(|word| word.eq_ignore_ascii_case("bible"));
+                    let mut checked = if bible {
+                        self.dry_run_unplanned(args, None, false, reader)
+                    } else {
+                        self.dry_run(args, None, false, reader)
+                    };
                     if let Some(fields) = checked.data.as_object_mut() {
                         fields.remove("dry_run");
                     }

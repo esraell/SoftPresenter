@@ -323,18 +323,29 @@ impl crate::App {
                     // question it would ask, and no token: nothing is asked.
                     let in_window =
                         |app: &Self, kind| app.dry_run_window_yes(kind, &request.args, session.as_ref(), reader);
-                    match policy::decide_at(switches, full, &request.args, &unasked) {
-                        Ok(kind) => in_window(self, kind)
-                            .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), false, reader)),
+                    // An assistant's `screen set` is carried out by its own rules
+                    // (`mcp_screen_setup`), never by its row's plan: it is checked, not planned.
+                    let tried = |app: &Self, kind, asks_first| match kind {
+                        policy::Kind::SetsUp => {
+                            app.dry_run_unplanned(&request.args, request.if_rev.as_ref(), asks_first, reader)
+                        }
+                        _ => app.dry_run(&request.args, request.if_rev.as_ref(), asks_first, reader),
+                    };
+                    // An assistant's, while it is planned as while it is carried out: what it may
+                    // not change is refused in its plan.
+                    self.mcp_call = true;
+                    let answer = match policy::decide_at(switches, full, &request.args, &unasked) {
+                        Ok(kind) => in_window(self, kind).unwrap_or_else(|| tried(self, kind, false)),
                         Err(_) if let Ok(kind) = policy::decide_at(switches, full, &request.args, &asked) => {
-                            in_window(self, kind)
-                                .unwrap_or_else(|| self.dry_run(&request.args, request.if_rev.as_ref(), true, reader))
+                            in_window(self, kind).unwrap_or_else(|| tried(self, kind, true))
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
                             crate::control::dry::refused(code, why)
                         }
-                    }
+                    };
+                    self.mcp_call = false;
+                    answer
                 }
             };
             if !answer.ok && answer.code.as_deref() != Some(Code::NotReady.word()) {

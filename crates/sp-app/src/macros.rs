@@ -105,25 +105,6 @@ pub fn macro_said(macros: &[Macro], id: Uuid) -> String {
     tf("tools.step.macro", "Run Macro: {name}", &[("name", name)])
 }
 
-/// What an action does, in words, given the names of what it names, always in English: for the
-/// command line, which speaks English whatever the window's language. The window says it with
-/// [`said`].
-#[allow(clippy::too_many_arguments)]
-pub fn describe(
-    action: &ShowAction,
-    message_name: impl Fn(Uuid) -> Option<String>,
-    prop_name: impl Fn(Uuid) -> Option<String>,
-    timer_name: impl Fn(Uuid) -> Option<String>,
-    song_name: impl Fn(&str) -> Option<String>,
-    media_name: impl Fn(Uuid) -> Option<String>,
-    media_playlist_name: impl Fn(Uuid) -> Option<String>,
-    version_name: impl Fn(Uuid) -> Option<String>,
-) -> String {
-    crate::i18n::with_language(crate::i18n::Language::English, || {
-        said(action, message_name, prop_name, timer_name, song_name, media_name, media_playlist_name, version_name)
-    })
-}
-
 /// What an action does, in words, in the window's language, given the names of what it names.
 /// Something it names that is gone is said plainly ("a presentation no longer in the library"), so the
 /// step can be seen to need changing.
@@ -422,24 +403,24 @@ mod tests {
         let words: Vec<String> = start
             .actions
             .iter()
-            .map(|action| describe(action, |_| None, |_| None, named, |_| None, |_| None, |_| None, |_| None))
+            .map(|action| said(action, |_| None, |_| None, named, |_| None, |_| None, |_| None, |_| None))
             .collect();
         assert_eq!(words, ["Clear All", "Start Timer: Countdown", "Audience Screens On"]);
         let loop_list = Uuid::new_v4();
         let announce = ShowAction::Announce { what: Announced::MediaPlaylist { id: loop_list } };
         let playlist = |id: Uuid| (id == loop_list).then(|| "Announcements".to_owned());
         assert_eq!(
-            describe(&announce, |_| None, |_| None, |_| None, |_| None, |_| None, playlist, |_| None),
+            said(&announce, |_| None, |_| None, |_| None, |_| None, |_| None, playlist, |_| None),
             "Play on the Announcements Layer: Announcements"
         );
         // Something a step names that has gone is said plainly.
         let song = ShowAction::Announce { what: Announced::Song { key: "41".to_owned() } };
         assert_eq!(
-            describe(&song, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),
+            said(&song, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),
             "Play on the Announcements Layer: (a presentation no longer in the library)"
         );
         assert_eq!(
-            describe(&start.actions[1], |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),
+            said(&start.actions[1], |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),
             "Start Timer: (a timer that has been deleted)"
         );
         // A theme version's steps, by the version's name.
@@ -453,7 +434,7 @@ mod tests {
         ];
         let words: Vec<String> = steps
             .iter()
-            .map(|step| describe(step, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, version))
+            .map(|step| said(step, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, version))
             .collect();
         assert_eq!(
             words,

@@ -373,10 +373,11 @@ the tools keep:
   the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist, song,
-  library, slide or settings change it is planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
-  with the playlist, song or library) and in `data.changed`, as the real call's reply would name it but for what
+  library, slide or settings change, and most media, timer, message, macro, screen and Bible page changes, it is
+  planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
+  with the thing changed) and in `data.changed`, as the real call's reply would name it but for what
   only the real call knows, such as a new item's id, with `dry_run: "plan"`; for any other
-  command, and a refusal by the level chosen, `dry_run: "policy"` ([what each kind looks at,
+  command (an assistant's own `screen set` too), and a refusal by the level chosen, `dry_run: "policy"` ([what each kind looks at,
   and what a plan can't know](cli.md#the-basics)). One that would wait on the person's yes in
   the window is told `needs_confirmation`, with the question and no token
   ([above](#what-cant-be-undone-a-yes-in-the-window)).

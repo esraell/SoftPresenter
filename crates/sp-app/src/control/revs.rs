@@ -179,6 +179,13 @@ pub(crate) fn playlists_changed(before: &[crate::service::Service], after: &[cra
     compared(Kind::Playlist, before, after, name, |list| &list.name, crate::service::Service::rev)
 }
 
+/// The screens made, changed or removed between two lists of them, as `data.changed` names them:
+/// a dry run's preview names them the same way.
+pub(crate) fn screens_changed(before: &[crate::screens::Screen], after: &[crate::screens::Screen]) -> Vec<Value> {
+    let id = |screen: &crate::screens::Screen| screen.id.to_string();
+    compared(Kind::Screen, before, after, id, |screen| &screen.name, rev_of)
+}
+
 /// The songs made, changed or put back since `before` (a version of the song replaced in the
 /// show is a change), then those removed. `listed` says which places are songs at all (not a
 /// Bible passage the app made).
@@ -294,14 +301,7 @@ impl crate::App {
         ));
         if let Some(state) = state {
             found.extend(playlists_changed(&before.playlists, &state.services.list));
-            found.extend(compared(
-                Kind::Screen,
-                &before.screens,
-                &state.screens,
-                |screen| screen.id.to_string(),
-                |screen| &screen.name,
-                rev_of,
-            ));
+            found.extend(screens_changed(&before.screens, &state.screens));
             found.extend(compared(
                 Kind::Layout,
                 &before.layouts,

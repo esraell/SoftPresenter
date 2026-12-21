@@ -3267,10 +3267,7 @@ impl crate::App {
                     .to_owned())
             }),
             "stage" => on_off(args.get(1)).map(|on| self.stage_on(on)),
-            "identify" => on_off(args.get(1)).map(|on| {
-                self.with_state(|state| state.identify = on);
-                Reply::done(if on { "Identifying the screens." } else { "Stopped identifying the screens." })
-            }),
+            "identify" => self.ctl_test(args),
             "view" => self.ctl_view(args.get(1).map(String::as_str).unwrap_or("")),
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
@@ -4053,10 +4050,15 @@ impl crate::App {
         args.get(1).is_some_and(|w| newer.iter().any(|word| w.eq_ignore_ascii_case(word)))
     }
 
-    /// What a slide or macro action does, in words.
+    /// What a slide or macro action does, in words, in English.
     pub(crate) fn action_words(&self, action: &sp_model::ShowAction) -> String {
+        crate::i18n::with_language(crate::i18n::Language::English, || self.action_said(action))
+    }
+
+    /// The same in the window's language, as the window says it.
+    pub(crate) fn action_said(&self, action: &sp_model::ShowAction) -> String {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return String::new() };
-        crate::macros::describe(
+        crate::macros::said(
             action,
             |id| state.messages.iter().find(|x| x.id == id).map(|x| x.name.clone()),
             |id| state.props.iter().find(|x| x.id == id).map(|x| x.name.clone()),
@@ -5305,42 +5307,16 @@ impl crate::App {
         }
     }
 
+    /// `message set …`, and `message …` in words none of its rows fits (`message`, `message
+    /// foo`), read and carried out by the same two halves as its other rows
+    /// (`commands::messages`).
     fn ctl_message(&mut self, args: &[String]) -> Result<Reply, String> {
-        if let Some(result) = self.ctl_message_make(args) {
-            return result;
+        if crate::commands::messages::sets(args) {
+            return self.message_set(args.get(2..).unwrap_or_default());
         }
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.messages.iter().map(|m| m.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.messages.iter().map(|m| m.id).collect();
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("show") => {
-                let at = find_by_id("message", &names, &ids, &rest(args, 2))?;
-                self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true });
-                Ok(Reply::done(format!("Showing the message {}.", names[at])))
-            }
-            // As the window takes a message off: a saved message's card takes off that message
-            // only, and the typed field's Take off whatever message is up. Nothing up is no
-            // change, said in words.
-            Some("hide") => {
-                let up = state.message_live.as_ref().map(|(message, _)| (message.id, message.name.clone()));
-                let typed = rest(args, 2);
-                let (id, name) = if typed.trim().is_empty() {
-                    match up {
-                        Some(up) => up,
-                        None => return Ok(Reply::done("No message is on the screens.")),
-                    }
-                } else {
-                    let at = find("message", &names, &typed)?;
-                    if up.as_ref().map(|(id, _)| *id) != Some(ids[at]) {
-                        return Ok(Reply::done(format!("The message {} isn't on the screens.", names[at])));
-                    }
-                    (ids[at], names[at].clone())
-                };
-                self.run_action(sp_model::ShowAction::Message { id, show: false });
-                Ok(Reply::done(format!("Took the message {name} off the screens.")))
-            }
-            _ => Err("message show NAME, or message hide [NAME]".to_owned()),
-        }
+        let planned = crate::commands::messages::read(state, args)?;
+        Ok(crate::commands::messages::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 
     fn ctl_prop(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -5486,35 +5462,21 @@ impl crate::App {
         Ok(crate::sources::command(&feed.sources, words))
     }
 
+    /// `timer …` in words none of its rows fits (`timer`, `timer foo`), refused with how it is
+    /// used; read and carried out by the same two halves as its rows (`commands::timers`).
     fn ctl_timer(&mut self, args: &[String]) -> Result<Reply, String> {
-        if let Some(result) = self.ctl_timer_make(args) {
-            return result;
-        }
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.timers.iter().map(|t| t.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.timers.iter().map(|t| t.id).collect();
-        let act = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("start") => sp_model::TimerDo::Start,
-            Some("stop") => sp_model::TimerDo::Stop,
-            Some("reset") => sp_model::TimerDo::Reset,
-            _ => return Err("timer start|stop|reset NAME".to_owned()),
-        };
-        let at = find_by_id("timer", &names, &ids, &rest(args, 2))?;
-        self.run_action(sp_model::ShowAction::Timer { id: ids[at], act });
-        let done = match act {
-            sp_model::TimerDo::Start => "Started",
-            sp_model::TimerDo::Stop => "Stopped",
-            sp_model::TimerDo::Reset => "Reset",
-        };
-        Ok(Reply::done(format!("{done} the timer {}.", names[at])))
+        let planned = crate::commands::timers::read(state, args)?;
+        Ok(crate::commands::timers::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 
+    /// `macro run NAME`, and `macro …` in words none of its rows fits (`macro`, `macro foo`),
+    /// read and carried out by the same two halves as its other rows (`commands::macros`).
     fn ctl_macro(&mut self, args: &[String]) -> Result<Reply, String> {
-        if let Some(result) = self.ctl_macro_make(args) {
-            return result;
-        }
-        if args.get(1).map(|w| w.to_lowercase()).as_deref() != Some("run") {
-            return Err("macro run NAME".to_owned());
+        if !crate::commands::macros::runs(args) {
+            let planned = crate::commands::macros::read(self, args);
+            let done = planned.and_then(|planned| crate::commands::macros::carry_out(self, planned));
+            return Ok(done.unwrap_or_else(|refused| refused.0));
         }
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.macros.iter().map(|m| m.name.clone()).collect();

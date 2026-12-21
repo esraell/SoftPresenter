@@ -6257,6 +6257,27 @@ fn a_page_switches_a_screen_but_brings_an_ndi_one_back_only_at_the_computer() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["text"], "Sending a screen over NDI is done at the computer, not from the remote page.");
     assert_eq!(on(&copy, 1), Value::Bool(false), "a refusal changes nothing");
+    // A page's dry run is refused as its command is, and planned as it is.
+    let mut dry = |number: u64, args: &[&str]| {
+        page.send(&mut socket, serde_json::json!({"type": "command", "id": number, "args": args, "dry_run": true}));
+        for _ in 0..500 {
+            let message = page.receive(&mut socket).unwrap_or_else(|code| panic!("closed ({code:?}): {args:?}"));
+            if message["type"] == "reply" && message["id"] == number {
+                return message["reply"].clone();
+            }
+        }
+        panic!("no reply to {args:?}");
+    };
+    let tried = dry(31, &["screen", "set", "Feed", "on=on"]);
+    assert_eq!((&tried["ok"], &tried["text"]), (&refused["ok"], &refused["text"]), "{tried}");
+    let tried = dry(32, &["screen", "set", "Room", "on=off"]);
+    assert_eq!((&tried["ok"], &tried["data"]["dry_run"]), (&Value::Bool(true), &Value::from("plan")), "{tried}");
+    assert_eq!(on(&copy, 0), Value::Bool(true), "a dry run changes nothing");
+    let off = page.command(&mut socket, 33, &["screen", "set", "Room", "on=off"]);
+    assert_eq!(off["data"]["changed"], tried["data"]["changed"], "the real call changes what was planned: {off}");
+    // The mark a page's dry run is planned under goes with it: the computer's own is made.
+    let mine = copy.ok(&["--dry-run", "screen", "set", "Feed", "on=on"]);
+    assert_eq!(mine.data["dry_run"], "plan", "{}", mine.text);
     let already = page.command(&mut socket, 4, &["screen", "set", "Feed", "on=off"]);
     assert_eq!(already["text"], "The screen Feed: off already.", "{already}");
     copy.quit().assert_clean(&run);

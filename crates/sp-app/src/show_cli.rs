@@ -940,23 +940,11 @@ impl crate::App {
         Ok(Reply::with(crate::control::numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `test bars|grid|white|off`: a test pattern on the audience screens, for lining up a projector.
+    /// `test …` or `identify …` in words their rows don't take (`test zzz`), refused with how
+    /// they are used; read and carried out as their rows are (`commands::screens`).
     pub(crate) fn ctl_test(&mut self, args: &[String]) -> Result<Reply, String> {
-        let pattern = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("bars" | "colorbars" | "colourbars") => Some(crate::props::TestPattern::ColorBars),
-            Some("grid") => Some(crate::props::TestPattern::Grid),
-            Some("white") => Some(crate::props::TestPattern::White),
-            Some("off") => None,
-            _ => return Err("test bars | grid | white | off".to_owned()),
-        };
-        self.with_state(|state| state.test_pattern = pattern);
-        self.sync_overlay();
-        Ok(Reply::done(match pattern {
-            Some(crate::props::TestPattern::ColorBars) => "Colour bars on the audience screens.",
-            Some(crate::props::TestPattern::Grid) => "A grid on the audience screens.",
-            Some(crate::props::TestPattern::White) => "White on the audience screens.",
-            None => "The test pattern is off.",
-        }))
+        let planned = crate::commands::screens::read_live(args)?;
+        Ok(crate::commands::screens::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 }
 

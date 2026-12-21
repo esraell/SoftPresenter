@@ -1387,18 +1387,25 @@ impl BiblePage {
         }
     }
 
+    /// Whether these Bibles can be the page's rows, as [`BiblePage::set_bibles`] sets them: four
+    /// at most, and each once.
+    pub fn may_set_bibles(bibles: &[usize]) -> Result<(), BiblesRefused> {
+        if bibles.len() > Self::MAX_ROWS {
+            return Err(BiblesRefused::TooMany);
+        }
+        match (1..bibles.len()).find(|at| bibles[..*at].contains(&bibles[*at])) {
+            Some(twice) => Err(BiblesRefused::Twice(bibles[twice])),
+            None => Ok(()),
+        }
+    }
+
     /// The translations shown, first to last, as `bible rows` sets them, the window's way: a row
     /// that stays shows its new Bible in the boxes it was given (as choosing in its menu does);
     /// a row added takes the boxes its place is given out, where no row uses them (one added
     /// with + takes none, and the command has no way to choose them); a row past the list goes.
     /// Four at most, and each Bible once, as the page has them. Nothing changes when refused.
     pub fn set_bibles(&mut self, bibles: &[usize]) -> Result<(), BiblesRefused> {
-        if bibles.len() > Self::MAX_ROWS {
-            return Err(BiblesRefused::TooMany);
-        }
-        if let Some(twice) = (1..bibles.len()).find(|at| bibles[..*at].contains(&bibles[*at])) {
-            return Err(BiblesRefused::Twice(bibles[twice]));
-        }
+        Self::may_set_bibles(bibles)?;
         for (row, bible) in self.rows.iter_mut().zip(bibles) {
             row.bible = Some(*bible);
         }
@@ -3193,22 +3200,32 @@ impl HomeState {
         }
     }
 
-    /// Renames a timer (by its place), and in the same change every message that shows it, so
-    /// a message on the screens goes on showing its time. A name another timer has is refused,
-    /// as is an empty one: the words say why. Returns the name it had.
-    pub fn rename_timer(&mut self, index: usize, name: &str) -> Result<String, String> {
+    /// Whether a timer (by its place) may be renamed so, as [`HomeState::rename_timer`] renames it:
+    /// the words say why not. Its own name again is no change, and may be given.
+    pub fn may_rename_timer(&self, index: usize, name: &str) -> Result<(), String> {
         let name = name.trim();
-        let Some(was) = self.timers.get(index).map(|timer| timer.name.clone()) else {
+        let Some(timer) = self.timers.get(index) else {
             return Err(t("tools.timer.no_such", "There is no such timer.").to_owned());
         };
         if name.is_empty() {
             return Err(t("tools.timer.needs_name", "A timer needs a name.").to_owned());
         }
+        let taken = |(at, timer): (usize, &crate::timers::Timer)| at != index && timer.name.eq_ignore_ascii_case(name);
+        if name != timer.name && self.timers.iter().enumerate().any(taken) {
+            return Err(tf("tools.timer.taken", "There is a timer called {name} already.", &[("name", name)]));
+        }
+        Ok(())
+    }
+
+    /// Renames a timer (by its place), and in the same change every message that shows it, so
+    /// a message on the screens goes on showing its time. A name another timer has is refused,
+    /// as is an empty one: the words say why. Returns the name it had.
+    pub fn rename_timer(&mut self, index: usize, name: &str) -> Result<String, String> {
+        self.may_rename_timer(index, name)?;
+        let name = name.trim();
+        let was = self.timers[index].name.clone();
         if name == was {
             return Ok(was);
-        }
-        if self.timers.iter().enumerate().any(|(at, timer)| at != index && timer.name.eq_ignore_ascii_case(name)) {
-            return Err(tf("tools.timer.taken", "There is a timer called {name} already.", &[("name", name)]));
         }
         // A message's token names the first timer called so; only that timer takes it along.
         let shows_it = self.timers.iter().position(|timer| timer.name == was) == Some(index);

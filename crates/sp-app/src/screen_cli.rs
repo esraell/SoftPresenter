@@ -43,7 +43,11 @@ pub(crate) fn short_form(args: &[String]) -> Option<Vec<String>> {
 /// `automatic` or `off`. A DeckLink output is one of `found`'s, by its name or its number in
 /// `sp decklink`; `current` is the output the screen has, whose format is kept when it names
 /// the same device.
-fn parse_output(words: &[String], found: &sp_decklink::Found, current: Option<&Output>) -> Result<Output, String> {
+pub(crate) fn parse_output(
+    words: &[String],
+    found: &sp_decklink::Found,
+    current: Option<&Output>,
+) -> Result<Output, String> {
     let usage = "display NAME | window | ndi NAME | decklink NAME|NUMBER | automatic | off";
     let rest = words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
     match words.first().map(|w| w.to_lowercase()).as_deref() {
@@ -59,7 +63,7 @@ fn parse_output(words: &[String], found: &sp_decklink::Found, current: Option<&O
 
 /// `output=`: where the screen goes, switched on; or `off`, the screen's own switch, which keeps
 /// where it goes for when it is on again. What was done, in words.
-fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found) -> Result<String, String> {
+pub(crate) fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found) -> Result<String, String> {
     let output = parse_output(words, found, Some(&screen.output))?;
     if output == Output::Off && screen.output != Output::Off {
         screen.on = false;
@@ -72,19 +76,19 @@ fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found)
 /// Where a screen goes, in words; a DeckLink output's format with where it comes from ("at
 /// 1080p30, as Desktop Video Setup has it").
 /// How many audience screens there are.
-fn audience_screens(screens: &[Screen]) -> usize {
+pub(crate) fn audience_screens(screens: &[Screen]) -> usize {
     screens.iter().filter(|screen| screen.kind == Kind::Audience).count()
 }
 
 /// The refusal of taking away the only audience screen (`bad_request`: the Screens window greys
 /// its − for it, as "There is always one audience screen").
-fn always_one_audience_screen(name: &str) -> String {
+pub(crate) fn always_one_audience_screen(name: &str) -> String {
     let said = format!("There is always one audience screen, and {name} is the only one; add another first.");
     crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
     said
 }
 
-fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
+pub(crate) fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
     match output {
         Output::Automatic => "the first other display (or a window)".to_owned(),
         Output::Display(name) => format!("the display {name}"),
@@ -122,7 +126,7 @@ fn decklink_output(typed: &str, found: &sp_decklink::Found, current: Option<&Out
     }))
 }
 
-fn decklink_mode<'a>(
+pub(crate) fn decklink_mode<'a>(
     out: &DeckLinkOut,
     value: &str,
     found: &'a sp_decklink::Found,
@@ -218,7 +222,7 @@ pub(crate) fn assistant_screen_setup(
 /// see-through, premultiplied unless `alpha=` says otherwise, as a switcher's keyer usually
 /// expects; `keyer=off` makes it solid, unless `background=see-through` says otherwise. A keyed
 /// screen can't be made solid but by turning its keyer off.
-fn weigh_background(
+pub(crate) fn weigh_background(
     screen: &mut Screen,
     keyer: Option<Keyer>,
     background: Option<bool>,
@@ -349,403 +353,13 @@ impl crate::App {
         Ok(Reply::done(said))
     }
 
-    /// `screen add|set|delete …`, and `screen SCREEN voxlive on|off` (see [`short_form`]).
+    /// `screen …` in words none of its rows fits (`screen`, `screen foo`, `screen add moon`),
+    /// read and carried out by the same two halves as its rows (`commands::screens`).
     pub(crate) fn ctl_screen(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes";
-        if let Some(set) = short_form(args) {
-            return self.screen_set(&set[2..]);
-        }
-        let words = &args[2.min(args.len())..];
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("add") => self.screen_add(words),
-            Some("set") => self.screen_set(words),
-            Some("delete") => {
-                let yes = words.iter().any(|w| w == "--yes");
-                let typed = words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" ");
-                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-                let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
-                let at = find_by_id("screen", &names, &ids, &typed)?;
-                // As the Screens window's −, greyed for the only audience screen: a stage screen
-                // may go, even the last.
-                if state.screens[at].kind == Kind::Audience && audience_screens(&state.screens) <= 1 {
-                    return Err(always_one_audience_screen(&names[at]));
-                }
-                if !yes {
-                    return Err(format!("This deletes the screen {}. Add --yes to do it.", names[at]));
-                }
-                state.screens.remove(at);
-                state.screen_selected = state.screen_selected.min(state.screens.len() - 1);
-                state.screens_changed = true;
-                Ok(Reply::done(format!("Deleted the screen {}.", names[at])))
-            }
-            _ => Err(usage.to_owned()),
-        }
-    }
-
-    fn screen_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]";
-        let [kind, rest @ ..] = words else { return Err(usage.to_owned()) };
-        let stage = match kind.to_lowercase().as_str() {
-            "audience" => false,
-            "stage" => true,
-            _ => return Err(usage.to_owned()),
-        };
-        let found = self.decklink_found();
-        // As the Screens window's + adds one: going nowhere until it is told where, so nothing
-        // changes on any display by surprise.
-        let (name, output) = match rest.iter().position(|w| w.eq_ignore_ascii_case("on")) {
-            Some(at) => (rest[..at].join(" "), parse_output(&rest[at + 1..], &found, None)?),
-            None => (rest.join(" "), Output::Off),
-        };
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let connected = self.connected_displays();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.screens.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
-            return Err(format!("There is a screen called {name} already."));
-        }
-        let mut said = output_words(&output, &found);
-        if let Output::Display(display) = &output
-            && !connected.iter().any(|d| d.is_named(display))
-        {
-            let names: Vec<&str> = connected.iter().map(|d| d.name.as_str()).collect();
-            said.push_str(&format!(
-                " (not connected now; the screen waits for it; connected: {})",
-                if names.is_empty() { "none".to_owned() } else { names.join(", ") }
-            ));
-        }
-        let screen = if stage { Screen::stage(name.clone(), output) } else { Screen::new(name.clone(), output) };
-        let off = screen.output == Output::Off;
-        state.screens.push(screen);
-        state.screens_changed = true;
-        let kind = if stage { "stage" } else { "audience" };
-        if off {
-            return Ok(Reply::done(format!(
-                "Added the {kind} screen {name}. It goes nowhere yet: say where with screen set \"{name}\" output=display:NAME|window|ndi:NAME|decklink:NAME|automatic."
-            )));
-        }
-        Ok(Reply::done(format!("Added the {kind} screen {name}, on {said}.")))
-    }
-
-    /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
-    /// layout, background, alpha, key.
-    fn screen_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                     layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
-                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
-                     on=on|off";
-        let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
-        let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
-        let connected = self.connected_displays();
-        let found = self.decklink_found();
-        // Sending over NDI is turned on at the computer (`AtComputer::Ndi`); `on=on` brings back
-        // an NDI screen as `output=ndi:` would, so it is refused where that is.
-        let ndi_elsewhere = self.only_at_the_computer(crate::remote::policy::AtComputer::Ndi).err();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
-        let index = find_by_id("screen", &names, &ids, &words[..at].join(" "))?;
-        let layouts: Vec<(sp_model::Uuid, String)> =
-            state.stage_layouts.iter().map(|l| (l.id, l.name.clone())).collect();
-        let mut screen = state.screens[index].clone();
-        let mut said = Vec::new();
-        // Solid or see-through, the alpha and the keyer are weighed together once all are read.
-        let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
-        let mut keyer_given = None;
-        let mut voxlive_given = false;
-        let mut switched = None;
-        for setting in &words[at..] {
-            let (key, value) = setting.split_once('=').ok_or(usage)?;
-            match key.to_lowercase().as_str() {
-                "background" => {
-                    background = Some(match value.to_lowercase().replace([' ', '_'], "-").as_str() {
-                        "solid" => false,
-                        "see-through" | "seethrough" | "transparent" | "clear" => true,
-                        other => return Err(format!("background is solid or see-through, not {other}.")),
-                    });
-                }
-                "alpha" => {
-                    alpha = Some(
-                        crate::screens::Alpha::parse(value)
-                            .ok_or_else(|| format!("alpha is straight or premultiplied, not {value}."))?,
-                    );
-                }
-                "key" | "key_of" | "key-of" => {
-                    if ["none", "off", "no"].contains(&value.to_lowercase().as_str()) {
-                        screen.look.key_of = None;
-                        said.push("not a key".to_owned());
-                    } else {
-                        let fill = find_by_id("screen", &names, &ids, value)?;
-                        let of = &state.screens[fill];
-                        if fill == index {
-                            return Err(format!("{} can't be its own key.", names[index]));
-                        }
-                        if of.kind != Kind::Audience {
-                            return Err(format!("{} is a stage screen, which has no key.", of.name));
-                        }
-                        if of.look.key_of.is_some() {
-                            return Err(format!(
-                                "{} is a key itself; a key is of a screen that shows the show.",
-                                of.name
-                            ));
-                        }
-                        screen.look.key_of = Some(of.id);
-                        said.push(format!("the key of {}", of.name));
-                    }
-                }
-                "name" => {
-                    screen.name = value.trim().to_owned();
-                    said.push(format!("called {}", screen.name));
-                }
-                // The screen's own switch, as on its card in Settings › Screens: off, it keeps
-                // where it goes (a display or window screen shows nothing, an NDI or DeckLink one
-                // sends black); on, it is back as it was. One with nowhere to go yet (a new one)
-                // is told where first, as the switch is greyed for it.
-                "on" => {
-                    let on = on_off(key, value)?;
-                    if on && screen.output == Output::Off {
-                        return Err(format!(
-                            "{} goes nowhere yet: say where first (output=display:NAME|window|ndi:NAME|decklink:NAME|automatic).",
-                            screen.name
-                        ));
-                    }
-                    if on
-                        && !screen.on
-                        && matches!(screen.output, Output::Ndi(_))
-                        && let Some(why) = &ndi_elsewhere
-                    {
-                        crate::control::note_refusal(
-                            why,
-                            crate::commands::codes::Code::RefusedHere,
-                            serde_json::json!({}),
-                        );
-                        return Err(why.clone());
-                    }
-                    said.push(match (on, screen.on == on) {
-                        (true, true) => "on already".to_owned(),
-                        (false, true) => "off already".to_owned(),
-                        (true, false) => format!("switched on, {}", output_words(&screen.output, &found)),
-                        (false, false) => "switched off, keeping where it goes".to_owned(),
-                    });
-                    screen.on = on;
-                    switched = Some(on);
-                }
-                "sound" => {
-                    screen.sound = on_off(key, value)?;
-                    said.push(if screen.sound { "sound on" } else { "sound off" }.to_owned());
-                }
-                "rate" => {
-                    screen.rate = crate::screens::NdiRate::parse(value)
-                        .ok_or_else(|| format!("rate is 29.97, 30, 59.94, 60, 25 or 50, not {value}."))?;
-                    said.push(format!("{} pictures a second over NDI", screen.rate.name()));
-                }
-                "output" => {
-                    let words: Vec<String> = match value.split_once(':') {
-                        Some((kind, name)) => vec![kind.to_owned(), name.to_owned()],
-                        None => vec![value.to_owned()],
-                    };
-                    said.push(set_output(&mut screen, &words, &found)?);
-                    // A display not connected now is kept (the screen waits for it), and said.
-                    if screen.on
-                        && let Output::Display(name) = &screen.output
-                        && !connected.iter().any(|display| display.is_named(name))
-                    {
-                        let connected: Vec<&str> = connected.iter().map(|d| d.name.as_str()).collect();
-                        said.push(format!(
-                            "but no display called {name} is connected now, so the screen waits for it (connected: {})",
-                            if connected.is_empty() { "none".to_owned() } else { connected.join(", ") }
-                        ));
-                    }
-                }
-                // A display's format, on a box with no window system: "1080p23.98", "auto", or
-                // "usual" for none chosen.
-                "mode" | "format" if matches!(screen.output, Output::Display(_) | Output::Automatic) => {
-                    let named = value.trim().to_lowercase();
-                    if ["usual", "default", "none"].contains(&named.as_str()) {
-                        screen.format = None;
-                        said.push("its display at its usual format".to_owned());
-                    } else {
-                        let format = sp_kms::plan::Format::parse(&named).and_then(|format| format.name()).ok_or_else(|| {
-                            format!(
-                                "{value} is no display format. A display's format is auto (the one the device asks for), \
-                                 usual, or a size and rate such as 1080p23.98, 1080p24, 1080p29.97, 1080p59.94, 1080p60 or 720p60."
-                            )
-                        })?;
-                        said.push(format!(
-                            "its display at {format} (on a box with no window system; anywhere else a display keeps its own format)"
-                        ));
-                        screen.format = Some(format);
-                    }
-                }
-                "mode" | "format" => {
-                    let Output::DeckLink(out) = &mut screen.output else {
-                        return Err("mode is for a screen on a DeckLink output (output=decklink:NAME), or one that \
-                                    fills a display (output=display:NAME)."
-                            .to_owned());
-                    };
-                    let mode = decklink_mode(out, value, &found)?;
-                    out.mode = mode.name.clone();
-                    said.push(format!("in {}", out.mode));
-                }
-                "keyer" => {
-                    let Output::DeckLink(out) = &mut screen.output else {
-                        return Err("keyer is for a screen on a DeckLink output (output=decklink:NAME).".to_owned());
-                    };
-                    let keyer = Keyer::parse(value)
-                        .ok_or_else(|| format!("keyer is off, external or internal, not {value}."))?;
-                    if keyer != Keyer::Off {
-                        let device = found
-                            .find(out.id, &out.device)
-                            .ok_or_else(|| format!("{} isn't connected now, so its keyer isn't known.", out.device))?;
-                        let can = match keyer {
-                            Keyer::External => device.external_keying,
-                            Keyer::Internal => device.internal_keying,
-                            Keyer::Off => true,
-                        };
-                        if !can {
-                            return Err(format!(
-                                "{} can't do {} keying in its card's present profile (it can do {}).",
-                                device.name,
-                                keyer.name(),
-                                device.keying_in_words()
-                            ));
-                        }
-                        if !device.mode(&out.mode).is_some_and(|mode| mode.keying) {
-                            let keyed: Vec<&str> =
-                                device.offered().filter(|mode| mode.keying).map(|mode| mode.name.as_str()).collect();
-                            return Err(format!(
-                                "{} can't key in {}. It can key in: {}.",
-                                device.name,
-                                out.mode,
-                                keyed.join(", ")
-                            ));
-                        }
-                    }
-                    out.keyer = keyer;
-                    keyer_given = Some(keyer);
-                }
-                "kind" => {
-                    screen.kind = match value.to_lowercase().as_str() {
-                        "audience" => Kind::Audience,
-                        "stage" => Kind::Stage,
-                        other => return Err(format!("kind is audience or stage, not {other}.")),
-                    };
-                    // There is always one audience screen, as in the Screens window.
-                    if screen.kind == Kind::Stage
-                        && state.screens[index].kind == Kind::Audience
-                        && audience_screens(&state.screens) <= 1
-                    {
-                        return Err(always_one_audience_screen(&names[index]));
-                    }
-                    said.push(format!(
-                        "a{} {value} screen",
-                        if value.eq_ignore_ascii_case("audience") { "n" } else { "" }
-                    ));
-                }
-                "layers" => {
-                    let wanted: Vec<String> =
-                        value.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
-                    let known = ["slides", "media", "props", "messages", "announcements"];
-                    if let Some(bad) = wanted.iter().find(|w| !known.contains(&w.as_str()) && w.as_str() != "all") {
-                        return Err(format!(
-                            "{bad} isn't a layer: slides, media, props, messages, announcements (or all)."
-                        ));
-                    }
-                    let has = |layer: &str| wanted.iter().any(|w| w == layer || w == "all");
-                    screen.look.slides = has("slides");
-                    screen.look.media = has("media");
-                    screen.look.props = has("props");
-                    screen.look.messages = has("messages");
-                    screen.look.announcements = has("announcements");
-                    said.push(format!("shows {}", wanted.join(", ")));
-                }
-                "voxlive" => {
-                    screen.look.voxlive = on_off(key, value)?;
-                    said.push(
-                        if screen.look.voxlive {
-                            "shows VoxLive's captions while they are on screen"
-                        } else {
-                            "shows nothing in place of VoxLive's captions while they are on screen"
-                        }
-                        .to_owned(),
-                    );
-                    voxlive_given = true;
-                }
-                "color" | "colour" => {
-                    screen.look.color = crate::slide_cli::parse_color(value)
-                        .ok_or_else(|| format!("{value} isn't a colour: #RRGGBB, #RRGGBBAA or a colour's name."))?;
-                    said.push(format!("colour {value}"));
-                }
-                "edges" | "mask" => {
-                    let numbers: Vec<f32> = value
-                        .split(',')
-                        .map(|n| n.trim().parse::<f32>())
-                        .collect::<Result<_, _>>()
-                        .map_err(|_| "edges are four numbers, in slide pixels: left,top,right,bottom".to_owned())?;
-                    let [left, top, right, bottom] = numbers.as_slice() else {
-                        return Err("edges are four numbers, in slide pixels: left,top,right,bottom".to_owned());
-                    };
-                    if numbers.iter().any(|n| !(0.0..=540.0).contains(n)) {
-                        return Err("Each edge covers 0 to 540 slide pixels.".to_owned());
-                    }
-                    screen.look.mask = [*left, *top, *right, *bottom];
-                    said.push(format!("edges covered {left},{top},{right},{bottom}"));
-                }
-                "theme" => {
-                    screen.theme = if value.eq_ignore_ascii_case("main") || value.eq_ignore_ascii_case("none") {
-                        None
-                    } else {
-                        let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = theme_names.iter().cloned().unzip();
-                        Some(theme_names[find_by_id("theme", &names, &ids, value)?].0)
-                    };
-                    said.push(format!("theme {value}"));
-                }
-                "layout" => {
-                    let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = layouts.iter().cloned().unzip();
-                    let which = find_by_id("stage layout", &names, &ids, value)
-                        .map_err(|problem| format!("{problem} The stage layouts: {}.", names.join(", ")))?;
-                    screen.stage_layout = Some(layouts[which].0);
-                    said.push(format!("stage layout {}", names[which]));
-                }
-                other => return Err(format!("{other} isn't a screen setting. {usage}")),
-            }
-        }
-        said.extend(weigh_background(&mut screen, keyer_given, background, alpha)?);
-        if (background == Some(true) || screen.look.key_of.is_some()) && screen.kind != Kind::Audience {
-            return Err(format!("{} is a stage screen; only an audience screen is see-through or a key.", screen.name));
-        }
-        // A stage screen shows the words on screen, never VoxLive's captions.
-        if voxlive_given && screen.kind != Kind::Audience {
-            return Err(format!(
-                "{} is a stage screen, which never shows VoxLive's captions; the switch is for an audience screen.",
-                screen.name
-            ));
-        }
-        if background == Some(true) && screen.look.key_of.is_some() {
-            said.push("(a key shows its screen's key, not a background of its own)".to_owned());
-        }
-        // Sound goes with a screen sent over NDI; the choice is kept for one that isn't.
-        if words[at..].iter().any(|setting| setting.to_lowercase().starts_with("sound="))
-            && !matches!(screen.output, Output::Ndi(_))
-        {
-            said.push("(sound goes out with a screen sent over NDI; this one isn't)".to_owned());
-        }
-        if words[at..].iter().any(|setting| setting.to_lowercase().starts_with("rate="))
-            && !matches!(screen.output, Output::Ndi(_))
-        {
-            said.push("(the rate is for a screen sent over NDI; this one isn't)".to_owned());
-        }
-        let was = std::mem::replace(&mut state.screens[index], screen);
-        // Switched off, a name being typed for an NDI output in the Screens window is let go,
-        // as the card's switch lets it go.
-        if switched == Some(false) {
-            state.ndi_draft = None;
-        }
-        state.screens_changed = true;
-        Ok(Reply::done(format!("The screen {}: {}.", was.name, said.join(", "))))
+        let look = crate::commands::screens::Look::of(self)?;
+        let planned = crate::commands::screens::read(&look, args)?;
+        drop(look);
+        Ok(crate::commands::screens::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 
     /// The displays connected now, as the operator's window sees them (the event loop's own list
@@ -774,7 +388,7 @@ impl crate::App {
     }
 
     /// The DeckLink devices as last found, and how the driver stands.
-    fn decklink_found(&self) -> sp_decklink::Found {
+    pub(crate) fn decklink_found(&self) -> sp_decklink::Found {
         self.running
             .as_ref()
             .map_or(sp_decklink::Found { driver: sp_decklink::Driver::Looking, devices: Vec::new() }, |running| {
