@@ -32,6 +32,30 @@ fn offers(shown: &View, act: &Act) -> Option<bool> {
 /// What a state a testing aid shows says when one of its keys is asked for: nothing is done.
 pub(crate) const STAGED: &str = "A testing aid shows this state (SOFTPRESENTER_UPDATES_SHOW): nothing was done.";
 
+/// What the key these words name would do, from the row as it is `shown`.
+fn key_plan(words: &[String], shown: impl Fn() -> View, staged: bool) -> Result<Planned, String> {
+    let word = |at: usize| words.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    match (word(0).as_str(), words.len()) {
+        ("agree", 1) => agree_plan(&shown(), true, staged),
+        ("agree", 2) => match word(1).as_str() {
+            "on" | "yes" => agree_plan(&shown(), true, staged),
+            "off" | "no" => agree_plan(&shown(), false, staged),
+            _ => Err("update agree [on|off]".to_owned()),
+        },
+        ("cancel", 1) => cancel_plan(&shown(), staged),
+        ("daily", 2) => match word(1).as_str() {
+            // A development build has no such switch (its own updater looks for newer builds).
+            "on" | "off" if DEV_VERSION.is_some() => {
+                Err("A development build has no daily check: its updater looks for newer builds.".to_owned())
+            }
+            on @ ("on" | "off") => Ok(Planned::Daily(on == "on")),
+            _ => Err("update daily on|off".to_owned()),
+        },
+        ("daily", _) => Err("update daily on|off".to_owned()),
+        _ => Err(super::USAGE.to_owned()),
+    }
+}
+
 /// Update When I Quit (`yes`), or Don't Update, with the row as `shown` (`staged`: by a testing
 /// aid): the public updater's yes to the version ready, or that yes taken back. Neither restarts
 /// anything.
@@ -67,27 +91,7 @@ impl crate::App {
     /// What `update agree [on|off]|cancel|daily on|off` would do now (`words`: those after
     /// `update`), or its refusal. Nothing is changed, and nothing asked of the updater.
     pub(crate) fn update_key_plan(&self, words: &[String]) -> Result<Planned, String> {
-        let word = |at: usize| words.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-        let agree = |yes: bool| agree_plan(&self.update_row(false), yes, staged().is_some());
-        match (word(0).as_str(), words.len()) {
-            ("agree", 1) => agree(true),
-            ("agree", 2) => match word(1).as_str() {
-                "on" | "yes" => agree(true),
-                "off" | "no" => agree(false),
-                _ => Err("update agree [on|off]".to_owned()),
-            },
-            ("cancel", 1) => cancel_plan(&self.update_row(false), staged().is_some()),
-            ("daily", 2) => match word(1).as_str() {
-                // A development build has no such switch (its own updater looks for newer builds).
-                "on" | "off" if DEV_VERSION.is_some() => {
-                    Err("A development build has no daily check: its updater looks for newer builds.".to_owned())
-                }
-                on @ ("on" | "off") => Ok(Planned::Daily(on == "on")),
-                _ => Err("update daily on|off".to_owned()),
-            },
-            ("daily", _) => Err("update daily on|off".to_owned()),
-            _ => Err(super::USAGE.to_owned()),
-        }
+        key_plan(words, || self.update_row(false), staged().is_some())
     }
 
     /// Does what the key was planned to do, as pressing it does.
@@ -213,5 +217,30 @@ mod tests {
         assert_eq!(cancel_plan(&down(false), false), Ok(Planned::Cancel { asked_already: false }));
         assert_eq!(cancel_plan(&down(true), false), Ok(Planned::Cancel { asked_already: true }));
         assert!(agree_plan(&down(false), true, false).is_err());
+    }
+
+    /// With a version ready, or agreed to, `on`, `yes` and the bare word say yes, and `off` and
+    /// `no` take it back: each is the row's, sent and tried alike, and plans the same.
+    #[test]
+    fn yes_and_no_are_on_and_off() {
+        let asks = Build { keys: true, asks: true, ..Build::default() };
+        let version = || "0.9.1".to_owned();
+        for (fetch, agreed) in
+            [(Fetch::Ready { version: version() }, false), (Fetch::Agreed { version: version() }, true)]
+        {
+            for (said, yes) in
+                [("", true), ("on", true), ("yes", true), ("YES", true), ("off", false), ("no", false), ("No", false)]
+            {
+                let sent: Vec<String> =
+                    ["update", "agree", said].into_iter().filter(|word| !word.is_empty()).map(str::to_owned).collect();
+                let parsed = crate::commands::perform::planned(&sent).unwrap_or_else(|| panic!("{said}: no row"));
+                assert_eq!(parsed.spec.id, "update.agree", "{said}");
+                assert_eq!(
+                    key_plan(&parsed.words[1..], || row(fetch.clone(), asks), false),
+                    Ok(Planned::Agree { yes, said_already: yes == agreed }),
+                    "{said}, agreed: {agreed}"
+                );
+            }
+        }
     }
 }

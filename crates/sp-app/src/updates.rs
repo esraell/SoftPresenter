@@ -1783,9 +1783,11 @@ impl crate::App {
                     serde_json::json!({ "wait": true }),
                 ))
             }
-            // Words no such key takes (`update daily maybe`): how it is used.
+            // Words no row takes (`update daily maybe`): how it is used. Were they ever a key's,
+            // it is done, never dropped.
             Some("agree" | "cancel" | "daily") => {
-                Err(self.update_key_plan(&args[1..]).err().unwrap_or_else(|| USAGE.to_owned()))
+                let planned = self.update_key_plan(&args[1..])?;
+                self.update_key(planned)
             }
             Some("install") if args.len() == 2 => self.update_install(),
             _ => Err(USAGE.to_owned()),

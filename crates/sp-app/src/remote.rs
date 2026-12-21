@@ -120,7 +120,11 @@ impl server::Backend for Bridge {
             let _ = std::thread::Builder::new().name("output lookup".into()).spawn(move || {
                 match crate::outputs::refuse_page_target_here_within(&args, OUTPUT_LOOKUP_WAIT) {
                     Some(refused) => {
-                        let _ = reply.send(Reply::refused(Code::RefusedHere, refused));
+                        let _ = reply.send(if dry_run {
+                            crate::control::dry::refused(Code::RefusedHere, refused)
+                        } else {
+                            Reply::refused(Code::RefusedHere, refused)
+                        });
                     }
                     None => {
                         send(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
@@ -2418,19 +2422,22 @@ mod tests {
             via,
         };
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
-            bridge.command(
-                caller(policy::Via::Password),
-                words("output add osc localhost:9000"),
-                None,
-                None,
-                None,
-                false,
-            )
-        })
-        .blocking_recv()
-        .expect("an answer");
-        assert!(!refused.ok);
+        // A dry run is refused the same, and says that it was one.
+        for (dry_run, marked) in [(false, serde_json::Value::Null), (true, serde_json::json!("policy"))] {
+            let refused = bridge
+                .command(
+                    caller(policy::Via::Password),
+                    words("output add osc localhost:9000"),
+                    None,
+                    None,
+                    None,
+                    dry_run,
+                )
+                .blocking_recv()
+                .expect("an answer");
+            assert_eq!((refused.ok, refused.code.as_deref()), (false, Some("refused_here")), "{}", refused.text);
+            assert_eq!(refused.data["dry_run"], marked);
+        }
         assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
         for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
             let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None, false);

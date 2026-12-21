@@ -220,8 +220,10 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     set-many` (the paths that would change, `[]` for none) and for a theme changed; the others
     name nothing, as their replies don't. A dry run sends nothing, asks no address, looks at no
     file and makes no secret or code, so it can't say whether an address answers or a file is
-    there. It never says back where a source reads or an output sends, a header, a password or a
-    code: `data.params` leaves those out. A webhook's secret and a pairing's code are made only
+    there. One name is looked up all the same: that of the host a page gives in `output add` or
+    `output set`, sent or tried, as one that turns out to be this computer is refused. It never
+    says back where a source reads or an output sends, a header, a password or a code:
+    `data.params` leaves those out. A webhook's secret and a pairing's code are made only
     by the real call, and a pairing already open stays open. `output test`, `update check` and
     `install`, `remote on`, `off`, `port`, `listen` and `certificate new`, `remote overlays on`,
     `off`, `port`, `logo FILE` and `custom example`, and `room attach` are known only once they

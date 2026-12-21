@@ -70,6 +70,17 @@ pub fn carried_out(args: &[String]) -> Vec<String> {
         return set;
     }
     let mut args = args.to_vec();
+    // `update agree yes|no` is its `on|off`, as the updater always took it.
+    if let [update, agree, said] = args.as_mut_slice()
+        && update.eq_ignore_ascii_case("update")
+        && agree.eq_ignore_ascii_case("agree")
+    {
+        match said.to_lowercase().as_str() {
+            "yes" => *said = "on".to_owned(),
+            "no" => *said = "off".to_owned(),
+            _ => {}
+        }
+    }
     if args.first().is_some_and(|w| w.eq_ignore_ascii_case("song")) {
         while let Some(at) = args.iter().position(|w| w == "--library") {
             let end = (at + 2).min(args.len());
@@ -537,6 +548,8 @@ pub(crate) mod tests {
             "sources add feed file /etc/passwd",
             "output add file /etc",
             "output add",
+            "update agree maybe",
+            "update daily yes",
         ] {
             assert_eq!(id_of(line), None, "{line}");
         }
@@ -565,6 +578,8 @@ pub(crate) mod tests {
             ("mixer status", "mixer"),
             ("atem status", "atem"),
             ("update status", "update"),
+            ("update agree yes", "update.agree"),
+            ("Update Agree NO", "update.agree"),
             ("remote status", "remote"),
             ("mirror status", "mirror"),
             ("room list", "room"),

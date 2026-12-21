@@ -2146,6 +2146,8 @@ Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"stre
     (&["update", "agree"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
     (&["update", "agree", "on"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
     (&["update", "agree", "off"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (&["update", "agree", "yes"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (&["update", "agree", "no"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
     (&["update", "agree", "maybe"], r##"usage | update agree [on|off]"##),
     (
         &["update", "agree", "on", "now"],
