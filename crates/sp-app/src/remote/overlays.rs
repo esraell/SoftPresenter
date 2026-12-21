@@ -291,15 +291,26 @@ impl Remote {
         self.address().map(|address| format!("{address}/overlay/"))
     }
 
-    /// Opens a pairing to read, for a browser source; its code is kept to show in Settings.
-    fn overlays_pair(&mut self) -> Result<(String, u64), String> {
-        let (Some(shared), Some(_)) = (self.shared(), self.fingerprint()) else {
-            return Err(t(
+    /// The server a browser source on another computer pairs with, or that Remote Control is off.
+    fn overlays_shared(&self) -> Result<Arc<super::server::Shared>, String> {
+        match (self.shared(), self.fingerprint()) {
+            (Some(shared), Some(_)) => Ok(shared.clone()),
+            _ => Err(t(
                 "remote.overlays.pair.switch_on",
                 "Turn on Remote Control first: a browser source on another computer comes in through it.",
             )
-            .to_owned());
-        };
+            .to_owned()),
+        }
+    }
+
+    /// Refused while a browser source on another computer couldn't pair.
+    pub(crate) fn overlays_may_pair(&self) -> Result<(), String> {
+        self.overlays_shared().map(drop)
+    }
+
+    /// Opens a pairing to read, for a browser source; its code is kept to show in Settings.
+    fn overlays_pair(&mut self) -> Result<(String, u64), String> {
+        let shared = self.overlays_shared()?;
         let (code, left) = shared.open_pairing(Role::Read)?;
         crate::applog::event("remote", "A pairing was opened at the computer for an overlay: read.");
         self.overlays.code = Some(code.clone());
@@ -337,7 +348,7 @@ impl Remote {
     }
 }
 
-const USAGE: &str =
+pub(crate) const USAGE: &str =
     "remote overlays [status] | on | off | port N | pair | pair off | logo FILE | logo off | custom | custom example";
 
 impl crate::App {
@@ -363,9 +374,9 @@ impl crate::App {
     }
 
     /// `sp remote overlays …` (the words after `overlays`): says where the overlay pages are,
-    /// switches their listener on this computer on or off, sets its port, opens the pairing for a
-    /// browser source on another computer, or chooses the corner mark. At the computer only, as
-    /// all of `sp remote` is.
+    /// switches their listener on this computer on or off, sets its port, or chooses the corner
+    /// mark. At the computer only, as all of `sp remote` is. (`pair`, `pair off` and `logo off`
+    /// are carried out by plan and apply: `commands::remote`.)
     pub(crate) fn remote_overlays(&mut self, words: &[String]) -> Result<Reply, String> {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let (engine, bridge) = (self.remote.engine.clone(), self.remote_bridge());
@@ -384,27 +395,6 @@ impl crate::App {
                 self.remote.overlays.set_port(port, &engine, move || bridge)?;
                 Some(format!("The overlay pages' port on this computer is {port}."))
             }
-            ["pair"] => {
-                let (code, left) = self.remote.overlays_pair()?;
-                let address = self.remote.overlays_address().unwrap_or_default();
-                // Said here once, as a pairing's code is: never logged.
-                return Ok(Reply::with(
-                    format!(
-                        "Pairing code for an overlay: {code}   (works once, for {left} s)\nOpen {address} in the browser \
-                         source and type the code there (in the streaming program's Interact window). It only reads."
-                    ),
-                    serde_json::json!({"code": code, "seconds_left": left, "address": address, "role": "read"}),
-                ));
-            }
-            ["pair", "off"] => {
-                self.remote.overlays_unpair();
-                Some("The overlay pairing is closed.".to_owned())
-            }
-            ["logo", "off"] => Some(if self.remote.overlays.clear_logo() {
-                "The corner mark's picture is taken away.".to_owned()
-            } else {
-                "No corner mark's picture was chosen.".to_owned()
-            }),
             ["custom"] | ["custom", "example"] => {
                 let overlays = &self.remote.overlays;
                 let mut lines = Vec::new();
@@ -449,6 +439,41 @@ impl crate::App {
             }
             _ => return Err(USAGE.to_owned()),
         };
+        Ok(self.overlays_said(said))
+    }
+
+    /// `remote overlays pair`: the pairing opened for a browser source on another computer. Its
+    /// code is said here once, as a pairing's is, and never logged.
+    pub(crate) fn overlays_pair_said(&mut self) -> Result<Reply, String> {
+        let (code, left) = self.remote.overlays_pair()?;
+        let address = self.remote.overlays_address().unwrap_or_default();
+        Ok(Reply::with(
+            format!(
+                "Pairing code for an overlay: {code}   (works once, for {left} s)\nOpen {address} in the browser \
+                 source and type the code there (in the streaming program's Interact window). It only reads."
+            ),
+            serde_json::json!({"code": code, "seconds_left": left, "address": address, "role": "read"}),
+        ))
+    }
+
+    /// `remote overlays pair off`: that pairing closed.
+    pub(crate) fn overlays_unpair_said(&mut self) -> Reply {
+        self.remote.overlays_unpair();
+        self.overlays_said(Some("The overlay pairing is closed.".to_owned()))
+    }
+
+    /// `remote overlays logo off`: the corner mark's picture taken away, if one was chosen.
+    pub(crate) fn overlays_logo_off(&mut self) -> Reply {
+        let said = if self.remote.overlays.clear_logo() {
+            "The corner mark's picture is taken away."
+        } else {
+            "No corner mark's picture was chosen."
+        };
+        self.overlays_said(Some(said.to_owned()))
+    }
+
+    /// Where the overlay pages are, after what a command did (`said`).
+    fn overlays_said(&self, said: Option<String>) -> Reply {
         let overlays = &self.remote.overlays;
         let local = overlays.address();
         let remote = self.remote.overlays_address();
@@ -470,7 +495,7 @@ impl crate::App {
             if overlays.has_logo() { "Corner mark: a picture is chosen." } else { "Corner mark: no picture." }
                 .to_owned(),
         );
-        Ok(Reply::with(
+        Reply::with(
             lines.join("\n"),
             serde_json::json!({
                 "local": {"on": overlays.is_on(), "port": overlays.port(), "address": local, "streams": overlays.streams()},
@@ -478,7 +503,7 @@ impl crate::App {
                 "logo": overlays.has_logo(),
                 "pages": super::server::overlays::PAGES,
             }),
-        ))
+        )
     }
 }
 

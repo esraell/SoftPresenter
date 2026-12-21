@@ -1234,11 +1234,9 @@ impl Rooms {
         self.link(room)
     }
 
-    /// Detaches a box, by its name, address or id: the box is told to forget this main if it is
-    /// connected, and what is kept of it goes. Whether it was connected.
-    pub fn detach(&mut self, which: &str) -> Result<(Room, bool), String> {
-        let at = self
-            .links
+    /// The box these words name: by its name (kept, or as it says it now), its address or its id.
+    pub fn find(&self, which: &str) -> Result<usize, String> {
+        self.links
             .iter()
             .position(|link| {
                 let status = link.status();
@@ -1247,7 +1245,13 @@ impl Rooms {
                     || link.room.address == which
                     || link.room.box_id.to_string() == which
             })
-            .ok_or_else(|| format!("No room attached is {which}."))?;
+            .ok_or_else(|| format!("No room attached is {which}."))
+    }
+
+    /// Detaches a box, by its name, address or id: the box is told to forget this main if it is
+    /// connected, and what is kept of it goes. Whether it was connected.
+    pub fn detach(&mut self, which: &str) -> Result<(Room, bool), String> {
+        let at = self.find(which)?;
         let link = self.links.remove(at);
         let connected = link.status().connected;
         link.stop.send_replace(Stop::Detach);

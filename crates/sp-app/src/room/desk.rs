@@ -24,7 +24,8 @@ pub struct HeldAttach {
 const ATTACH_WITHIN: Duration = Duration::from_secs(40);
 
 impl crate::App {
-    /// `room …`.
+    /// `room [list]` and `room attach …` (`room detach NAME` is carried out by plan and apply:
+    /// `commands::remote`).
     pub(crate) fn ctl_room(&mut self, args: &[String]) -> Reply {
         let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
         match words.as_slice() {
@@ -76,38 +77,32 @@ impl crate::App {
                     Err(problem) => Reply::failed(problem),
                 }
             }
-            ["detach", which @ ..] if !which.is_empty() => {
-                let which = which.join(" ");
-                match self.rooms.detach(&which) {
-                    Ok((room, connected)) => {
-                        if self.rooms.links.is_empty()
-                            && let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref())
-                        {
-                            output.set_room_tee(None);
-                        }
-                        let text = if connected {
-                            tf(
-                                "room.detach.done",
-                                "Detached from {name}; the box forgets this computer.",
-                                &[("name", &room.name)],
-                            )
-                        } else {
-                            tf(
-                                "room.detach.away",
-                                "Detached from {name}. The box wasn't connected: forget this computer at the box too (sp remote forget ID, with the ID sp remote lists).",
-                                &[("name", &room.name)],
-                            )
-                        };
-                        Reply::with(
-                            text,
-                            json!({ "name": room.name, "address": room.address, "told_the_box": connected }),
-                        )
-                    }
-                    Err(problem) => Reply::failed(problem),
-                }
-            }
             _ => Reply::refused(Code::Usage, ROOM_USAGE),
         }
+    }
+
+    /// `room detach NAME`: a box let go (`commands::remote`); one connected is told to forget
+    /// this computer.
+    pub(crate) fn room_detach(&mut self, which: &str) -> Reply {
+        let (room, connected) = match self.rooms.detach(which) {
+            Ok(detached) => detached,
+            Err(problem) => return Reply::failed(problem),
+        };
+        if self.rooms.links.is_empty()
+            && let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref())
+        {
+            output.set_room_tee(None);
+        }
+        let text = if connected {
+            tf("room.detach.done", "Detached from {name}; the box forgets this computer.", &[("name", &room.name)])
+        } else {
+            tf(
+                "room.detach.away",
+                "Detached from {name}. The box wasn't connected: forget this computer at the box too (sp remote forget ID, with the ID sp remote lists).",
+                &[("name", &room.name)],
+            )
+        };
+        Reply::with(text, json!({ "name": room.name, "address": room.address, "told_the_box": connected }))
     }
 
     /// `room`: each box attached, whether it is connected, and what it last applied.

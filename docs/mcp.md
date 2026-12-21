@@ -373,7 +373,8 @@ the tools keep:
   the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist, song,
-  library, slide, theme, prop, stage or settings change, and most media, timer, message, macro, screen and Bible page changes, it is
+  library, slide, theme, prop, stage, live value or settings change, and most media, timer,
+  message, macro, screen, Bible page, updater and Remote Control changes, it is
   planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
   with the thing changed) and in `data.changed`, as the real call's reply would name it but for what
   only the real call knows, such as a new item's id, with `dry_run: "plan"`; for any other

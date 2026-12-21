@@ -61,8 +61,8 @@ fn item_words(words: &[String], with_slide: bool) -> Option<Result<ItemWords, St
 }
 
 impl crate::App {
-    /// `slide SONG N`, `slide item …`, `slide style keys`, `slide link …`. (A slide changed,
-    /// `slide text|style|frame|add|delete|move …`, is carried out by plan and apply:
+    /// `slide SONG N`, `slide item …`, `slide style keys`. (A slide changed,
+    /// `slide text|style|frame|link|add|delete|move …`, is carried out by plan and apply:
     /// `commands::slides`.)
     pub(crate) fn ctl_slide(&mut self, args: &[String]) -> Result<Reply, String> {
         // `slide SONG N` reads a slide whatever the song is called: no change is said in two
@@ -74,7 +74,6 @@ impl crate::App {
         match first(1).as_deref() {
             // The settings `slide style` takes, whatever words follow.
             Some("style") if first(2).as_deref() == Some("keys") => Ok(Reply::done(STYLE_KEYS.trim_end())),
-            Some("link") => self.ctl_slide_link(args.get(2..).unwrap_or_default()),
             Some(_) => self.ctl_slide_show(args.get(1..).unwrap_or_default()),
             None => Err(SLIDE_USAGE.to_owned()),
         }
@@ -347,49 +346,6 @@ impl crate::App {
         Ok((lines.join("\n"), data))
     }
 
-    /// `slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH |
-    /// off [fields|picture|fill|show-when]`: what live values change on an object. `fields`: a
-    /// text box's `{value.part}` fields show the values; `picture`: a picture shows a picture
-    /// value; `fill`: a shape is drawn to a share of its width (a progress bar); `show-when`:
-    /// the object shows only while a value holds something. `off` takes one off, or all.
-    fn ctl_slide_link(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = format!("slide link SONG N|all OBJECT {LINK_WORDS}");
-        let [song, number, object, what, rest @ ..] = args else { return Err(usage) };
-        let link = Link::parse(what, rest, &usage)?;
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let every = number.eq_ignore_ascii_case("all");
-        let slides: Vec<usize> =
-            if every { (0..presentation.slide_count()).collect() } else { vec![slide_number(number, &presentation)?] };
-        let mut changed_song = presentation.as_ref().clone();
-        let mut last = None;
-        let mut touched = Vec::new();
-        for index in slides {
-            let (_, slide) = changed_song.slide(index).ok_or("No such slide.")?;
-            // With all the slides, one without that object is passed over.
-            let which = if every {
-                find_object_if_there(slide, Some(object))?
-            } else {
-                Some(find_object(slide, Some(object))?)
-            };
-            let Some(which) = which else { continue };
-            let mut changed = slide.clone();
-            let target = &mut changed.objects[which];
-            match link.put_on(target) {
-                Ok(()) => {}
-                Err(_) if every => continue,
-                Err(problem) => return Err(problem),
-            }
-            last = Some((object_name(target), link_words(target), index));
-            touched.push(index);
-            changed_song = changed_song.with_slide(index, changed).ok_or("No such slide.")?;
-        }
-        let Some((name, words, index)) = last else { return Err("No slide has that object.".to_owned()) };
-        let held = self.edit_slides(at, changed_song, &touched);
-        let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        Ok(held_off_screens(Reply::done(format!("{}, {place}: {}", presentation.title, follows(&name, &words))), held))
-    }
-
     /// `song text SONG`: the song as song text. (Its words replaced from a file, `song text SONG
     /// FILE`, is carried out by plan and apply: `commands::songs`.)
     pub(crate) fn ctl_song_text(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -401,23 +357,11 @@ impl crate::App {
         Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text, "rev": rev})))
     }
 
-    /// Puts a song whose slides at `slides` had their objects changed from the command line (their
-    /// words, look, place or links, as the Edit view's inspector changes them) in its place as the
-    /// Edit view puts its changes (`put_song_as_edited`): it can be undone, it is saved, and a
-    /// slide of it on screen changes there only with Live Edit on, from `sp`, a page and an
-    /// assistant alike. The words its reply adds when one of those slides is on screen and the
-    /// screens keep it as it was until it is next shown.
-    fn edit_slides(&mut self, at: usize, song: Presentation, slides: &[usize]) -> Option<&'static str> {
-        let on_screen = self.show.live().is_some_and(|live| live.presentation == at && slides.contains(&live.slide));
-        let shown = self.put_song_as_edited(at, song);
-        (on_screen && !shown).then_some(crate::object_cli::HELD_OFF_SCREENS)
-    }
-
     /// Puts a song changed from the command line in its place, as a change in the window is
     /// put: it can be undone (from the Service view, or the Edit view's undo), it is saved, its
     /// pictures are drawn again, an editor open on it shows it, and the screens show it at once
-    /// (a change to the objects of its slides goes through `edit_slides`, which follows Live
-    /// Edit).
+    /// (a change to the objects of its slides goes through `put_song_as_edited`, which follows
+    /// Live Edit).
     pub(crate) fn change_song(&mut self, at: usize, song: Presentation) {
         let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
         self.remember_for_undo(at);
@@ -439,15 +383,6 @@ impl crate::App {
         }
         self.refresh_output();
     }
-}
-
-/// A reply with, after its words, those saying the change waits off the screens (`held`).
-fn held_off_screens(mut reply: Reply, held: Option<&str>) -> Reply {
-    if let Some(held) = held {
-        reply.text.push(' ');
-        reply.text.push_str(held);
-    }
-    reply
 }
 
 const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=, slide link SONG N|all OBJECT fields|picture|fill|show-when|off …";
@@ -515,6 +450,7 @@ pub(crate) const LINK_WORDS: &str =
 
 /// A live value link `slide link`, `prop link` or `theme link` puts on an object, or takes off:
 /// the one way all three do it.
+#[derive(Clone, Debug)]
 pub(crate) enum Link {
     Fields,
     Picture(String),

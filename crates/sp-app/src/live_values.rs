@@ -542,6 +542,31 @@ pub struct LiveValues {
     pictures: Option<Arc<dyn Pictures>>,
     /// The last snapshot shows a picture (or waits for one): one coming in is looked at.
     wants_pictures: bool,
+    /// How many times a definition or what a value holds changed ([`LiveValues::changed`]): what
+    /// a change worked out before it is carried out was found against.
+    changes: u64,
+}
+
+/// A change to what values hold, worked out and not made ([`LiveValues::work_out`]).
+#[derive(Clone, Debug)]
+pub struct WorkedOut {
+    /// Each value the change names, at its place: what it would hold, and whether that differs
+    /// from what it holds.
+    entries: Vec<(usize, Option<Datum>, bool)>,
+    /// The paths that would change, as the reply names them.
+    pub changed: Vec<String>,
+}
+
+impl WorkedOut {
+    /// The current item (from 1) and how many there are, of the list the change names first.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        match self.entries.first() {
+            Some((_, Some(Datum::List(list)), _)) if !list.items.is_empty() => {
+                Some((list.current + 1, list.items.len()))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl LiveValues {
@@ -565,8 +590,14 @@ impl LiveValues {
 
     /// A definition or what a value holds changed: shown again, and saved.
     pub fn changed(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
         self.dirty = true;
         self.save_pending = true;
+    }
+
+    /// Which change the values are at: another number after each.
+    pub fn at_change(&self) -> u64 {
+        self.changes
     }
 
     /// What the screens were last sent.
@@ -587,6 +618,12 @@ impl LiveValues {
     /// Never adds a value or changes its kind: a value is made with `value add` at the computer.
     /// Inside a record or a list, the shape is the data's own. Returns the paths that changed.
     pub fn set_many(&mut self, batch: &[(String, Value)], now: u64) -> Result<Vec<String>, String> {
+        let worked_out = self.work_out(batch)?;
+        Ok(self.put(worked_out, now))
+    }
+
+    /// What [`LiveValues::set_many`] would set, or why one can't be: nothing is changed.
+    pub fn work_out(&self, batch: &[(String, Value)]) -> Result<WorkedOut, String> {
         let mut working: Vec<(usize, Entry)> = Vec::new();
         let mut changed = Vec::new();
         for (path, json) in batch {
@@ -609,23 +646,39 @@ impl LiveValues {
                 tf("live_values.at_path", "{path}: {why}", &[("path", &entry.definition.name), ("why", &why)])
             })?;
         }
+        let entries: Vec<_> = working
+            .into_iter()
+            .map(|(at, entry)| {
+                let differs = entry.reading.data != self.entries[at].reading.data;
+                (at, entry.reading.data, differs)
+            })
+            .collect();
+        // Set, and set back in the same batch, is no change.
+        if !entries.iter().any(|(_, _, differs)| *differs) {
+            changed.clear();
+        }
+        Ok(WorkedOut { entries, changed })
+    }
+
+    /// Sets what was worked out, of these values as they still are: the paths that changed.
+    pub fn put(&mut self, worked_out: WorkedOut, now: u64) -> Vec<String> {
         let mut any = false;
-        for (at, entry) in working {
-            let stored = &mut self.entries[at];
+        for (at, data, differs) in worked_out.entries {
+            let Some(stored) = self.entries.get_mut(at) else { continue };
             let kept = &mut stored.reading;
-            if entry.reading.data != kept.data {
-                kept.set_at = entry.reading.data.as_ref().map(|_| now);
+            if differs {
+                kept.set_at = data.as_ref().map(|_| now);
                 // A list's timer starts again when its current item moves, not when its items
                 // change: a source updating the list often doesn't stop it moving on.
                 let current = |data: &Option<Datum>| match data {
                     Some(Datum::List(list)) => Some(list.current),
                     _ => None,
                 };
-                let (before, after) = (current(&kept.data), current(&entry.reading.data));
+                let (before, after) = (current(&kept.data), current(&data));
                 if after.is_some() && before != after {
                     kept.moved_at = Some(now);
                 }
-                kept.data = entry.reading.data;
+                kept.data = data;
                 any = true;
             } else if kept.data.is_some() && stored.definition.stale_after.is_some() {
                 // The same again keeps it fresh: drawn again only if it was stale, never saved.
@@ -633,17 +686,17 @@ impl LiveValues {
                 self.dirty = true;
             }
         }
-        if !any {
-            return Ok(Vec::new());
+        if any {
+            self.changed();
         }
-        self.changed();
-        Ok(changed)
+        worked_out.changed
     }
 
     /// `value set PATH WORDS…`: a whole text, number or picture value takes the words as they
     /// are; a whole record or list takes them as JSON; a part inside one takes them as JSON when
-    /// they read as JSON (`15200`, `{"text": "…"}`), and as text when they don't.
-    pub fn set_words(&mut self, path: &str, words: &str, now: u64) -> Result<Vec<String>, String> {
+    /// they read as JSON (`15200`, `{"text": "…"}`), and as text when they don't. What it asks to
+    /// have set, for [`LiveValues::work_out`]: nothing is changed.
+    pub fn words_batch(&self, path: &str, words: &str) -> Result<Vec<(String, Value)>, String> {
         let parsed = values::parse_path(path).ok();
         let kind = parsed.as_ref().and_then(|path| self.find(path.name)).map(|at| self.entries[at].definition.kind);
         let whole = parsed.is_some_and(|path| path.parts.is_empty());
@@ -654,11 +707,12 @@ impl LiveValues {
             (true, _) => Value::String(words.to_owned()),
             (false, _) => serde_json::from_str(words).unwrap_or_else(|_| Value::String(words.to_owned())),
         };
-        self.set_many(&[(path.to_owned(), json)], now)
+        Ok(vec![(path.to_owned(), json)])
     }
 
-    /// `value set-many JSON`: one JSON object, each key a path and each value what it is set to.
-    pub fn set_document(&mut self, document: &str, now: u64) -> Result<Vec<String>, String> {
+    /// `value set-many JSON`: one JSON object, each key a path and each value what it is set to,
+    /// for [`LiveValues::work_out`].
+    pub fn document_batch(document: &str) -> Result<Vec<(String, Value)>, String> {
         if document.len() > values::MOST_DOCUMENT_BYTES {
             return Err(t(
                 "live_values.document_too_big",
@@ -673,40 +727,38 @@ impl LiveValues {
             )
             .to_owned());
         };
-        let batch: Vec<(String, Value)> = map.into_iter().collect();
-        self.set_many(&batch, now)
+        Ok(map.into_iter().collect())
     }
 
-    /// A list's current item (from 1) and how many items it has.
-    pub fn position(&self, name: &str) -> Option<(usize, usize)> {
-        let entry = &self.entries[self.find(name)?];
-        match &entry.reading.data {
-            Some(Datum::List(list)) if !list.items.is_empty() => Some((list.current + 1, list.items.len())),
-            _ => None,
-        }
-    }
-
-    /// Moves a list's current item on by `by` (back for less than 0), round from the end to the
-    /// start. Returns the item now current (from 1) and how many there are.
-    pub fn step(&mut self, name: &str, by: isize, now: u64) -> Result<(usize, usize), String> {
+    /// Where a list's current item would be, moved on by `by` (back for less than 0), round from
+    /// the end to the start: the list's place among the values, the item (from 1) and how many
+    /// there are. Nothing is changed.
+    pub fn step_out(&self, name: &str, by: isize) -> Result<(usize, usize, usize), String> {
         let at = self.find(name).ok_or_else(|| missing(name))?;
-        let entry = &mut self.entries[at];
+        let entry = &self.entries[at];
         if entry.definition.kind != ValueKind::List {
             return Err(not_a_list(&entry.definition.name));
         }
-        let list = match entry.reading.data.as_mut() {
-            Some(Datum::List(list)) if !list.items.is_empty() => list,
-            _ => return Err(no_items(&entry.definition.name)),
-        };
-        let count = list.items.len();
-        let current = (list.current as isize + by).rem_euclid(count as isize) as usize;
-        let moved = current != list.current;
-        list.current = current;
+        match &entry.reading.data {
+            Some(Datum::List(list)) if !list.items.is_empty() => {
+                let count = list.items.len();
+                Ok((at, (list.current as isize + by).rem_euclid(count as isize) as usize + 1, count))
+            }
+            _ => Err(no_items(&entry.definition.name)),
+        }
+    }
+
+    /// Makes the item `item` (from 1) of the list at `at` its current one, as worked out
+    /// ([`LiveValues::step_out`]).
+    pub fn move_to(&mut self, at: usize, item: usize, now: u64) {
+        let Some(entry) = self.entries.get_mut(at) else { return };
+        let Some(Datum::List(list)) = entry.reading.data.as_mut() else { return };
+        let moved = list.current + 1 != item;
+        list.current = item.saturating_sub(1);
         entry.reading.moved_at = Some(now);
         if moved {
             self.changed();
         }
-        Ok((current + 1, count))
     }
 
     /// Moves each list with a timer whose time has come on to its next item. True when one moved.
@@ -1127,6 +1179,15 @@ fn no_part() -> String {
     t("live_values.no_part", "There is no such part of the live value.").to_owned()
 }
 
+/// How `value` is used, for its words that fit none of its shapes.
+pub fn usage() -> String {
+    t(
+        "live_values.usage",
+        "Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help.",
+    )
+    .to_owned()
+}
+
 pub fn missing(name: &str) -> String {
     tf("live_values.missing", "There is no live value named {name}.", &[("name", name)])
 }
@@ -1282,6 +1343,31 @@ pub fn to_save(values: &[Entry]) -> Result<crate::writer::Save, String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Each command's change worked out and made at once, as carrying it out does.
+    impl LiveValues {
+        pub fn set_words(&mut self, path: &str, words: &str, now: u64) -> Result<Vec<String>, String> {
+            self.set_many(&self.words_batch(path, words)?, now)
+        }
+
+        pub fn set_document(&mut self, document: &str, now: u64) -> Result<Vec<String>, String> {
+            self.set_many(&LiveValues::document_batch(document)?, now)
+        }
+
+        pub fn step(&mut self, name: &str, by: isize, now: u64) -> Result<(usize, usize), String> {
+            let (at, item, count) = self.step_out(name, by)?;
+            self.move_to(at, item, now);
+            Ok((item, count))
+        }
+
+        /// A list's current item (from 1) and how many items it has.
+        pub fn position(&self, name: &str) -> Option<(usize, usize)> {
+            match &self.entries[self.find(name)?].reading.data {
+                Some(Datum::List(list)) if !list.items.is_empty() => Some((list.current + 1, list.items.len())),
+                _ => None,
+            }
+        }
+    }
 
     /// A snapshot with one text value, for the tests of the parts that show them.
     pub fn showing(name: &str, text: &str) -> Shown {

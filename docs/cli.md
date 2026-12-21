@@ -198,7 +198,7 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     A song's slides changed are planned the same way: `slide text`, `style`, `frame`, `add`
     (with words, `--blank` or `--media`), `delete`, `duplicate`, `move`, `group`, `label`,
     `notes`, `enable`, `disable`, `checked`, `hotkey`, `transition`, `go-next`, `template`,
-    `media`, `macro`, `timer` and `web`, and Edit Words opened (`view words`). `data.plan` has
+    `media`, `macro`, `timer`, `web` and `link`, and Edit Words opened (`view words`). `data.plan` has
     the song as found (`id`, `title`, `rev`), the `slides` it changes (by number) with what it
     sets, and `on_screen`: what the screens do while a slide of the song is on them (`now`;
     `when_shown`, for a change to the objects of the slide on screen with Live Edit off;
@@ -256,6 +256,25 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     another stage layout, then the stage layouts or themes, with the `rev` they would have. A
     theme or stage layout made has no `id` there, and a theme or layout given a new template,
     version or object no `rev`. Props have no revision and are never named.
+
+    The live values are planned too, and with what feeds and sends them: `value add`, `edit`, `set`,
+    `set-many`, `clear`, `next`, `prev`, `current` and `remove`, `source add`, `edit`,
+    `remove`, `pause` and `resume`, `output add`, `set`, `remove`, `pause` and `resume`, `prop
+    link` and `theme link`; the updater's `update agree`, `cancel` and `daily`; and `remote
+    password`, `forget`, `disconnect`, `pair` and `pair off`, `remote overlays pair`, `pair
+    off` and `logo off`, and `room detach`. `data.plan` names the value, source, output, prop,
+    theme, device, page or room, and says what it would do. `data.changed` is there for `value
+    set-many` (the paths that would change, `[]` for none) and for a theme changed; the others
+    name nothing, as their replies don't. A dry run sends nothing, asks no address, looks at no
+    file and makes no secret or code, so it can't say whether an address answers or a file is
+    there. One name is looked up all the same: that of the host a page gives in `output add` or
+    `output set`, sent or tried, as one that turns out to be this computer is refused. It never
+    says back where a source reads or an output sends, a header, a password or a code:
+    `data.params` leaves those out. A webhook's secret and a pairing's code are made only
+    by the real call, and a pairing already open stays open. `output test`, `update check` and
+    `install`, `remote on`, `off`, `port`, `listen` and `certificate new`, `remote overlays on`,
+    `off`, `port`, `logo FILE` and `custom example`, and `room attach` are known only once they
+    are tried, so they answer `"policy"`.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). `macro run` is one (its steps are carried out one after another, each from
     what the one before left), `message set` and `bible options` with settings, a passage looked

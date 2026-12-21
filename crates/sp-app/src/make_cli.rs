@@ -319,9 +319,9 @@ impl crate::App {
         Ok(Reply::done(text))
     }
 
-    /// The prop commands not on plan and apply: `prop new NAME PICTURE`, `prop set PROP
-    /// picture=ITEM` and `prop link PROP OBJECT …`, and words that fit no row of the rest
-    /// (`commands::props`); `None` for another word.
+    /// The prop commands not on plan and apply: `prop new NAME PICTURE` and `prop set PROP
+    /// picture=ITEM`, and words that fit no row of the rest (`commands::props`; `prop link PROP
+    /// OBJECT …` is in `commands::values`); `None` for another word.
     pub(crate) fn ctl_prop_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
@@ -330,7 +330,6 @@ impl crate::App {
             "new" if words.len() > 1 => self.prop_new(words),
             // `picture=`, which copies the picture into the app as it reads it.
             "set" => self.prop_set(words),
-            "link" => self.prop_link(words),
             "new" | "delete" | "rename" | "duplicate" | "move" | "show" | "hide" => {
                 crate::commands::props::without_a_row(self, args)
             }
@@ -340,7 +339,7 @@ impl crate::App {
     }
 
     /// The prop the words name, at its place in the list.
-    fn prop_named(&self, typed: &str) -> Result<usize, String> {
+    pub(crate) fn prop_named(&self, typed: &str) -> Result<usize, String> {
         self.with_named("prop", typed, |state| state.props.iter().map(|p| p.name.clone()).collect())
     }
 
@@ -427,34 +426,6 @@ impl crate::App {
         state.props.push(prop);
         state.props_changed = true;
         Ok(Reply::done(prop_made(name.trim(), said)))
-    }
-
-    /// `prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off
-    /// [WHAT]`: what live values change on one of a prop's objects, in the words and the one way
-    /// `slide link` has (`slide_cli::Link`). Saved, and can be undone; a prop on screen shows it
-    /// at once. PROP and OBJECT are each one word, or quoted; the object is named as `object …
-    /// prop PROP` names it (`commands::objects::find`: its number, name, role or `#ID`).
-    fn prop_link(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = format!("prop link PROP OBJECT {}", crate::slide_cli::LINK_WORDS);
-        let [prop, object, what, rest @ ..] = words else { return Err(usage) };
-        let link = crate::slide_cli::Link::parse(what, rest, &usage)?;
-        let at = self.prop_named(prop)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.props[at].slide.clone();
-        let mut slide = was.clone();
-        let which = crate::commands::objects::find(&slide.objects, object, "This prop")?;
-        let target = &mut slide.objects[which];
-        link.put_on(target)?;
-        let said =
-            crate::slide_cli::follows(&crate::slide_cli::object_name(target), &crate::slide_cli::link_words(target));
-        let name = state.props[at].name.clone();
-        if slide != was {
-            let id = state.props[at].id;
-            let (was, now) = (Box::new(was), Box::new(slide.clone()));
-            state.removed.push(crate::removed::Removed::PropLinks { prop: id, name: name.clone(), was, now });
-            state.redesign_prop(at, slide, true);
-        }
-        Ok(Reply::done(format!("{name}: {said}")))
     }
 
     /// One step of a macro, as words: the slide-action vocabulary.

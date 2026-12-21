@@ -20,6 +20,10 @@ pub struct Parsed {
     pub words: Vec<String>,
     /// The words as they were sent, before anything was carried out.
     pub typed: Vec<String>,
+    /// Who a dry run of them is for: a plan that depends on who sent it asks this first, as the
+    /// app's own marks don't tell the password's page from a device's while a dry run is made.
+    /// `None` when they are carried out, where those marks say (`App::asked_by`).
+    pub(crate) dry_for: Option<crate::control::revs::Reader>,
 }
 
 impl Parsed {
@@ -66,6 +70,17 @@ pub fn carried_out(args: &[String]) -> Vec<String> {
         return set;
     }
     let mut args = args.to_vec();
+    // `update agree yes|no` is its `on|off`, as the updater always took it.
+    if let [update, agree, said] = args.as_mut_slice()
+        && update.eq_ignore_ascii_case("update")
+        && agree.eq_ignore_ascii_case("agree")
+    {
+        match said.to_lowercase().as_str() {
+            "yes" => *said = "on".to_owned(),
+            "no" => *said = "off".to_owned(),
+            _ => {}
+        }
+    }
     if args.first().is_some_and(|w| w.eq_ignore_ascii_case("song")) {
         while let Some(at) = args.iter().position(|w| w == "--library") {
             let end = (at + 2).min(args.len());
@@ -80,10 +95,15 @@ pub fn resolve(args: &[String]) -> Option<Parsed> {
     // The short way to switch a screen's captions is its own row, weighed as the `screen set` it
     // is carried out as.
     if crate::screen_cli::short_form(args).is_some() {
-        return by_id("screen.voxlive").map(|spec| Parsed { spec, words: carried_out(args), typed: args.to_vec() });
+        return by_id("screen.voxlive").map(|spec| Parsed {
+            spec,
+            words: carried_out(args),
+            typed: args.to_vec(),
+            dry_for: None,
+        });
     }
     let words = carried_out(args);
-    row_of(&words).map(|spec| Parsed { spec, words, typed: args.to_vec() })
+    row_of(&words).map(|spec| Parsed { spec, words, typed: args.to_vec(), dry_for: None })
 }
 
 /// The row of this id.
@@ -528,6 +548,8 @@ pub(crate) mod tests {
             "sources add feed file /etc/passwd",
             "output add file /etc",
             "output add",
+            "update agree maybe",
+            "update daily yes",
         ] {
             assert_eq!(id_of(line), None, "{line}");
         }
@@ -556,6 +578,8 @@ pub(crate) mod tests {
             ("mixer status", "mixer"),
             ("atem status", "atem"),
             ("update status", "update"),
+            ("update agree yes", "update.agree"),
+            ("Update Agree NO", "update.agree"),
             ("remote status", "remote"),
             ("mirror status", "mirror"),
             ("room list", "room"),

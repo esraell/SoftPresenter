@@ -5937,7 +5937,12 @@ fn the_upkeep_keys_run_from_the_command_line_only_while_the_window_offers_them()
     let Some(run) = Run::new("the_upkeep_keys_run_from_the_command_line_public") else { return };
     let copy = run.start(&[("SOFTPRESENTER_UPDATES_SHOW", "public-agreed")]);
     assert!(copy.ok(&["update", "agree"]).text.contains("goes in when you quit"));
-    assert!(copy.ok(&["update", "agree", "off"]).text.contains("testing aid"));
+    assert!(copy.ok(&["update", "agree", "yes"]).text.contains("goes in when you quit"));
+    for word in ["off", "no"] {
+        assert!(copy.ok(&["update", "agree", word]).text.contains("testing aid"), "{word}");
+        let dry = copy.ok(&["--dry-run", "update", "agree", word]);
+        assert_eq!(dry.data["dry_run"], "plan", "{word}: {}", dry.text);
+    }
     copy.refused(&["update", "cancel"], "Nothing is downloading");
     copy.quit().assert_clean(&run);
     drop(run);

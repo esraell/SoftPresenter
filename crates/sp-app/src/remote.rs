@@ -120,7 +120,11 @@ impl server::Backend for Bridge {
             let _ = std::thread::Builder::new().name("output lookup".into()).spawn(move || {
                 match crate::outputs::refuse_page_target_here_within(&args, OUTPUT_LOOKUP_WAIT) {
                     Some(refused) => {
-                        let _ = reply.send(Reply::refused(Code::RefusedHere, refused));
+                        let _ = reply.send(if dry_run {
+                            crate::control::dry::refused(Code::RefusedHere, refused)
+                        } else {
+                            Reply::refused(Code::RefusedHere, refused)
+                        });
                     }
                     None => {
                         send(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
@@ -862,6 +866,28 @@ impl Remote {
         self.shared().map(|shared| shared.pages()).unwrap_or_default()
     }
 
+    /// Sets the password, already hashed: every device is forgotten with the old one, and every
+    /// page closes now.
+    pub(crate) fn keep_password(&self, hash: String) -> Result<(), String> {
+        let store = self.store.clone().ok_or("There is no data folder.")?;
+        store.lock().map_err(|_| "Busy.")?.set_password(hash)?;
+        if let Some(shared) = self.shared() {
+            shared.sign_out_all();
+        }
+        crate::applog::event("remote", "A new password was set; every device was forgotten.");
+        Ok(())
+    }
+
+    /// Whether there is a data folder to keep the password and the devices in.
+    pub(crate) fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Whether a device is remembered by this id (so [`Remote::forget`] would forget one).
+    pub(crate) fn keeps(&self, id: &str) -> bool {
+        self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|store| store.keeps(id))
+    }
+
     /// Forgets a device: it signs in again with the password, and its pages close now.
     pub fn forget(&mut self, id: &str) -> bool {
         let gone = self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|mut store| store.forget(id));
@@ -1129,41 +1155,12 @@ impl Remote {
         }
     }
 
-    /// `sp remote pair` (the words after `pair`): opens a pairing for a program (a button
-    /// panel's module or plugin) to run the show, or with `--editing` to edit too, as a page
-    /// signed in with the password may, closing any open before; with `off`, closes the one
-    /// open. The code is said here once, with the key fingerprint the program is to pin, and is
-    /// never logged. Refused while Remote Control is off: nothing could pair.
-    pub fn pair(&self, words: &[String]) -> Result<Reply, String> {
-        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
-        let role = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            ["off"] => {
-                if let Some(shared) = self.shared() {
-                    shared.close_pairing();
-                    crate::applog::event("remote", "The pairing was closed at the computer.");
-                }
-                return Ok(Reply::done(t("remote.pair.ended", "Pairing is closed.")));
-            }
-            [] => Role::Buttons,
-            ["--editing"] => Role::Control,
-            // A program that only reads: an overlay, a dashboard, a confidence screen.
-            ["--read"] => Role::Read,
-            // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
-            ["--main"] => Role::Main,
-            // A program on the network paired as an agent with Full control (a role of its own,
-            // its token as a bearer, 12 hours, revoked by `remote forget`) isn't built: refused,
-            // so nothing is paired as something else. An assistant on this computer has `sp mcp`.
-            ["--agent"] => {
-                return Ok(Reply::refused(
-                    crate::commands::codes::Code::Failed,
-                    t(
-                        "remote.pair.agent_not_built",
-                        "Pairing a program as an agent isn't built yet. An AI assistant on this computer connects through sp mcp.",
-                    ),
-                ));
-            }
-            _ => return Err(PAIR_USAGE.to_owned()),
-        };
+    /// `sp remote pair …`: opens a pairing for a program (a button panel's module or plugin) in
+    /// `role`: to run the show, to edit too, as a page signed in with the password may, or only
+    /// to read; closing any open before. The code is said here once, with the key fingerprint the
+    /// program is to pin, and is never logged. Refused while Remote Control is off: nothing could
+    /// pair.
+    pub(crate) fn pair_for(&self, role: Role) -> Result<Reply, String> {
         // The fingerprint said is the key of the server listening now; a new key switches it
         // off and on, which closes the pairing.
         let (Some(shared), Some(fingerprint)) = (self.shared(), self.fingerprint()) else {
@@ -1175,6 +1172,23 @@ impl Remote {
             return Ok(attach_reply(&code, left, fingerprint));
         }
         Ok(pair_reply(&code, left, role, fingerprint))
+    }
+
+    /// `sp remote pair off`: closes the pairing open.
+    pub(crate) fn pair_off(&self) -> Reply {
+        if let Some(shared) = self.shared() {
+            shared.close_pairing();
+            crate::applog::event("remote", "The pairing was closed at the computer.");
+        }
+        Reply::done(t("remote.pair.ended", "Pairing is closed."))
+    }
+
+    /// Refused while a program couldn't pair, as Remote Control is off ([`Remote::pair_for`]).
+    pub(crate) fn may_pair(&self) -> Result<(), String> {
+        match (self.shared(), self.fingerprint()) {
+            (Some(_), Some(_)) => Ok(()),
+            _ => Err(t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on.").to_owned()),
+        }
     }
 
     /// The role of the pairing open and how long its code still works, while Remote Control
@@ -1228,6 +1242,43 @@ impl Remote {
         }
         Ok(())
     }
+}
+
+/// What `sp remote pair` was asked to do.
+pub(crate) enum PairingAsked {
+    /// Open a pairing for a program in this role.
+    Open(Role),
+    /// Close the one open.
+    Close,
+    /// A role that isn't built yet, with its refusal.
+    NotBuilt(Box<Reply>),
+}
+
+/// The words after `remote pair` read, or how it is used.
+pub(crate) fn pairing_asked(words: &[String]) -> Result<PairingAsked, String> {
+    let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+    Ok(PairingAsked::Open(match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["off"] => return Ok(PairingAsked::Close),
+        [] => Role::Buttons,
+        ["--editing"] => Role::Control,
+        // A program that only reads: an overlay, a dashboard, a confidence screen.
+        ["--read"] => Role::Read,
+        // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
+        ["--main"] => Role::Main,
+        // A program on the network paired as an agent with Full control (a role of its own, its
+        // token as a bearer, 12 hours, revoked by `remote forget`) isn't built: refused, so
+        // nothing is paired as something else. An assistant on this computer has `sp mcp`.
+        ["--agent"] => {
+            return Ok(PairingAsked::NotBuilt(Box::new(Reply::refused(
+                crate::commands::codes::Code::Failed,
+                t(
+                    "remote.pair.agent_not_built",
+                    "Pairing a program as an agent isn't built yet. An AI assistant on this computer connects through sp mcp.",
+                ),
+            ))));
+        }
+        _ => return Err(PAIR_USAGE.to_owned()),
+    }))
 }
 
 /// The folders a path written in words starts in. Only these are recognised inside words, so a
@@ -1699,26 +1750,30 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
         .unzip()
 }
 
+/// Refuses what is done at the computer only to whoever else asks for it.
+pub(crate) fn at_the_computer(asked: crate::outputs::Asked, what: policy::AtComputer) -> Result<(), String> {
+    use crate::outputs::Asked;
+    match asked {
+        Asked::Computer => Ok(()),
+        // The page's words name the page; an assistant is told plainly.
+        Asked::Page | Asked::Device => Err(what.words().to_owned()),
+        Asked::Assistant => Err("That is done at the computer, never by an AI assistant.".to_owned()),
+    }
+}
+
 impl crate::App {
     /// Refuses, while a remote page's command runs (or an AI assistant's, `mcp`), what would open
     /// a file or folder on the computer: called where each such command opens it, behind the
     /// policy's own refusal.
     pub(crate) fn only_at_the_computer(&self, what: policy::AtComputer) -> Result<(), String> {
-        if self.remote_call {
-            return Err(what.words().to_owned());
-        }
-        // The page's words name the page; an assistant is told plainly.
-        if self.mcp_call {
-            return Err("That is done at the computer, never by an AI assistant.".to_owned());
-        }
-        Ok(())
+        at_the_computer(self.asked_by(), what)
     }
 
-    /// `remote [status] | on | off | port N | listen this-computer|network | password | forget
-    /// ID|all | disconnect N | pair [--editing | --read] | pair off`: Remote Control from the command line
-    /// (never from a remote page: see `policy`). The password comes on the standard input (`sp`
-    /// reads it, unshown at a terminal), never as an argument typed, and the log leaves it out;
-    /// so does a pairing's code, said only in the reply to `pair`.
+    /// `remote [status] | on | off | port N | listen this-computer|network | certificate new`, and
+    /// what is under `overlays`, `room` and `name`: Remote Control from the command line (never
+    /// from a remote page: see `policy`). `remote password | forget ID|all | disconnect N | pair
+    /// [--editing | --read | --main] | pair off` are carried out by plan and apply
+    /// (`commands::remote`).
     pub(crate) fn ctl_remote(&mut self, args: &[String]) -> Result<Reply, String> {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         // `listen` says where it listens in its own first line, and the address to open after it.
@@ -1747,45 +1802,18 @@ impl crate::App {
                 told_where = true;
                 Some(said)
             }
-            "password" => {
-                let password = args.get(2).ok_or("Give the password on the standard input: sp remote password")?;
-                // Hashed here: a command typed once when setting up, not while running a service.
-                let hash = auth::hash_password(password.trim_end_matches(['\r', '\n']))?;
-                let store = self.remote.store.clone().ok_or("There is no data folder.")?;
-                store.lock().map_err(|_| "Busy.")?.set_password(hash)?;
-                if let Some(shared) = self.remote.shared() {
-                    shared.sign_out_all();
-                }
-                crate::applog::event("remote", "A new password was set; every device was forgotten.");
-                Some("The password is set; every device signs in again with it.".to_owned())
-            }
-            "forget" => match args.get(2).map(String::as_str) {
-                Some("all") => {
-                    self.remote.forget_all();
-                    Some("Forgot every device.".to_owned())
-                }
-                Some(id) if self.remote.forget(id) => Some(format!("Forgot the device {id}.")),
-                Some(id) => return Err(format!("No device {id} is remembered (sp remote lists them).")),
-                None => return Err("remote forget ID|all".to_owned()),
-            },
-            "disconnect" => {
-                let id = args
-                    .get(2)
-                    .and_then(|w| w.parse::<u64>().ok())
-                    .ok_or("remote disconnect N   (use the page number listed under Pages connected in sp remote)")?;
-                if !self.remote.pages().iter().any(|page| page.id == id) {
-                    return Err(format!("No page {id} is connected. See Pages connected in sp remote."));
-                }
-                self.remote.disconnect(id);
-                Some(format!("Disconnected page {id}."))
-            }
             // Its own reply: the new key's fingerprint.
             "certificate" if args.len() == 3 && args[2].eq_ignore_ascii_case("new") => {
                 return self.remote_certificate_new();
             }
-            // Its own reply: the code, and the fingerprint to pin.
-            "pair" => return self.remote.pair(&args[2..]),
-            // Its own reply: where the overlay pages are, or the code for a browser source.
+            // Words no row of `remote pair` takes (`remote pair off now`, `--agent`).
+            "pair" => {
+                return match pairing_asked(&args[2..])? {
+                    PairingAsked::NotBuilt(refused) => Ok(*refused),
+                    _ => Err(PAIR_USAGE.to_owned()),
+                };
+            }
+            // Its own reply: where the overlay pages are.
             "overlays" => return self.remote_overlays(&args[2..]),
             // Its own reply: the address with the room's code, or the room phone.
             "room" => return self.remote_room(&args[2..]),
@@ -1799,6 +1827,13 @@ impl crate::App {
                     .to_owned());
             }
         };
+        Ok(self.remote_said(said, told_where))
+    }
+
+    /// Remote Control's status, after what a command did (`said`; it says where Remote Control
+    /// listens itself when `told_where`): whether it is on, its address, the pages connected and
+    /// the devices remembered.
+    pub(crate) fn remote_said(&self, said: Option<String>, told_where: bool) -> Reply {
         let (page_lines, pages): (Vec<_>, Vec<_>) = self
             .remote
             .pages()
@@ -1866,7 +1901,7 @@ impl crate::App {
         lines.push(format!("Pages connected: {}   Devices remembered: {}", pages.len(), devices.len()));
         lines.extend(page_lines);
         lines.extend(device_lines);
-        Ok(Reply::with(
+        Reply::with(
             lines.join("\n"),
             serde_json::json!({
                 "on": self.remote.is_on(),
@@ -1885,7 +1920,7 @@ impl crate::App {
                     serde_json::json!({"role": role.word(), "seconds_left": whole_seconds(left)})
                 }),
             }),
-        ))
+        )
     }
 
     /// `sp remote room open|status|release` (the words after `room`): draws the room's code and
@@ -2391,19 +2426,22 @@ mod tests {
             via,
         };
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
-            bridge.command(
-                caller(policy::Via::Password),
-                words("output add osc localhost:9000"),
-                None,
-                None,
-                None,
-                false,
-            )
-        })
-        .blocking_recv()
-        .expect("an answer");
-        assert!(!refused.ok);
+        // A dry run is refused the same, and says that it was one.
+        for (dry_run, marked) in [(false, serde_json::Value::Null), (true, serde_json::json!("policy"))] {
+            let refused = bridge
+                .command(
+                    caller(policy::Via::Password),
+                    words("output add osc localhost:9000"),
+                    None,
+                    None,
+                    None,
+                    dry_run,
+                )
+                .blocking_recv()
+                .expect("an answer");
+            assert_eq!((refused.ok, refused.code.as_deref()), (false, Some("refused_here")), "{}", refused.text);
+            assert_eq!(refused.data["dry_run"], marked);
+        }
         assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
         for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
             let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None, false);
@@ -2593,7 +2631,14 @@ mod tests {
         /// `sp remote pair` with these words after `pair`, in English.
         fn pair(&self, words: &[&str]) -> Result<Reply, String> {
             let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-            with_language(Language::English, || self.remote.pair(&words))
+            with_language(Language::English, || match pairing_asked(&words)? {
+                PairingAsked::Open(role) => {
+                    self.remote.may_pair()?;
+                    self.remote.pair_for(role)
+                }
+                PairingAsked::Close => Ok(self.remote.pair_off()),
+                PairingAsked::NotBuilt(refused) => Ok(*refused),
+            })
         }
 
         fn store(&self) -> std::sync::MutexGuard<'_, auth::Store> {
@@ -2711,6 +2756,61 @@ mod tests {
         let last =
             with_language(Language::English, || pair_reply("012345", Duration::from_secs(5), Role::Buttons, "3F"));
         assert!(last.text.starts_with("Pairing is open for 1 minute: type 012345 into"), "{}", last.text);
+    }
+
+    /// What `remote …` with these words after `remote` would do, as a dry run finds it.
+    fn planned(trial: &Trial, words: &[&str]) -> Result<crate::commands::remote::Planned, Reply> {
+        let sent: Vec<String> = ["remote"].iter().chain(words).map(|word| (*word).to_owned()).collect();
+        let parsed = crate::commands::perform::planned(&sent).expect("a row on plan and apply");
+        let rooms = crate::room::link::Rooms::default();
+        with_language(Language::English, || crate::commands::remote::find(&trial.remote, &rooms, &parsed))
+            .map_err(|refused| refused.0)
+    }
+
+    /// A dry run of a pairing, a password, a device let go: nothing is made, used up or closed.
+    /// The pairing open keeps its code, which still lets its program in after; no words, data or
+    /// debugging of a plan hold a code, the key's fingerprint or a password.
+    #[test]
+    fn a_plan_of_remote_control_makes_and_reveals_no_secret() {
+        let mut trial = Trial::new("plans");
+        trial.on();
+        let device = trial.paired("Panel", Role::Buttons);
+        let opened = trial.pair(&["--editing"]).expect("a pairing opened");
+        let code = opened.data["code"].as_str().expect("the code").to_owned();
+        let fingerprint = trial.remote.fingerprint().expect("on").to_owned();
+        let kept = |trial: &Trial| serde_json::to_string(&trial.store().saved).expect("the store");
+        let before = kept(&trial);
+        for words in [
+            &["pair"][..],
+            &["pair", "--editing"],
+            &["pair", "--read"],
+            &["pair", "--main"],
+            &["pair", "off"],
+            &["overlays", "pair"],
+            &["overlays", "pair", "off"],
+            &["overlays", "logo", "off"],
+            &["password", "hidden password 1234"],
+            &["forget", "all"],
+            &["forget", &device],
+        ] {
+            let plan = planned(&trial, words).unwrap_or_else(|no| panic!("{words:?}: {}", no.text));
+            let said = format!("{} {} {plan:?}", plan.words(), plan.data());
+            assert!(!said.contains(&code) && !said.contains(&fingerprint), "{words:?}: {said}");
+            assert!(!said.contains("hidden"), "{words:?}: {said}");
+        }
+        for (words, refused) in [
+            (&["password", "short"][..], "at least 10"),
+            (&["forget", "nobody"], "No device nobody is remembered"),
+            (&["disconnect", "7"], "No page 7 is connected"),
+        ] {
+            let no = planned(&trial, words).expect_err("refused");
+            assert!(no.text.contains(refused), "{words:?}: {}", no.text);
+        }
+        assert_eq!(kept(&trial), before, "nothing remembered, forgotten or set");
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control), "still open");
+        let shared = trial.remote.shared().expect("on");
+        let tried = shared.try_pairing(&code, IpAddr::from([192, 168, 1, 30]), Instant::now());
+        assert!(matches!(tried, auth::PairTry::Right(_)), "the code still lets its program in");
     }
 
     #[test]

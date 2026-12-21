@@ -305,6 +305,11 @@ impl Store {
             + self.saved.read.len()
     }
 
+    /// Whether a device is kept by this id, however long it has been unused.
+    pub fn keeps(&self, id: &str) -> bool {
+        self.every_device().any(|device| device.id == id)
+    }
+
     /// Whether a device is still remembered, by its id, and not unused for so long that it is to
     /// be forgotten (it is let in no more once it isn't).
     pub fn remembers(&self, id: &str) -> bool {
@@ -636,10 +641,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
-/// Hashes a password for keeping: argon2id with argon2's own default costs (19 MiB, two passes)
-/// and a salt of 16 random bytes. Slow on purpose: never on the window's thread.
-pub fn hash_password(password: &str) -> Result<String, String> {
-    use argon2::password_hash::{PasswordHasher, SaltString};
+/// Whether a password may be set, saying why not: too short, or too long. Quick: nothing is hashed.
+pub fn password_fits(password: &str) -> Result<(), String> {
     let chars = password.chars().count();
     if chars < SHORTEST_PASSWORD {
         return Err(tf(
@@ -655,6 +658,14 @@ pub fn hash_password(password: &str) -> Result<String, String> {
             &[("n", &LONGEST_PASSWORD.to_string())],
         ));
     }
+    Ok(())
+}
+
+/// Hashes a password for keeping: argon2id with argon2's own default costs (19 MiB, two passes)
+/// and a salt of 16 random bytes. Slow on purpose: never on the window's thread.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    password_fits(password)?;
     let mut salt = [0u8; 16];
     aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut salt)
         .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;

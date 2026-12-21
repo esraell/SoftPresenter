@@ -481,7 +481,6 @@ impl crate::App {
                     serde_json::json!({"theme": theme.name, "main": at == self.songs_theme, "templates": data, "versions": versions}),
                 ))
             }
-            "link" => self.theme_link(words),
             // Carried out by plan and apply (`commands::themes`): only words that fit none of
             // their rows come here.
             "main" | "duplicate" | "rename" | "delete" | "box" | "template" => {
@@ -505,51 +504,6 @@ impl crate::App {
     /// The template of a theme a name (or number) stands for.
     pub(crate) fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
         crate::commands::themes::template_of(&self.themes, theme, typed)
-    }
-
-    /// `theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when
-    /// PATH | off [WHAT]`: what live values change on one of a template's layout objects (the
-    /// shapes, pictures and text the layout puts behind or in front of a slide's words, not the
-    /// boxes for those words), in the words and the one way `slide link` has
-    /// (`slide_cli::Link`). Every slide drawn with the template shows it; saved as `theme box`'s
-    /// changes are. Theme, template and object are each one word, or quoted; the object is named
-    /// as `object … template THEME TEMPLATE` names it (`commands::objects::find`: its number
-    /// among the boxes for words too, as the editor stacks them, its name, role or `#ID`).
-    fn theme_link(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = format!("theme link THEME TEMPLATE OBJECT {}", crate::slide_cli::LINK_WORDS);
-        let [theme, template, object, what, rest @ ..] = words else { return Err(usage) };
-        let link = crate::slide_cli::Link::parse(what, rest, &usage)?;
-        let opened = self.open_objects(crate::commands::objects::Target::Template {
-            theme: theme.clone(),
-            template: template.clone(),
-        })?;
-        let crate::object_cli::Place::Template { theme: at, template: t } = opened.place else {
-            return Err("That template is gone.".to_owned());
-        };
-        let (theme_name, template_name) = (self.themes[at].name.clone(), self.themes[at].templates[t].name.clone());
-        let kept = &self.themes[at].templates[t].objects;
-        if kept.is_empty() {
-            return Err(format!(
-                "{theme_name}, {template_name}, has no objects of its own to link (its boxes for words take their words from each slide)."
-            ));
-        }
-        let which = opened.find(object)?;
-        let named = &opened.draft.slide.objects[which];
-        let Some(own) = kept.iter().position(|kept| kept.id == named.id) else {
-            return Err(format!(
-                "{theme_name}, {template_name}: {} is a box for a slide's words, which takes its words from each slide; theme link changes the template's own objects (its shapes, pictures and text).",
-                crate::slide_cli::object_name(named)
-            ));
-        };
-        let mut changed = kept[own].clone();
-        link.put_on(&mut changed)?;
-        let said = crate::slide_cli::follows(
-            &crate::slide_cli::object_name(&changed),
-            &crate::slide_cli::link_words(&changed),
-        );
-        self.themes[at].templates[t].objects[own] = changed;
-        self.theme_saved_and_shown(at);
-        Ok(Reply::done(format!("{theme_name}, {template_name}: {said}")))
     }
 
     /// `song arrangements SONG`, `song arrangement SONG use NAME|none`, `song arrangement SONG

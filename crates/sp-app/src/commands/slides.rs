@@ -1,6 +1,6 @@
 //! The slide rows on plan and apply (`commands::perform`): a song's slides changed from the
 //! command line, `slide text|style|frame|add|delete|duplicate|move|group|label|notes|enable|
-//! disable|checked|hotkey|transition|go-next|template|media|macro|timer|web …`, and Edit Words
+//! disable|checked|hotkey|transition|go-next|template|media|macro|timer|web|link …`, and Edit Words
 //! opened on a song, `view words [SONG]`.
 //!
 //! Each plan reads its words as their handler always did, finds what they name with the same
@@ -9,10 +9,11 @@
 //! that the song is as it was found, and refuses it (`changed`) if not. Then, as finding a song by
 //! its name always did, a song whose file changed outside the app is read again, and the change is
 //! worked out once more from what was read; otherwise the plan's own song is put in place. A
-//! change to a slide's objects (`slide text|style|frame`: their words, look or place) is put as the
-//! Edit view puts its changes, so a slide of it on screen changes there only with Live Edit on;
-//! any other as the window's own change to a song's slides, shown at once. Either way it can be
-//! undone and is saved, with the reply the command always gave.
+//! change to a slide's objects (`slide text|style|frame|link`: their words, look, place or what
+//! live values change on them) is put as the Edit view puts its changes, so a slide of it on
+//! screen changes there only with Live Edit on; any other as the window's own change to a song's
+//! slides, shown at once. Either way it can be undone and is saved, with the reply the command
+//! always gave.
 //!
 //! What a plan reads and changes besides its words it reaches through a [`Desk`]: the app, or a
 //! test's bench, as no test can start the app's windows.
@@ -35,8 +36,8 @@ use crate::service_cli::{
     slides_deleted, slides_moved, slides_moving, transition_words,
 };
 use crate::slide_cli::{
-    apply_settings, find_object, find_object_if_there, object_name, set_frame, slide_by_id, slide_number, style_words,
-    take_chars,
+    LINK_WORDS, Link, apply_settings, find_object, find_object_if_there, follows, link_words, object_name, set_frame,
+    slide_by_id, slide_number, style_words, take_chars,
 };
 
 /// The slide rows' two halves.
@@ -163,6 +164,9 @@ enum Edit {
     Frame { number: String, object: String, settings: Vec<String> },
     /// `slide add SONG [after N] [group NAME] WORDS|--blank|--media ITEM`.
     Add { after: Option<usize>, group: Option<String>, made: Made },
+    /// `slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH |
+    /// off [WHAT]`: what live values change on an object.
+    Link { number: String, object: String, link: Link },
     /// Several slides (`1,3,5`, `2-4`, `#ID`s) deleted, copied or moved together.
     Several { picks: Vec<Pick>, how: Many },
     /// One slide, by its number or id, and the words after it (`--yes` left out).
@@ -455,6 +459,16 @@ fn edit_of(desk: &impl Desk, id: &str, words: &[String]) -> Result<(usize, Edit)
             }
             let edit = Edit::Frame { number: number.clone(), object: object.clone(), settings: settings.to_vec() };
             (desk.found(song)?, edit)
+        }
+        // What live values change on an object. `fields`: a text box's `{value.part}` fields show
+        // the values; `picture`: a picture shows a picture value; `fill`: a shape is drawn to a
+        // share of its width (a progress bar); `show-when`: the object shows only while a value
+        // holds something. `off` takes one off, or all.
+        "slide.link" => {
+            let usage = format!("slide link SONG N|all OBJECT {LINK_WORDS}");
+            let [song, number, object, what, rest @ ..] = words else { return Err(usage) };
+            let link = Link::parse(what, rest, &usage)?;
+            (desk.found(song)?, Edit::Link { number: number.clone(), object: object.clone(), link })
         }
         "slide.add" | "slide.add-blank" | "slide.add-media" => added(desk, words)?,
         // Several slides (`1,3,5`, `2-4`, `#ID`s) at once: one undo step.
@@ -822,6 +836,70 @@ fn build(desk: &impl Desk, at: usize, song: &Arc<Presentation>, edit: &Edit) -> 
                 "frame": {"x": frame.x, "y": frame.y, "w": frame.w, "h": frame.h},
             });
             edited(changed_song, touched, words, data, text)
+        }
+        Edit::Link { number, object, link } => {
+            let every = number.eq_ignore_ascii_case("all");
+            let slides: Vec<usize> =
+                if every { (0..song.slide_count()).collect() } else { vec![slide_number(number, song)?] };
+            let mut changed_song = (**song).clone();
+            let mut last = None;
+            let mut touched = Vec::new();
+            for index in slides {
+                let (_, slide) = changed_song.slide(index).ok_or("No such slide.")?;
+                // With all the slides, one without that object is passed over.
+                let which = if every {
+                    find_object_if_there(slide, Some(object))?
+                } else {
+                    Some(find_object(slide, Some(object))?)
+                };
+                let Some(which) = which else { continue };
+                let mut changed = slide.clone();
+                let target = &mut changed.objects[which];
+                match link.put_on(target) {
+                    Ok(()) => {}
+                    Err(_) if every => continue,
+                    Err(problem) => return Err(problem),
+                }
+                last = Some((object_name(target), link_words(target)));
+                touched.push(index);
+                changed_song = changed_song.with_slide(index, changed).ok_or("No such slide.")?;
+            }
+            let Some((name, links)) = last else { return Err("No slide has that object.".to_owned()) };
+            let numbers: Vec<usize> = touched.iter().map(|index| index + 1).collect();
+            let place = match numbers.as_slice() {
+                [number] if !every => format!("slide {number}"),
+                _ => "every slide".to_owned(),
+            };
+            let text = format!("{title}, {place}: {}", follows(&name, &links));
+            let joined = links.join(", ");
+            let slide = numbers.first().map(usize::to_string).unwrap_or_default();
+            let named = [("object", name.as_str()), ("song", title), ("slide", slide.as_str()), ("links", &joined)];
+            let n = numbers.len() as u64;
+            let words = match (every, links.is_empty()) {
+                (true, true) => tn(
+                    "control.plan.link.slides_none",
+                    n,
+                    "{object} on {n} slide of {song} follows no live values.",
+                    "{object} on {n} slides of {song} follows no live values.",
+                    &named,
+                ),
+                (true, false) => tn(
+                    "control.plan.link.slides",
+                    n,
+                    "{object} on {n} slide of {song} follows {links}.",
+                    "{object} on {n} slides of {song} follows {links}.",
+                    &named,
+                ),
+                (false, true) => tf(
+                    "control.plan.link.slide_none",
+                    "{object} on slide {slide} of {song} follows no live values.",
+                    &named,
+                ),
+                (false, false) => {
+                    tf("control.plan.link.slide", "{object} on slide {slide} of {song} follows {links}.", &named)
+                }
+            };
+            edited(changed_song, touched, words, json!({"slides": numbers, "object": name, "links": links}), text)
         }
         Edit::Add { after, group, made } => {
             let count = song.slide_count();
@@ -1725,6 +1803,18 @@ mod tests {
                 "Put … on slide 1 of River at x=100 y=100 w=800 h=400.",
                 "River, slide 1: … at x=100 y=100 w=800 h=400.",
                 |bench| slide(bench, 1).objects[0].frame.is_some_and(|frame| frame.x == 100.0 && frame.w == 800.0),
+            ),
+            (
+                &["slide", "link", "River", "2", "1", "show-when", "speaker"],
+                "… on slide 2 of River follows show-when speaker.",
+                "River, slide 2: … follows show-when speaker.",
+                |bench| bench.edited == [RIVER] && link_words(&slide(bench, 2).objects[0]) == ["show-when speaker"],
+            ),
+            (
+                &["slide", "link", "River", "all", "1", "show-when", "speaker"],
+                "… on 3 slides of River follows show-when speaker.",
+                "River, every slide: … follows show-when speaker.",
+                |bench| (1..=3).all(|n| link_words(&slide(bench, n).objects[0]) == ["show-when speaker"]),
             ),
             (
                 &["slide", "add", "River", "after", "1", "New\\nslide"],

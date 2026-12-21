@@ -35,7 +35,7 @@ mod tests;
 
 use std::time::{Duration, SystemTime};
 
-pub use commands::{run as command, test_in_background};
+pub use commands::{Planned, carry_out, plan, run as command, test_in_background};
 use config::{Format, SourceConfig};
 pub use engine::Sources;
 
