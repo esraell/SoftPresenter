@@ -358,6 +358,11 @@ process, and nextest gives each test a process of its own). One test alone:
   changes the server, the format's page, the fixtures and PRIVACY.md together. Text for a
   report is dropped when in doubt, never cleaned (`reports/scrub.rs`). Nothing is counted,
   written or sent before the person has been told, and a test copy never sends.
+- **The Remote Control page** (what a phone, tablet or laptop opens) is made in
+  [remote-page/](remote-page/README.md), and its README says how. Never edit the packed files in
+  `crates/sp-app/src/remote/page/`: change `remote-page/src/`, run `python3 remote-page/bundle.py`,
+  and commit both. `python3 remote-page/bundle.py --check`, which the automatic checks run, fails
+  when they differ.
 - **Third-party code.** Before linking anything new, read its licence and record it in
   `docs/licences/`, and in `NOTICE.md` if it ships with the app.
 - **Tests that need a GPU** go in `crates/sp-render/tests/golden.rs`, which the automatic checks

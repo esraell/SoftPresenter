@@ -1,0 +1,264 @@
+// Checks the link to the app's Remote Control against its captured samples. Loaded by checks.html (see checks.py).
+'use strict';
+(async function () {
+  const fails = [], q = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+  let n = 0, area = '';
+  const ok = (name, cond) => { n++; if (!cond) fails.push(`${area}: ${name}`); };
+  const wait = (ms = 30) => new Promise(r => setTimeout(r, ms));
+  const until = async (f, ms = 3000) => { for (let t = 0; t < ms; t += 30) { if (f()) return true; await wait(30); } return false; };
+  const click = s => { const e = typeof s === 'string' ? q(s.startsWith('[') || s.startsWith('#') || s.startsWith('.') ? s : `[data-a="${s}"]`) : s; if (!e) throw new Error('no element ' + s); e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); };
+  const key = k => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const sentSince = i => REMOTE.sent.slice(i).map(a => a.join(' '));
+  let refusals = 0; { const orig = window.refuse; window.refuse = (...x) => { refusals++; return orig(...x); }; }
+  // Harbour Lights' item in the playlist in front: by its own id ("ru" + uid) since the app gives items one, else by number
+  const HARB = () => playlist().items.find(x => x.song && byId(DOC.songs, x.song) && byId(DOC.songs, x.song).title === 'Harbour Lights'), HK = () => HARB().id;
+  const aimText = (n, rev) => HARB().uid ? `--aim ${HARB().uid}` + (n != null ? ` ${n}` : '') : `--aim ${HARB().num}` + (n != null ? ` ${n}` : '') + ` --rev ${rev}`;
+  const run = async (name, fn) => { area = name; try { await fn(); } catch (e) { fails.push(`${name}: threw after ${n} checks: ${e.message}`); } };
+
+  await run('Connecting', async () => {
+    ok('it connects and takes the snapshot', await until(() => REMOTE.status === 'on'));
+    ok('the top bar says so, in a calm light (orange means on screen)', q('#connBtn span').textContent === 'Connected' && q('#connBtn').classList.contains('rm') && getComputedStyle(q('#connBtn i')).backgroundColor === 'rgb(47, 211, 107)');
+    ok('the playlist in front, with its items', playlist().name === 'Sunday Morning' && playlist().items.length === 6 && playlist().items[0].kind === 'header');
+    ok('what is on screen comes from the app', state.on && state.on.title === 'Harbour Lights' && state.on.n === 1 && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
+    ok('the song’s slides come when it is in view, as the app’s pictures', await until(() => all(`[data-a^="go:${HK()},"] .sl-img`).length === 2) && q(`[data-a^="go:${HK()},"] .sl-img`).getAttribute('src').startsWith('/thumb/'));
+    ok('the live preview is the app’s picture', await until(() => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:')) && q('#monLayers').children.length === 1);
+    ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
+    const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
+    { const r0 = refusals; click('mode:bible'); const one = refusals > r0 && /Bible/.test((q('#hint') || {}).textContent || ''); click('mode:edit'); const two = refusals > r0 + 1; click('mode:settings');
+      ok('Bible, Edit and Settings can be tapped, and the tap says why they wait (a greyed key looked broken on a phone)', one && two && refusals > r0 + 2 && state.mode === 'show' && !q('[data-a="mode:bible"]').disabled && !q('#gear').disabled && q('[data-a="mode:edit"]').classList.contains('rm-not')); }
+    ok('pictures and videos show the app’s poster, in the playlist and in the bin', !!q('[data-a="media:'+DOC.media[0].id+'"] .thumb .sl-img') && !!q('.bin .clip .pic .sl-img') && q('.bin .clip .pic .sl-img').getAttribute('src') === DOC.media[0].poster);
+    ok('the groups’ colours are the app’s', DOC.groups.length === 2 && groupColour('Chorus') === '#cc4eb4' && !DOC.groups.some(g => g.name === 'Bridge'));
+    ok('the screens are the app’s, not the sample’s', DOC.screens.length === 1 && DOC.screens[0].name === 'Screen 1');
+    click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
+    ok('nothing half-drawn', seams(document.body).length === 0);
+  });
+  await run('Running the show', async () => {
+    let i = REMOTE.sent.length; key('ArrowRight');
+    ok('Next goes to the app, aimed at this page’s open item', sentSince(i).includes(`next ${aimText(null, REMOTE.parts.playlist.rev)}`));
+    ok('and what the app then shows comes back', await until(() => state.on && state.on.n === 2) && q(`[data-a="go:${HK()},1"]`).classList.contains('live'));
+    i = REMOTE.sent.length; click(`[data-a="go:${HK()},0"]`);
+    ok('a click on a slide is a go, aimed at its item', sentSince(i).includes(`go ${aimText(1, REMOTE.parts.playlist.rev)}`));
+    if (DOC.media.length) { const wasBy = REMOTE.mediaById, m0 = DOC.media[0];
+      REMOTE.mediaById = true; i = REMOTE.sent.length; showMedia(m0.id);
+      ok('a tap on a picture names it to the app by its own id, never its place in the bin', sentSince(i).includes(`media show ${m0.id}`));
+      REMOTE.mediaById = false; i = REMOTE.sent.length; showMedia(m0.id);
+      ok('an older app, which takes no ids, gets the number', sentSince(i).includes(`media show ${m0.num || m0.name}`));
+      // the bin reordered at the computer behind the page: a second item, then the two change places before the page hears of it
+      const were = DOC.media.slice(), m1 = { ...m0, id: m0.id + 'b', num: (m0.num || 1) + 1, name: 'Second' }; DOC.media = [m0, m1];
+      const n0 = m0.num, n1 = m1.num; m0.num = n1; m1.num = n0;      // the page's numbers are now a moment stale
+      REMOTE.mediaById = true; i = REMOTE.sent.length; showMedia(m1.id);
+      ok('after the bin is reordered behind the page, a tap still sends the tapped item’s id, whatever its number now is', sentSince(i).includes(`media show ${m1.id}`) && !sentSince(i).some(s => s === `media show ${m0.id}` || /^media show \d+$/.test(s)));
+      m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy; }
+    i = REMOTE.sent.length; click('clear:all');
+    ok('Clear All', sentSince(i).includes('clear all'));
+    i = REMOTE.sent.length; click('out:audience');
+    ok('the audience switch', sentSince(i).includes('audience off'));
+    i = REMOTE.sent.length; click('tab:Messages'); click(`message:${DOC.messages[0].id}`);
+    ok('a message showing is hidden by name', sentSince(i).includes('message hide'));
+    i = REMOTE.sent.length; click('tab:Timers'); click(`timer:run,${DOC.timers[0].id}`);
+    ok('a running timer is stopped by name', sentSince(i).includes('timer stop Countdown'));
+    ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
+  });
+  await run('Every way in, and the server’s limits', async () => {
+    const back = async () => { await wait(40); return state.mode === 'show' && !!q('#slides .grid'); };
+    let r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '∫', code: 'KeyB', altKey: true, bubbles: true, cancelable: true }));
+    ok('⌥B stays on Show and says why', await back() && refusals > r0 && /Bible/.test(q('#hint').textContent));
+    r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '´', code: 'KeyE', altKey: true, bubbles: true, cancelable: true }));
+    ok('⌥E too', await back() && refusals > r0);
+    r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', metaKey: true, bubbles: true, cancelable: true }));
+    ok('⌘, too', await back() && refusals > r0);
+    r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', metaKey: true, bubbles: true, cancelable: true }));
+    ok('⌘B too', await back() && refusals > r0);
+    r0 = refusals; click(`[data-a="editSlide:${HK()},0"]`); ok('the pencil on a slide too', await back() && refusals > r0);
+    const keep = q('[data-a="clear:all"]'); tick(); tick(); ok('the clock ticks in place: the buttons under the pointer stay the same buttons', keep.isConnected && keep === q('[data-a="clear:all"]'));
+    ok('slides are read two at a time at most', (REMOTE.maxLoading || 0) <= 2);
+    const img = q(`[data-a="go:${HK()},0"] .sl-img`); img.dispatchEvent(new Event('error'));
+    ok('a slide picture the app can’t give leaves its words showing', img.hidden && /harbour lights are shining/i.test(q(`[data-a="go:${HK()},0"] .sl-words`).textContent));
+    let i = REMOTE.sent.length; key('ArrowRight'); key('ArrowRight'); key('ArrowRight');
+    ok('a held key doesn’t flood the app', sentSince(i).filter(x => x.startsWith('next')).length === 1);
+    await wait(120);
+    const atEnd = refusals, hintWas = (q('#hint') || {}).textContent; i = REMOTE.sent.length; key('ArrowLeft'); await wait(40);
+    ok('at an end the app answers ok with the why, and the page says nothing', sentSince(i).some(x => x.startsWith('previous')) && refusals === atEnd && (q('#hint') || {}).textContent === hintWas);
+  });
+  await run('Names, and someone else changing the playlist', async () => {
+    const v = REMOTE.version;
+    remoteTake({ type: 'change', version: v + 1, now: REMOTE.parts.live ? Date.now() + REMOTE.offset : Date.now(), parts: { messages: [{ name: 'Coffee, tea: after', text: 'In the hall', showing: false }] } });
+    click('tab:Messages'); let i = REMOTE.sent.length; click(`message:${DOC.messages[0].id}`);
+    ok('a name with a comma and a colon still works: ids are never built from names', sentSince(i).includes('message show Coffee, tea: after'));
+    const pl = REMOTE.parts.playlist, items = pl.items.slice(), [h, a, b, ...rest] = items;
+    state.openItem = HK();
+    remoteTake({ type: 'change', version: v + 2, parts: { playlist: { ...pl, rev: 'reordered1', items: [h, { ...b, item: 2 }, { ...a, item: 3 }, ...rest.map(x => ({ ...x }))] } } });
+    const open = playlist().items.find(x => x.id === state.openItem), so = open && byId(DOC.songs, open.song);
+    ok('reordered elsewhere, the open item follows its song, not its place', !!so && so.title === 'Harbour Lights' && open.num === 3);
+    await wait(120); i = REMOTE.sent.length; key('ArrowRight');
+    ok('and Next is aimed at where it now is, with the new rev', sentSince(i).includes(HARB().uid ? `next --aim ${HARB().uid}` : 'next --aim 3 --rev reordered1'));
+    await wait(120);
+  });
+  await run('Items by their own id, All Songs, and screen kinds (the app since 2342f24)', async () => {
+    const v = REMOTE.version, pl = REMOTE.parts.playlist, uids = ['6148368d-7262-44cb-9cbf-389667f98e5b', '032fb9a3-4bc7-4f35-9cc6-23ca08c68153', '9f75b90a-22d8-4c2a-907d-cab4589f9399', 'a1b2c3d4-0000-4000-8000-000000000004', 'a1b2c3d4-0000-4000-8000-000000000005', 'a1b2c3d4-0000-4000-8000-000000000006'];
+    const withUid = pl.items.map((x, n) => ({ ...x, item: n + 1, uid: uids[n] }));
+    remoteTake({ type: 'change', version: v + 1, parts: { playlist: { ...pl, rev: 'u1', items: withUid } } });
+    const harbourItem = playlist().items.find(x => x.song && byId(DOC.songs, x.song).title === 'Harbour Lights'); state.openItem = harbourItem.id; render();
+    await wait(120); let i = REMOTE.sent.length; key('ArrowRight');
+    ok('an item with its own id is aimed by it, with no rev needed', harbourItem.id === 'ru' + harbourItem.uid && sentSince(i).includes(`next --aim ${harbourItem.uid}`));
+    const [h, a2, b2, ...rest] = withUid;
+    remoteTake({ type: 'change', version: v + 2, parts: { playlist: { ...pl, rev: 'u2', items: [h, { ...b2, item: 2 }, { ...a2, item: 3 }, ...rest] } } });
+    { const it = playlist().items.find(x => x.id === state.openItem); ok('moved elsewhere, the open item is the same item, by its id', state.openItem === harbourItem.id && it && byId(DOC.songs, it.song).title === 'Harbour Lights' && it.num !== harbourItem.num); }
+    i = REMOTE.sent.length; click('src:lib,all'); await until(() => !!REMOTE.library);
+    ok('All Songs opens with the app’s list, songs only, each by its id', sentSince(i).includes('songs') && librarySongs().map(s => s.title).join('|') === 'Sample song|Harbour Lights|Morning Hills');
+    const hb = librarySongs()[1]; click(`openSong:${hb.id}`);
+    ok('a song from All Songs shows its slides, read by its id', await until(() => byId(DOC.songs, hb.id) && byId(DOC.songs, hb.id).loaded) && sentSince(i).includes(`slides ${hb.appId}`));
+    await wait(120); i = REMOTE.sent.length; click(`[data-a="go:lib-${hb.id},1"]`);
+    ok('and a click on one goes up by the song’s id', sentSince(i).includes(`go ${hb.appId} 2`));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }] } } });
+    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'); i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
+    ok('a library of its own opens with its songs, each by its id, leaving out one that can’t be found', sentSince(i).includes('library Hymns, old') && librarySongs().map(s => s.title).join('|') === 'Harbour Lights|Morning Hills');
+    click(`src:pl,${frontPl().id}`);
+    remoteTake({ type: 'change', version: v + 3, parts: { screens: { ...REMOTE.parts.screens, screens: [...REMOTE.parts.screens.screens, { name: 'Stage TV', kind: 'stage', shown: true, tone: 'good', doing: 'In a window' }] } } });
+    ok('a stage screen is a stage screen', DOC.screens.length === 2 && DOC.screens[1].kind === 'Stage');
+    await wait(120);
+  });
+  await run('Every control here sends, or says why not; none changes the page’s copy', async () => {
+    const skip = /^(menu|tab|monitor|openItem|notesOpen|view|keysSheet|nav|src|sheetClose|macroOpen|mode|msgTo|messageOpen|mediaHide|goLiveSlide)\b/;      // these only move this page's own view
+    const els = all('#layers [data-a], #pgFoot [data-a], #tabbody [data-a], #foot [data-a], #media [data-a]').filter(e => !skip.test(e.dataset.a) && !e.disabled);
+    let bad = [];
+    for (const e of els) { const a = e.dataset.a, before = JSON.stringify(DOC), s0 = REMOTE.sent.length, r0 = refusals;
+      const live = q(`[data-a="${a}"]`); if (!live) continue; live.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); closeSheet(); closeMenu(); await wait(5);
+      if (JSON.stringify(DOC) !== before || (REMOTE.sent.length === s0 && refusals === r0)) bad.push(a); }
+    ok(`every one (${els.length}) sent a command or said why, and changed nothing here${bad.length ? ': ' + bad.join(' ') : ''}`, els.length > 10 && !bad.length);
+  });
+  await run('A message shown once', async () => {
+    click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); q('#quickMsg').value = 'Lights on, north lot'; let i = REMOTE.sent.length;
+    click('messageQuick:show');
+    ok('goes to the app as its quick message', sentSince(i).includes('message show --text Lights on, north lot'));
+    if (q('[data-a="msgTo:stage"]')) { click('msgTo:stage'); q('#stageMsg').value = 'Two minutes'; i = REMOTE.sent.length; click('stageMsg:show');
+      ok('a message for the stage goes to the app as its stage message', sentSince(i).includes('stage message Two minutes')); click('msgTo:screens'); }
+    click('tab:Timers');
+  });
+  await run('The app’s values are checked where they come in', async () => {
+    const v = REMOTE.version;
+    remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
+      notices: [{ id: '5,outside:keep', kind: 'ask', text: 'Odd', actions: [{ id: 'outside:reload', label: 'Reload' }] }, { id: 7, kind: 'ask', text: 'Fine', actions: [{ id: 'outside:reload', label: 'Reload' }, { id: 'rm -rf', label: 'Odd' }] }] } });
+    ok('an id an action could split is dropped, and an answer the app doesn’t offer is never shown', !DOC.timers.some(t => t.name === 'Bad') && remoteAsks().length === 1 && remoteAsks()[0].actions.length === 1);
+    remoteTake({ type: 'change', version: v + 2, parts: { notices: [] } });
+  });
+  await run('Nothing of the sample', async () => {
+    const theirs = JSON.stringify(window.REMOTE_FIXTURE), left = SAMPLE_NAMES.filter(x => x && x.length > 3 && !theirs.includes(x)), seen = new Set();
+    ok('the sample’s translation screens are gone, so there is no Translation tab until the app sends its own', !document.querySelector('[data-a="tab:VoxLive"]') && !DOC.voxlive.connected);
+    for (const t of ['Timers', 'Messages', 'Props', 'Macros', 'Stage', 'Audio']) { click(`tab:${t}`); const text = document.body.innerText; for (const x of left) if (text.includes(x)) seen.add(`${x} (${t})`); }
+    click('tab:Timers');
+    ok(`none of the sample’s names shows anywhere${seen.size ? ': ' + [...seen].join(', ') : ''}`, left.length > 10 && !seen.size);
+  });
+  await run('What can’t be done from here', async () => {
+    const before = JSON.stringify(DOC.playlists); mutate(() => { DOC.playlists[0].name = 'Changed'; });
+    ok('a change to songs or playlists is refused, and says where it is done', JSON.stringify(DOC.playlists) === before && /at the computer/.test(q('#hint').textContent));
+    const r = await remoteSend(['menu', 'Quit']);
+    ok('a refusal comes back in the app’s own words, as the cue', !r.ok && q('#hint').textContent === 'Choosing from the menu bar is done at the computer, not from the remote page.');
+  });
+  await run('Disconnected', async () => {
+    REMOTE.socket.close(4000); await wait(60);
+    ok('disconnected at the computer, it stays so and says how to connect again', REMOTE.status === 'stopped' && !REMOTE.socket && q('#connBtn span').textContent === 'Connect');
+    await wait(700); ok('and doesn’t reconnect by itself', !REMOTE.socket);
+    M.link().find(i => i.t === 'Connect Again').f(); ok('Connect Again connects, resuming where it was', await until(() => REMOTE.status === 'on'));
+  });
+  await run('A video, a media playlist and a network source, as the app sends them', async () => {
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000001', ndi = 'aaaaaaaa-0000-4000-8000-000000000002', was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media };
+    const bin = { ...was.bin, items: [...was.bin.items, { id: vid, kind: 'video', name: 'Welcome.mp4', number: 2, fit: 'fill', loop: false }, { id: ndi, kind: 'ndi', name: 'Camera 1', number: 3, fit: 'fill' }] };
+    const none = { announcements: null, media_playlist: null, showing: null, video: null };
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin, media: { ...none, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 10, ends_at: 90, end_action: 'clear', loop: false, mute: false, volume: 80 } } } });
+    await until(() => !!q('#vSeek'));
+    ok('a video’s end action is the handle’s words', !!q('.vd-handle .vd-then') && q('.vd-handle .vd-then').textContent === 'Then clears');
+    const seek = q('#vSeek'); ok('its start and end points are the groove’s hatching', !!seek && Math.abs(parseFloat(seek.style.getPropertyValue('--in')) - 10 / 120 * 100) < 0.01 && Math.abs(parseFloat(seek.style.getPropertyValue('--out')) - 75) < 0.01);
+    ok('and the time left counts to the end point', !!q('#vLeft') && q('#vLeft').textContent === '-1:10');
+    let i = REMOTE.sent.length; click('video:play'); ok('Play goes to the app', sentSince(i).includes('video play'));
+    if (!q('.vd-handle.open')) click('vidFold');
+    i = REMOTE.sent.length; click('vidEnd:loop'); click('vidMark:in'); click('vidMark:out'); click('video:back10'); click('video:fwd1'); await wait(40);
+    { const sent = sentSince(i); ok('the handle’s rows go to the app: the end action, the points and the jumps', ['video end loop', 'video starts-at here', 'video ends-at here', 'video seek 10', 'video seek 21'].every(x => sent.includes(x)) && !byId(DOC.media, vid).end.includes('loop')); }
+    { const lvl = DOC.settings.sound.video.level, r0 = refusals, e = q('[data-i="soundLevel"]'); e.value = 5; e.dispatchEvent(new Event('input', { bubbles: true }));
+      ok('the videos’ volume says it is set at the computer, and stays', DOC.settings.sound.video.level === lvl && refusals === r0 + 1); }
+    click('vidFold');
+    const pic = was.bin.items[0].id;
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: { ...none, showing: { id: pic }, media_playlist: { id: 'mp1', name: 'Loop', step: 0, since: serverNow(), advance_at: serverNow() + 65000 } } } });
+    ok('a media playlist’s picture shows how long it has left', await until(() => !!q('#mediaCountdown') && /^1:0[45]$/.test(q('#mediaCountdown').textContent) && !q('#mediaCountdown').closest('.lv-line').hidden));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: { ...none, showing: { id: ndi }, ndi_muted: false } } });
+    ok('a network source on screen has its Sound key', await until(() => !!q('#pgCtx [data-a="video:mute"], .pg-ctx [data-a="video:mute"]')));
+    i = REMOTE.sent.length; click('.pg-ctx [data-a="video:mute"]'); ok('which goes to the app as the video’s mute', sentSince(i).includes('video mute on'));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: was.bin, media: was.media } }); await wait(60);
+    ok('and nothing is left of them after', !state.mediaOn && !q('#vSeek') && !q('#mediaCountdown'));
+  });
+  await run('What the app’s test of the page found (14 December)', async () => {
+    const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };
+    // 1. the typed message, as the app keeps it: marked quick, under a name in the app's language
+    click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens');
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: [{ name: 'Быстрое сообщение', text: 'Lights on, north lot', showing: true, leaves_after: null, quick: true }, { name: 'Parking', text: 'Move your car', showing: false, leaves_after: null, quick: false }], live: { ...was.live, message: 'Быстрое сообщение' } } }); await wait(60);
+    const off = q('[data-a="messageQuick:clear"]');
+    ok('the typed message on screen is the plate’s own: its words in the field, Take off ready, and not among the saved', !!off && !off.disabled && q('#quickMsg').value === 'Lights on, north lot' && all('#tabbody .tm-card').length === 1 && !/Быстрое/.test(q('#tabbody').textContent));
+    let i = REMOTE.sent.length; if (off) click(off); ok('and Take off takes it off at the app', sentSince(i).includes('message hide'));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: [{ name: 'Quick message', text: 'Old app', showing: true, leaves_after: null }], live: { ...was.live, message: 'Quick message' } } }); await wait(60);
+    ok('an app that doesn’t mark it is read by the message’s English name', !!quickMsg() && state.message === quickMsg().id && !all('#tabbody .tm-card').length);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { messages: was.messages, live: was.live } }); click('tab:Timers'); await wait(40);
+    // 2 and 3. a looping video paused at its end point, and the slider between the points
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000001', bin = { ...was.bin, items: [...was.bin.items, { id: vid, kind: 'video', name: 'Welcome.mp4', number: 2, fit: 'fill', loop: true }] };
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin, media: { ...none, showing: { id: vid }, video: { playing: false, position_ms: 12000, duration_ms: 16000, starts_at: 4, ends_at: 12, end_action: 'loop', loop: true, mute: false, volume: 80 } } } });
+    await until(() => !!q('#vSeek'));
+    ok('a looping video paused at its end point is at its end point', state.video.pos === 12 && +q('#vSeek').value === 12);
+    if (!q('.vd-handle.open')) click('vidFold');
+    i = REMOTE.sent.length; click('video:back1'); await wait(30); ok('and a jump back starts from there', sentSince(i).includes('video seek 11'));
+    const drag = async v => { const e = q('#vSeek'); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); const at = +q('#vSeek').value; await wait(320); return at; };      // where the handle stands as it is let go; the app's answer moves it after
+    i = REMOTE.sent.length; const hi = await drag(16), lo = await drag(0);
+    { const sent = sentSince(i); ok('the slider stays between the video’s points, as the jumps do', hi === 12 && lo === 4 && sent.includes('video seek 12') && sent.includes('video seek 4') && !sent.includes('video seek 16') && !sent.includes('video seek 0')); }
+    click('vidFold'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: was.bin, media: was.media } }); await wait(60);
+    // 4. every menu's every line: none opens the device's file chooser or changes this page's own copy
+    const made = () => JSON.stringify([DOC.songs.map(x => x.id), DOC.playlists.map(p => [p.name, p.items.length]), DOC.libraries.map(l => [l.name, l.songs.length]), DOC.media.length, DOC.messages.length, DOC.timers.length, DOC.props.length, DOC.macros.length]);
+    let choosers = 0; const realClick = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file') { choosers++; return; } return realClick.call(this); };
+    const bad = []; let lines = 0, threw = 0, skipped = 0; const doc0 = made(), walk = (items, at) => { for (const it of items || []) { if (!it) continue; if (it.sub) walk(it.sub, at); if (typeof it.f !== 'function') continue; lines++;
+      const c0 = choosers; try { it.f(); } catch (_) { threw++; /* a line that needs what a click gives it */ } if (state.sheet) closeSheet(); if (choosers !== c0 || made() !== doc0) bad.push(`${at} › ${it.t}`); } };
+    // each menu as the page opens it: with what its key or its right-click names (a song, a slide, a picture), tab by tab; the rest with nothing
+    const calls = new Map(), note = (kind, args) => { if (M[kind]) calls.set(kind + ':' + args.join(','), [kind, args]); };
+    const gather = () => { for (const e of all('[data-a^="menu:"]')) { const [kind, ...args] = e.dataset.a.slice(5).split(','); note(kind, args); } for (const e of all('[data-m]')) { const [kind, ...rest] = e.dataset.m.split(':'); note(kind, rest.join(':').split(',')); } };
+    gather(); for (const t of all('#tabs button[data-a^="tab:"]').map(b => b.dataset.a)) { click(t); await wait(30); gather(); } click('tab:Timers');
+    const opened = new Set([...calls.values()].map(c => c[0]));
+    for (const name of Object.keys(M)) if (!opened.has(name) && name !== 'link') calls.set(name + ':', [name, []]);
+    for (const [kind, args] of calls.values()) { let items = null; try { items = M[kind](args); } catch (_) { skipped++; continue; } if (Array.isArray(items)) walk(items, kind); else skipped++; }
+    window.REMOTE_MENUWALK = `${lines} lines run, ${threw} threw, ${skipped} of ${calls.size} menus not opened (they need something this state doesn’t have)`;
+    HTMLInputElement.prototype.click = realClick; await wait(80); if (state.sheet) closeSheet();
+    ok(`no menu line run (${window.REMOTE_MENUWALK}) opens a file chooser or makes something here${bad.length ? ': ' + bad.slice(0, 8).join(', ') : ''}`, lines > 20 && !bad.length);
+    // 4b. sheets that could only end in the sentence say it at once; Export claims nothing; signing out still asks
+    { const hintNow = () => (q('#hint') || {}).textContent || '', n0 = NOTES.length; $('hint') && ($('hint').textContent = '');
+      A.newPlaylist(); ok('New Playlist says its sentence at once, with no sheet to fill in first', !state.sheet && hintNow() === REASON.edit);
+      $('hint').textContent = ''; M.pl([playlist().id]).find(i => i && i.t === 'Rename').f(); ok('Rename opens no name for typing: it says the sentence', !state.sheet && !q('.renaming, [contenteditable]') && hintNow() === REASON.edit);
+      $('hint').textContent = ''; exportSheet('Service', []); ok('Export says it is done at the computer, and no notice claims a pack was made', !state.sheet && /Exporting is done at the computer/.test(hintNow()) && NOTES.length === n0);
+      $('hint').textContent = ''; mutate(() => {}); toast('Added 2 songs'); ok('a notice that would follow a refused change is not shown', NOTES.length === n0); await wait(10);
+      M.link().find(i => i && i.t && i.t.startsWith('Sign Out')).f(); ok('Sign Out of This Device still asks first', !!state.sheet && /Sign out of this device/.test(q('#sheet .ui-sh b').textContent)); closeSheet(); }
+    { const r0 = refusals, c0 = choosers; A.importDo(['songs']); ok('Import › Song Files… says at once that it is done at the computer', refusals === r0 + 1 && choosers === c0 && /at the computer/.test(q('#hint').textContent)); }
+    { const r0 = refusals, i0 = REMOTE.sent.length; A.importDo(['folder']); const one = q('#hint').textContent; A.importFolder([]); ok('importing a folder says the same sentence from the menu and from Add songs', refusals === r0 + 2 && one === q('#hint').textContent && /folder/.test(one));
+      A.freeSongbooks([]); await wait(30); ok('Free Songbooks says its own sentence and the page stays on the show', refusals === r0 + 3 && state.mode === 'show' && /songbooks/i.test(q('#hint').textContent) && REMOTE.sent.length === i0); }
+    click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); q('#quickMsg').value = 'Half typed'; q('#quickMsg').dispatchEvent(new Event('input', { bubbles: true }));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live } } }); await wait(60);
+    ok('words half typed for the screens outlast a change from the app', !!q('#quickMsg') && q('#quickMsg').value === 'Half typed'); q('#quickMsg').value = ''; q('#quickMsg').dispatchEvent(new Event('input', { bubbles: true })); click('tab:Timers');
+    // 5. the app started again: its slides are read again, not kept
+    await until(() => REMOTE.slides.size > 0); const kept = REMOTE.slides.size, snap = window.REMOTE_FIXTURE.snapshot;
+    remoteTake({ ...snap, epoch: snap.epoch, version: REMOTE.version + 1 }); const same = REMOTE.slides.size;
+    remoteTake({ ...snap, epoch: 'startedAgain01', version: 1 }); const after = REMOTE.slides.size;
+    ok('a new start of the app drops the slides read before; the same one keeps them', kept > 0 && same === kept && after === 0);
+    ok('and they are read again', await until(() => REMOTE.slides.size > 0 && decks().some(d => d.song && d.song.loaded)));
+    // 6. without the app
+    REMOTE.hold = true; REMOTE.socket.close(1006); await wait(60);
+    const band = q('#rmAway'), dim = e => !!e && getComputedStyle(e).filter.includes('grayscale');
+    ok('without the app the page says so in words, and what it knew goes grey', !!band && !band.hidden && /Not connected to SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && dim(q('#outAudience')) && (dim(q('.program')) || dim(q('.program > .monitor'))));      // the phone greys the preview's parts, not their parent (a filter there would move the fixed preview)
+    { const t0 = serverNow(); REMOTE.parts.media = { ...none, showing: null, video: { playing: true, started_at: t0 - 1000, duration_ms: 60000, loop: false } }; remoteTimes(); const p0 = state.video.pos; await wait(1150); remoteTick(); ok('and nothing counts on', state.video.pos === p0); REMOTE.parts.media = was.media; }
+    REMOTE.hold = false; remoteConnect(); ok('connected again, the line and the grey are gone', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden && !document.body.classList.contains('rm-away')));
+    REMOTE.socket.close(4000); await wait(60); ok('disconnected at the computer, the line has its Connect Again key', !q('#rmAway').hidden && !q('#rmAway [data-a="remoteAgain"]').hidden);
+    click('remoteAgain'); ok('which connects', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden));
+  });
+  await run('The slide face', async () => {
+    const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
+  const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));
+    const got = await facesLoaded(); ok('its four files load from beside the page, under the app’s policy', got.every(Boolean));
+  });
+  const pre = document.createElement('pre'); pre.id = 'remotetest';
+  pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read
+  pre.textContent = `REMOTETEST checks=${n} fails=${fails.length} errors=${ERRORS.length} refused=${REFUSED.length} ${fails.concat(ERRORS, REFUSED).join(' | ')}`;
+  document.body.appendChild(pre);
+  fetch('/checked', { method: 'POST', body: pre.textContent }).catch(() => {});      // to checks.py, when it is the one that opened the page
+})();

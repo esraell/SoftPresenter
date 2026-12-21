@@ -1,0 +1,1088 @@
+// Wiring: one handler each for clicks, right-clicks, changes, typing and keys; the clock; and the start.
+'use strict';
+
+/* ───────── clicks and menus ───────── */
+// A card that opens on a click opens from the keyboard too: Enter or Space while it has the focus (not while a key or field inside it has)
+document.addEventListener('keydown', e => { const c = e.target; if ((e.key === 'Enter' || e.key === ' ') && c.matches && c.matches('[role="button"][data-a]') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); const a = c.dataset.a; act(a, c, e); flushRender(); const again = document.querySelector(`[role="button"][data-a="${a}"]`); if (again) again.focus(); } }, true);
+// Enter in a field marked data-enter does that field's main action (the stage message: show it)
+document.addEventListener('keydown', e => { const f = e.target.closest && e.target.closest('input[data-enter]'); if (f && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); act(f.dataset.enter, f, e); flushRender(); } });
+document.addEventListener('click', e => {
+  if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
+  const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
+  if (el) lastAct = { rect: el.getBoundingClientRect(), at: Date.now() };      // where a refusal's cue goes
+  if (state.menu && !inMenu && !(el && el.dataset.a.startsWith('menu:'))) closeMenu();
+  if (!el) { if (e.target.id === 'scrim') document.body.classList.remove('nav-open'); if (e.target.id === 'sheet') closeSheet(); return; }
+  if (el.disabled) return;
+  act(el.dataset.a, el, e);
+  flushRender();
+});
+document.addEventListener('pointerdown', e => { pointerHeld = true; pointerEl = e.target; }, true);
+const pointerGone = () => { pointerHeld = false; pointerEl = null; setTimeout(flushRender, 0); };
+document.addEventListener('pointerup', pointerGone, true); document.addEventListener('pointercancel', pointerGone, true); window.addEventListener('blur', pointerGone);
+document.addEventListener('contextmenu', e => {
+  const el = e.target.closest('[data-m]'); if (!el) return;
+  e.preventDefault();
+  if (phApp()) return;      // a phone on the real page: a long press opens no menu, since every line of those menus is done at the computer for now
+  const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
+  if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
+});
+document.addEventListener('change', e => {
+  if (e.target.matches('select, input[type=range]') && !e.target.closest('#sheet') && !(Date.now() - (e.target.keyedAt || 0) < 1000)) setTimeout(() => e.target.blur(), 0);      // (a slider moved by its own keys keeps the keyboard: see keydown)      // so the arrow keys go back to running the show
+  const el = e.target.closest('[data-c]'); if (!el) return;
+  const n = el.dataset.c.indexOf(':'), name = n < 0 ? el.dataset.c : el.dataset.c.slice(0, n), args = n < 0 ? [] : el.dataset.c.slice(n + 1).split(',');
+  fromField = pointerHeld && !!pointerEl && pointerEl !== el && !el.contains(pointerEl);      // only when the press that ended the edit landed on something else
+  try { if (C[name]) C[name](el.type === 'checkbox' ? el.checked : el.value, args, el); } finally { fromField = false; }
+});
+A.nav = () => document.body.classList.toggle('nav-open');
+// PROPOSED, 15 December: the phone has four places, named in a row over Prev, Clear All and Next (?phone=old is the phone as it was:
+// what is on screen, the slides and the three keys, with the playlist in a drawer).
+// PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
+// Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
+// (the items, an item's slides, the media, Find, and adding to it). Screen is what is on now and the extras. ?phonenav=four is the four places before.
+// a phone on the remote page: what the app cannot take from a page is not offered at all (body.ph-app; the app session's test, 15 December)
+const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches;
+const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
+// PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
+// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
+// room's code: songs and Bible passages already there, Next, Back, Clear). The sample takes the role from ?role=room|buttons;
+// the real page must be told it by the app. A role only ever hides: what a role may not send is not on its page.
+const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
+const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+const PH_TABS = ROOM ? [['remote', 'Remote'], ['playlist', 'Songs'], ['bible', 'Bible']] : PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
+const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : ROOM && t === 'bible' ? 'bible' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
+const PH_HOME = PH3 ? 'remote' : 'slides';
+const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (ROOM && (t === 'live' || t === 'media')) return; if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+// PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
+// Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
+// it is offered on the remote page until the app takes these from a page: there each key says so at once.
+const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
+// The Room phone. Its top row names the room where the screen switches are for the others (it may not switch screens); the
+// name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
+// hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
+//   ?role=room&roomstate=taken|desk shows each.
+function phRoomDraw() {
+  if (!ROOM) return; document.body.classList.add('role-room');
+  let k = $('phRoomKey'); if (!k) { k = document.createElement('button'); k.id = 'phRoomKey'; k.className = 'ph-roomkey'; k.dataset.a = 'phRoom'; document.querySelector('.top-right').append(k); }
+  put(k, html`<span class="rm-content">${ROOM_NAME}</span><i>Room</i>`);
+  const st = state.roomState || (/[?&]roomstate=(taken|desk|left)/.exec(location.search) || [])[1] || ''; document.body.dataset.room = st;
+  let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
+  put(band, st === 'taken' ? html`<b>Another phone has this room now</b><span>To take it back, scan the code on the room’s screen when nothing is showing, or ask for a hand-over.</span>`
+    : st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>`
+    : st === 'left' ? html`<b>You left this room</b><span>To come back, scan the code on the room’s screen when nothing is showing.</span>` : '');
+}
+A.phRoom = () => openSheet({ title: ROOM_NAME, body: html`<div class="ui-cards ph-room-cards">
+    <button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>Shows a code for the next phone to scan. Yours stops when theirs starts</span></button>
+    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This phone forgets the room. What is on the screen stays</span></button></div>`, buttons: [{ t: 'Close' }] });
+// a stand-in for the code: the app draws the real one (a one-time join code, dead once it is used)
+const phRoomCode = () => { let seed = 7; const bit = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0x10000; const n = 21, eye = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex && x < ex + 7 && y >= ey && y < ey + 7 && (x === ex || x === ex + 6 || y === ey || y === ey + 6 || (x > ex + 1 && x < ex + 5 && y > ey + 1 && y < ey + 5)));
+  const near = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex - 1 && x < ex + 8 && y >= ey - 1 && y < ey + 8);
+  return html`<svg class="ph-qr" viewBox="0 0 ${n} ${n}" role="img" aria-label="A code to scan (a sample)"><rect width="${n}" height="${n}" fill="#fff"/>${Array.from({ length: n * n }, (_, i) => { const x = i % n, y = (i / n) | 0, on = near(x, y) ? eye(x, y) : !!bit(); return on ? html`<rect x="${x}" y="${y}" width="1" height="1" fill="#000"/>` : ''; })}</svg>`; };
+A.phRoomHand = () => openSheet({ title: 'Hand Over', body: html`<div class="ph-hand">${phRoomCode()}<p class="ui-p">The next phone scans this with its camera. The code works once. Your phone keeps the room until theirs has it.</p></div>`, buttons: [{ t: 'Cancel' }] });
+// Leaving with something showing would lock the room: its code shows only on a clear screen. So the phone clears first, or hands over.
+const phRoomShowing = () => anythingOn();
+A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(); };
+  if (!phRoomShowing()) { closeSheet(); return go(); }
+  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">The room’s code shows only when the screen is clear. If you leave now, nobody can take the room until someone clears it.</p>
+    <div class="ui-cards ph-room-cards"><button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>What is on the screen stays</span></button></div>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => { A.clear(['all']); go(); } }] }); };
+// Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
+// The pages are the computer's own, laid out for a narrow screen.
+function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
+  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? (ROOM ? 'Songs' : 'Service') : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
+function phSetLeave() { document.body.classList.remove('ph-set'); if (state.mode === 'settings') { state.mode = 'show'; render(); } phSetBackKey(); }
+A.phSettings = () => { if (phAtComputer()) return; state.mode = 'settings'; document.body.classList.add('ph-set'); render(); phGo('playlist'); phSetBackKey(); };
+// Only what a phone can sensibly set is listed there. The rest is the computer's business (its keyboard, its terminal, its
+// folders) or needs room a phone does not have (the table of groups).
+// Phone remote is left to the computer too: its switch, port and "forget every device" could shut out the phone that set them.
+const PH_SET = ['Screens', 'AirPlay', 'Sound', 'Slides', 'Language', 'Integrations', 'About'];
+function phSetMark() { for (const b of document.querySelectorAll('#left [data-a^="section:"]')) b.classList.toggle('ph-not', !PH_SET.includes(b.dataset.a.slice(8))); for (const g of document.querySelectorAll('#left .st-navg')) g.classList.toggle('ph-not', !g.querySelector('[data-a^="section:"]:not(.ph-not)')); }
+A.phSetBack = () => { if (state.phTab === 'slides') { phGo('playlist'); phSetBackKey(); } else { phSetLeave(); phGo('live'); } };
+{ const sec0 = A.section; A.section = (args, el, ev) => { sec0(args, el, ev); if (document.body.classList.contains('ph-set')) { phGo('slides'); phSetBackKey(); const c = document.querySelector('.center'); if (c) c.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); } }; }
+// Reorder or Remove: the service's items as rows with Up, Down and Remove. Undo takes a change back, and the row says so.
+A.phEdit = () => { if (phAtComputer()) return; state.phEdit = !state.phEdit; document.body.classList.toggle('ph-editing', !!state.phEdit); state.phEditUndo = 0; phEditDraw(); };
+function phEditDraw() {
+  document.body.classList.toggle('ph-editing', !!state.phEdit && state.src.type === 'pl');
+  if (!state.phEdit || state.src.type !== 'pl') { const e = $('phEdit'); if (e) e.remove(); return; }
+  if (!$('phEdit')) { const e = document.createElement('div'); e.id = 'phEdit'; e.className = 'ph-edit'; $('left').prepend(e); }
+  const items = playlist().items, nameOf = it => (decks().find(d => d.key === it.id) || {}).title || it.name || '';
+  put('phEdit', html`<div class="ph-ed-h"><b class="rm-content">${playlist().name}</b>${state.phEditUndo ? html`<button class="btn" data-a="phEditUndo">Undo</button>` : ''}<button class="btn primary" data-a="phEdit">Done</button></div>
+    ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
+      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
+}
+A.phMove = ([id, by]) => { const L = playlist().items, i = L.findIndex(x => x.id === id), j = i + +by; if (i < 0 || j < 0 || j >= L.length) return; mutate(() => { const [x] = L.splice(i, 1); L.splice(j, 0, x); }); state.phEditUndo = (state.phEditUndo || 0) + 1; phEditDraw(); };
+A.phRemove = ([id]) => { removeItems([id]); state.itemPick = []; state.phEditUndo = (state.phEditUndo || 0) + 1; render(); phEditDraw(); };      // never the song itself: it stays in the library
+A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo--; render(); phEditDraw(); };
+// Edit on the slides page: while it is on, tapping a slide opens its words to change and nothing goes on screen.
+A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
+const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
+{ const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
+{ const at0 = A.goAt; A.goAt = (args, el, ev) => { if (!phWordsOn()) return at0(args, el, ev); const d = deckByKey(args[0]); return A.phSlideEdit([args[0], d ? d.seq[+args[1]] : -1]); }; }      // a group sung again is the same slide
+for (const k of ['media', 'playMp']) { const f0 = A[k]; A[k] = (args, el, ev) => phWordsOn() && state.phTab === 'slides' ? refuse('Only a song’s slides have words to change here.') : f0(args, el, ev); }
+const phWordsOff = () => { if (!state.phWords) return; state.phWords = false; document.body.classList.remove('ph-words-edit'); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.remove('on'); k.setAttribute('aria-pressed', 'false'); k.textContent = 'Edit'; } };
+A.phSlideEdit = ([key, n]) => { const d = deckByKey(key), sl = d && d.slides[+n]; if (!sl || !d.song) return refuse('Only a song’s slides have words to change here.');
+  const box = sl.objects.find(o => o.role === 'main') || sl.objects.find(o => o.kind === 'text' && !o.linked); if (!box) return refuse('This slide has no words.');
+  openSheet({ title: `${sl.group || 'Slide'} · ${d.title}`, body: html`<label class="ui-f"><span class="cap">Words</span><textarea class="field ph-words-box" id="phWordsBox" rows="6" spellcheck="true">${box.text || ''}</textarea></label>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => { const v = $('phWordsBox').value.replace(/\s+$/, ''); if (v !== box.text) mutate(() => { box.text = v; }); } }] }); };
+// The Bible on the phone: type a reference or pick a book and a chapter, then tap a verse to put it on screen. Next and Prev
+// read on through the chapter, as at the computer. A passage goes into the service from the same page.
+const phB = () => state.phB || (state.phB = { step: 'verses', test: 'nt' });
+A.phBible = () => { if (phAtComputer('Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.')) return; phGo('bible'); phBibleDraw(); };
+A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
+const phBLook = r => { if (!r || r.missing) return refuse(`This sample only has ${BIBLE_SAMPLE}`); lookUp(r, true); phB().step = 'verses'; phBibleDraw(); const b = $('phBible'); if (b) b.scrollTop = 0; };
+A.phBRef = () => { const v = ($('phBRef') || {}).value || ''; if (!v.trim()) return; const r = parseRef(v); if (!r) return refuse('Type a book, a chapter and a verse, like John 3:16'); phBLook(r); if (r && !r.missing && /[:.,]\s*\d|\d\s+\d/.test(v)) { const e = document.querySelector(`.ph-b-v[data-a="phBVerse:${r.from}"]`); if (e) e.scrollIntoView({ block: 'center' }); } };
+A.phBBook = ([code]) => { const b = BOOKS.find(x => x[0] === code || x.code === code); phB().book = b.name || b[1]; phB().n = b.chapters || b[2]; phB().step = 'chapters'; phBibleDraw(); };
+A.phBChap = ([c]) => phBLook(parseRef(`${phB().book} ${c}`));
+A.phBTurn = ([by]) => { const r = B().ref; phBLook(parseRef(`${r.book} ${r.chapter + +by}`)); };
+A.phBVerse = ([v]) => { const r = B().ref; v = +v; B().opts.per = 'verse'; lookUp({ ...r, from: v, to: v }, true); const d = bibleDeck(), at = Math.max(0, d.slides.findIndex(sl => sl.v === v)); state.cue = null; go('bible', at); phBibleDraw(); };
+A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt = sel => vs.map(v => html`<option value="${v}" ${{ selected: v === sel }}>${v}</option>`), on = state.live && state.live.deck === 'bible' && state.on ? (bibleDeck().slides[state.live.s] || {}).v : null;
+  openSheet({ title: `Add from ${r.book} ${r.chapter}`, body: html`<div class="ph-b-range"><label class="ui-f"><span class="cap">From verse</span><select class="field" id="phBFrom">${opt(on || vs[0])}</select></label><label class="ui-f"><span class="cap">To verse</span><select class="field" id="phBTo">${opt(on || vs[vs.length - 1])}</select></label></div>`, note: `It goes to the end of ${playlist().name}`,
+    buttons: [{ t: 'Cancel' }, { t: 'Add to the Service', primary: true, f: () => { const a = +$('phBFrom').value, b = +$('phBTo').value, p = { book: r.book, chapter: r.chapter, from: Math.min(a, b), to: Math.max(a, b) }, pl = playlist();
+      if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
+      mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
+function phBibleDraw() {
+  let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); A.phBRef(); } }); }
+  const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
+  const find = html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="go" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBRef">Go</button></div>`;
+  if (m.step === 'books') { const all = BOOKS.map(bk), ot = all.slice(0, 39), nt = all.slice(39), list = m.test === 'ot' ? ot : nt;
+    return put('phBible', html`${find}<div class="ph-b-seg" role="group" aria-label="Testament"><button class="${m.test === 'ot' ? 'on' : ''}" data-a="phBStep:books,ot">Old Testament</button><button class="${m.test !== 'ot' ? 'on' : ''}" data-a="phBStep:books,nt">New Testament</button></div>
+      <div class="ph-b-books">${list.map(b => html`<button data-a="phBBook:${b.code}" class="${b.name === r.book ? 'on' : ''}">${b.name}</button>`)}</div>`); }
+  if (m.step === 'chapters') return put('phBible', html`${find}<button class="ph-b-up" data-a="phBStep:books">${I.prev}<b>${m.book}</b><span>Books</span></button>
+    <div class="ph-b-chaps">${Array.from({ length: m.n }, (_, i) => i + 1).map(c => html`<button data-a="phBChap:${c}" class="${m.book === r.book && c === r.chapter ? 'on' : ''} ${hasText(m.book, c) ? '' : 'none'}">${c}</button>`)}</div>`);
+  const vs = chapterVerses(r.book, r.chapter), first = (B().rows.find(x => x.bible !== 'none') || { bible: 'kjv' }).bible, onV = state.live && state.live.deck === 'bible' && state.on ? (bibleDeck().slides[state.live.s] || {}).v : null;
+  put('phBible', html`${find}<div class="ph-b-head"><button class="ph-b-up" data-a="phBStep:books,${BOOKS.map(bk).findIndex(b => b.name === r.book) < 39 ? 'ot' : 'nt'}"><b>${r.book} ${r.chapter}</b><span>Change</span></button><button class="ph-b-turn" data-a="phBTurn:-1" aria-label="The chapter before" ${{ disabled: !hasText(r.book, r.chapter - 1) }}>${I.prev}</button><button class="ph-b-turn" data-a="phBTurn:1" aria-label="The next chapter" ${{ disabled: !hasText(r.book, r.chapter + 1) }}>${I.next}</button></div>
+    <div class="ph-b-vs">${vs.map(v => html`<button class="ph-b-v ${v === onV ? 'live' : ''}" data-a="phBVerse:${v}"><i>${v}</i><span class="rm-content">${bibleText(first, r.book, r.chapter, v)}</span></button>`)}</div>
+    <button class="ph-row-key" data-a="phBAdd"><span>Add a Passage to the Service…</span></button>`);
+}
+// PROPOSED, 15 December (the owner: "we need to be able to import songs in from the phone/tablet/laptop ... build around the most
+// complex way"; "i should be able to upload .pro files and softpresetner files and so on from the phone, well basicly like from a
+// computer can do"): importing on the phone, as a page of Service. Three steps: where from (files on this device, pasted words,
+// TimelyChurch when it is connected), what was found (each file with what will happen to it, and a tick to leave it out), and
+// where it goes (the library, and this service too). Every source ends in the same list.
+// The kinds are the app's own (crates/sp-app: load.rs, deck.rs, media.rs, pack.rs, file_drop.rs), by their endings. In the app the
+// file itself goes to SoftPresenter, which reads it as it reads a file chosen at the computer, and the list is what it answers.
+// HERE, AS A SAMPLE ONLY, plain words and chord sheets are read in the page, and every other kind is listed by its ending
+// with what the app does with that kind; nothing of those files is read.
+const PH_KINDS = [
+  ['words', 'txt text cho chordpro chopro crd'],                       // read here, for the sample
+  ['song', 'sppres pcpres pro xml sps sqlite zip rtf doc docx odt'],   // a song file, or a songbook of them
+  ['pack', 'sppack probundle'],
+  ['deck', 'pptx ppsx ppt pps key odp'], ['pdf', 'pdf'],
+  ['picture', 'png jpg jpeg webp bmp gif heic heif tif tiff psd avif jp2'],
+  ['video', 'mp4 mov m4v mkv webm avi wmv flv mpg mpeg m2ts mts ts ogv 3gp vob divx'],
+  ['bible', 'spbible']];
+const phKindOf = name => { const e = (/\.([^.]+)$/.exec(name) || [, ''])[1].toLowerCase(); return (PH_KINDS.find(([, l]) => l.split(' ').includes(e)) || ['other'])[0]; };
+const phImp = () => state.phImp || (state.phImp = { step: 'source', rows: [], toService: true });
+const phImpSong = sg => { const have = DOC.songs, words = sg.slides.some(x => slideWords(x).trim()), same = have.find(h => h.title === sg.title && songText(h) === songText(sg)), named = !same && have.find(h => h.title === sg.title);
+  return { kind: 'words', name: sg.title, s: sg, state: !words ? 'empty' : same ? 'same' : named ? 'named' : 'new', pick: !!words && !same }; };
+const phImpTake = (rows, from) => { Object.assign(phImp(), { rows, step: 'review', from }); phImportDraw(); };
+const phImpFilesIn = files => Promise.all(files.map(f => { const kind = phKindOf(f.name), bare = f.name.replace(/\.[^.]+$/, '');
+  return kind === 'words' ? f.text().then(t => ({ ...phImpSong(importSongText(f.name, t)), file: f.name })) : Promise.resolve({ kind, name: bare, file: f.name, f, state: kind === 'other' ? 'other' : 'new', pick: kind !== 'other', as: /\.(pptx|ppsx)$/i.test(f.name) ? 'slides' : 'pictures', canSlides: /\.(pptx|ppsx)$/i.test(f.name) }); })).then(rows => phImpTake(rows, 'files'));
+const PH_TIMELY = () => [song('Morning by Morning', [['Verse 1', ['Morning by morning\nNew mercies I see', '']], ['Chorus', ['Great is your faithfulness', '']]]), song('Harbour Lights', [['Verse 1', ['A different first line here', '']]]), songById(DOC.songs[0].id)];
+const PH_SAYS = {
+  words: r => ({ new: `Song · ${r.s.slides.length} slide${r.s.slides.length === 1 ? '' : 's'} · ${[...new Set(r.s.slides.map(x => x.group))].join(', ')}`, same: 'Song · already in the library, word for word', named: 'Song · one with this name is here with other words: this comes in beside it', empty: 'No words were found in it' })[r.state],
+  song: () => 'Song file · read as it comes in', pack: () => 'Song pack · its songs, themes and pictures; its playlist comes in as a new playlist',
+  deck: r => r.as === 'slides' ? 'Presentation · as slides: the words stay words' : 'Presentation · as pictures: the exact look, a picture a slide',
+  pdf: () => 'PDF · a picture slide for each page', picture: () => 'Picture · into Media', video: () => 'Video · into Media', bible: () => 'Bible · added to the Bibles',
+  other: () => 'Not a kind of file SoftPresenter reads' };
+function phImportDraw() {
+  let box = $('phImport'); if (!box) { box = document.createElement('div'); box.id = 'phImport'; box.className = 'ph-import'; document.querySelector('.main').append(box); }
+  const m = phImp(), t = timelySt(), pl = playlist();
+  if (m.step === 'paste') return put('phImport', html`<h2>Paste the Words</h2><p class="ui-p">A song's name on the first line, then its words. A line that says Verse, Chorus or Bridge starts a new group.</p>
+    <textarea id="phImpText" class="ph-imp-text" placeholder="Song name&#10;&#10;Verse 1&#10;The first line…" spellcheck="false"></textarea>
+    <div class="ph-imp-foot"><button class="btn" data-a="phImpStep:source">Back</button><button class="btn primary" data-a="phImpPaste">Read It</button></div>`);
+  if (m.step === 'review') { const n = m.rows.filter(r => r.pick).length, inService = m.rows.some(r => r.pick && /words|song|deck|pdf|picture|video/.test(r.kind));
+    return put('phImport', html`<h2>${m.rows.length === 1 ? '1 File' : `${m.rows.length} Files`}</h2>
+      <div class="ph-imp-list">${m.rows.map((r, i) => html`<div class="ph-imp-item"><button class="ph-imp-row ${r.pick ? 'on' : ''} is-${r.state}" data-a="phImpPick:${i}" role="checkbox" aria-checked="${r.pick}" ${{ disabled: r.state === 'empty' || r.state === 'same' || r.state === 'other' }}><i class="ph-tick"></i><span class="t"><b class="rm-content">${r.name}</b><span>${PH_SAYS[r.kind](r)}</span></span></button>
+        ${r.kind === 'deck' && r.pick ? html`<div class="ph-imp-as" role="group" aria-label="How it comes in"><button class="${r.as === 'slides' ? 'on' : ''}" data-a="phImpAs:${i},slides" ${{ disabled: !r.canSlides }}>As Slides</button><button class="${r.as === 'pictures' ? 'on' : ''}" data-a="phImpAs:${i},pictures">As Pictures</button></div>` : ''}</div>`)}</div>
+      ${inService ? html`<button class="ph-imp-row ph-imp-also ${m.toService ? 'on' : ''}" data-a="phImpAlso" role="checkbox" aria-checked="${m.toService}"><i class="ph-tick"></i><span class="t"><b>Add to This Service Too</b><span class="rm-content">${pl.name}</span></span></button>` : ''}
+      <div class="ph-imp-foot"><button class="btn" data-a="phImpStep:source">Back</button><button class="btn primary" data-a="phImpGo" ${{ disabled: !n }}>${n === 1 ? 'Import 1' : `Import ${n}`}</button></div>`); }
+  put('phImport', html`<h2>Import</h2>
+    <button class="ph-imp-src" data-a="phImpFiles"><b>From This Device</b><span>Songs, song packs, presentations, PDFs, pictures and videos, several at once</span></button>
+    <button class="ph-imp-src" data-a="phImpStep:paste"><b>Paste the Words</b><span>Copied from a message, a document or a web page</span></button>
+    <button class="ph-imp-src" data-a="phImpTimely" ${{ disabled: !t.on }}><b>From TimelyChurch</b><span>${t.on ? html`<span class="rm-content">${t.church}</span>: the songs of its next service` : 'Not connected. It is connected in Settings, at the computer'}</span></button>`);
+}
+// On the remote page nothing is offered that would end in "not here": until the app takes a file from a page, the key says so at once.
+A.phImport = () => { if (typeof REMOTE !== 'undefined' && REMOTE.on) return refuse('Importing from this device is done at the computer for now.'); state.phImp = null; phImp(); phGo('import'); phImportDraw(); };
+A.phImpStep = ([st]) => { phImp().step = st; phImportDraw(); };
+// no list of endings for the chooser: a phone greys out files whose endings it does not know, so every file can be chosen and the list says what each is
+A.phImpFiles = () => pickFiles('', phImpFilesIn);
+A.phImpPaste = () => { const v = ($('phImpText') || {}).value || ''; if (!v.trim()) return; phImpTake([phImpSong(importSongText('Pasted song', v))], 'paste'); };
+A.phImpTimely = () => phImpTake(PH_TIMELY().map(phImpSong), 'timely');
+A.phImpPick = ([i]) => { const r = phImp().rows[+i]; if (r) r.pick = !r.pick; phImportDraw(); };
+A.phImpAs = ([i, how]) => { const r = phImp().rows[+i]; if (r && (how !== 'slides' || r.canSlides)) r.as = how; phImportDraw(); };
+A.phImpAlso = () => { phImp().toService = !phImp().toService; phImportDraw(); };
+A.phImpGo = () => { const m = phImp(), take = m.rows.filter(r => r.pick); if (!take.length) return;
+  if (typeof REMOTE !== 'undefined' && REMOTE.on) return refuse('Importing from this device is done at the computer for now.');      // until the app takes a file from a page
+  const count = { songs: 0, media: 0, other: 0 };
+  mutate(() => { for (const r of take) {
+    if (r.kind === 'picture' || r.kind === 'video') { const md = mediaFromFile(r.f); DOC.media.push(md); if (m.toService) playlist().items.push({ id: newId('it'), kind: 'media', media: md.id }); count.media++; continue; }
+    if (r.kind === 'pack' || r.kind === 'bible') { count.other++; continue; }      // the sample has nothing to show for these
+    const sg = r.s || song(r.name, r.kind === 'song' ? [['Verse 1', ['(read by SoftPresenter as it comes in)', '']]] : []);
+    if (!r.s && r.kind !== 'song') sg.slides = [1, 2, 3].map(n => slide('', r.kind === 'deck' && r.as === 'slides' ? `Slide ${n}` : '', '', { label: `Page ${n}` }));
+    if (!DOC.songs.includes(sg)) DOC.songs.push(sg); if (m.toService) playlist().items.push({ id: newId('it'), kind: 'song', song: sg.id }); count.songs++; } });
+  state.phImp = null; phGo('playlist'); render(); toast(`${take.length === 1 ? '1 file' : take.length + ' files'} came in${m.toService && count.songs + count.media ? `: ${count.songs + count.media} at the end of ${playlist().name}` : ''}`); };
+// The Remote page is drawn from the slides list itself (the slide on screen and the one after it), so it shows the same thing
+// with the sample service and with the app behind it.
+// The top row's left end holds the way back, or Live's preview. How much room it has depends on the words on Audience and Stage,
+// which differ by language, so it is measured, not assumed.
+function phFree() { const first = [document.querySelector('.top-mid .findwrap'), document.querySelector('.top-right')].filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect().left); if (first.length) document.body.style.setProperty('--ph-free', Math.max(0, Math.min(...first) - 18) + 'px'); }
+addEventListener('resize', phFree);
+function phRemoteDraw() {
+  phFree();
+  phRoomDraw(); document.body.classList.toggle('role-buttons', ROLE === 'buttons');
+  document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
+  if (document.body.classList.contains('ph-set')) phSetMark();
+  if (state.phTab === 'bible' && $('phBible') && !$('phBible').contains(document.activeElement)) phBibleDraw();
+  if (!PH3 || !document.body.classList.contains('ph2')) return;
+  let box = $('phRemote'); if (!box) { box = document.createElement('div'); box.id = 'phRemote'; box.className = 'ph-remote'; document.querySelector('.main').append(box);
+    const back = document.createElement('div'); back.className = 'ph-back ph-back-svc'; { const k = document.createElement('button'); k.dataset.a = 'phTab:playlist'; k.setAttribute('aria-label', 'Back to Service'); back.append(k); } document.body.append(back);
+  }
+  if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
+  put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
+  phEditDraw();
+  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>${ROOM ? 'Songs' : 'Service'}</b>`); if (ROOM) b.setAttribute('aria-label', 'Back to Songs'); } }
+  // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
+  const on = state.on, nx = nextPeek();
+  const line = ((document.querySelector('#pgFoot .readout .l1') || {}).textContent || '').trim(), other = !on && line && !/^(Nothing|Backdrop)/.test(line) && (state.mediaOn || state.ann) ? line : '';
+  const also = [state.message ? 'Messages' : '', (state.propsOn || []).length ? 'Props' : ''].filter(Boolean);      // the parts' own names, which every language already has
+  const a = on ? { lbl: on.group || '', title: on.title || '', words: on.hidden ? '' : slideWords(on.slide), hidden: !!on.hidden } : null;
+  const openName = (decks().find(x => x.key === state.openItem) || {}).title || '';
+  const sig = JSON.stringify([a, nx, other, also, openName, typeof REMOTE === 'object' && REMOTE.on]);
+  if (box.dataset.sig === sig) return; box.dataset.sig = sig;
+  const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
+  put('phRemote', html`<button class="phr-item" data-a="phTab:slides"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
+    <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
+    <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
+}
+// PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
+// while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
+// ?phonelive=tabs is the six layer keys over the tabs, as before.
+const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announce'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
+// On the remote page the parts the app does not send yet are not listed (they would open on words that send you to the computer).
+const PH_APP_LATER = ['Stage', 'VoxLive'];
+// A part with nothing in it says so on the phone, where its page would otherwise be blank.
+if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => DOC.props, 'No props yet'], ['Macros', () => DOC.macros, 'No macros yet'], ['Timers', () => DOC.timers, 'No timers yet']]) {
+  const orig = TAB[tab]; if (orig) TAB[tab] = () => (list() || []).length ? orig() : [orig(), html`<p class="ph-empty">${words}</p>`]; }
+function phLiveDraw() {
+  if (!document.body.classList.contains('ph-list')) return;
+  let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
+  document.body.classList.toggle('ph-sec', !!state.phSec);
+  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
+  // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
+  // and what opens is a list of rows with an arrow
+  put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+    PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
+    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+    html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
+    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
+}
+A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
+A.phBack = () => { state.phSec = null; renderRight(); };
+// The phone's slides, two ways: a list of rows with their words, or the pictures two across. The choice is kept on the phone.
+const phView = v => { document.body.classList.toggle('ph-grid', v === 'grid'); try { localStorage.setItem('sp-phone-slides', v); } catch (_) {}
+  let box = $('phView'); if (!box) { box = document.createElement('div'); box.id = 'phView'; box.className = 'ph-view'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Slides'); $('slides').before(box); }
+  box.replaceChildren(...[['list', 'List'], ['grid', 'Pictures']].map(([k, nm]) => { const b = document.createElement('button'); b.textContent = nm; b.dataset.a = 'phView:' + k; b.className = k === v ? 'on' : ''; b.setAttribute('aria-pressed', String(k === v)); return b; }));
+  { const b = document.createElement('button'); b.textContent = 'Edit'; b.dataset.a = 'phWords'; b.className = 'ph-edkey' + (state.phWords ? ' on' : ''); b.setAttribute('aria-pressed', String(!!state.phWords)); box.append(b); } };
+A.phView = ([v]) => phView(v);
+// On the phone the slide Next goes to is marked, so the key's result is seen before it is pressed: the slide after the one on screen, in the order shown.
+{ let due = false, seen = null; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
+    try { phRemoteDraw(); } catch (e) { console.error(e); }
+    for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
+    if (next && matchMedia('(max-width: 720px)').matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
+      const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
+      if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
+  addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
+// A tap on the phone's small picture of what is on screen makes it wide.
+const PH_NARROW = matchMedia('(max-width: 720px)');
+{ let from = null;      // a press and a release in one spot, not a click: a phone sends no click for a picture
+  document.addEventListener('pointerdown', e => { from = PH_NARROW.matches && document.body.classList.contains('ph2') && e.target.closest('#program .monitor') ? [e.clientX, e.clientY] : null; });
+  document.addEventListener('pointerup', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 12 && e.target.closest('#program .monitor')) document.body.classList.toggle('ph-wide'); from = null; }); }
+
+/* ───────── typing ───────── */
+const TYPED = {
+  quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
+  find: () => renderFind(),
+  filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
+  size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },
+  vseek: v => { const r = rowVideo(), e = $('vSeek'); if (r) { v = Math.max(r.m.in || 0, Math.min(vidEndAt(r.m), +v)); r.v.pos = v; if (e && +e.value !== v) e.value = v; }      // the handle stays between the video's points, as the jumps do
+    syncVideo(); paintClock(); if (e && r) e.style.setProperty('--p', (r.m.length ? +v / r.m.length * 100 : 0) + '%'); },
+  volume: v => { const a = state.audio; a.volume = +v; if (+v > 0) a.muted = false; syncAudio(); document.querySelectorAll('[data-i="volume"]').forEach(e => { e.style.setProperty('--p', v + '%'); if (e !== document.activeElement) e.value = v; }); for (const id of ['aVol', 'soundPctM']) if ($(id)) $(id).textContent = v + '%'; },
+  soundLevel: v => { DOC.settings.sound.video.level = +v; document.querySelectorAll('[data-i="soundLevel"]').forEach(e => e.style.setProperty('--p', v + '%')); if ($('soundPct')) $('soundPct').textContent = v + '%'; syncVideo(); },
+  seek: v => { const a = state.audio; a.pos = +v; syncAudio(); paintAudio(); },
+  bref: v => typedRef(v),
+  bdFind: v => bdFind(v),
+  biblesFilter: v => { put('biblesList', biblesList(v)); }, bbFind: v => { bbState().q = v; bbDraw(); },
+  fontFind: v => { put('fontList', fontRows(v)); },
+  timelyCode: v => { const b = $('timelyGo'), t = timelySt(); if (b) b.disabled = !(timelyFits(v) && !t.pairing && !t.wait); },      // Connect is greyed until what is typed is as long as a pairing code
+};
+document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.i; if (k && TYPED[k]) TYPED[k](e.target.value, e.target); });
+document.addEventListener('pointerup', e => { if (e.target.matches && e.target.matches('input[type=range]')) e.target.blur(); });
+
+/* ───────── keys ───────── */
+// What a key does in the show: the keys in Settings › Keys each do what their row says (the F keys only off a Mac, where they
+// are the system's); / opens find, always. Anything else is not a show key here.
+const keyAction = k => k === '/' ? 'find' : keyRows().includes(k) ? DOC.settings.keyDoes[k] : undefined;      // only the keys in Settings › Keys' list: on a Mac an F key only once added
+const KEY_CLEARS = { clearAll: 'all', clearSlide: 'slide', clearMedia: 'media', clearProps: 'props', clearAudio: 'audio', clearMessages: 'messages' };
+// What a show key does, by the action its row in Settings › Keys names. Returns whether it took the key. First and Last act in
+// the Service view only, as Home and End always have; the rest in Service and Bible (and Settings, where the show runs on).
+function runKeyAction(does, e) {
+  if (!does) return false;
+  const took = () => { if (e) e.preventDefault(); return true; }, front = () => state.src.type === 'pl' ? playlist() : DOC.playlists[0];
+  if (does === 'nothing') return took();      // set to do nothing: not a letter, not anything else
+  if (does === 'find') { took(); $('find').focus(); return true; }
+  if (does === 'next') { took(); step(1); return true; }
+  if (does === 'previous') { took(); step(-1); return true; }
+  if (does === 'clearAll') { took(); state.picked = { deck: null, set: [] }; clear('all'); return true; }
+  if (KEY_CLEARS[does]) { took(); clear(KEY_CLEARS[does]); return true; }
+  // Hide the Words: the words off the audience screens, the slide's background and media left up (Clear Slide takes the background too)
+  if (does === 'hideWords') { took(); if (state.on && !state.on.hidden) { state.on.hidden = true; render(); } return true; }
+  // Show Again: back what Hide the Words or a clear last took off, if nothing has gone up since; else nothing
+  if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
+  // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
+  if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
+    if (cueHere()) return goCue(), true;
+    if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
+    const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
+    if (d && d.slides && d.seq.length) go(d.key, 0); return true; }
+  if (does === 'addToPlaylist') { took(); const pl = front();
+    if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
+    if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
+    refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
+  if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
+  if (does === 'goBible') { took(); A.mode(['bible']); return true; }
+  if (does === 'goService') { took(); A.mode(['show']); return true; }
+  // In Bible, First and Last go to the first and last verse (as the app has it, SoftPresenter2 26 November): of the passage on
+  // screen if one is, else of the one open here
+  if ((does === 'first' || does === 'last') && state.mode === 'bible') { const ld = state.live && state.live.deck.startsWith('bible') && deckByKey(state.live.deck), d = ld || bibleDeck(), n = d && (d.seq || d.slides || []).length;
+    if (!n) return false; took(); go(d.key, does === 'first' ? 0 : n - 1); return true; }
+  if (state.mode !== 'show') return false;
+  const cur = (state.live && deckByKey(state.live.deck)) || decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
+  if (!cur || !cur.slides) return false;
+  if (does === 'first') { took(); go(cur.key, 0); return true; }
+  if (does === 'last') { took(); go(cur.key, cur.seq.length - 1); return true; }
+  return false;
+}
+// The F keys' rows act while typing in the find box or the Bible reference too (they type nothing), as a SoftProjector operator
+// searches and then presses F5: Show Selected shows the first result or the passage typed, Add to Playlist adds it
+function typedKey(k, e, el) {
+  const does = isFKey(k) && keyAction(k); if (!does) return false;
+  e.preventDefault();
+  if (does === 'nothing') return true;      // a key set to do nothing leaves the typing alone
+  if (does !== 'showSelected' && does !== 'addToPlaylist') { el.blur(); return runKeyAction(does, e); }
+  const r = parseRef(el.value);
+  if (el.id === 'find' && does === 'addToPlaylist') return findAdd(), true;
+  if (r && !r.missing) { clearTimeout(brefTimer); if (el.id === 'find') { noteTyped(el.value); el.value = ''; renderFind(); } el.blur(); lookUp(r); return runKeyAction(does, e); }      // as Enter does in each
+  const first = el.id === 'find' && document.querySelector('#found [data-a]'); if (!first) { refuse(el.id === 'find' ? 'Nothing found to show' : 'Type a reference to show'); return true; }
+  first.click(); return runKeyAction(does, e);
+}
+document.addEventListener('keydown', e => {
+  if (state.keyCapture) { e.preventDefault(); e.stopPropagation(); return keyCaptured(e); }      // Settings › Keys › Add a Key is listening
+  const el = e.target, k = e.key, cmd = e.metaKey || e.ctrlKey;
+  // The show's keys go by their place on the keyboard, not the letter it types, so they work with any layout (C is the chorus
+  // with a Russian layout too, where it types "с"); typing a reference in Bible still takes the letter typed.
+  const pk = /^Key[A-Z]$/.test(e.code || '') ? e.code.slice(3).toLowerCase() : e.code === 'Slash' ? '/' : /^Digit[0-9]$/.test(e.code || '') ? e.code.slice(5) : k;
+  // Command-N opens New Presentation, wherever the keyboard is not in a field (the app's rule). A browser keeps Command-N for its own new window, so in a browser tab this page never hears it: there Control-N does it, and the New key over the list
+  if (cmd && pk === 'n' && !e.shiftKey && !e.altKey && !state.sheet && !state.menu && state.mode !== 'settings' && !(el.matches && el.matches('input, textarea, select, [contenteditable]'))) { e.preventDefault(); return A.newSong(); }
+  if (state.menu) {       // a menu is open: the arrows move in it, Enter chooses, Esc closes
+    const items = [...document.querySelectorAll('#menu .ui-mi:not(.dim)')], at = items.indexOf(document.activeElement);
+    if (k === 'Escape') { e.preventDefault(); return closeMenu(); }
+    if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); if (items.length) items[(Math.max(at, k === 'ArrowDown' ? -1 : 0) + (k === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); return; }
+    if (k === 'ArrowRight' && at >= 0 && items[at].querySelector('.go')) { e.preventDefault(); return items[at].click(); }
+    if (k === 'ArrowLeft' && state.menu.stack.length > 1) { e.preventDefault(); return A.menuBack(); }
+    if (k === 'Enter' || k === ' ') { e.preventDefault(); if (at >= 0) items[at].click(); return; }
+    return;
+  }
+  if (el.id === 'find') {
+    if (typedKey(k, e, el)) return;
+    if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
+    if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
+    if (k === 'Enter') { const r = parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
+    return;
+  }
+  if (el.id === 'bRef') {
+    if (typedKey(k, e, el)) return;
+    if (k === 'Enter') { const r = parseRef(el.value); if (r && !r.missing) { clearTimeout(brefTimer); el.blur(); lookUp(r); } else if (B().hint[0] && k === 'Enter') A.bibleHint([0]); }
+    if (k === 'Tab' && B().hint.length && !$('bHint').hidden) { e.preventDefault(); A.bibleHint([0]); }
+    if (k === 'Escape') el.blur();
+    return;
+  }
+  if (el.isContentEditable) {
+    if (k === 'Escape') { el.dataset.cancel = '1'; el.blur(); }      // back as it was, styled words and all
+    if (k === 'Enter' && cmd) el.blur();
+    if (cmd && !e.altKey && !e.shiftKey && /^[biu]$/i.test(k)) { e.preventDefault(); return A.edToggle([`style.${{ b: 'bold', i: 'italic', u: 'underline' }[k.toLowerCase()]}`]); }      // the words picked, or with none the whole box
+    return;
+  }
+  if (k === 'Escape' && el.matches && el.matches('.sc-name input, .st-in')) { el.value = el.defaultValue; el.blur(); return; }      // a name retyped in place: Escape puts it back
+  if (el.matches && el.matches('input[type=range]') && /^(Arrow|Home|End|Page)/.test(k)) { el.keyedAt = Date.now(); return; }      // a slider that has the keyboard takes its own keys: they move it, and never the slides
+  if (k === 'Escape' && state.sheet && !state.menu && el.matches && el.matches('#sheet input:not([type=range]), #sheet textarea, #sheet select')) { e.preventDefault(); return closeSheet(); }      // Escape leaves a window from inside its field too
+  if (el.matches && el.matches('input:not([type=range]), textarea, select')) { if (k === 'Enter' && state.sheet && el.tagName === 'INPUT') { const b = $('sheet').querySelector('.btn.primary'); if (b) b.click(); } return; }
+  if (state.sheet) { if (k === 'Escape') closeSheet(); else if (k === 'Enter' && $('sheet').querySelector('.ui-choice.on:not([disabled])')) { e.preventDefault(); $('sheet').querySelector('.ui-choice.on').click(); } return; }      // Enter takes the choice ringed
+  if (k === 'Escape' && state.notesOpen) { e.preventDefault(); return A.notesOpen(); }      // Escape closes the list of notices, and clears nothing
+  if (state.mode === 'bible' && k === 'Escape' && state.bible.optsOpen && !state.sheet && !state.menu) { e.preventDefault(); return A.boClose(); }      // Escape leaves Slide Options, as it leaves a window
+  if (k === 'Escape' && state.mode === 'show' && state.srcMenu) { e.preventDefault(); state.srcMenu = false; return renderShowLeft(); }      // Escape closes the chooser; it never clears the screens then
+  if (k === 'Escape' && state.mode === 'edit' && state.reflow) { e.preventDefault(); state.reflow = false; return render(); }      // and the words editor
+  if (cmd && !e.altKey && cmdKey(e.code, e.shiftKey)) return e.preventDefault();
+  if (e.altKey && !cmd && altKey(e.code)) return e.preventDefault();
+  if (k === '?') { e.preventDefault(); return A.keysSheet(); }
+  if (state.chord && k === 'Escape') { e.preventDefault(); return endChord(); }
+  if (state.chord && /^[1-9]$/.test(k) && !cmd) { e.preventDefault(); return chordPick(+k); }
+  if (cmd && k.toLowerCase() === 'z') { e.preventDefault(); return e.shiftKey ? A.redo() : A.undo(); }
+
+  if (state.mode === 'edit' || state.mode === 'themes') {     // here the keyboard belongs to what is being edited, not the show
+    const t = edTarget(), picked = edPicked(t);
+    if (cmd && k.toLowerCase() === 'c') return A.edObj(['copy']);
+    if (cmd && k.toLowerCase() === 'v') return A.edPaste();
+    if (cmd && k.toLowerCase() === 'd') { e.preventDefault(); return A.edObj(['dup']); }
+    if (cmd && k.toLowerCase() === 'a') { e.preventDefault(); state.sels = t.holder.objects.filter(o => !o.locked).map(o => o.id); return render(); }
+    if (cmd) return;
+    // Clearing from the Edit view is by keys alone, since its right column is the inspector (the app, e4713a6). Here only Esc
+    // and the F keys run the show, and only when their row in Settings › Keys clears something: the rest of the keyboard is
+    // the editor's. Esc does it only when the editor has nothing for it to do (nothing picked, no drag, a fresh press: the
+    // first Esc lets go of a picked box, and a held one never clears)
+    { const does = keyAction(k), off = KEY_CLEARS[does] || does === 'hideWords';      // the clears and Hide the Words: what takes something off
+      if (off && isFKey(k)) return runKeyAction(does, e);
+      if (off && k === 'Escape' && !picked.length && !e.repeat) return runKeyAction(does, e); }
+    if (k.toLowerCase() === 't' && !picked.length) return edInsert('text');
+    if (!picked.length && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); return ({ slide: () => A.edSlideOp(['del']), template: () => A.edTplOp(['del']), prop: () => A.edPropOp(['del']), layout: () => A.edLayoutOp(['del']) })[t.type]?.(); }      // with nothing picked on the canvas, Delete acts on the list's picked one, in every list
+    if (!picked.length) { if (t.type === 'slide' && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); const n = t.k + (k === 'ArrowUp' ? -1 : 1); if (n >= 0 && n < t.song.slides.length) A.edSlideGo([n]); } return; }
+    if (k === 'Escape') { state.sels = []; return render(); }
+    if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); return A.edObj(['del']); }
+    const by = e.shiftKey ? 1 : 10, mv = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, -by], ArrowDown: [0, by] }[k];
+    if (mv) { e.preventDefault(); const eff = edEff(t); mutate(() => edPicked(edTarget()).filter(o => !o.locked).forEach(o => { const f = eff.find(x => x.id === o.id).frame; o.frame = { ...f, x: f.x + mv[0], y: f.y + mv[1] }; })); }
+    return;
+  }
+
+  const p = state.picked, d = p.deck && deckByKey(p.deck);
+  if (cmd && d && d.song && p.set.length && 'cxv'.includes(k.toLowerCase())) { e.preventDefault(); return slideOp(p.deck, p.set[0], { c: 'copy', x: 'cut', v: 'paste' }[k.toLowerCase()]); }
+  if (cmd && k.toLowerCase() === 'a' && state.mode === 'show') { e.preventDefault();      // ⌘A picks every row of the left column's list
+    if (state.src.type === 'pl') { state.itemPick = itemIds(); state.itemAnchor = state.itemPick[0]; } else if (state.src.type === 'lib') state.songPick = librarySongs().map(s => s.id); return renderShowLeft(); }
+  if (cmd || e.altKey) return;
+  if (e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown') && state.mode === 'show' && state.src.type === 'pl') { e.preventDefault();      // Shift-↑/↓ grow or shrink the pick from the anchor
+    const ids = itemIds(), a = state.itemAnchor || state.openItem || ids[0], c = ids[Math.max(0, Math.min(ids.length - 1, ids.indexOf(state.itemCursor || a) + (k === 'ArrowUp' ? -1 : 1)))];
+    state.itemAnchor = a; state.itemCursor = c; state.itemPick = itemRange(a, c); return renderShowLeft(); }
+  if ((k === 'Delete' || k === 'Backspace') && state.mode === 'show' && state.src.type === 'pl' && !(d && d.song && p.set.length) && !state.mediaPick.length && itemSel().length) { e.preventDefault(); return removeItems(itemSel()); }
+  if ((k === 'Delete' || k === 'Backspace') && state.mediaView && state.mediaPick.length && !(d && d.song && p.set.length)) { e.preventDefault(); const mp = byId(DOC.mediaPlaylists, state.mediaView); if (mp.follow) return refuse('It follows a folder: what is in the folder is in it, by name'); const all = [...state.mediaPick]; state.mediaPick = []; return mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); }); }      // in a media playlist's view, Delete removes from that playlist only, at once
+  if ((k === 'Delete' || k === 'Backspace') && !(d && d.song && p.set.length) && (state.songPick.length || state.mediaPick.length)) {      // what is picked in the list last clicked
+    e.preventDefault(); const songs = state.songPick.length, ids = songs ? [...state.songPick] : [...state.mediaPick];
+    return confirmDo(songs ? `Delete ${ids.length} song${ids.length > 1 ? 's' : ''}?` : `Take ${ids.length} item${ids.length > 1 ? 's' : ''} out of the bin?`, songs ? 'They leave every library; playlists keep their place and show them as missing. This can’t be undone.' : 'The files stay where they are.', 'Delete', () => mutate(() => {
+      if (songs) { DOC.songs = DOC.songs.filter(s => !ids.includes(s.id)); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => !ids.includes(x)); }); state.songPick = []; }
+      else { DOC.media = DOC.media.filter(m => !ids.includes(m.id)); DOC.mediaPlaylists.forEach(pl => { pl.items = pl.items.filter(x => !ids.includes(x)); }); state.mediaPick = []; } }));
+  }
+  if ((k === 'Delete' || k === 'Backspace') && d && d.song && p.set.length) { e.preventDefault(); const key = p.deck, s = p.set[0], n = p.set.length; return undoable(n > 1 ? `Delete ${n} slides?` : 'Delete this slide?', 'Undo brings them back.', 'Delete', () => slideOp(key, s, 'delete')); }
+  // a key's row goes by its place (keyIdOf); in Bible, letters and digits type a reference whatever a row says
+  const does = state.mode === 'bible' && (/^[a-z0-9]$/i.test(pk) || /^[\p{L}\p{N}]$/u.test(k)) ? undefined :      // …or the letter a key types there (ю on the . key of a Russian layout)
+     keyAction(keyIdOf(e)) || keyAction(pk) || keyAction(k);
+  if (cueHere() && !state.on && ((k === 'ArrowRight' && does === 'next') || (k === 'ArrowLeft' && does === 'previous'))) { e.preventDefault(); return moveCue(k === 'ArrowRight' ? 1 : -1); }      // nothing on screen: the arrows choose (while they are still Next and Previous), Space or Enter put it on
+  if ((state.mode === 'bible' || (does !== 'first' && does !== 'last')) && runKeyAction(does, e)) return;      // First and Last wait for Service's own checks below; Bible's run here
+  if (state.mode === 'bible' && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); const dir = k === 'ArrowUp' ? -1 : 1;      // as the app has it (a55e297), the owner's rule:
+    if (state.on) return step(dir);                                    // something on screen: the arrows stay with it, as Space does
+    if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
+    const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
+  if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
+  if (state.mode === 'bible' && k.length === 1 && /[\p{L}\p{N}]/u.test(k)) { e.preventDefault(); const f = $('bRef'); f.focus(); f.value = k; f.setSelectionRange(1, 1); f.dispatchEvent(new Event('input', { bubbles: true })); return; }      // a letter starts a new reference, rather than jumping the song on screen
+  if (state.mode !== 'show') return;
+  if (k === 'ArrowUp' || k === 'ArrowDown') {       // the item above or below, passing over headers
+    e.preventDefault(); const dir = k === 'ArrowUp' ? -1 : 1;
+    if (state.src.type === 'lib') { const list = librarySongs(), n = list.findIndex(s => s.id === state.openSong) + dir; if (list[n]) A.openSong([list[n].id], 'key'); return; }      // at either end: nothing, silently
+    const all = decks(); for (let n = all.findIndex(x => x.key === state.openItem) + dir; n >= 0 && n < all.length; n += dir) if (all[n].kind !== 'header') return A.openItem([all[n].key, 'key']);
+    return;      // at either end of the playlist: nothing, silently
+  }
+  if (k === 'Enter' && !(el.closest && el.closest('button, a, summary'))) {      // the open item goes on screen from its first slide
+    const d = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem)); e.preventDefault();
+    if (d && d.slides && d.seq.length) return go(d.key, 0); if (d && d.kind === 'media' && d.media) return showMedia(d.media.id); if (d && d.kind === 'mediaPlaylist' && d.mp) return playMediaPlaylist(d.mp.id);
+    return;
+  }
+  const cur = (state.live && deckByKey(state.live.deck)) || decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
+  if (!cur || !cur.slides) return;
+  if ((does === 'first' || does === 'last') && runKeyAction(does, e)) return;
+  if (/^[a-z0-9]$/i.test(pk)) {         // a slide's own hot key first, then the group that letter stands for
+    const K = pk.toUpperCase(); let s = cur.slides.findIndex(sl => sl.hotkey === K);
+    if (s < 0) { const g = DOC.groups.find(x => x.key === K); if (g) s = cur.slides.findIndex(sl => sl.group === g.name && sl.enabled !== false); }
+    if (s >= 0) go(cur.key, null, s);
+  }
+});
+
+// The audio player's moving parts, without redrawing the tab (a redraw would take the slider out of a dragging hand)
+function paintAudio() { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track], s = $('aSeek'); if (!s) return;
+  $('aGone').textContent = mmss(a.pos); $('aLeft').textContent = tr ? '−' + mmss(Math.max(0, tr.length - a.pos)) : '0:00';
+  if (document.activeElement !== s || !pointerHeld) s.value = a.pos; s.style.setProperty('--p', (tr && tr.length ? a.pos / tr.length * 100 : 0) + '%'); }
+
+/* ───────── getting around by keys ───────── */
+let chordTimer = 0;
+function startChord(kind) { endChord(); state.chord = { kind }; document.body.classList.add('chord-' + kind); chordTimer = setTimeout(endChord, 4000); }
+function endChord() { clearTimeout(chordTimer); state.chord = null; document.body.classList.remove('chord-tab', 'chord-media'); }
+function chordPick(n) {       // after Option-1…7 or Option-M, a number does that thing: start a timer, show a message, run a macro, show a picture
+  const kind = state.chord.kind, sel = kind === 'media' ? '#media .clip[data-drag]' : { Timers: '[data-a^="timer:run"]', Messages: '.card [data-a^="message:"]', Props: '.card [data-a^="prop:"]', Macros: '.lv-run', Stage: '.lv-lay', Audio: '[data-a^="audio:track"]', VoxLive: '.card [data-a^="vox:"]' }[state.tab];
+  const el = sel && [...document.querySelectorAll(kind === 'media' ? sel : '#tabbody ' + sel)][n - 1];
+  if (el) el.click(); startChord(kind);
+}
+// The keys, as the app has them (keys.rs, master ed55269 and 1949738): Command on a Mac, Ctrl elsewhere. A browser keeps
+// ⌘1–⌘3 for its own tabs, so here the views keep ⌥S, ⌥B and ⌥E (the app: ⌘1, ⌘2, ⌘3); everything else is the app's key.
+const toBible = () => { state.mode = 'bible'; render(); const f = $('bRef'); if (f) { f.focus(); f.select(); } return true; };
+function cmdKey(code, shift) {
+  if (shift) switch (code) {
+    case 'Digit1': A.out(['audience']); return true;
+    case 'Digit2': A.out(['stage']); return true;
+    case 'KeyM': if (state.mode === 'show' || state.mode === 'bible') { if (state.mode === 'bible' && state.bibleNew) state.bible.mediaShown = true; else state.mediaHidden = false; render(); startChord('media'); } return true;
+    default: return false;
+  }
+  switch (code) {
+    case 'KeyB': return state.mode === 'edit' || state.mode === 'themes' ? false : toBible();      // in the editor it is Bold
+    case 'Comma': A.mode(['settings']); return true;
+    case 'KeyF': $('find').focus(); return true;
+    case 'KeyP': return altKey('KeyP');
+    case 'KeyO': return altKey('KeyO');
+    default: return false;
+  }
+}
+function altKey(code) {
+  const digit = /^Digit([1-9])$/.exec(code), tabs = [...document.querySelectorAll('#tabs [data-a^="tab:"]')];
+  if (digit) { const t = tabs[+digit[1] - 1]; if (!t) return false; t.click(); startChord('tab'); return true; }
+  switch (code) {
+    case 'KeyS': A.mode(['show']); return true;
+    case 'KeyB': return toBible();
+    case 'KeyE': A.mode(['edit']); return true;
+    case 'KeyP': { state.mode = 'show'; state.srcMenu = true; render(); const b = document.querySelector('.sh-panel .sh-src.on [data-a^="src:"]') || document.querySelector('.sh-panel [data-a^="src:"]'); if (b) b.focus(); return true; }
+    case 'KeyO': { if (state.live && state.on && /^(bible|vox)/.test(state.live.deck)) { refuse('The verse or caption on screen has no menu.'); return true; }
+      const s = document.querySelector('#slides .live[data-m]') || document.querySelector('#slides .pickd[data-m]'); if (!s) { refuse('Put a slide on screen, or pick one, to open its menu'); return true; }
+      const r = s.getBoundingClientRect(), [kind, ...rest] = s.dataset.m.split(':'); openMenu(M[kind](rest.join(':').split(',')), r.left + 24, r.top + 24); return true; }
+  }
+  return false;
+}
+const keyList = a => keysDoing(a).map(keyLabel).join('  ');
+const onoffKeys = () => html`<button class="btn ${DOC.settings.showKeys ? 'onkey' : ''}" data-a="showKeys">${sw(DOC.settings.showKeys, 'On', 'Off')}</button>`;
+A.showKeys = () => { DOC.settings.showKeys = !DOC.settings.showKeys; render(); if (state.sheet) A.keysSheet(); };
+// Quick Help (the owner, 28 November: "when the mouse is hovering over the bible input field, the helper text comes down, and
+// that's kinda unnecessary when they don't need it … it should only show up if they click on the question mark button in the top
+// right, just like Logic Pro has it"). Hints are off until the ? key at the top right is lit. Three hints show whatever it is set to:
+// why a greyed control is greyed, the whole of a name cut short, and the ? key's own, since it has to explain itself.
+// Drawn two ways for him to choose: a hint under the thing pointed at (the default here), or one panel that stays put (?qh=panel).
+// A hint for literally everything (the owner, 28 November: "we should add hints for litterly everything now since people turn it
+// on deliberitly to find out what things do"). Where a control has no hint written on it, one comes from, in this order:
+// this table, by what the control does (its action, then its action without its last part); then the sentence of the Settings
+// row it sits in. A control with neither shows nothing, and the self-test counts those.
+const QH_HINTS = {
+  find: 'Find a song, a line of its words, or a Bible verse. Press / to start typing.',
+  openItem: 'Open this item. Its slides show in the middle; nothing changes on screen.',
+  inputPick: 'Use this video input.', inFold: 'Show or hide what is known about this input’s feed.', inMute: 'Turn this input’s sound on or off.', addInput: 'Add a live video input from the network.',
+  go: 'Put this slide on screen.', goAt: 'Put this slide on screen.',
+  media: 'Show this picture or video on the media layer, behind the words.',
+  fillSlot: 'Choose what goes in this empty place in the playlist.',
+  mediaKind: 'How pictures and videos go on screen.', playMp: 'Play this media playlist’s items one after another, on the media layer.',
+  'trans:Cut': 'Change slides at once, with no fade.', 'trans:Dissolve': 'Fade from one slide to the next.', trans: 'How one slide changes to the next.',
+  monitor: 'Which screens this preview shows: the audience’s or the stage’s.',
+  'timer:run': 'Start this timer, or stop it.', 'timer:reset': 'Put this timer back to its full time.', timer: 'This timer’s controls.', timerOpen: 'This timer. Click to open its settings under it; click again to fold them away.', timerSet: 'Change this timer. It is kept as you type.', timerClock: 'Choose the time with keys, an hour or five minutes at a step.', timerPad: 'Step the time. It is kept at once.', timerKind: 'How this timer counts: down from a length, down to a time of day, or up.', timerOver: 'Go on counting past the end, so a running-over shows.',
+  tab: 'Show this list in the right column.', mode: 'Go to this part of SoftPresenter.', 'mode:settings': 'Open Settings.',
+  clear: 'Take this layer off the screens.', 'clear:all': 'Take everything off the screens.',
+  bibleSide: 'What the left column shows: the books, the passages shown before, or nothing.',
+  bibleBooks: 'Choose a book.', bibleChapter: 'Open this chapter.', bibleVerse: 'Click to pick. Double-click to put it on screen.',
+  bRef: 'Type a reference, such as John 3:16, and press Enter.',
+  'bibleView:Page': 'Show the chapter as a page of text.', 'bibleView:Slides': 'Show the passage as the slides that go on screen.', bibleView: 'How the passage is laid out here.',
+  bibleOptions: 'How verses are split into slides, and what shows with them.', bibleFold: 'Change which translations show.',
+  edKind: 'What to edit: slides, themes, props or stage layouts.', edSong: 'Edit this song’s slides.', edSlideGo: 'Edit this slide.',
+  edPick: 'Pick this box on the slide. Double-click to rename it.', edZoom: 'How large the slide is drawn here. It doesn’t change the slide.',
+  'itab:Text': 'The words’ look: font, size, colour and spacing.', 'itab:Box': 'The box itself: its place, size, turn and order.', 'itab:Animation': 'How the box comes onto the slide and leaves it.', itab: 'A page of this box’s settings.',
+  fontSheet: 'Choose the font.', 'edIn:style.weight': 'How heavy the letters are.', 'edIn:style.size': 'The size of the words, in points.',
+  'edIn:frame': 'Where the box is and how big, in the slide’s pixels (1920 × 1080).', 'edIn:rotation': 'Turn the box, in degrees.',
+  'edIn:opacity': 'How solid the box is. At 100% nothing shows through it.', 'edIn:gradient': 'Fade the background from one colour to another.',
+  'edIn:stroke': 'The outline’s width, in points.', 'edIn:style': 'A part of the words’ look.', edIn: 'Change this value.',
+  'edStyle:copy': 'Copy this box’s look, to paste onto another.', 'edStyle:paste': 'Give this box the look that was copied.', edStyle: 'Copy or paste a box’s look.',
+  'edBump:stroke': 'Outline the box. ⋯ sets the outline’s width and colour.',
+  'edToggle:shadow': 'A soft shadow under the box.', 'edToggle:style.bold': 'Bold.', 'edToggle:style.italic': 'Italic.', 'edToggle:style.underline': 'Underline.', 'edToggle:style.strike': 'A line through the words.',
+  'edObj:front': 'Bring this box in front of the one above it.', 'edObj:back': 'Send this box behind the one below it.', 'edObj:rename': 'Name this box.', 'edObj:dup': 'Make a copy of this box.', 'edObj:del': 'Delete this box.',
+  edSet: 'Use this colour.', thSet: 'Use this colour.', ipop: 'More settings for this row.', edLive: 'Send changes to the screens as they are made.', words: 'Edit all the song’s words at once, as text.',
+  section: 'Open this page of Settings.', setup: 'Go through the first-time setup again. Your answers are filled in.',
+  scrOpen: 'Open this screen’s settings, or go back to all the screens.', scrOn: 'Switch this screen on or off.',
+  scrPurpose: 'What this screen is for. Choosing one sets the screen up for that job.', scrSet: 'Send this screen to this display or output.',
+  scrFine: 'The rest of this screen’s settings: layers, see-through, key, colour and edges.', scrLayer: 'Show or hide this layer on this screen.',
+  'scrMove': 'Move this screen up or down the list.', scrRemove: 'Remove this screen from SoftPresenter. The display itself is left alone.', scrAdd: 'Add a screen.',
+  integ: 'Open this integration’s page.', integAsk: 'Tell us which app or device you’d like SoftPresenter to work with.',
+  report: 'Tell us what isn’t working, or what you’d like SoftPresenter to do.', askKind: 'Choose what this is.', askSee: 'Show exactly what is sent with it.',
+  updCheck: 'Look for a newer SoftPresenter now.', updNotes: 'What changed in each version.', updCancel: 'Stop the download and delete what was fetched.', updNow: 'Install the update and start SoftPresenter again.',
+  reportsSee: 'Show the next report, whole, before anything is sent.', reportsCopy: 'Copy the report.',
+  rmDrop: 'Close this device’s connection. It stays remembered.', rmForget: 'Forget this device. It signs in, or pairs, again.', rmForgetAll: 'Forget every device.',
+  deckPair: 'Show a one-time code to pair a Stream Deck or Companion.', quickHelp: 'Quick Help: switch it on, then point at anything to see what it does. For every key, press ?',
+  keysSheet: 'The list of every key.', sheetClose: 'Close this window.', sheetBtn: null,
+  lvPick: 'Choose one. The one in use is ticked.', propOpen: 'Open or close this prop’s settings.', propSet: 'Change this prop. It is kept as you leave the field.', propClears: 'Whether the prop goes away by itself after some seconds.', propPic: 'Make the prop from a picture, without the editor.', macroName: 'This macro’s name.', macroColour: 'This macro’s colour.', propEdit: 'Open this prop in the editor, where it is drawn like a slide.', audioRename: 'Type a new name where the name stands.', audioName: 'The name. Enter keeps it; Escape leaves it as it was.', vidFold: 'Show or put away the deeper control of the video.', vidEnd: 'What the video does when it ends.', vidMark: 'Start or end the video at the place it is at now, every time it plays.', msgTo: 'Where the typed message goes: the audience screens, or the stage. A lit lamp means one is up there.', messageQuick: 'Show what is typed in the field on the screens, or take it off.', messageOpen: 'Open or close this message’s settings.', messageSet: 'Change this message. It is kept as you leave the field.', messageLeaves: 'Whether the message goes away by itself after some seconds.', messageLook: 'How the message is drawn on the screens.', message: 'Show this message on the screens, or take it off.',
+  'setPick:copyrightAt,first': 'Show the copyright line on a song’s first slide.', 'setPick:copyrightAt,last': 'Show the copyright line on a song’s last slide.',
+  'setPick:copyrightAt,every': 'Show the copyright line on every slide of a song.', 'setPick:copyrightAt,none': 'Never show the copyright line.', setPick: 'Use this choice.',
+  'setVal:ccliLicence': 'Your church’s CCLI licence number, shown in the copyright line.', setVal: 'Change this value.',
+  endLook: 'Choose the end mark’s sign, size, colour and place.', transPick: 'Change slides this way.', transSheet: 'Every kind of change between slides, with its time and direction.',
+  'view:grid': 'Show the slides as a grid of pictures.', 'view:list': 'Show the slides as a list of their words.', 'view:table': 'Show the slides as a table, with their groups and keys.', view: 'How the slides are laid out here.',
+  'i:filter': 'Type to show only the items whose names have these letters.', 'i:size': 'How large the slides are drawn here.',
+  'edSlideOp:add': 'Add a slide after this one.', 'edSlideOp:dup': 'Make a copy of this slide.', 'edSlideOp:del': 'Delete this slide.', edSlideOp: 'Add, copy, delete or move this slide.',
+  'edSlide:label': 'The slide’s group, such as Verse or Chorus.', 'edSlide:template': 'Which of the theme’s layouts this slide uses.', 'edSlide:advance': 'Go on to the next slide by itself after a time.', edSlide: 'A setting of this slide.',
+  edThemeOf: 'Edit the theme layout this slide uses.',
+  'test:off': 'Take the test picture off the screens.', test: 'Put a test picture on the screens, for lining them up.',
+  scrDetails: 'A technical line on every card: its output in full, format, key and theme.', scrAddAsk: 'Add a screen, starting from what it is for.',
+  bdChoose: 'Choose the picture the audience screens show where they would be black.', bdClear: 'Take the backdrop away. The screens are black again when nothing is showing.', bdFit: 'Fill the screen with the backdrop, or show all of it.', bdKeep: 'Lit, the backdrop is here every time SoftPresenter opens. Dark, it goes when SoftPresenter quits.', bdSet: 'Use this picture as the backdrop.', bdPl: 'Show every picture, or only this media playlist’s.',
+  mirrorOn: 'Let a phone, iPad or Mac show its screen through SoftPresenter.',
+  soundMain: 'Make this the main sound output.', sound: 'Choose where this sound plays.', volume: 'How loud the music plays.', soundLevel: 'How loud a video’s sound plays.', 'i:volume': 'How loud the music plays.', 'i:soundLevel': 'How loud a video’s sound plays.',
+  'soundStream:music': 'Send music to the stream. Off keeps walk-in music out of it.', 'soundStream:video': 'Send a video’s sound to the stream.',
+  groupAdd: 'Add a group, such as Bridge or Tag, with its own colour.', groupName: 'This group’s name.', groupColour: 'This group’s colour.', groupKey: 'The key that goes to this group.',
+  'mcpLevel:off': 'No AI assistant can connect.', 'mcpLevel:prep': 'An assistant can find songs and passages and prepare playlists. It can’t change the screens.', 'mcpLevel:run': 'An assistant can also change what is on screen, asking you each time.', mcpLevel: 'What an AI assistant may do.',
+  endLookSet: 'Use this for the end mark.', endLookSize: 'Make the end mark smaller or larger.',
+  uiSize: 'How large the buttons and words are in your windows.',
+  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
+  keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
+  cvFilter: 'Show only these rows.',
+  'step:-1': 'Go back to the slide before.', 'step:1': 'Go on to the next slide.', step: 'Go to the slide before or after.',
+  nav: 'Show or hide the playlist.', audioPl: 'Choose which audio playlist plays.', 'i:seek': 'Move to another place in the track.',
+  'audio:play': 'Play the track, or pause it.', 'audio:track': 'Play this track.', 'audio:add': 'Add music to this audio playlist.', audio: 'A control of the audio player.',
+  out: 'Switch these screens on or off.', menu: 'More to do with this.', say: null };
+const qhFind = el => { for (const attr of ['data-a', 'data-c', 'data-i']) { let k = el.getAttribute(attr); if (k && attr === 'data-i') k = 'i:' + k; while (k) { if (QH_HINTS[k]) return QH_HINTS[k]; const cut = Math.max(k.lastIndexOf(','), k.lastIndexOf('.'), k.lastIndexOf(':')); k = cut > 0 ? k.slice(0, cut) : ''; } }
+  if (el.id && QH_HINTS[el.id]) return QH_HINTS[el.id];
+  const row = el.closest('.sline'), line = row && row.querySelector(':scope > div:first-child > span'); if (line && line.textContent.trim()) return line.textContent.trim();
+  if (el.tagName === 'SUMMARY') return 'Open or close this part.';
+  return ''; };
+const qhHintOf = el => el.getAttribute('title') || el.dataset.hint || qhFind(el);
+const QH_PANEL = new URLSearchParams(location.search).get('qh') === 'panel';
+const qhOn = () => !!DOC.settings.quickHelp;
+const qhPaint = () => { const b = document.querySelector('.keysbtn'); if (b) { b.classList.toggle('onkey', qhOn()); b.setAttribute('aria-pressed', String(qhOn())); }
+  let p = document.getElementById('qhpanel'); if (QH_PANEL && qhOn()) { if (!p) { p = document.createElement('div'); p.id = 'qhpanel'; document.body.appendChild(p); } qhSay(null); } else if (p) p.remove(); qhHide(); };
+const qhTipEl = () => document.getElementById('qhtip') || (() => { const t = document.createElement('div'); t.id = 'qhtip'; t.hidden = true; t.setAttribute('role', 'tooltip'); document.body.appendChild(t); return t; })();
+const qhHide = () => { const t = document.getElementById('qhtip'); if (t) t.hidden = true; };
+const qhName = el => (el.getAttribute('aria-label') || (el.querySelector(':scope > span') || el).textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+const qhSay = (el, hint) => { const p = document.getElementById('qhpanel'); if (!p) return;
+  put(p, html`<div class="qh-h"><span class="cap">Quick Help</span><button class="btn sm" data-a="keysSheet">Every Key</button></div><b>${el ? qhName(el) || 'This' : 'Point at anything'}</b><p>${el ? hint : 'Its name and what it does show here. Click ? again to put Quick Help away.'}</p>`); };
+const qhTip = (el, hint) => { const t = qhTipEl(), r = el.getBoundingClientRect(); t.textContent = hint; t.hidden = false; const w = t.offsetWidth, h = t.offsetHeight;
+  t.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px'; t.style.top = (r.bottom + 8 + h > innerHeight ? r.top - h - 8 : r.bottom + 8) + 'px'; };
+// A hint lives in title in this prototype. On pointing, it moves to data-hint so the browser's own tip never shows, and Quick Help decides.
+document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[title], [data-hint], button, select, input, summary, [data-a], [data-c]'); if (!el) { qhHide(); return; }
+  if (el.hasAttribute('title')) { el.dataset.hint = el.getAttribute('title'); el.removeAttribute('title'); }
+  const hint = el.dataset.hint || qhFind(el); if (!hint) return qhHide();
+  const greyed = el.disabled || el.matches('.na, [aria-disabled="true"]'), cut = el.scrollWidth > el.clientWidth + 1, always = greyed || cut || el.dataset.always === '1';
+  if (qhOn() && QH_PANEL && !always) { qhHide(); return qhSay(el, hint); }
+  // No key says what it is on hover unless ? is lit (the owner, 9 December: "when hovering over any button it shoudnt say what
+  // it is, only if the question mark button in the top right is turned on, thats for any button"). Before, a key drawn as a
+  // picture alone always said its name. What still shows without ?: why a greyed key is greyed, and a name that is cut off.
+  if (qhOn() || always) qhTip(el, hint); else qhHide(); }, true);
+document.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-hint], button, select, input, summary, [data-a], [data-c]'); if (el && !el.contains(e.relatedTarget)) { qhHide(); if (QH_PANEL && qhOn()) qhSay(null); } }, true);
+document.addEventListener('mousedown', qhHide, true);
+A.quickHelp = () => { DOC.settings.quickHelp = !qhOn(); qhPaint(); };
+A.keysSheet = () => {
+  // ← and → move the cue only while they are still Previous and Next; the clears no key does are their buttons alone
+  const cueKeys = ['ArrowLeft', 'ArrowRight'].filter(k => DOC.settings.keyDoes[k] === (k === 'ArrowLeft' ? 'previous' : 'next')),
+    layersLeft = [['clearSlide', 'the slide'], ['clearMedia', 'media'], ['clearProps', 'props'], ['clearAudio', 'audio'], ['clearMessages', 'messages']].filter(([a]) => !keysDoing(a).length).map(([, w]) => w);
+  const groups = [
+    // The keys Settings › Keys changes say what they do now: an action no key does is left out, and keys set to do nothing say so
+    ['Running the slides', [...[['showSelected', 'Show the chosen slide or verse, as Enter does'], ['showAgain', 'Show again what was hidden or cleared, if nothing went up since'], ['next', 'Next slide'], ['previous', 'Previous slide'], ['first', 'First slide of the song, or verse in Bible'], ['last', 'Last slide of the song, or verse in Bible']].filter(([a]) => keysDoing(a).length).map(([a, what]) => [keyList(a), what]),
+      ['↑  ↓', 'The item above or below, picked at its first slide; in Bible, the verse before or after'], ['Enter', 'The picked slide or verse goes on screen (after a search, or ↑ ↓)'],
+      ...(cueKeys.length ? [[cueKeys.map(keyLabel).join('  '), `With nothing on screen, move the pick; ${[...keysDoing('next').filter(k => k !== 'ArrowRight').map(keyLabel), 'Enter'].join(' or ')} puts it on`]] : []), ['A letter', 'Jump to a group (C for the chorus), or a slide’s own hot key']]],
+    ['Clearing', (cl => [...cl.filter(([a]) => keysDoing(a).length).map(([a, what]) => [keyList(a), what]),
+      ...(!keysDoing('clearAll').length ? [['Button only', 'Clear everything: the Clear All key']] : []),
+      ...(layersLeft.length ? [['Button only', `Clear ${layersLeft.length > 1 ? layersLeft.slice(0, -1).join(', ') + ' or ' + layersLeft[layersLeft.length - 1] : layersLeft[0]}: the layer keys under the preview`]] : []),
+      ...(keysDoing('nothing').length ? [[keyList('nothing'), 'Nothing in the show, as set in Settings › Keys']] : [])])([['clearAll', 'Clear everything'], ['hideWords', 'Hide the words; the background stays up'], ['clearSlide', 'Clear the slide'], ['clearMedia', 'Clear the media'], ['clearProps', 'Clear the props'], ['clearAudio', 'Stop the audio'], ['clearMessages', 'Clear the message']])],
+    ['Going places', [...[['goService', 'Service'], ['goBible', 'Bible'], ['addToPlaylist', 'Add the open song, or the passage, to the playlist'], ['removeFromPlaylist', 'Take the picked items out of the playlist']].filter(([a]) => keysDoing(a).length).map(([a, what]) => [keyList(a), what]), ['⌥S  ⌥B  ⌥E', 'Service, Bible (ready for a reference), Edit (in the app ⌘1 ⌘2 ⌘3; a browser keeps those)'], ['⌘B', 'Bible, too (Bold while editing a slide)'], ['⌘,', 'Settings'], ['⌘P', 'Playlists and libraries'], ['/  ⌘F', 'Find a song, a line or a verse'], ['?', 'This list']]],
+    ['The live tools', [['⌥1 … ⌥7', 'Open Timers, Messages, Props, Macros, Stage, Audio, VoxLive'], ['then 1 … 9', 'Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track'], ['⇧⌘M  then 1 … 9', 'Show that picture or video'], ['⇧⌘1  ⇧⌘2', 'Audience screens, stage screens, on or off'], ['⌘O', 'The menu for the slide on screen']]],
+    ['Menus and windows', [['↑  ↓', 'Move'], ['→  ←', 'Open a group of choices; go back'], ['Enter', 'Choose'], ['Esc', 'Close']]],
+    ['Changing things', [['⌘Z  ⇧⌘Z', 'Undo, redo'], ['⌘C  ⌘X  ⌘V', 'Copy, cut, paste the picked slides (objects in Edit)'], ['Delete', 'Delete what is picked: what Undo brings back goes at once (playlist items, slides, a media playlist’s items); songs in a library, pictures in the bin and screens ask first'], ['⇧↑  ⇧↓  ⌘A', 'Pick several in the left column: grow the pick, or pick them all'], ['T  ⌘D  ⌘A', 'In Edit: a new text box, duplicate, pick everything'], ['Arrows', 'In Edit: nudge the picked object (Shift for one pixel)'], ['⌘B  ⌘I  ⌘U', 'Typing in a box: bold, italic, underlined, for the words selected (or the whole box)']]],
+  ];
+  openSheet({ title: 'Keys', wide: true, body: html`<div class="ui-keyson"><b>Show keys on buttons</b><span>A small tag beside each button with its key. Also in Settings › Keys.</span>${onoffKeys()}</div><div class="ui-keys">${groups.map(([name, rows]) => html`<section><span class="cap">${name}</span>${rows.map(([k, what]) => html`<div class="ui-key"><span class="ks">${k.split(/\s{2,}/).map(x => html`<kbd class="st-key mono">${keyText(x)}</kbd>`)}</span><span>${what}</span></div>`)}</section>`)}</div>`,
+    note: 'The keys listed in Settings › Keys do what it says there. Any other key can be added.', buttons: [{ t: 'Done', primary: true }] });
+};
+
+/* ───────── find: songs, lines and verses from one box ───────── */
+function renderFind() {
+  const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
+  box.hidden = !want; if (!want) return;
+  // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
+  const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
+    return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
+  const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
+  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the page cannot look the Bible up in the app yet, and the sample's verses are not the app's
+  const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
+  let n = 0;
+  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
+  if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
+  if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
+  if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
+  // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
+  // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the
+  // box's words dim, and / shows in the box again. The rows still drag, for the next song. (SoftPresenter2's ask, 27 November.)
+  const resting = document.activeElement !== $('find');
+  box.classList.toggle('resting', resting); $('find').classList.toggle('resting', resting);
+  put(box, rows.length ? rows : html`<div class="none">Nothing found</div>`, resting
+    ? html`<div class="fd-foot rest"><span>The keys run the slides again.</span><span><b>Drag</b> another in</span><span><kbd>/</kbd> or a click in the box to search again</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`
+    : html`<div class="fd-foot"><span><kbd>↵</kbd> Open</span><span><kbd>${keyText('⌘↵')}</kbd> Add to Playlist</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`);
+}
+// the list follows the box: typing while it holds the keyboard, resting when it doesn't; a click anywhere else while it rests
+// ends the search, as Esc does (the list would otherwise stay over the slides' top line)
+$('find').addEventListener('focus', () => { if ($('find').value.trim()) renderFind(); });
+$('find').addEventListener('blur', () => setTimeout(() => { if ($('find').value.trim()) renderFind(); }, 0));
+document.addEventListener('pointerdown', e => { const f = $('find'); if (!f.value.trim() || document.activeElement === f) return;
+  if (e.target.closest && (e.target.closest('#found') || e.target.closest('#find'))) return; f.value = ''; renderFind(); }, true);
+// ⌘Return in find: the first result goes into the playlist in front (a passage as one item), and nothing goes on screen
+function findAdd() {
+  const f = $('find'), r = parseRef(f.value), first = document.querySelector('#found [data-a]'), p = state.src.type === 'pl' ? playlist() : DOC.playlists[0];
+  let item = null, name = '';
+  if (r && !r.missing) { item = { kind: 'passage', passage: { book: r.book, chapter: r.chapter, from: r.from, to: r.to } }; name = refTitle(r); }
+  else if (first && first.dataset.a.startsWith('findSong:')) { const id = first.dataset.a.slice(9).split(',')[0]; item = { kind: 'song', song: id }; name = songById(id).title; }
+  else if (first && first.dataset.a.startsWith('findCat:')) { const key = first.dataset.a.slice(12).split(',')[0]; item = { kind: 'song', catKey: key }; name = catSong(key).title; }      // from the catalog: it joins the library as it goes in
+  else if (first && first.dataset.a.startsWith('bibleOpen:')) { const [book, ch, v] = first.dataset.a.slice(10).split(','); item = { kind: 'passage', passage: { book, chapter: +ch, from: +v, to: +v } }; name = refTitle(item.passage); }
+  if (!item) return refuse('Nothing to add');
+  mutate(() => { if (item.catKey) { item.song = catJoin(item.catKey).id; delete item.catKey; } p.items.push({ id: newId('it'), ...item }); }); f.value = ''; renderFind(); f.blur(); if (!(state.mode === 'show' && state.src.type === 'pl' && p === playlist())) toast(`${name} added to ${p.name}`);      // only when it went out of sight
+}
+A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
+  $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
+  const onPhone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
+  let d = decks().find(x => x.song && x.song.id === id);
+  if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
+  setCue(d.key, null, +k); render();
+  const show = () => { const el = document.querySelector('#slides .cued'); if (el) el.scrollIntoView({ block: 'center' }); };
+  if (onPhone) return requestAnimationFrame(() => { phGo('slides'); show(); requestAnimationFrame(show); });      // the list is hidden until its page shows, and a hidden list cannot be scrolled (the app session's fourth pass, 15 December)
+  show();
+};
+
+/* ───────── the clock: it changes only the text it owns, and redraws the rest only when something really changed ───────── */
+function paintClock() {
+  $('clock').textContent = new Date().toLocaleTimeString('en-GB');
+  for (const t of DOC.timers) { const el = document.querySelector(`[data-time="${CSS.escape(t.id)}"]`); if (el) el.textContent = fmt(t.left); }
+  const run = DOC.timers.find(t => t.run), rt = $('runTimer'); rt.hidden = !run; if (run) { if (!rt.firstChild || rt.firstChild.nodeType !== 1) { const n = document.createElement('span'), tm = document.createElement('span'); n.className = 'rt-n'; tm.className = 'rt-t'; rt.replaceChildren(n, tm); } rt.firstChild.textContent = run.name; rt.lastChild.textContent = fmt(run.left); rt.title = run.name; }      // the name gives way before the time does
+  const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
+  if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vSeek').style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%'); $('vGone').textContent = mmss(v.pos); const left = Math.max(0, vidEndAt(m) - v.pos); $('vLeft').textContent = '-' + mmss(left);
+    const soon = state.vidLook && v.playing && vidEnd(m, v) !== 'loop' && left <= 30, last = soon && left <= 10; for (const id of ['vLeft', 'vLeftD']) { const e = $(id); if (e) { e.textContent = '-' + mmss(left); e.classList.toggle('soon', !!soon && !last); e.classList.toggle('last', !!last); } } if ($('vGoneD')) $('vGoneD').textContent = mmss(Math.max(0, v.pos - (m.in || 0))); }
+  const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track];
+  paintAudio();
+  if ($('lvAdv')) $('lvAdv').textContent = state.advanceLeft;
+  renderMonitor();
+}
+function tick() {
+  if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteTick();      // the app keeps the time: nothing is worked out here but the clocks
+  let changed = false;
+  for (const t of DOC.timers) { if (!t.run || LINK.on) continue; /* linked, the app keeps the time */ if (t.kind === 'up') { t.left++; if (t.end != null && !t.over && t.left >= t.end) { t.run = false; changed = true; } } else { if (t.kind === 'to') t.left = secondsTo(t.at); else if (t.left > 0 || t.over) t.left--; if (t.left <= 0 && !(t.over && t.kind === 'down')) { t.left = 0; t.run = false; changed = true; } } }      // Runs over: a count down goes on below zero, a count up goes on past Stops at
+  const m = videoOn(), v = state.video;
+  if (m && m.url && v.playing && !$('monVideo').hidden) { const el = $('monVideo'); v.pos = Math.floor(el.currentTime); if (el.ended) { if (state.mediaPl) state.mediaPl.left = 0; else { v.playing = false; changed = true; } } }
+  else if (m && v.playing) { v.pos++; const hi = vidEndAt(m); if (v.pos >= hi) { const e = vidEnd(m, v); if (state.mediaPl) { v.pos = m.length; state.mediaPl.left = 0; } else if (e === 'loop') v.pos = m.in || 0; else { v.pos = hi; v.playing = false; changed = true; if (e === 'clear' || e === 'next') clear('media'); if (e === 'next') step(1); } } }
+  if (state.mediaPl) { const mp = byId(DOC.mediaPlaylists, state.mediaPl.id), cur = mp && mediaById(mp.items[state.mediaPl.n]);
+    if (!mp) state.mediaPl = null; else { if (!cur || !cur.video) state.mediaPl.left--; if (state.mediaPl.left <= 0) { state.mediaPl.n = (state.mediaPl.n + 1) % mp.items.length; state.mediaPl.left = 8; showMedia(mp.items[state.mediaPl.n], true); changed = true; } } }
+  if (state.ann && state.ann.media) { const am = annMedia(), av = state.annVideo; if (!am) state.ann = null;
+    else if (am.video && av && av.playing) { av.pos++; if (av.pos >= am.length) { if (av.loop) av.pos = 0; else { av.pos = am.length; av.playing = false; changed = true; } } } }
+  else if (state.ann && !state.ann.remote) { const s = songById(state.ann.song); if (!s) state.ann = null; else if (--state.ann.left <= 0) { state.ann.q = (state.ann.q + 1) % s.slides.length; state.ann.left = s.slides[state.ann.q].advance || 8; changed = true; } }
+  if (state.message && state.messageLeft > 0 && --state.messageLeft === 0) { const msg = byId(DOC.messages, state.message); if (msg && msg.once) DOC.messages.splice(DOC.messages.indexOf(msg), 1); state.message = null; changed = true; }
+  for (const id of [...state.propsOn]) { const p = byId(DOC.props, id); if (p && p.left > 0 && --p.left === 0) { state.propsOn.splice(state.propsOn.indexOf(id), 1); changed = true; } }
+  const a = state.audio, pl = audioPl();
+  if (a.playing && pl && pl.tracks[a.track] && pl.tracks[a.track].url) a.pos = Math.floor(audioEl.currentTime);      // a real file keeps its own time
+  else if (a.playing && pl && pl.tracks[a.track]) { a.pos++; if (a.pos >= pl.tracks[a.track].length) { audioEnded(a, pl); changed = true; } }
+  if (state.advanceLeft > 0 && state.on && --state.advanceLeft === 0) return step(1);
+  const typing = document.activeElement && document.activeElement.matches('input, textarea, select, [contenteditable]');
+  { const b = $('roBig'), im = state.mediaOn && mediaById(state.mediaOn), rv = rowVideo(); if (b) b.textContent = rv ? mmss(Math.max(0, vidEndAt(rv.m) - rv.v.pos)) : im && im.input ? mmss(inputSecs()) : b.textContent; }
+  { const e = $('inTime'), im = state.mediaOn && mediaById(state.mediaOn); if (e && im && im.input) { e.textContent = mmss(inputSecs()); const f = $('inFrames'), x = inputOf(im); if (f && x) f.textContent = inputFrames(x); } }      /* a live input's stats count on */
+  if (changed && !typing && !state.menu && !drag) render(); else paintClock();
+}
+
+/* ───────── start ───────── */
+// Served by SoftPresenter, the address's testing switches (?demo=, ?selftest…) are ignored: a demo presses buttons, and there they would press them in the real app.
+const q = new URLSearchParams(REMOTE_MODE === 'app' ? '' : location.search);
+if (REMOTE_MODE) { document.body.classList.add('rm-page'); remoteStart(); const away = new URLSearchParams(location.search).get('away');      // ?remote=fixture&away=lost|stopped: the page without the app, held to be looked at
+  if (away && REMOTE_MODE === 'fixture') setTimeout(() => { REMOTE.hold = true; REMOTE.socket && REMOTE.socket.close(away === 'stopped' ? 4000 : 1006); }, 600); }      // served by SoftPresenter: its own state; only reads are sent until someone presses something
+else { go(DOC.playlists[0].items[3].id, null, 2); showMedia('m1'); }          // start as the app's sample does
+tick(); setInterval(tick, 1000);
+requestAnimationFrame(() => scrollToDeck(state.openItem, false));
+const DEMOS = {
+  pres: () => presChoice('Sermon.pptx'), preskey: () => presChoice('Easter.key'), presnone: () => { state.noDrawApp = true; presChoice('Easter.key'); }, presin: () => { presImport('Sermon.pptx', 'slides'); },      // Testing aid: ?demo=name opens a state to look at
+  bible: () => { lookUp(parseRef('ps 23 1-4')); go('bible', null, 1); }, bibleRows: () => { state.mode = 'bible'; B().fold = false; B().view = 'slides'; render(); }, bibleOptions: () => { state.mode = 'bible'; render(); A.bibleOptions(); },
+  bibles: () => { state.mode = 'bible'; render(); A.biblesSheet(); },
+  biblenew: () => { state.bibleNew = true; DEMOS.bible(); }, biblesnew: () => { state.bibleNew = true; DEMOS.bible(); A.bbOpen(); }, biblenewone: () => { state.bibleNew = true; B().rows.splice(1); DEMOS.bible(); }, biblenewpassage: () => { state.bibleNew = true; B().opts.per = 'passage'; B().opts.refAt = 'none'; DEMOS.bible(); },
+  backdrop: () => { DOC.settings.edBackdrop = 'check'; DEMOS.edit(); }, backdropblack: () => { DOC.settings.edBackdrop = 'slide'; DEMOS.edit(); }, backdroplight: () => { DOC.settings.edBackdrop = 'light'; DEMOS.edit(); }, backdropmedia: () => { DOC.settings.edBackdrop = 'media'; DEMOS.edit(); },
+  animtab: () => { DEMOS.edit(); state.itab = 'Animation'; render(); },
+  animset: () => { DEMOS.edit(); const o = edTarget().holder.objects.find(x => x.id === state.sels[0]); o.build = { in: 'Fly In', from: 'Bottom', when: 'On a click of Next', delay: 0, secs: 0.5, out: 'Dissolve', byPara: true }; state.itab = 'Animation'; render(); },
+  animin: () => { DEMOS.animset(); state.ipop = 'animin'; render(); }, animout: () => { DEMOS.animset(); state.ipop = 'animout'; render(); },
+  // media in rows: many items (mediarows), three rows (mediarows3), one (mediarows1); add ?mediarow=1 for the one long row
+  mediarows: () => { if (DOC.media.some(x => x.id === 'mx0')) return render(); const base = DOC.media.slice(); for (let i = 0; i < 17; i++) { const b = base[i % base.length]; DOC.media.push({ ...b, id: 'mx' + i, name: ['Sunrise', 'Pines', 'Harbour', 'Linen', 'Slate', 'Meadow', 'Dusk', 'Stone', 'River', 'Cloud', 'Field', 'Amber', 'Night', 'Shore', 'Hills', 'Frost', 'Ember 2'][i] }); } render(); },
+  mediarows3: () => { DOC.settings.mediaRows = 3; DEMOS.mediarows(); }, mediarows2: () => { DOC.settings.mediaRows = 2; DEMOS.mediarows(); },
+  boxtab: () => { DEMOS.edit(); state.itab = 'Box'; render(); }, boxgrad: () => { DEMOS.edit(); state.ipop = 'boxgrad'; render(); }, boxoutline: () => { DEMOS.boxtab(); state.ipop = 'boxoutline'; render(); },
+  edit: () => { enterEdit(DOC.playlists[0].items[3].id, 2); state.sels = [edTarget().holder.objects[0].id]; state.itab = 'Text'; render(); }, editShape: () => { enterEdit(DOC.playlists[0].items[3].id, 0); edInsert('shape', 'star'); }, textnew: () => { state.inspNew = true; DEMOS.edit(); }, textnewshadow: () => { state.inspNew = true; state.ipop = 'shadow'; DEMOS.edit(); }, textnewspacing: () => { state.inspNew = true; state.ipop = 'spacing'; DEMOS.edit(); }, textnewlines: () => { state.inspNew = true; state.ipop = 'lines'; DEMOS.edit(); }, textnewgrad: () => { state.inspNew = true; state.ipop = 'gradient'; DEMOS.edit(); },
+  themes: () => { state.mode = 'themes'; render(); }, layout: () => editOther('layout', DOC.stageLayouts[0].id), prop: () => editOther('prop', DOC.props[1].id),
+  settings: () => { state.mode = 'settings'; render(); }, integrations: () => { state.mode = 'settings'; state.section = 'Integrations'; render(); }, groups: () => { state.mode = 'settings'; state.section = 'Groups'; render(); },
+  coverage: () => { state.mode = 'settings'; state.section = 'Coverage'; render(); }, general: () => { state.mode = 'settings'; state.section = 'General'; render(); },
+  video: () => { showMedia('m4'); state.video.pos = 37; render(); }, library: () => { state.srcMenu = true; render(); }, lib: () => A.src(['lib', 'all']),
+  menu: () => { const el = document.querySelector('[data-m^="slide:"]'), r = el.getBoundingClientRect(); openMenu(M.slide(el.dataset.m.slice(6).split(',')), r.left + 60, r.top + 40); },
+  easy: () => { DOC.settings.view = 'easy'; render(); }, table: () => { DOC.settings.view = 'table'; render(); }, newsong: () => A.newSong(), import: () => A.importSheet(), setup: () => A.setup([0]),
+  audio: () => { state.tab = 'Audio'; A.audio(['track', '1']); }, macros: () => { state.tab = 'Macros'; render(); }, props: () => { state.tab = 'Props'; A.prop([DOC.props[0].id]); A.prop([DOC.props[1].id]); A.message([DOC.messages[1].id]); },
+  stage: () => { state.monitor = 'Stage'; state.tab = 'Stage'; DOC.timers[0].run = true; render(); }, vox: () => { state.tab = 'VoxLive'; A.vox(['v1']); }, voxlook: () => { state.mode = 'settings'; state.section = 'Integrations'; render(); A.voxLook(['v1']); },
+  keys: () => { state.mode = 'settings'; state.section = 'Keys'; render(); },
+  remote: () => { state.mode = 'settings'; state.section = 'Phone remote'; render(); },
+  integ: (id) => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = id; render(); },
+  integlist: () => DEMOS.integ(null), ha: () => { haSt().on = true; DEMOS.integ('ha'); }, haoff: () => DEMOS.integ('ha'), hadown: () => { Object.assign(haSt(), { on: true, unreachable: true }); DEMOS.integ('ha'); },
+  // A video that dims the lights as it starts and brings them up as it ends (the owner's first case); hamedia shows it connected, hamediaoff dimmed
+  hamedia: () => { haSt().on = true; DEMOS.hamediaoff(true); }, hamediaoff: (on) => { const v = DOC.media.find(m => m.video) || DOC.media[0]; v.starts = [{ do: 'ha', kind: 'scene', name: 'Sanctuary dim' }]; v.ends = [{ do: 'ha', kind: 'light', name: 'House lights', on: true, level: 100, fade: 3 }, { do: 'run', id: DOC.macros[0] && DOC.macros[0].id }];
+    if (!on) haSt().on = false; state.mode = 'show'; render(); mediaActsSheet(v.id); },
+  macronewer: () => { haSt().on = true; const m = DOC.macros[0]; m.steps = [...m.steps.slice(0, 1), { do: 'unknown', raw: { kind: 'midi_note', channel: 1, note: 60 } }, { do: 'ha', kind: 'scene', name: 'Worship' }]; state.mode = 'show'; state.tab = 'Macros'; state.macroOpen = m.id; render(); },
+  macrosbroken: () => { DOC.settings.broken = { macros: true }; state.mode = 'show'; state.tab = 'Macros'; render(); toast('macros.json couldn’t be read. It is left as it was; macros can’t be changed until SoftPresenter starts again.', { kind: 'trouble' }); },
+  binbroken: () => { DOC.settings.broken = { bin: true }; state.mode = 'show'; render(); },
+  hapack: () => { haSt().on = true; const m = DOC.macros[0]; m.steps = [m.steps[0], { do: 'ha', kind: 'scene', name: 'Sanctuary dim', held: 'pack' }, { do: 'ha', kind: 'scene', name: 'Worship' }]; state.mode = 'show'; state.tab = 'Macros'; state.macroOpen = m.id; render(); },
+  findsongs: () => { state.mode = 'settings'; state.section = 'Song files'; render(); },
+  findresults: () => { const f = fsState(); Object.assign(f, { phase: 'results', rows: FIND_SAMPLE.slice(), picked: { f1: true, f2: true, f3: true } }); DEMOS.findsongs(); },
+  findsearching: () => { const f = fsState(); Object.assign(f, { phase: 'searching', rows: FIND_SAMPLE.slice(0, 2), picked: { f1: true, f2: true }, where: 'Downloads' }); DEMOS.findsongs(); },
+  findnone: () => { Object.assign(fsState(), { phase: 'none', rows: [] }); DEMOS.findsongs(); },
+  findimporting: () => { const f = fsState(); Object.assign(f, { phase: 'importing', rows: FIND_SAMPLE.slice(), picked: { f1: true, f2: true, f3: true }, pct: 40, total: 3518, done: FIND_SAMPLE.slice(0, 3), skipped: 29 }); DEMOS.findsongs(); },
+  finddone: () => { const f = fsState(); Object.assign(f, { phase: 'done', rows: FIND_SAMPLE.slice(), picked: { f1: true, f2: true, f3: true }, total: 3518, done: FIND_SAMPLE.slice(0, 3), skipped: 29 }); DEMOS.findsongs(); },
+  integvox: () => DEMOS.integ('vox'), integvoxoff: () => { DOC.voxlive.connected = false; DEMOS.integ('vox'); }, integwla: () => { const st = catState(); st.have = { en: { at: Date.now() - 3 * 864e5 } }; st.dl = { ru: { pct: 42 } }; DEMOS.integ('wla'); },
+  integwlanone: () => DEMOS.integ('wla'), integwlaoff: () => { catState().offline = true; DEMOS.integ('wla'); }, integwlalook: () => { catState().looking = true; DEMOS.integ('wla'); },
+  integcanva: () => { DOC.settings.canva = true; DEMOS.integ('canva'); }, integcanvaoff: () => { DOC.settings.canva = false; canvaSt().oldScript = true; DEMOS.integ('canva'); },
+  integcanvanew: () => { DOC.settings.canva = true; Object.assign(canvaSt(), { pages: 0, divider: 0, design: '' }); DEMOS.integ('canva'); },
+  integtimely: () => { timelySt().on = true; DEMOS.integ('timely'); }, integtimelyoff: () => DEMOS.integ('timely'),
+  // TimelyChurch's card in each state the app's has (the same names as the app's SOFTPRESENTER_TIMELYCHURCH_SHOW, where it has them)
+  integtimelyheld: () => { const t = timelySt(); t.on = true; t.services[0].held = true; DEMOS.integ('timely'); },
+  integtimelyheldtwo: () => { const t = timelySt(); t.on = true; t.services[0].held = t.services[2].held = true; DEMOS.integ('timely'); },
+  integtimelyunreachable: () => { Object.assign(timelySt(), { on: true, trouble: true }); DEMOS.integ('timely'); },
+  integtimelyunread: () => { Object.assign(timelySt(), { on: true, unread: 'locked' }); DEMOS.integ('timely'); },
+  integtimelydenied: () => { Object.assign(timelySt(), { on: true, unread: 'denied' }); DEMOS.integ('timely'); },
+  integtimelypaused401: () => { Object.assign(timelySt(), { on: true, paused: 'TimelyChurch didn’t recognise this computer’s connection just now. If it keeps saying so, disconnect here and connect again with a new pairing code.' }); DEMOS.integ('timely'); },
+  integtimelypaused403: () => { Object.assign(timelySt(), { on: true, paused: 'Your church’s TimelyChurch subscription isn’t active, so its services can’t come in for now.' }); DEMOS.integ('timely'); },
+  integtimelypairing: () => { timelySt().pairing = true; DEMOS.integ('timely'); },
+  integtimelywait: () => { timelySt().wait = '2:32 PM'; DEMOS.integ('timely'); },
+  integtimelycode: () => { DEMOS.integ('timely'); const f = $('timelyCode'); f.value = 'DEMO-20'; TYPED.timelyCode(f.value); },
+  integtimelyrefused: () => { timelySt().said = 'TimelyChurch didn’t take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here.'; DEMOS.integ('timely'); },
+  integtimelygone: () => { timelySt().gone = true; DEMOS.integ('timely'); }, rmoff: () => { DOC.settings.remote = false; DEMOS.remote(); },
+  rmfirst: () => { DOC.settings.remote = false; Object.assign(rmSet(), { password: false, devices: [], pages: [] }); DEMOS.remote(); },
+  rmnone: () => { Object.assign(rmSet(), { pages: [] }); DEMOS.remote(); },
+  rmwarn: () => { Object.assign(rmSet(), { short: true, wrong: 3 }); state.rmChange = true; DEMOS.remote(); for (const d of document.querySelectorAll('.st-rmmore')) d.open = true; }, font: () => { DEMOS.edit(); A.fontSheet(); },
+  build: () => { const sl = DOC.songs[1].slides[2]; sl.objects[1].build = { in: 'Fly In', from: 'Bottom', when: 'On a click of Next', out: 'None' }; go(DOC.playlists[0].items[3].id, null, 2); step(1); render(); },
+  john1: () => { lookUp(parseRef('john 1')); B().view = 'slides'; const t0 = performance.now(); render(); document.title = 'RENDER ' + Math.round(performance.now() - t0) + 'ms'; },
+  dbg: () => { const sc = document.createElement('script'); sc.src = 'dbg.js'; document.body.appendChild(sc); },
+  identify: () => { state.mode = 'settings'; state.identify = true; render(); }, ann: () => { state.ann = { song: DOC.songs[5].id, q: 0, left: 8 }; render(); },
+};
+// the dashboard look, all of it at one address: ?dash=1 (cards as plates) or ?dash=2 (cards as strips). The tab keys were
+// approved on 9 December (no pictures, the chosen key held down, the page under them changing at once); the layer keys in
+// their tray and the cards are proposals.
+// Since 9 December it is how the prototype looks ("can we add this the current desing into the site that way we can then
+// continue working off of that"); ?dashold=1 shows the column as it was, for comparison.
+if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = 'c'; document.body.classList.add('dash', 'dash-card-a', 'notray'); /* The playing video's controls: the handle (the owner's choice, 9 December) is the look; ?video=b|c show the two he turned down, ?video=old the row alone.
+   Any ?video= value also puts a sample video on, to look at; ?open=1 starts with the controls open. */
+  /* Video inputs (approved 11 December: "ok amazing, add this stuff to the defualt view now"): the two Add tiles, the window that
+     chooses an input, an input's tile, its row and stats under the preview, and the readout used while media is on by itself.
+     ?ndisrc=old shows the page without them; the other values are states to look at. */
+  if (q.get('ndisrc') !== 'old') { state.ndiMedia = true; const w = q.get('ndisrc') || '1';      /* states to look at: none, looking, empty, lost, nocards, nothing */
+    if (w === 'none' || w === 'looking') state.ndi = w; if (w === 'empty') state.ndiEmpty = true; if (w === 'nocards' || w === 'nothing') state.noCards = true; if (w === 'nothing') state.ndiEmpty = true;
+    if (w === 'lost') { DOC.media.push({ id: 'm-ndi', name: 'Camera 1', input: 'STREAM-PC (Camera 1)', bg: 'linear-gradient(160deg,#2b3a4a,#11161c 70%)', scaling: 'Scale to Fill' }); state.ndiLost = ['STREAM-PC (Camera 1)']; } }
+  /* Approved on 10 December ("add ?media=3&list=i&dots=3 to the normal look"): the slides' dots as lamps in their group's colour,
+     one row of keys over the media strip in place of two, and the service list's redrawn icons. ?dots=old, ?media=old and
+     ?list=old each show that part as it was, for comparison. */
+  if (q.get('dots') !== 'old') document.body.classList.add('sdot', 'sdot-3');
+  if (q.get('bible') !== 'old' && !q.has('selftest') && !/strict\.html$/.test(location.pathname)) state.bibleNew = true;      // strict.html is the self-test under the app's policy: it runs without ?selftest, and checks the view as it was      // PROPOSED, 11 December: the Bible view's simpler top line, Show key and reading room (?bible=old for the view as it was)
+  if (q.get('phone') !== 'old') { document.body.classList.add('ph2'); document.body.dataset.ph = state.phTab = state.phTab || PH_HOME; if (PH3) document.body.classList.add('ph-three'); let v = q.get('phoneslides'); if (v !== 'grid' && v !== 'list') { try { v = localStorage.getItem('sp-phone-slides'); } catch (_) {} } phView(v === 'grid' ? 'grid' : 'list'); }
+  if (q.get('phonestrip') === 'on') document.body.classList.add('ph-strip');
+  if (q.get('phonelive') !== 'tabs' && q.get('phone') !== 'old') document.body.classList.add('ph-list');
+  if (q.get('phonepreview') === 'big') document.body.classList.add('ph-big');
+  if (q.get('phonevid') === 'full') document.body.classList.add('phonevid-full');      // PROPOSED, 14 December: on a phone the open video handle leaves out two rows (?phonevid=full for all its rows)
+  if (q.get('opts') === 'popup') state.boPopup = true;
+  if (q.get('get') === 'old') state.getOld = true;
+  if (q.get('backdrop') === 'old') state.bdOld = true;      // the page without the backdrop (approved 13 December)      // the chooser without its Add songs part
+  if (q.get('face') === 'old') document.body.classList.add('face-old');      // the computer's own faces, as before 11 December (?face=old)
+  if (q.get('media') !== 'old') { state.mediaLook = 3; document.body.classList.add('md1', 'md2', 'md3'); }
+  if (q.get('list') !== 'old') { state.listLook = 'i'; document.body.classList.add('li'); }
+  { const vq = q.get('video'); state.vidLook = vq === 'old' ? null : /^[bc]$/.test(vq || '') ? vq : 'a'; state.vidMore = q.get('more') ? +q.get('more') : state.vidLook === 'a' ? 2 : 0; if (state.vidLook) document.body.classList.add('vid-' + state.vidLook); if (q.get('open')) state.vidOpen = true;
+    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
+render();      // the first drawing came before these were read
+if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
+if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
+qhPaint();
+if (DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+// The two screen switches are written in the page itself: their keys, as the computer names them
+for (const [id, k] of [['outAudience', '⇧⌘1'], ['outStage', '⇧⌘2']]) { const b = $(id); if (b) { b.title = b.title.replace(k, keyText(k)); const t = b.querySelector('.kh'); if (t) t.textContent = keyText(k); } }
+if (q.has('lang') || q.has('probe')) { const sc = document.createElement('script'); sc.src = 'langtool.js'; document.body.appendChild(sc); }      // Testing aid: the app's words in another language, or stretched, and where they don't fit
+if (q.has('linktest')) { const sc = document.createElement('script'); sc.src = 'linktest.js'; document.body.appendChild(sc); }      // Testing aid
+if (q.has('selftest')) { const sc = document.createElement('script'); sc.src = 'selftest.js'; document.body.appendChild(sc); }
+if (q.has('remotetest')) { const sc = document.createElement('script'); sc.src = 'remotetest.js'; document.body.appendChild(sc); }      // Testing aid: with ?remote=fixture
+// A double-click on an object's name renames it.
+document.addEventListener('dblclick', e => { { const strip = e.target.closest && e.target.closest('.edslide .strip'); if (strip) return A.edGroupRename([strip.closest('.edslide').dataset.drag.split(':')[1]]); } const el = e.target.closest('[data-a^="edPick:"]'); if (el) { state.sels = [el.dataset.a.slice(7)]; A.edObj(['rename']); } });
+DEMOS.keys2 = () => { DOC.settings.showKeys = true; altKey('Digit4'); };      // Testing aid: the key hints and the numbered picks
+DEMOS.keysheet = () => A.keysSheet();
+// Settings › Keys with two rows changed (a Windows operator's Esc clears only the slide; Space does nothing), and the list after it
+DEMOS.keyschanged = () => { DOC.settings.keyDoes.Escape = 'clearSlide'; DOC.settings.keyDoes[' '] = 'nothing'; DEMOS.keys(); };
+// SoftProjector's key style (add &keys=pc for its F keys), its ? list, the end of a song's mark, words hidden, and setup's question answered
+DEMOS.keyspj = () => { setKeyStyle('softprojector'); DEMOS.keys(); };
+DEMOS.keyspjsheet = () => { setKeyStyle('softprojector'); A.keysSheet(); };
+DEMOS.endmark = () => { DOC.settings.endMark = true; render(); };
+DEMOS.endmarkcopy = () => { DOC.settings.endMark = true; DOC.settings.copyrightAt = 'last'; render(); };
+DEMOS.slidesend = () => { DOC.settings.endMark = true; state.mode = 'settings'; state.section = 'Slides'; render(); };
+DEMOS.endlook = () => { DEMOS.slidesend(); A.endLook(); };
+DEMOS.endlookdots = () => { DEMOS.slidesend(); themeFor().endMark = { mark: '•', size: 110, color: '#ffc400', at: 'bottom' }; render(); A.endLook(); };
+DEMOS.hidewords = () => { runKeyAction('hideWords'); };
+DEMOS.su0pj = () => { A.setup(['0']); A.suFrom(['yes']); };
+DEMOS.keyschangedsheet = () => { DOC.settings.keyDoes.Escape = 'clearSlide'; DOC.settings.keyDoes[' '] = 'nothing'; A.keysSheet(); };
+if (['keys2', 'keysheet', 'keyschanged', 'keyschangedsheet', 'keyspj', 'keyspjsheet', 'endmark', 'endmarkcopy', 'slidesend', 'endlook', 'endlookdots', 'hidewords', 'su0pj'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+DEMOS.arr = () => { const g = DOC.songs[0].arrangements[0].groups; g.splice(1, 1, 'Chorus', 'Chorus', 'Chorus'); deckCache = null; go(decks().find(d => d.song === DOC.songs[0]).key, 3); };      // Testing aid: a group sung three times
+if (q.get('demo') === 'arr') DEMOS.arr();
+
+DEMOS.sound = () => { state.mode = 'settings'; state.section = 'Sound'; DOC.settings.sound.music = { to: 'usb', pair: 1 }; DOC.settings.sound.video.to = 'tv'; render(); };
+if (q.get('demo') === 'sound') DEMOS.sound();
+// Testing aids for the design review: states that had no demo of their own
+Object.assign(DEMOS, { messages: () => { state.tab = 'Messages'; render(); }, timers: () => { state.tab = 'Timers'; DOC.timers[0].run = true; render(); }, webctl: () => { state.mode = 'settings'; state.section = 'Web control'; render(); },
+  bslides: () => { state.mode = 'bible'; B().view = 'slides'; render(); }, chooser: () => { state.srcMenu = true; render(); }, onescreen: () => { state.monScreen = DOC.screens[1].id; render(); }, cleared: () => { A.clear(['all']); },
+  editwords: () => { A.mode(['edit']); const b = document.querySelector('[data-a^="edWords"], [data-a="words"]'); if (b) b.click(); }, scropen: () => { state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens[0].id; render(); } });
+if (['messages', 'timers', 'webctl', 'bslides', 'chooser', 'onescreen', 'cleared', 'editwords', 'scropen'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (q.has('dump')) setTimeout(() => { const sc = document.createElement('script'); sc.src = 'handoff/dump.js'; document.body.appendChild(sc); }, 400);      // the hand-off's measuring pass
+if (q.has('schema')) setTimeout(() => { const sc = document.createElement('script'); sc.src = 'handoff/schema.js'; document.body.appendChild(sc); }, 300);
+// Testing aids: the find list with both kinds, a cued verse, a cued slide
+Object.assign(DEMOS, { findmix: () => { $('find').value = 'light'; renderFind(); }, cuebible: () => { lookUp(parseRef('gen 1 4')); }, cueshow: () => { A.openItem([decks().find(d => d.song).key, 'key']); } });
+if (['findmix', 'cuebible', 'cueshow'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+Object.assign(DEMOS, { blists: () => { lookUp(parseRef('jn 3 16')); DOC.settings.bibleBooks = 'lists'; render(); }, bru: () => { lookUp(parseRef('jn 3 16')); DOC.settings.bibleLang = 'ru'; render(); } });      // Testing aids: the book lists, and the page in Russian
+if (['blists', 'bru'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+// Testing aids: the Screens page in each state the hand-off measures
+Object.assign(DEMOS, {
+  scrndi: () => { state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens[1].id; render(); },
+  scrstage: () => { state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens.find(x => x.kind === 'Stage').id; render(); },
+  scrdeck: () => { DOC.screens.splice(2, 0, { id: 'scr-sw', kind: 'Audience', name: 'Switcher', to: 'Lyrics', format: '1080i59.94', formatFrom: 'card', keyer: 'fill', on: true, theme: DOC.themes[1] ? DOC.themes[1].id : null, layers: ['slide', 'props', 'messages'], colour: '#000000', edges: [0, 0, 0, 0], bgMode: 'solid', tint: '#4fc3f7' }); state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = 'scr-sw'; render(); },
+  scrkey: () => { DOC.screens.splice(2, 0, { id: 'scr-k', kind: 'Audience', name: 'Stream key', to: 'NDI', ndiName: 'SoftPresenter Stream key', on: true, theme: null, layers: [...ALL_LAYERS], colour: '#000000', edges: [0, 0, 0, 0], bgMode: 'solid', keyOf: DOC.screens[1].id, tint: '#ffd54f' }); state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = 'scr-k'; render(); },
+  scrclash: () => { DOC.screens[2].to = 'Display: HP 27f'; DOC.screens[2].disconnected = false; state.mode = 'settings'; state.section = 'Screens'; render(); },
+  scrident: () => { state.identify = true; state.mode = 'settings'; state.section = 'Screens'; render(); },
+  scrnostage: () => { DOC.screens = DOC.screens.filter(x => x.kind !== 'Stage'); state.mode = 'settings'; state.section = 'Screens'; render(); },
+});
+if (['scrndi', 'scrstage', 'scrdeck', 'scrkey', 'scrclash', 'scrident', 'scrnostage'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+Object.assign(DEMOS, { picks: () => { const it = playlist().items; state.openItem = it[2].id; state.itemAnchor = it[2].id; state.itemPick = [it[2].id, it[3].id, it[5].id]; render(); } });      // Testing aid: several items picked
+if (q.get('demo') === 'picks') DEMOS.picks();
+Object.assign(DEMOS, { renaming: () => { const s = DOC.songs[1]; setTimeout(() => { const it = M.song([s.id]).find(x => x && x.t === 'Rename'); it.f(); }, 50); } });      // Testing aid: a song being renamed in place
+if (q.get('demo') === 'renaming') DEMOS.renaming();
+Object.assign(DEMOS, { scrtech: () => { DOC.settings.scrDetails = true; DOC.screens[0].bgMode = 'clear'; state.mode = 'settings'; state.section = 'Screens'; render(); } });      // Testing aid: Details on, and a screen changed in Fine-tune
+if (q.get('demo') === 'scrtech') DEMOS.scrtech();
+Object.assign(DEMOS, { macrostart: () => { state.tab = 'Macros'; state.macroOpen = DOC.macros[0].id; DOC.macros[0].atStart = true; render(); } });      // Testing aid: a macro that runs when SoftPresenter opens
+if (q.get('demo') === 'macrostart') DEMOS.macrostart();
+Object.assign(DEMOS, {      // Testing aids: theme versions
+  vers1: () => { playlist().items[3].version = 'ver-offering'; render(); },
+  vers2: () => { playlist().items[3].version = 'ver-offering'; render(); go(playlist().items[3].id, 0); },
+  vers3: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[0].id, tpl: DOC.themes[0].templates[3].id }; render(); },
+  vers4: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[1].id, tpl: DOC.themes[1].templates[2].id }; render(); } });
+if (['vers1', 'vers2', 'vers3', 'vers4'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+Object.assign(DEMOS, { vers5: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[1].id, tpl: null }; render(); DOC.themes[1].templates = DOC.themes[1].templates.filter(t => !t.version); render(); A.versionNew(); } });      // Testing aid: adding a version to a theme
+if (q.get('demo') === 'vers5') DEMOS.vers5();
+Object.assign(DEMOS, { itemmenu: () => { playlist().items[3].version = 'ver-offering'; render(); setTimeout(() => { const b = document.querySelector(`[data-a="menu:item,${playlist().items[3].id}"]`); if (b) b.click(); }, 60); } });      // Testing aid: an item's menu with its Version section
+if (q.get('demo') === 'itemmenu') DEMOS.itemmenu();
+Object.assign(DEMOS, {      // Testing aids: notices, the status button and its list
+  notes: () => { toast('“Harbour Lights” added to Wednesday Evening'); toast('Reading Ukrainian_Ogienko.xml…'); toast('Installed Ukrainian Ogienko'); trouble('SoftPresenter didn’t answer. Open it, then connect again, and it will carry on from where it stopped.'); NOTES.forEach((n, k) => { n.time = new Date(Date.now() - (k + 1) * 4 * 60000); }); NOTES[3].seen = true; render(); setTimeout(() => { state.notesOpen = true; renderNote(); }, 60); },
+  notesnew: () => { toast('“Harbour Lights” added to Wednesday Evening'); trouble('SoftPresenter didn’t answer. Open it, then connect again.'); render(); },
+  // A newer build installed over the running copy (as built, 24 November): said once, as information; nothing restarts by itself
+  reports: () => { A.setup([4]); }, reportseu: () => { state.reportsEU = true; DOC.settings.reports = null; A.setup([4]); },
+  // Quick Help: on with a hint showing (qhelp), off with only a greyed key's reason showing (qhelpoff); add &qh=panel for the panel
+  qhelp: () => { DOC.settings.quickHelp = true; qhPaint(); const el = document.getElementById('outAudience'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  qhelpoff: () => { DOC.settings.quickHelp = false; qhPaint(); const el = document.getElementById('outAudience'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  qhelpself: () => { DOC.settings.quickHelp = false; qhPaint(); const el = document.querySelector('.keysbtn'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  // Report a Problem or Ask for Something: from Settings' key (report), an idea (reportidea), what is sent (reportsee), untick (reportbare)
+  report: () => { state.mode = 'settings'; state.section = 'About'; state.integAsk = null; render(); A.report(); },
+  reportidea: () => { DEMOS.report(); A.askKind(['idea']); }, reportsee: () => { DEMOS.report(); A.askSee(); },
+  reportbare: () => { DEMOS.report(); askSt().incl = false; askSheet(); }, reportsent: () => { DEMOS.report(); askSt().phase = 'sent'; askSheet(); },
+  // Request an Integration: the card, and its window empty, filled, sending, sent, and failed
+  integask: () => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = null; state.integAsk = null; render(); A.integAsk(); },
+  integaskcard: () => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = null; render(); const el = document.querySelector('.st-icard.more'); if (el) el.scrollIntoView({ block: 'end' }); },
+  integaskfilled: () => { DEMOS.integask(); Object.assign(askSt(), { app: 'Planning Center', what: 'Bring this week’s plan in as a playlist, with its songs in order.', how: 'Our worship leader plans every Sunday there.' }); askSheet(); },
+  integasksending: () => { DEMOS.integaskfilled(); askSt().phase = 'sending'; askSheet(); }, integasksent: () => { DEMOS.integaskfilled(); askSt().phase = 'sent'; askSheet(); },
+  integaskfail: () => { DEMOS.integaskfilled(); Object.assign(askSt(), { phase: 'failed', why: 'network' }); askSheet(); },
+  // a screen's VoxLive captions switch (shown while VoxLive is connected and has screens)
+  scrvox: () => { DOC.voxlive.connected = true; state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens[0].id; state.scrFine = true; render(); const el = document.querySelector('[data-a^="scrVox:"]'); if (el) el.scrollIntoView({ block: 'center' }); },
+  scrvoxoff: () => { DOC.screens[0].vox = false; DEMOS.scrvox(); },
+  // Stream Deck and Companion: the card's page in each state, the pairing window in each state, and the Phone remote page
+  deck: () => { DOC.settings.remote = true; rmSet(); state.mode = 'settings'; state.section = 'Integrations'; state.integ = 'deck'; render(); },
+  decknone: () => { const r = rmSet(); r.devices = r.devices.filter(d => d.kind !== 'paired'); DEMOS.deck(); },
+  deckoff: () => { DEMOS.deck(); DOC.settings.remote = false; render(); }, decknopw: () => { const r = rmSet(); r.devices = r.devices.filter(d => d.kind !== 'paired'); r.password = false; DEMOS.deck(); DOC.settings.remote = false; render(); },
+  decklocal: () => { rmSet().local = true; rmSet().pages = []; DEMOS.deck(); },
+  deckpair: () => { DEMOS.decknone(); A.deckPair(); }, deckedit: () => { DEMOS.deckpair(); A.deckEdit(); },
+  deckpaired: () => { DEMOS.deckpair(); deckStop(); deckDone(); deckSheet(); render(); }, deckexpired: () => { DEMOS.deckpair(); deckStop(); deckP().phase = 'expired'; deckSheet(); },
+  deckclosed: () => { DEMOS.deckpair(); deckStop(); deckP().phase = 'closed'; deckSheet(); }, deckpairlocal: () => { rmSet().local = true; rmSet().pages = []; DEMOS.decknone(); A.deckPair(); },
+  rmdevices: () => { DOC.settings.remote = true; rmSet(); state.mode = 'settings'; state.section = 'Phone remote'; render(); }, rmlocal: () => { rmSet().local = true; rmSet().pages = []; DEMOS.rmdevices(); },
+  ndi: () => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = 'ndi'; render(); },
+  // Windows, with something on screen: installing waits (open with ?os=windows)
+  ndiheld: () => { state.ndi = 'none'; DEMOS.ndi(); }, ndiheldnewer: () => { state.ndiNewer = true; DEMOS.ndi(); Object.assign(ndiUp(), { phase: 'newer' }); render(); }, ndiheldwindow: () => { state.ndi = 'none'; DEMOS.ndi(); A.ndiIn(['open']); }, ndihelddownloaded: () => { state.ndiNewer = true; DEMOS.ndi(); Object.assign(ndiUp(), { phase: 'downloaded' }); render(); }, ndinewer: () => { state.ndiNewer = true; DEMOS.ndi(); A.ndiUp(['check']); }, ndicardnone: () => { state.ndi = 'none'; DEMOS.ndi(); },
+  sundi: () => { state.ndi = 'none'; A.setup([SU_STEPS.indexOf('Screens')]); }, sundiok: () => { state.ndi = 'found'; A.setup([SU_STEPS.indexOf('Screens')]); },
+  ndiinstall: () => { state.ndi = 'none'; DEMOS.ndi(); A.ndiIn(['open']); }, ndilicence: () => { state.ndi = 'none'; DEMOS.ndi(); state.ndiIn = null; ndiIn().phase = 'licence'; ndiInSheet(); }, ndiinstaller: () => { state.ndi = 'none'; state.ndiInstaller = true; DEMOS.ndi(); state.ndiIn = null; ndiIn().phase = 'installer'; ndiInSheet(); },
+  ndidone: () => { state.ndi = 'none'; DEMOS.ndi(); state.ndiIn = null; ndiIn().phase = 'done'; ndiInSheet(); }, ndiupdate: () => { state.ndiNewer = true; DEMOS.ndi(); Object.assign(ndiUp(), { phase: 'newer' }); A.ndiUp(['update']); }, ndiupdatefail: () => { state.ndiNewer = true; state.ndiFail = 'blocked'; DEMOS.ndi(); Object.assign(ndiUp(), { phase: 'newer' }); A.ndiUp(['update']); },
+  ndiupdatelicence: () => { state.ndiNewer = true; state.ndiLicenceChanged = true; DEMOS.ndi(); Object.assign(ndiUp(), { phase: 'newer' }); A.ndiUp(['update']); },
+  ...Object.fromEntries(['network', 'blocked', 'disk', 'file', 'closed'].map(w => ['ndifail' + w, () => { state.ndi = 'none'; DEMOS.ndi(); state.ndiIn = null; if (w === 'closed') state.ndiInstaller = true; Object.assign(ndiIn(), { phase: 'failed', why: w, failedAt: w === 'closed' ? 2 : 0 }); ndiInSheet(); }])),
+  updpublic: () => { state.mode = 'settings'; state.section = 'About'; Object.assign(updSt(), { phase: 'found-public' }); render(); },
+  updblocked: () => { state.mode = 'settings'; state.section = 'About'; Object.assign(updSt(), { phase: 'failed', why: 'blocked' }); render(); },
+  updnewer: () => { clear('all'); state.updNewer = true; state.mode = 'settings'; state.section = 'About'; render(); A.updCheck(); },
+  notenewer: () => { toast('A newer SoftPresenter has been installed. Quit and reopen SoftPresenter to use it.'); render(); },
+  // The sp command installed by itself at the first start from an installed place (as built, 24 November, 7557fd8): one notice
+  // AirPlay (as built, 24 November): the pane switched on and waiting; a device asking; a box with a device showing
+  mirror: () => { mirrorSet().on = true; state.mode = 'settings'; state.section = 'AirPlay'; render(); },
+  mirrorask: () => { mirrorSet().on = true; state.mirrorAsk = 'Ana’s iPhone'; render(); },
+  mirrorbox: () => { mirrorSet().on = true; state.mirrorDevice = 'Ana’s iPhone'; DEMOS.edit(); edInsert('mirror', null); render(); },
+  spready: () => { toast(WINDOWS ? 'The sp command is ready for the terminal (%LOCALAPPDATA%\\SoftPresenter\\bin\\sp.cmd), and its folder is on your PATH. In PowerShell, type softpresenter instead. Settings › Integrations › Command Line can remove it.'
+    : 'The sp command is ready for the terminal (~/.local/bin/sp). SoftPresenter added a line for it to ~/.zshrc. Settings › Integrations › Command Line can remove it.'); render(); },
+  noteask: () => { state.changedOutside = DOC.songs[1].id; render(); },
+  noterefuse: () => { render(); setTimeout(() => { go(playlist().items[7].id, 2); refuse('That playlist is empty'); }, 80); } });
+if (['notes', 'notesnew', 'noteask', 'noterefuse', 'notenewer', 'spready', 'mirror', 'mirrorask', 'mirrorbox'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+Object.assign(DEMOS, {      // Testing aid: words styled inside a box, some of them selected (mixed looks) for the inspector
+  words: () => { enterEdit(null, 0, DOC.songs[1].id); const m = DOC.songs[1].slides[0].objects.find(o => o.role === 'main'), t = m.text, a = t.indexOf('the light'), b = t.indexOf('You are');
+    m.spans = [{ from: a, to: a + 9, italic: true, size: 104, color: '#8fc8ff' }]; state.sels = [m.id]; state.itab = 'Text'; state.tsel = { id: m.id, from: b, to: a + 9 }; render(); } });
+if (q.get('demo') === 'words') DEMOS.words();
+// Testing aids: the first-run setup and the song catalog (designed 23 November; awaiting the owner)
+const suDemo = (step, langs, more) => { catState().have = {}; A.setup([0]); const u = state.su; u.langs = langs; u.songs = Object.fromEntries(CAT_LANGS.map(l => [l, langs.includes(l)])); suLangsDone(); u.step = step; if (more) more(u); suOpen(); };
+const catDemoSong = () => { let s; mutate(() => { s = catJoin('ru1'); s.from.changed = true; s.from.newer = true; }); return s; };
+Object.assign(DEMOS, {
+  su0: () => suDemo(0, ['ru', 'en']), su1: () => suDemo(1, ['ru', 'en']), su2: () => suDemo(2, ['ru', 'en']), su2off: () => suDemo(2, ['ru', 'en'], () => { catState().offline = true; }),
+  su2found: () => suDemo(2, ['ru', 'en'], u => { Object.assign(u.find, { phase: 'results', rows: FIND_SAMPLE.map(r => ({ ...r, here: 0 })), picked: { f1: true, f2: true, f3: true, f4: true } }); }),
+  su2none: () => { CATALOG.langs.uk.songs = 0; suDemo(2, ['uk', 'en']); },      // a language with no songs yet, Ukrainian standing in
+  su3: () => suDemo(3, ['ru', 'en'], () => { catState().dl = { ru: { pct: 38 }, en: { pct: 71 } }; }), su3uk: () => suDemo(3, ['uk', 'en']), su3one: () => suDemo(3, ['en']), su3es: () => suDemo(3, ['es']),
+  su4: () => suDemo(4, ['ru', 'en'], () => { catState().dl = { ru: { pct: 54 } }; catState().have.en = { at: Date.now() }; }),
+  su4one: () => suDemo(4, ['ru', 'en'], u => { u.one = 'Built-in Display'; u.aud = 'In a window for now'; u.stage = null; }),      // only the display SoftPresenter's window is on
+  su5: () => suDemo(5, ['ru', 'en'], () => { catState().dl = { ru: { pct: 62 } }; catState().have.en = { at: Date.now() }; }),      // Ready, with Reports its last line
+  su5eu: () => { state.reportsEU = true; DOC.settings.reports = null; DEMOS.su5(); },      // where reports start off (EU, EEA, UK)
+  su5see: () => { DEMOS.su5(); state.su.fold = 'reports'; suOpen(); },      // what the reports send, unfolded
+  su5skip: () => suDemo(5, ['en'], u => { u.skipped = { 2: true, 3: true, 4: true }; }),
+  su5fail: () => suDemo(5, ['ru', 'en'], () => { catState().fail = { ru: 'the connection dropped part way' }; catState().have.en = { at: Date.now() }; }),
+  suagain: () => { catSample(); DOC.settings.setupDone = true; DOC.settings.langs = ['ru', 'en']; A.setup([1]); },
+  catfind: () => { catSample(); $('find').value = '245'; renderFind(); }, catfind2: () => { catSample(); $('find').value = 'harbour'; renderFind(); },
+  catlist: () => { catSample(); A.src(['cat', 'wla']); A.openCat(['wla-ru1']); },
+  catlib: () => { catSample(); DOC.settings.langs = ['ru', 'en']; const s = catDemoSong(); A.src(['lib', DOC.libraries.find(l => l.catalog).id]); A.openSong([s.id]); },
+  catinfo: () => { catSample(); DOC.settings.langs = ['ru', 'en']; const s = catDemoSong(); A.src(['lib', DOC.libraries.find(l => l.catalog).id]); A.openSong([s.id]); A.songInfo([s.id]); },
+  catchooser: () => { catSample(); state.srcMenu = true; render(); },
+  catset: () => { catSample(); state.mode = 'settings'; state.section = 'Integrations'; state.integ = 'wla'; render(); },
+});
+if (/^(su|cat)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+// Testing aid: the sample backgrounds: offered in the media bin's list, offered by an empty bin, and once added
+Object.assign(DEMOS, {
+  samplesmenu: () => setTimeout(() => { const el = document.querySelector('[data-a="menu:mediaSrc"]'), r = el.getBoundingClientRect(); openMenu(M.mediaSrc(), r.left, r.bottom + 4); }, 50),
+  samplesempty: () => { DOC.media = []; DOC.mediaPlaylists.forEach(p => { p.items = []; }); state.mediaOn = null; render(); },
+  samples: () => A.sampleBackgrounds(),
+});
+if (/^samples/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+// Testing aid: an NDI source in a slide: just added (its source to choose), finding none, without NDI, chosen, and stopped
+Object.assign(DEMOS, {
+  ndiadd: () => { DEMOS.edit(); edInsert('ndi', null); render(); },
+  ndinone: () => { state.ndi = 'looking'; DEMOS.edit(); edInsert('ndi', null); render(); },
+  ndimissing: () => { state.ndi = 'none'; DEMOS.edit(); edInsert('ndi', null); render(); },
+  ndiobj: () => { DEMOS.edit(); edInsert('ndi', 'STREAM-PC (Camera 1)'); render(); },
+  ndilost: () => { DEMOS.edit(); edInsert('ndi', 'STREAM-PC (Camera 1)'); state.ndiLost = ['STREAM-PC (Camera 1)']; trouble('NDI “Camera 1” stopped sending. Its slides show without it until it is back.'); render(); },
+  webadd: () => { DEMOS.edit(); edInsert('web', ''); render(); },
+});
+if (/^(ndi|webadd|deck|rmdevices|rmlocal|integask|scrvox|qhelp|mediarows|report)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+// Testing aid: the inspector's tabs for each kind: a picture, a web page's Box, and two kinds picked together
+Object.assign(DEMOS, {
+  insppic: () => { DEMOS.edit(); edInsert('media', 'm1'); render(); },
+  inspbox: () => { DEMOS.edit(); edInsert('web', 'https://example.org/live'); state.itab = 'Box'; render(); },
+  inspmixed: () => { DEMOS.edit(); edInsert('web', 'https://example.org/live'); state.sels.push(edTarget().holder.objects[0].id); render(); },
+});
+if (/^insp/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+// Testing aid: the homes of what the Mac menu gave up: Settings › About, and the media strip folded
+Object.assign(DEMOS, { about: () => { state.mode = 'settings'; state.section = 'About'; render(); }, mediafold: () => { state.mediaHidden = true; render(); } });
+if (['about', 'mediafold'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+// Installing and updating (26 November; the app's design doc, 6.6): the sample starts with a slide on screen, so each demo
+// clears the screens first unless its name ends in live. Every state of Settings › About › Updates, the notices,
+// the two sheets that offer a proper install, and the Windows Setup program's dialog. Add &keys=pc for Windows, &os=linux for apt.
+{ const about = (phase, more = {}, live) => () => { state.mode = 'settings'; state.section = 'About'; if (!live) clear('all'); Object.assign(updSt(), more); updGo(phase); render(); };
+  const mock = step => () => { const sc = document.createElement('script'); sc.src = 'setupmock.js'; sc.onload = () => setupMock(step); document.body.appendChild(sc); };      // not packed into the app: bundle.py leaves setupmock out
+  Object.assign(DEMOS, { upd: about('idle'), updchecking: about('checking'), upddownloading: about('downloading', { pct: 42 }), updgetting: about('preparing'), updgettinglive: about('preparing', {}, true),
+    updready: about('ready'), updreadylive: about('ready', {}, true), updinstalling: about('installing'), updupdated: about('updated'), updupdatedlive: about('updated', {}, true), updwentback: about('wentback'), updback: about('back'),
+    updfailed: about('failed', { why: 'signature' }), updfailedfile: about('failed', { why: 'file' }), updfailednet: about('failed', { why: 'network' }),
+    updcantpc: about('idle', { place: 'folder' }), updcantmac: about('idle', { place: 'outside' }), updcantadmin: about('idle', { place: 'admin' }), updapt: about('apt'),
+    updoff: () => { updSet().keep = false; about('idle')(); }, upddev: () => { state.updDev = true; about('idle')(); }, whatsnew: () => { about('idle')(); setTimeout(A.updNotes, 60); }, whatsnewnext: () => { about('ready')(); setTimeout(A.updNotes, 60); },
+    // the Notices list with everything updating ever says in it
+    updnotes: () => { for (const [p, more] of [['ready'], ['updated'], ['wentback'], ['failed', { why: 'signature' }], ['idle', { place: WINDOWS ? 'folder' : APPLE ? 'outside' : 'installed' }]]) { Object.assign(updSt(), more || {}); updGo(p); } render(); A.notesOpen(); },
+    // a copy that isn't installed, at start: the sheet; with something on screen, no sheet; and after Install, the notice
+    installpc: () => { clear('all'); updSt().place = 'folder'; render(); updOffer(); }, installpclive: () => { updSt().place = 'folder'; render(); updOffer(); },
+    installedpc: () => { DEMOS.installpc(); A.sheetBtn([1]); A.notesOpen(); }, movemac: () => { clear('all'); updSt().place = 'outside'; render(); updOffer(); },
+    wsetup1: mock('1'), wsetup1b: mock('1b'), wsetup2: mock('2'), wsetup2b: mock('2b'), wsetup3: mock('3'), wsetupfail: mock('fail'), wfinishing: mock('finishing') });
+  if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')](); }
+
+// On a phone on the real page: the cards of Messages, Props, Timers and Macros do not open (their fields are changed at the computer for now),
+// and the media chooser only chooses.
+for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const orig = A[k]; if (orig) A[k] = a => { if (phApp()) return; return orig(a); }; }
+{ const src = M.mediaSrc; M.mediaSrc = () => { const all = src().filter(Boolean); if (!phApp()) return all; const cut = all.findIndex(x => x.sep); return [...(cut < 0 ? all : all.slice(0, cut)), ...all.filter(x => x.t && x.t.startsWith('Play This Playlist'))]; }; }
+// The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
+{ const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
+// A playlist or library picked on the phone closes the chooser, as picking from a list does.
+{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
