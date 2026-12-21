@@ -288,8 +288,11 @@ mod tests {
         // rewrites every song's file. `catalog add` and `catalog use-newer`: they read the
         // catalog's index, which is read from disk the first time and kept (`&mut` in effect).
         (Area::Songs, 9),
-        // The objects of a slide, a prop, a template or a stage layout (`object add|set|delete|
-        // duplicate|order|rename|hide|lock|build …`): not yet.
+        // The objects of a slide, a prop, a theme's template or a stage layout (`object add|set|
+        // delete|duplicate|order|rename|hide|lock|build …`, `add-web`, `set-url`): each is found
+        // by opening its target as its editor opens it (`App::open_objects`, `&mut`: a song is
+        // read again as it is found), and `object add` of a picture copies it into the app's
+        // pictures as it is made, so a plan, which takes the app as it is, can't find them yet.
         (Area::Slides, 11),
         // `playlist passage`: a passage is read through the Bible shelf, which loads each
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't

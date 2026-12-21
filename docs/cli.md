@@ -206,8 +206,8 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     each slide deleted, copied or moved, then the song with the `rev` it would have. A slide,
     group or web page box the change makes gets its id only as it is made, so a copied slide is
     named without its `id`, and the song without its `rev`, when the change makes one (`slide
-    add`, `duplicate`, `web`, and `group` with a new group). Slides moved to where they are
-    name nothing, nor does Edit Words. As for a song, one whose file changed outside
+    add`, `duplicate`, `web`, and `group` with a new group). Several slides moved to where they
+    are already name nothing, nor does Edit Words. As for a song, one whose file changed outside
     SoftPresenter is read again by the real call first.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
