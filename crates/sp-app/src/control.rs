@@ -561,7 +561,7 @@ pub(crate) fn note_candidate_ids(id_of: impl Fn(usize) -> Option<String>) {
     });
 }
 
-fn forget_noted() {
+pub(crate) fn forget_noted() {
     NOTED.with(|noted| noted.borrow_mut().take());
 }
 
@@ -2786,8 +2786,8 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
                                the history keeps
   agents hold on|off           refuse assistants' commands that change what is up (go, next,
                                clear, show, delete), or not; editing and reading go on
-  agents live-lock on|off      ask in the window before each assistant's change to what is up
-                               (go, next, clear, show), or not
+  agents live-lock on|off      ask in the window before each assistant's change that Hold
+                               refuses (go, next, clear, show, delete, a screen's setup), or not
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since
@@ -4746,30 +4746,14 @@ impl crate::App {
         if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("tidy")) {
             return self.ctl_library_tidy(args.get(2..).unwrap_or_default());
         }
-        if let Some(result) = self.ctl_library_change(args) {
-            return result;
-        }
+        // `library open|new|rename|delete|move|add|remove` are carried out by plan and apply
+        // (`commands::songs`), and never come here.
         let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) = self
             .running
             .as_ref()
             .map(|r| r.home_state.libraries.iter().map(|l| (l.name.clone(), l.id)).unzip())
             .unwrap_or_default();
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("open") if rest(args, 2).eq_ignore_ascii_case("all") => {
-                self.with_state(|state| {
-                    state.library_shown = None;
-                    state.playlist_open = false;
-                });
-                Ok(Reply::done("Showing all songs."))
-            }
-            Some("open") => {
-                let at = find_by_id("library", &names, &ids, &rest(args, 2))?;
-                self.with_state(|state| {
-                    state.library_shown = state.libraries.get(at).map(|l| l.id);
-                    state.playlist_open = false;
-                });
-                Ok(Reply::done(format!("Showing the library {}.", names[at])))
-            }
             Some(_) => {
                 // `library NAME`: its songs, one that can't be found marked as missing.
                 let at = find_by_id("library", &names, &ids, &rest(args, 1))?;
@@ -6114,38 +6098,10 @@ impl crate::App {
                     None => Reply::done(text),
                 })
             }
-            Some("delete") => {
-                let yes = args.iter().any(|w| w == "--yes");
-                let words: Vec<String> = args.get(2..).unwrap_or_default().iter().filter(|w| *w != "--yes").cloned().collect();
-                let at = self.find_song(&words.join(" "))?;
-                let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
-                if !yes {
-                    return Err(crate::i18n::tf(
-                        "remote.presentation.delete_confirm",
-                        "Deleting {title} can't be undone (a presentation made in SoftPresenter goes to the Trash). Add --yes to do it.",
-                        &[("title", &title)],
-                    ));
-                }
-                self.with_state(|state| state.songs_to_delete = vec![at]);
-                self.handle_song_request();
-                Ok(Reply::done(format!("Deleted {title}.")))
-            }
+            // `song delete` and `song keep` are carried out by plan and apply (`commands::songs`),
+            // as is `song text SONG FILE`.
             Some("text") => self.ctl_song_text(args.get(2..).unwrap_or_default()),
             Some("reload") => self.ctl_song_reload(args.get(2..).unwrap_or_default()),
-            Some("keep") => {
-                let at = self.find_song_as_is(&rest(args, 2))?;
-                let waiting = self.held_songs.contains(&at)
-                    || self.running.as_ref().is_some_and(|r| {
-                        r.home_state.notices.asks_about(crate::outside::Waiting::Song(at))
-                    });
-                let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
-                if !waiting {
-                    return Err(format!("{title} isn't waiting on a choice: its file hasn't changed outside SoftPresenter."));
-                }
-                let title = self.keep_song(at)?;
-                crate::applog::event("outside", &format!("kept SoftPresenter's version of {title} (sp song keep)"));
-                Ok(Reply::done(format!("Saved SoftPresenter's version of {title} over its file.")))
-            }
             Some("export") => self.ctl_song_export(args.get(2..).unwrap_or_default()),
             Some("import") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
@@ -7407,11 +7363,12 @@ mod tests {
     fn every_change_after_a_command_that_reads_is_a_row_of_its_own() {
         let service = include_str!("service_cli.rs");
         for (command, start, more) in [
-            ("playlist", "fn ctl_playlist_change", &["list"][..]),
-            ("library", "fn ctl_library_change", &["open", "tidy", "list"]),
-            ("slide", "fn ctl_slide_change", &["text", "style", "frame", "link", "item"]),
+            ("playlist", Some("fn ctl_playlist_change"), &["list"][..]),
+            // Every library change is carried out by plan and apply: no handler has an arm for one.
+            ("library", None, &["open", "tidy", "list"]),
+            ("slide", Some("fn ctl_slide_change"), &["text", "style", "frame", "link", "item"]),
         ] {
-            let mut taken = arms(service, start, "            _ => return None");
+            let mut taken = start.map(|start| arms(service, start, "            _ => return None")).unwrap_or_default();
             taken.extend(planned_words(command));
             assert!(taken.len() > 4, "{command}: {taken:?}");
             for word in taken.iter().map(String::as_str).chain(more.iter().copied()) {

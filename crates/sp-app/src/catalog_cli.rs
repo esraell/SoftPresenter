@@ -376,14 +376,6 @@ impl crate::App {
         ))
     }
 
-    /// "Keep mine": the church keeps its song, and the same newer version is not offered again.
-    pub(crate) fn catalog_keep_mine(&mut self, at: usize) -> Result<String, String> {
-        let old = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let song = catalog::kept(&old).ok_or_else(|| format!("{} has no newer version waiting.", old.title))?;
-        self.change_song(at, song);
-        Ok(format!("{} stays as it is; the newer version won't be offered again.", old.title))
-    }
-
     /// Looks over the copies of catalog songs in the library against the catalog: songs nobody
     /// has touched are brought up to date, a song the church changed only gets a note that a
     /// newer version exists, and a song the source dropped gets a note and stays. Nothing is done
@@ -745,7 +737,7 @@ impl crate::App {
             "remove" => self.catalog_remove(&rest),
             "newer" => Ok(self.catalog_newer_list()),
             "use-newer" => self.catalog_use_newer_cmd(&rest),
-            "keep-mine" => self.catalog_keep_mine_cmd(&rest),
+            // `keep-mine` is carried out by plan and apply (`commands::songs`).
             "sizes" => self.catalog_sizes(&rest),
             other => Err(format!(
                 "catalog doesn't know \u{201c}{other}\u{201d}. It takes: search WORDS, list LANG, add KEY, newer, use-newer SONG, keep-mine SONG, download LANG, check, remove LANG --yes, sizes [LANG…]."
@@ -1037,15 +1029,6 @@ impl crate::App {
         }
         let at = self.find_song_as_is(&typed)?;
         self.catalog_use_newer_version(at).map(Reply::done)
-    }
-
-    fn catalog_keep_mine_cmd(&mut self, args: &[String]) -> Result<Reply, String> {
-        let typed = args.join(" ");
-        if typed.trim().is_empty() {
-            return Err("catalog keep-mine SONG".to_owned());
-        }
-        let at = self.find_song_as_is(&typed)?;
-        self.catalog_keep_mine(at).map(Reply::done)
     }
 
     /// `catalog sizes [LANG…] [--ask]`: what setup shows for each language: the songs, the

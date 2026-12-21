@@ -379,6 +379,8 @@ const PLAYLISTS: super::perform::Run = super::playlists::RUN;
 
 /// The show's live moves on plan and apply.
 const SHOW: super::perform::Run = super::show::RUN;
+/// The song and library rows on plan and apply.
+const SONG_ROWS: super::perform::Run = super::songs::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -2596,11 +2598,13 @@ pub const CATALOG: &[Spec] = &[
         .says("A library's songs.")
         .ex(&["library 2", "library Hymns"]),
     row("library.open", Songs, &["library", "open"], Live, Everyone)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[LIBRARY])
         .says("Show a library's songs in the window, or all songs.")
         .ex(&["library open Hymns", "library open all"]),
     row("song.delete", Songs, &["song", "delete"], Remove, NotButtons)
+        .runs(&SONG_ROWS)
         .params(&[SONG, YES])
         .undo(Irreversible)
         .says("Delete a song.")
@@ -2699,16 +2703,19 @@ pub const CATALOG: &[Spec] = &[
         .says("Fill a playlist's placeholder with a song or a media item.")
         .ex(&["playlist fill Sermon with \"Amazing Grace\"", "playlist fill Sermon with media 2"]),
     row("library.new", Songs, &["library", "new"], Prepare, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[TITLE])
         .says("A new library.")
         .ex(&["library new Hymns"]),
     row("library.rename", Songs, &["library", "rename"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[LIBRARY, NEW_NAME])
         .says("Rename a library.")
         .ex(&["library rename Hymns to Classics"]),
     row("library.delete", Songs, &["library", "delete"], Remove, NotButtons)
+        .runs(&SONG_ROWS)
         .params(&[LIBRARY])
         .undo(Undoable)
         .says("Delete a library; its songs stay.")
@@ -2726,16 +2733,19 @@ pub const CATALOG: &[Spec] = &[
         .says("The libraries, as the window lists them.")
         .ex(&["library list"]),
     row("library.move", Songs, &["library", "move"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[LIBRARY, Param::Words { key: "place", most: 1 }])
         .says("Move a library up or down the list of libraries.")
         .ex(&["library move Hymns up"]),
     row("library.add", Songs, &["library", "add"], Prepare, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONGS, Param::Name { key: "to", of: Kind::Library }])
         .says("Add songs to a library.")
         .ex(&["library add \"Amazing Grace\" to Hymns"]),
     row("library.remove", Songs, &["library", "remove"], Remove, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONGS, Param::Name { key: "from", of: Kind::Library }])
         .says("Take songs out of a library.")
@@ -2760,6 +2770,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Put songs' titles and words right, keeping a copy of each file.")
         .ex(&["library tidy --apply"]),
     row("song.rename", Songs, &["song", "rename"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, NEW_NAME])
         .undo(Undoable)
@@ -2780,12 +2791,14 @@ pub const CATALOG: &[Spec] = &[
             "song duplicate \"Amazing Grace\" --playlist Sunday",
         ]),
     row("song.theme", Songs, &["song", "theme"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, THEME])
         .undo(Undoable)
         .says("The theme a song shows in, or the main one.")
         .ex(&["song theme \"Amazing Grace\" Classic", "song theme \"Amazing Grace\" main"]),
     row("song.transition", Songs, &["song", "transition"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, TRANSITION])
         .undo(Undoable)
@@ -2803,6 +2816,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A song's details: artist, author, publisher, year, CCLI number.")
         .ex(&["song info \"Amazing Grace\""]),
     row("song.info-set", Songs, &["song", "info"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, Param::Settings { keys: SONG_INFO_KEYS }])
         .undo(Undoable)
@@ -2810,12 +2824,14 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song info \"Amazing Grace\" author=Newton year=1779"]),
     // Edit Words' Done, with the words given in the request rather than a file at the computer.
     row("song.words", Songs, &["song", "words"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .params(&[SONG, Param::Words { key: "words", most: 1 }])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Replace a song's words with song text given in the request (32 KB at most).")
         .ex(&["song words \"Amazing Grace\" \"[Verse 1]\\nAmazing grace, how sweet the sound\""]),
     row("song.loop", Songs, &["song", "loop"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .params(&[SONG, ON_OFF])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -2834,12 +2850,14 @@ pub const CATALOG: &[Spec] = &[
         .says("A song's arrangements.")
         .ex(&["song arrangements \"Amazing Grace\""]),
     row("song.arrangement.use", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, Param::Flag { word: "use" }, Param::Name { key: "arrangement", of: Kind::Arrangement }])
         .undo(Undoable)
         .says("The arrangement a song is sung in, or none.")
         .ex(&["song arrangement \"Amazing Grace\" use Short"]),
     row("song.arrangement.set", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[
             SONG,
@@ -2851,12 +2869,14 @@ pub const CATALOG: &[Spec] = &[
         .says("Make or change an arrangement: its groups, in order.")
         .ex(&["song arrangement \"Amazing Grace\" set Short V1 C V2 C"]),
     row("song.arrangement.delete", Songs, &["song", "arrangement"], Remove, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, Param::Flag { word: "delete" }, Param::Name { key: "arrangement", of: Kind::Arrangement }])
         .undo(Undoable)
         .says("Delete an arrangement.")
         .ex(&["song arrangement \"Amazing Grace\" delete Short"]),
     row("song.arrangement.chorus-after", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG, Param::Flag { word: "chorus-after" }])
         .undo(Undoable)
@@ -2903,6 +2923,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Take a song's newer version from the catalog.")
         .ex(&["catalog use-newer \"Amazing Grace\""]),
     row("catalog.keep-mine", Songs, &["catalog", "keep-mine"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG])
         .says("Keep your version of a song, and not be offered the newer one again.")
@@ -3107,6 +3128,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A song as song text.")
         .ex(&["song text \"Amazing Grace\""]),
     row("song.text-file", Songs, &["song", "text"], Edit, Computer)
+        .runs(&SONG_ROWS)
         .params(&[SONG, Param::File { key: "file", exists: true }])
         .undo(Undoable)
         .says("Replace a song's words from a song text file; its slides keep their looks.")
@@ -3122,6 +3144,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Read every song again from its file, and the songs put in the Songs folder.")
         .ex(&["song reload", "song reload all"]),
     row("song.keep", Import, &["song", "keep"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
         .room()
         .params(&[SONG])
         .says("Save SoftPresenter's version over a file changed outside it.")

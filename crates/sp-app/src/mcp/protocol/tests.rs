@@ -15,6 +15,8 @@ struct FakeApp {
     switches: Switches,
     running: bool,
     sent: RefCell<Vec<(Vec<String>, McpCall)>>,
+    /// The `confirm` token each command carried out was sent with (what the socket stamps).
+    confirms: RefCell<Vec<(Vec<String>, Option<String>)>>,
     /// The hellos it was sent (`agent hello NAME`), apart from the tools' commands.
     hellos: RefCell<Vec<Vec<String>>>,
     /// What `status` says is on screen (changed to try a plan that changed).
@@ -37,6 +39,7 @@ impl FakeApp {
             switches,
             running: true,
             sent: RefCell::new(Vec::new()),
+            confirms: RefCell::new(Vec::new()),
             hellos: RefCell::new(Vec::new()),
             live_slide: RefCell::new(2),
             job_polls: RefCell::new(1),
@@ -140,6 +143,9 @@ impl tools::App for FakeApp {
             return Ok(Reply::done("Hello."));
         }
         self.sent.borrow_mut().push((args.to_vec(), call.clone()));
+        if !call.check && !call.dry_run {
+            self.confirms.borrow_mut().push((args.to_vec(), tools::confirm_now()));
+        }
         // A dry run, decided as the app decides one (`mcp_control`): allowed, allowed only with a
         // yes (said, never asked), or refused; nothing carried out.
         if call.dry_run {
@@ -797,6 +803,42 @@ fn removing_asks_too_but_needs_no_screens_switch() {
     assert_eq!(removed.unwrap(), ["playlist", "remove", ITEM_UID, "from", "Sunday"], "by the item's uid");
 }
 
+/// The token a `needs_confirmation` reply gave (`confirm`), sent again with a tool that asks
+/// first, is carried through the client's own question onto what the tool carries out: a screen
+/// switched off and an item taken out, which Live lock asks about in the window too.
+#[test]
+fn a_tool_that_asks_first_carries_the_windows_token_onto_what_it_does() {
+    const TOKEN: &str = "tok-123_abc";
+    for (name, arguments, first) in [
+        ("set_screen", json!({"screen": "HDMI", "off": true, "confirm": TOKEN}), "screen"),
+        ("remove_from_playlist", json!({"playlist": "Sunday", "item": "1", "confirm": TOKEN}), "playlist"),
+    ] {
+        let call = |id, state: Option<&str>| {
+            let mut params = json!({"name": name, "arguments": arguments});
+            if let Some(state) = state {
+                params["requestState"] = json!(state);
+                params["inputResponses"] = json!({"confirm": {"action": "accept", "content": {"confirm": true}}});
+            }
+            modern(id, "tools/call", params, elicits())
+        };
+        let mut server = Server::new(FakeApp::new(on()));
+        let mut script = Script::new(&[call(1, None)]);
+        server.run(&mut script);
+        let result = &script.written[0]["result"];
+        assert_eq!(result["resultType"], "input_required", "{name}: {result}");
+        let state = result["requestState"].as_str().unwrap().to_owned();
+        let mut retry = Script::new(&[call(2, Some(&state))]);
+        server.run(&mut retry);
+        assert_eq!(retry.written[0]["result"]["isError"], false, "{name}: {:#?}", retry.written);
+        let sent = server.app.confirms.borrow();
+        let done: Vec<_> = sent.iter().filter(|(args, _)| args[0] == first && args.len() > 2).collect();
+        assert!(!done.is_empty(), "{name}: {sent:?}");
+        for (args, confirm) in done {
+            assert_eq!(confirm.as_deref(), Some(TOKEN), "{name}: {args:?}");
+        }
+    }
+}
+
 #[test]
 fn what_is_on_screen_changing_while_asked_means_asking_again() {
     let next = |id: u64, extra: Value| {
@@ -919,6 +961,8 @@ fn the_skills_are_listed_got_and_read_as_resources() {
     let text = written[3]["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("---\nname: preparing-a-service\n"));
     assert_eq!(written[3]["result"]["contents"][0]["mimeType"], "text/markdown");
+    // The app's own words: not marked.
+    assert!(written[3]["result"]["contents"][0].get("_meta").is_none());
     let listed: Vec<&str> =
         written[4]["result"]["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
     assert!(listed.contains(&"softpresenter://status") && listed.contains(&"skill://running-the-screens/SKILL.md"));
@@ -938,6 +982,11 @@ fn the_live_resources_read_the_app_and_say_when_it_refuses() {
     assert_eq!(written[0]["result"]["ttlMs"], 0);
     let status: Value = serde_json::from_str(written[1]["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(status["status"]["live"]["song"], "River Song");
+    // The library's words in them are marked: each block whole, and the facts' keys inside.
+    for read in &written[..2] {
+        assert_eq!(read["result"]["contents"][0]["_meta"]["com.softpresenter/untrusted"], json!(["text"]), "{read}");
+    }
+    assert!(status["_untrusted"].as_array().is_some_and(|marks| marks.contains(&json!("song"))), "{status}");
     assert_eq!(written[2]["error"]["code"], -32602);
     let off = Switches::default();
     let (written, _) = talk(off, &[modern(1, "resources/read", json!({"uri": "softpresenter://status"}), json!({}))]);
@@ -1267,7 +1316,15 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     let first = facts(7);
     assert_eq!((first["found"].clone(), first["shown"].clone()), (json!(3), json!(1)));
     assert!(text_of(&written[7]).starts_with("3 songs hold \u{201c}river\u{201d} (the first 1):"));
-    // Each says which of its facts hold words from the library (content, never instructions).
+    // Each says which of its facts hold words from the library (content, never instructions),
+    // and its words, which quote them, are marked whole.
+    for answered in &written {
+        assert_eq!(
+            answered["result"]["content"][0]["_meta"]["com.softpresenter/untrusted"],
+            json!(["text"]),
+            "{answered}"
+        );
+    }
     let marks = |at: usize| facts(at)["_untrusted"].clone();
     assert_eq!(marks(0), json!(["searched_for", "title", "where_found"]));
     assert_eq!(marks(3), json!(["playlist", "title"]));

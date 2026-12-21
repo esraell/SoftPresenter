@@ -56,6 +56,7 @@ pub struct Plan {
 pub enum Step {
     Playlist(super::playlists::Planned),
     Show(super::show::Planned),
+    Song(super::songs::Planned),
 }
 
 impl Plan {
@@ -66,6 +67,7 @@ impl Plan {
         match &self.step {
             Step::Playlist(planned) => planned.words(),
             Step::Show(planned) => planned.words(),
+            Step::Song(planned) => planned.words(),
         }
     }
 
@@ -74,6 +76,7 @@ impl Plan {
         match &self.step {
             Step::Playlist(planned) => planned.data(),
             Step::Show(planned) => planned.data(),
+            Step::Song(planned) => planned.data(),
         }
     }
 
@@ -87,6 +90,7 @@ impl Plan {
             }
             // A live move keeps nothing (`data.changed` names no song, playlist or screen).
             Step::Show(_) => Vec::new(),
+            Step::Song(planned) => planned.changed(app),
         }
     }
 }
@@ -186,6 +190,8 @@ mod tests {
         "stage",
         "view",
         "announce.stop",
+        "library.open",
+        "song.delete",
         "playlist.open",
         "playlist.add",
         "playlist.new",
@@ -199,7 +205,26 @@ mod tests {
         "playlist.media-playlist",
         "playlist.placeholder",
         "playlist.fill",
+        "library.new",
+        "library.rename",
+        "library.delete",
+        "library.move",
+        "library.add",
+        "library.remove",
+        "song.rename",
+        "song.theme",
+        "song.transition",
+        "song.info-set",
+        "song.words",
+        "song.loop",
+        "song.arrangement.use",
+        "song.arrangement.set",
+        "song.arrangement.delete",
+        "song.arrangement.chorus-after",
+        "catalog.keep-mine",
         "playlist.item-show-with",
+        "song.text-file",
+        "song.keep",
     ];
 
     /// The rows that change something and aren't on plan and apply yet, by area. A row added
@@ -218,7 +243,12 @@ mod tests {
         // media|media-playlist` and `voxlive show`: whether they refuse is known only once they
         // are tried. `undo` and `redo` take back the window's own changes, through the editors.
         (Area::Show, 13),
-        (Area::Songs, 29),
+        // `song new` (all five shapes) and `song duplicate`: what they make gets its id, its file
+        // and the key a playlist knows it by only as it is made, so neither the song's revision
+        // nor a playlist's it goes into can be planned. `library tidy --apply`: it reads and
+        // rewrites every song's file. `catalog add` and `catalog use-newer`: they read the
+        // catalog's index, which is read from disk the first time and kept (`&mut` in effect).
+        (Area::Songs, 9),
         (Area::Slides, 36),
         // `playlist passage`: a passage is read through the Bible shelf, which loads each
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
@@ -235,7 +265,12 @@ mod tests {
         (Area::Stage, 10),
         (Area::Values, 25),
         (Area::Bible, 10),
-        (Area::Import, 9),
+        // The song files: `song import` (all four shapes) and `songs find --import` read and
+        // parse the files, packs and presentations, on threads of their own; `song export`
+        // writes a pack in the background; `song reload` (both shapes) takes what the file says
+        // when it is read, after the library's writer has written what it holds (`&mut`).
+        // (`song keep` is on plan and apply.)
+        (Area::Import, 8),
         (Area::Updates, 5),
         (Area::Remote, 20),
     ];

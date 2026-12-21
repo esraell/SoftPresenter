@@ -544,40 +544,15 @@ impl crate::App {
         Ok(held_off_screens(Reply::done(format!("{}, {place}: {}", presentation.title, follows(&name, &words))), held))
     }
 
-    /// `song text SONG [FILE]`: the song as song text, or its words replaced from a file. Its
-    /// slides keep their looks, labels and notes where they still match, as Reflow keeps them.
+    /// `song text SONG`: the song as song text. (Its words replaced from a file, `song text SONG
+    /// FILE`, is carried out by plan and apply: `commands::songs`.)
     pub(crate) fn ctl_song_text(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "song text SONG [FILE]";
-        let (song, file) = match args {
-            [song] => (song, None),
-            [song, file] => (song, Some(file)),
-            _ => return Err(usage.to_owned()),
-        };
+        let [song] = args else { return Err("song text SONG [FILE]".to_owned()) };
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let Some(file) = file else {
-            let text = sp_model::to_song_text(&presentation);
-            let rev = crate::control::revs::song_rev(&presentation);
-            return Ok(Reply::with(
-                text.clone(),
-                serde_json::json!({"song": presentation.title, "text": text, "rev": rev}),
-            ));
-        };
-        self.only_at_the_computer(crate::remote::policy::AtComputer::SongWordsFile)?;
-        // The file named by its name alone in replies (the client sends the whole path).
-        let shown =
-            std::path::Path::new(file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        let bytes = std::fs::read(file).map_err(|e| format!("Could not read {shown}: {e}"))?;
-        let text = sp_model::decode_text(&bytes);
-        let mut song = presentation.reflowed(&sp_model::decode_html_references(&text));
-        // Words replaced as text: the chorus is sung after each verse, as Edit Words does.
-        song.follow_parts_as_text(&crate::home::chorus_after_name());
-        if song.slide_count() == 0 {
-            return Err(format!("{shown} has no words in it; {} is unchanged.", presentation.title));
-        }
-        let count = song.slide_count();
-        self.change_song(at, song);
-        Ok(Reply::done(format!("{} now has the words from {shown}: {count} slides.", presentation.title)))
+        let text = sp_model::to_song_text(&presentation);
+        let rev = crate::control::revs::song_rev(&presentation);
+        Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text, "rev": rev})))
     }
 
     /// Puts a song whose slides at `slides` had their objects changed from the command line (their

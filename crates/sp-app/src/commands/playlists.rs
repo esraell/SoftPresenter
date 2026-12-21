@@ -872,7 +872,7 @@ fn show_with(desk: &impl Desk, words: &[String]) -> Result<Change, String> {
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     let Step::Playlist(planned) = plan.step else {
-        return Err(Refusal(Reply::failed(format!("{} isn't one of the playlist rows.", plan.id))));
+        return Err(Refusal::of(format!("{} isn't a playlist command.", plan.id), "playlist"));
     };
     apply_on(app, planned)
 }

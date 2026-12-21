@@ -4252,10 +4252,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   take tasks. With Full control, a deletion or a disconnection that can't be undone and that the
   window has a question for waits on the person's yes in the notices (“Claude Code” asks: Delete
   “Old Hymn”? …, with Allow and Don't Allow), never on the assistant's `--yes`; `sp agents
-  live-lock on` makes each change to the screens wait the same way. What an assistant reads says
+  live-lock on` makes each change Hold would stop wait the same way. What an assistant reads says
   which of its facts are the library's or people's words (`_untrusted`), to treat as data. Full
-  control, once chosen in the window, stays the choice after a restart until Revoke or Stop
-  assistants ends it, and each start with it on says so in the notices. See [mcp.md](mcp.md).
+  control, once chosen in the window, stays the choice after a restart on the same computer until
+  Revoke or Stop assistants ends it, and each start with it on says so in the notices; on another
+  computer (the library synced or copied there) it starts off, and the notices say why. See
+  [mcp.md](mcp.md).
 
 ## Live values
 

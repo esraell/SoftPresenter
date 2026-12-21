@@ -9,7 +9,8 @@
 //! `remote/policy.rs` and the assistants' in `mcp/policy.rs` ask.
 //!
 //! A row may be carried out in two halves, a plan that changes nothing and that plan carried out
-//! ([`perform`]): the playlist rows are ([`playlists`]), and the show's live moves ([`show`]).
+//! ([`perform`]): the playlist rows are ([`playlists`]), the show's live moves ([`show`]), and
+//! the song and library rows ([`songs`]).
 
 // Read by the catalog's own tests and `sp help --json` only, until the help, the parser and the
 // policies are made from it; most of its fields have no reader before then.
@@ -25,6 +26,7 @@ pub mod policy;
 pub mod render;
 pub mod resolve;
 pub mod show;
+pub mod songs;
 pub mod structured;
 #[cfg(test)]
 mod window_map;

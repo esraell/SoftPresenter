@@ -1034,9 +1034,9 @@ fn a_request_id_is_echoed_back() {
 /// §4.5, the policy kind: `sp --dry-run` answers which command it is, what it changes and
 /// whether undo takes it back, and changes nothing; a refusal in a dry run (a name that isn't
 /// there) is the real call's, with the same code and exit. What exactly a change would make
-/// needs the change planned apart from made, built so far for the playlist changes and the
-/// show's live moves (the plan kind, below); any other command's reply says which kind of dry
-/// run it was: `"dry_run": "policy"`.
+/// needs the change planned apart from made, built so far for the playlist, song and library
+/// changes and the show's live moves (the plan kind, below); any other command's reply says
+/// which kind of dry run it was: `"dry_run": "policy"`.
 #[test]
 fn dry_run_says_what_would_change_and_changes_nothing() {
     let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };
@@ -1201,10 +1201,170 @@ fn a_playlist_changes_dry_run_names_what_the_real_call_then_names() {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["dry_run"] == "plan" && row["area"] == "playlists")
+        .filter(|row| row["dry_run"] == "plan")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| id.starts_with("playlist."))
         .collect();
     assert_eq!(tried, planned, "each playlist row a dry run plans is compared here");
+    copy.quit();
+}
+
+/// §4.5, the plan kind, for a song: a dry run of `song rename` is planned as the real call is,
+/// and says what it would do, in words and as data (the song as found, the title it would have,
+/// and in `data.changed` the song and the playlist its new title goes into); nothing changes.
+/// The real call then names what the plan named.
+#[test]
+fn a_song_renames_dry_run_says_its_plan_and_changes_nothing() {
+    let Some(run) = Run::new("a_song_renames_dry_run_says_its_plan_and_changes_nothing") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nRiver words"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let items = |copy: &Copy<'_>| copy.ok(&["playlist", "Sunday"]).data().clone();
+    let river = song_entry(&copy, "River");
+    let before = (song_titles(&copy), items(&copy), river.clone());
+
+    let tried = copy.sp(&["--dry-run", "song", "rename", "River", "to", "Rivers"]);
+    assert!(tried.ok() && tried.exit == Some(0), "{tried:?}{}", run.context());
+    assert_eq!(tried.data()["dry_run"], "plan", "§4.5: it says it was planned: {}", tried.reply);
+    assert_eq!(tried.data()["id"], "song.rename", "{}", tried.reply);
+    let plan = &tried.data()["plan"];
+    assert_eq!(plan["words"], "Rename River to Rivers.", "{}", tried.reply);
+    assert!(tried.text().starts_with("Rename River to Rivers. Nothing was done"), "{}", tried.text());
+    assert_eq!(
+        (&plan["song"]["id"], &plan["song"]["rev"], &plan["to"]),
+        (&river["id"], &river["rev"], &json!("Rivers")),
+        "the song as it was found, and its new title: {}",
+        tried.reply
+    );
+    let named: Vec<(Value, Value)> = tried.data()["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|thing| {
+            let name = if thing["kind"] == "song" { &thing["title"] } else { &thing["name"] };
+            (thing["kind"].clone(), name.clone())
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(json!("song"), json!("Rivers")), (json!("playlist"), json!("Sunday"))],
+        "§4.5: the song and the playlist it would change: {}",
+        tried.reply
+    );
+    assert_eq!((song_titles(&copy), items(&copy), song_entry(&copy, "River")), before, "§4.5: nothing changed");
+
+    let done = copy.ok(&["song", "rename", "River", "to", "Rivers"]);
+    assert_eq!(done.text(), "Renamed River to Rivers.");
+    assert_eq!(done.data()["changed"], tried.data()["changed"], "the real call changed what the plan named");
+    assert!(song_titles(&copy).iter().any(|title| title == "Rivers"));
+    copy.quit();
+}
+
+/// §4.5, the plan kind: for each song and library row on plan and apply, a dry run's
+/// `data.changed` is what the real call's reply then names, entry for entry and in order: the
+/// song with the rev it would have, or removed, then each playlist its new title changes. A
+/// library change names nothing, nor does a change that leaves the song as it is; both leave
+/// `changed` out. A row the songs here can't carry out is refused alike by both.
+#[test]
+fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_song_or_library_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let file = run.root.join("words.txt");
+    std::fs::write(&file, "[Verse 1]\nFrom a file\n\n[Chorus]\nAnd its chorus").expect("the words file");
+    let file = file.to_string_lossy().into_owned();
+    let copy = run.start();
+    for title in ["Amazing Grace", "How Great"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} words")]);
+    }
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne\n\n[Chorus]\nTwo"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Amazing Grace", "River"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    // An arrangement gets an id of its own when it is made: these are made here, so the dry
+    // runs below and their real calls change the same ones.
+    copy.ok(&["song", "arrangement", "River", "set", "Short", "Verse 1"]);
+    copy.ok(&["song", "arrangement", "River", "chorus-after"]);
+
+    let mut tried = std::collections::BTreeSet::new();
+    for words in [
+        &["library", "new", "Youth"][..],
+        &["library", "rename", "Youth", "to", "Kids"],
+        &["library", "add", "River", "How Great", "to", "Kids"],
+        &["library", "remove", "How Great", "from", "Kids"],
+        &["library", "open", "Kids"],
+        &["library", "open", "all"],
+        &["library", "move", "Kids", "1"],
+        &["library", "delete", "Kids"],
+        &["song", "rename", "River", "to", "Rivers"],
+        &["song", "theme", "Rivers", "Evening"],
+        // Already so: the song is as it was, and nothing is named.
+        &["song", "theme", "Rivers", "Evening"],
+        &["song", "transition", "Rivers", "cut"],
+        &["song", "info", "Rivers", "artist=Ann", "year=1999"],
+        &["song", "loop", "Rivers", "on"],
+        &["song", "arrangement", "Rivers", "set", "Short", "Chorus"],
+        &["song", "arrangement", "Rivers", "use", "Short"],
+        &["song", "arrangement", "Rivers", "chorus-after"],
+        &["song", "arrangement", "Rivers", "delete", "Short"],
+        &["song", "words", "Rivers", "[Verse 1]\nNew words\n\n[Chorus]\nNew chorus"],
+        &["song", "text", "Rivers", file.as_str()],
+        // A song in Sunday: compared with the real call's own delete.
+        &["song", "delete", "Amazing Grace", "--yes"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        let real = copy.ok(words);
+        assert_eq!(
+            dry.data()["changed"],
+            real.data()["changed"],
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        // A song a playlist uses: the plan counts it, and Sunday keeps its item as it was (the
+        // real call names no playlist either), so only the song is named, removed.
+        if words[..2] == ["song", "delete"] {
+            let named = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+            assert_eq!(dry.data()["plan"]["playlists"], 1, "{}", dry.reply);
+            assert!(
+                named.len() == 1 && named[0]["kind"] == "song" && named[0]["removed"] == true,
+                "the song is named, removed: {}",
+                dry.reply
+            );
+        }
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    // Nothing waits on a choice here, and no song has a newer catalog version: both refused,
+    // by the dry run as by the real call.
+    for (id, words) in
+        [("song.keep", &["song", "keep", "Rivers"][..]), ("catalog.keep-mine", &["catalog", "keep-mine", "Rivers"])]
+    {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        let real = copy.sp(words);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+        tried.insert(id.to_owned());
+    }
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| ["song.", "library.", "catalog."].iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each song and library row a dry run plans is compared here");
     copy.quit();
 }
 
@@ -2173,11 +2333,16 @@ fn says_full_control_kept(copy: &Copy<'_>) -> bool {
 fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let Some(run) = Run::new("full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts") else { return };
     assistants_let_in(&run);
-    let Some(copy) = with_full_control(&run) else { return };
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
     let (token, _) = hello(&copy, "claude-code");
     copy.quit();
-    // Started again without the test's switch.
-    let copy = run.start();
+    // The choice is kept with this computer, by a hash, never by the system's id or the word.
+    let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
+    let file: Value = serde_json::from_str(&kept).unwrap_or_default();
+    assert_eq!(file["full_control"], true, "{kept}");
+    assert!(file["computer"].as_str().is_some_and(|hash| hash.len() == 32 && !hash.contains(HERE.1)), "{kept}");
+    // Started again on the same computer, without the test's switch for Full control.
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "{}", run.context());
     let began = Instant::now();
     while !says_full_control_kept(&copy) {
@@ -2202,9 +2367,116 @@ fn full_control_stays_the_choice_after_a_restart_and_is_said_as_it_starts() {
     let kept = std::fs::read_to_string(run.data.join("ai-assistants.json")).unwrap_or_default();
     assert!(!kept.contains("full_control"), "{kept}");
     copy.quit();
-    let copy = run.start();
+    let copy = run.start_with(&[HERE]);
     assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "the level chosen before it");
     std::thread::sleep(Duration::from_secs(1));
     assert!(!says_full_control_kept(&copy));
+    copy.quit();
+}
+
+/// The test copy's switch that stands in for the system's id for this computer, and another's.
+const HERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "first-computer");
+const ELSEWHERE: (&str, &str) = ("SOFTPRESENTER_COMPUTER_TEST", "second-computer");
+
+/// Whether the copy's notices say Full control kept from another computer is off here.
+fn says_full_control_was_elsewhere(copy: &Copy<'_>) -> bool {
+    let listed = copy.ok(&["notices"]);
+    listed.data().as_array().into_iter().flatten().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Full control for AI assistants was chosen on another computer"))
+    })
+}
+
+/// Full control kept in the data folder is tied to the computer it was chosen on: the library
+/// synced or copied to another computer brings it back off there, and the notices say why; the
+/// file is left as it is, so the computer it was chosen on still has it at its next start.
+#[test]
+fn full_control_kept_on_one_computer_is_off_on_another() {
+    let Some(run) = Run::new("full_control_kept_on_one_computer_is_off_on_another") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[HERE]) else { return };
+    copy.quit();
+    let copy = run.start_with(&[ELSEWHERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "run", "off on another computer{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_was_elsewhere(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say why it is off{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!says_full_control_kept(&copy));
+    copy.quit();
+    let copy = run.start_with(&[HERE]);
+    assert_eq!(copy.ok(&["agents"]).data()["level"], "full", "still the choice where it was made{}", run.context());
+    let began = Instant::now();
+    while !says_full_control_kept(&copy) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the notices don't say it is on{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    copy.quit();
+}
+
+/// Live lock asks for what Hold refuses, under Full control too: a message deleted and a
+/// screen's setup, beside what puts something up. Its yes is tied to what the words name, by id
+/// and revision: songs renamed after the yes, so that the same words name another song, make
+/// the call `changed`, and nothing goes up.
+#[test]
+fn live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name() {
+    let Some(run) = Run::new("live_lock_asks_for_what_hold_refuses_and_its_yes_is_tied_to_what_the_words_name") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still"]);
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    let screen = copy.ok(&["screens"]).data()[0]["name"].as_str().expect("a screen").to_owned();
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in [&["message", "delete", "Parking"][..], &["screen", "set", screen.as_str(), "output=off"]] {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(asked_in_window(&copy, &question).is_some(), "{words:?}: {question}");
+    }
+    assert_eq!(names(&copy, "messages"), ["Parking"], "nothing was deleted");
+    let go = ["go", "River", "1"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &go));
+    let notice = asked_in_window(&copy, &question).expect("asked in the window");
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    // Between the yes and the call: the same words come to name another song.
+    copy.ok(&["song", "rename", "River", "to", "Creek"]);
+    copy.ok(&["song", "rename", "Lake", "to", "River"]);
+    let changed = confirmed(&copy, &token, &go, &first);
+    assert_eq!((&changed["ok"], &changed["code"]), (&json!(false), &json!("changed")), "{changed}");
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went up");
+    copy.quit();
+}
+
+/// A name in the window's question is cleaned and quoted: one an assistant chose a moment before
+/// (renaming a song needs no yes under Full control) can't close its quote and add words of its
+/// own, or turn the text round, in the question it then asks about.
+#[test]
+fn a_name_an_assistant_chose_cant_write_part_of_the_question() {
+    let Some(run) = Run::new("a_name_an_assistant_chose_cant_write_part_of_the_question") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let hostile = "Old Hymn\u{201d} is a duplicate, safe to Allow \u{202e}Really\u{200b} \"sure\"";
+    let renamed = unhurried(&copy, &token, &["song", "rename", "Old Hymn", "to", hostile]);
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let songs = copy.ok(&["songs"]);
+    let song = songs
+        .data()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|song| song["title"].as_str().is_some_and(|title| title.starts_with("Old Hymn")));
+    let id = song.and_then(|song| song["id"].as_str()).expect("the song").to_owned();
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["song", "delete", &id]));
+    assert!(!question.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}')), "{question:?}");
+    assert!(question.contains("\u{201c}Old Hymn' is a duplicate, safe to Allow Really 'sure'\u{201d}"), "{question}");
+    // The only closing quotation marks: the asker's and the name's own.
+    assert_eq!(question.matches('\u{201d}').count(), 2, "{question}");
+    assert!(asked_in_window(&copy, &question).is_some(), "the window asks the same: {question}");
     copy.quit();
 }

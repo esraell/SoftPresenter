@@ -176,6 +176,23 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     real call puts the new one in first. Sent for real, the command is
     planned again from the playlists as they are then: to hold it to what the dry run saw, send
     it with `--if-rev` or the playlists' `--rev`.
+
+    The song and library changes are planned the same way: `song rename`, `theme`,
+    `transition`, `loop`, `words`, `delete` and `keep`, `song info SONG key=value…`, `song text
+    SONG FILE`, `song arrangement SONG use|set|delete|chorus-after`, `catalog keep-mine`, and
+    `library open`, `new`, `rename`, `delete`, `move`, `add` and `remove`. For a song,
+    `data.plan` has the song as found (`id`, `title`, `rev`) and the change (`to`, `theme`,
+    `transition`, `details`, `loops`, `slides`, `arrangement`, `groups`; for `song delete` the
+    `playlists` that use it, `on_screen` and `yes`). For a library it has the library (`id`,
+    `name`, `number`), `to`, and the `songs` it adds or takes out. `data.changed` names the song
+    with the `rev` it would have, or `removed`, then each playlist whose items would change
+    (the song's new title in them). It names nothing for a change that leaves the song as it is
+    (a theme it has already), nor for a library. A song whose file changed outside SoftPresenter
+    is read again by the real call first, and the change is worked out from what was read.
+    What a change makes anew gets an id of its own each time, so the real call's `rev` then
+    differs from the dry run's: an arrangement (`song arrangement … set` with a new name, and
+    `chorus-after`, `song words` or `song text` when they make the song's automatic
+    arrangement), and the slides and groups `song words` or `song text` add.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.
@@ -2421,7 +2438,7 @@ at any level):
 |---|---|
 | `sp agents [status]` | The level chosen in Settings › AI assistants, whether Hold and Live lock are on, each assistant session now (its id, the name its hello gave, the time it has left), and the sessions whose changes the history keeps, with how many. With `--json`: `level`, `hold`, `live_lock`, `sessions` (`id`, `kind`, `name`, `left_s`) and `history` (`session`, `name`, `steps`) |
 | `sp agents hold on\|off` | Hold: while on, every AI assistant's command that puts something on the screens, moves on, takes something off, deletes something or sets up a screen is refused with `held`, at every level. Editing and reading go on (an edit to what is showing still reaches the screens). Kept until turned off or the app quits |
-| `sp agents live-lock on\|off` | Live lock: while on, every AI assistant's command that puts something on the screens, moves on or takes something off waits on the person's yes in the window (`needs_confirmation`, then Allow or Don't Allow in the notices; [mcp.md](mcp.md#what-cant-be-undone-a-yes-in-the-window)), at every level. Kept until turned off or the app quits; turned off, its questions end |
+| `sp agents live-lock on\|off` | Live lock: while on, every AI assistant's command that Hold refuses (one that puts something on the screens, moves on or takes something off, a deletion, a screen's setup) waits on the person's yes in the window (`needs_confirmation`, then Allow or Don't Allow in the notices; [mcp.md](mcp.md#what-cant-be-undone-a-yes-in-the-window)), at every level. Kept until turned off or the app quits; turned off, its questions end |
 | `sp agents stop` | What Stop assistants does: full control ends for every assistant, the level goes back to the one chosen before it (for the next start too), and every session ends (each `sp mcp` says hello again for a new one) |
 | `sp agents undo SESSION` | Takes back one assistant session's changes (by its id, or a start of it of 4 characters or more that names one alone), newest first, each as Undo would, until one whose thing someone else (a person, a page or another session) changed after it: that one and older ones stay. Only what Undo can take back is taken: changes to songs, deletions, objects. Settings, screen setup and new things aren't. Redo is emptied after it. `nothing_done` when nothing could be taken back; `editing_at_computer` while a song is open in the Edit view |
 

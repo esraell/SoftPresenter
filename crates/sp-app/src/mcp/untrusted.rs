@@ -9,6 +9,12 @@
 //! descriptions). So a fact added later is marked until it is named here as the app's. An object
 //! whose own keys are more than plain words (a playlist's name in `playlist:NAME`) marks the key
 //! it is under.
+//!
+//! The words beside the facts (a tool's `content[].text`, a resource's `contents[].text`) may
+//! quote any of them, so each such block is marked whole, in its own `_meta`
+//! ([`text_block`]: `{"com.softpresenter/untrusted": ["text"]}`, a key of the form MCP gives
+//! `_meta`'s, which can't start with `_`); a resource's facts given as JSON text are marked
+//! inside too. The skills, which are the app's own words, are not.
 
 use std::collections::BTreeSet;
 
@@ -16,6 +22,9 @@ use serde_json::{Map, Value, json};
 
 /// The key the marks go under, beside the facts.
 pub const KEY: &str = "_untrusted";
+
+/// The key a block of words is marked under, in its `_meta`.
+pub const META_KEY: &str = "com.softpresenter/untrusted";
 
 /// The keys whose text is only ever the app's own: ids, revisions, codes and kinds, and the
 /// catalog's words for its commands. Never a key that may hold a name or words people typed.
@@ -65,6 +74,15 @@ fn under(key: &str, value: &Value, found: &mut BTreeSet<String>) {
         Value::Object(map) => each(map, found),
         _ => {}
     }
+}
+
+/// A block of words (`{"type": "text", …}` or a resource's contents) marked whole as words that
+/// may hold the library's or people's, in its `_meta`.
+pub fn text_block(mut block: Value) -> Value {
+    if let Some(map) = block.as_object_mut() {
+        map.insert("_meta".to_owned(), json!({META_KEY: ["text"]}));
+    }
+    block
 }
 
 /// Whether the text under a key is only ever the app's own: one of [`APP_MADE`], or an id of
@@ -125,5 +143,13 @@ mod tests {
         // Marks already there (a made-up one among them) are made again from the facts.
         let claimed = json!({KEY: ["nothing"], "title": "River"});
         assert_eq!(marked(claimed)[KEY], json!(["title"]));
+    }
+
+    /// A block of words is marked whole, in its own `_meta`, and is otherwise as it was.
+    #[test]
+    fn a_block_of_words_is_marked_whole() {
+        let block = text_block(json!({"type": "text", "text": "Added \u{201c}River\u{201d}"}));
+        assert_eq!(block["_meta"][META_KEY], json!(["text"]));
+        assert_eq!(block["text"], "Added \u{201c}River\u{201d}");
     }
 }
