@@ -1601,6 +1601,616 @@ fn a_structured_request_is_carried_out_as_its_rows_words() {
     copy.quit();
 }
 
+/// A reply as a pin holds it: `ok` or its code, its words, and its data but for `state`, with
+/// what differs each time (the test's folder, ids, revisions, a webhook's secret) put as a
+/// word of its own.
+fn steady(run: &Run, reply: &Value) -> String {
+    fn even(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.remove("state");
+                for (key, value) in fields {
+                    if key == "rev" { *value = json!("REV") } else { even(value) }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(even),
+            _ => {}
+        }
+    }
+    let mut data = reply["data"].clone();
+    even(&mut data);
+    let mut said = if reply["ok"] == true { "ok".to_owned() } else { text_of(&reply["code"]) };
+    said.push_str(" | ");
+    said.push_str(&text_of(&reply["text"]));
+    if data.as_object().is_some_and(|fields| !fields.is_empty()) || data.is_array() {
+        said.push_str(&format!(" | {data}"));
+    }
+    let said = said.replace(&*run.root.to_string_lossy(), "FOLDER");
+    let is_hex = |c: char| c.is_ascii_hexdigit();
+    let mut out = String::new();
+    let mut rest = said.as_str();
+    while let Some(first) = rest.chars().next() {
+        let uuid = rest.get(..36).is_some_and(|id| {
+            id.char_indices().all(|(at, c)| if [8, 13, 18, 23].contains(&at) { c == '-' } else { is_hex(c) })
+        });
+        if uuid {
+            out.push_str("ID");
+            rest = &rest[36..];
+        } else if rest.get(..69).is_some_and(|word| word.starts_with("spwh_") && word[5..].chars().all(is_hex)) {
+            out.push_str("SECRET");
+            rest = &rest[69..];
+        } else {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn text_of(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+/// Live values, their sources and outputs, and the links to them, step by step, each with the
+/// reply it gives (`steady`): held as they were before the rows were on plan and apply. Nothing
+/// here sends or reads: each output and each source by address is paused.
+const VALUE_STEPS: &[(&[&str], &str)] = &[
+    (
+        &["value"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (
+        &["value", "zzz"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (
+        &["value", "add"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "add", "fundraiser", "kind=record", "prefix=$"], r##"ok | Added the live value fundraiser."##),
+    (&["value", "add", "needs", "kind=list"], r##"ok | Added the live value needs."##),
+    (&["value", "add", "speaker"], r##"ok | Added the live value speaker."##),
+    (&["value", "add", "timed", "kind=number", "stale=60"], r##"ok | Added the live value timed."##),
+    (&["value", "add", "speaker"], r##"failed | A live value already has the name speaker."##),
+    (
+        &["value", "add", "Bad/Name"],
+        r##"failed | Use 1 to 40 letters, digits, spaces, hyphens or underscores for the name."##,
+    ),
+    (&["value", "add", "other", "kind=zzz"], r##"failed | Use kind=text, number, picture, record or list."##),
+    (&["value", "add", "other", "plain"], r##"failed | Use key=value for each live value setting."##),
+    (
+        &["value", "edit", "speaker"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "edit", "speaker", "name=Fundraiser"], r##"failed | A live value already has the name Fundraiser."##),
+    (&["value", "edit", "speaker", "name=preacher"], r##"ok | Updated the live value preacher."##),
+    (&["value", "edit", "preacher", "name=speaker"], r##"ok | Updated the live value speaker."##),
+    (&["value", "edit", "nobody", "decimals=2"], r##"failed | There is no live value named nobody."##),
+    (&["value", "edit", "timed", "decimals=2"], r##"ok | Updated the live value timed."##),
+    (&["value", "edit", "timed", "decimals=2"], r##"ok | Updated the live value timed."##),
+    (
+        &["value", "set"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (
+        &["value", "set", "speaker"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "set", "speaker", "Ann", "Lee"], r##"ok | Set speaker."##),
+    (&["value", "set", "speaker", "Ann", "Lee"], r##"ok | Set speaker."##),
+    (&["value", "set", "timed", "12.5"], r##"ok | Set timed."##),
+    (&["value", "set", "timed", "12.5"], r##"ok | Set timed."##),
+    (&["value", "set", "timed", "twelve"], r##"failed | timed: Enter a finite number, such as 1520, -3.5 or 1e3."##),
+    (&["value", "set", "nobody", "1"], r##"failed | There is no live value named nobody."##),
+    (&["value", "set", "fundraiser", r#"{"raised":15200}"#], r##"ok | Set fundraiser."##),
+    (
+        &["value", "set", "fundraiser", "nonsense"],
+        r##"failed | Give a record as a JSON object, and a list as a JSON array."##,
+    ),
+    (&["value", "set", "fundraiser.goal", "50000"], r##"ok | Set fundraiser.goal."##),
+    (&["value", "set", "needs", r#"[{"text":"One"},{"text":"Two"}]"#], r##"ok | Set needs."##),
+    (&["value", "set", "needs.9.text", "x"], r##"failed | needs.9.text: There is no such part of the live value."##),
+    (
+        &["value", "set-many"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (
+        &["value", "set-many", r#"{"speaker":"Bo","needs.current":2}"#],
+        r##"ok | Set live values: 2 changed. | {"changed":["needs.current","speaker"]}"##,
+    ),
+    (&["value", "set-many", r#"{"speaker":"Bo"}"#], r##"ok | Set live values: 0 changed. | {"changed":[]}"##),
+    (&["value", "set-many", r#"{"speaker":"Cy","zebra":1}"#], r##"failed | There is no live value named zebra."##),
+    (
+        &["value", "set-many", "nonsense"],
+        r##"failed | Give one JSON object, each key a path such as fundraiser.raised and each value what it is set to."##,
+    ),
+    (&["value", "next", "needs"], r##"ok | Showing item 1 of 2. | {"count":2,"current":1}"##),
+    (&["value", "next", "needs"], r##"ok | Showing item 2 of 2. | {"count":2,"current":2}"##),
+    (
+        &["value", "next", "needs", "more"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "next", "speaker"], r##"failed | speaker isn't a list."##),
+    (&["value", "next", "nobody"], r##"failed | There is no live value named nobody."##),
+    (&["value", "prev", "needs"], r##"ok | Showing item 1 of 2. | {"count":2,"current":1}"##),
+    (&["value", "current", "needs", "2"], r##"ok | Showing item 2 of 2. | {"count":2,"current":2}"##),
+    (&["value", "current", "needs", "9"], r##"failed | needs.current: Give an item's number, from 1 to 2."##),
+    (
+        &["value", "current", "needs"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "current", "speaker", "1"], r##"failed | speaker.current: There is no such part of the live value."##),
+    (&["value", "clear", "needs"], r##"ok | Cleared needs."##),
+    (&["value", "next", "needs"], r##"failed | The list needs has no items."##),
+    (&["value", "clear", "needs"], r##"ok | Cleared needs."##),
+    (&["value", "clear", "nobody"], r##"failed | There is no live value named nobody."##),
+    (
+        &["value", "clear", "speaker", "extra"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (
+        &["value", "remove", "timed", "extra"],
+        r##"failed | Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help."##,
+    ),
+    (&["value", "remove", "timed"], r##"ok | Removed the live value timed."##),
+    (&["value", "remove", "timed"], r##"failed | There is no live value named timed."##),
+    (&["sources", "add"], r##"usage | sources lists the sources; source add, edit and the rest change them."##),
+    (
+        &["source", "zzz"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (
+        &["source", "add"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (
+        &["source", "add", "feed"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (
+        &["source", "add", "feed", "zzz", "https://example.org/x"],
+        r##"usage | The kind of source is fetch, sse, websocket or file."##,
+    ),
+    (
+        &[
+            "source",
+            "add",
+            "feed",
+            "fetch",
+            "https://example.org/x",
+            "--paused",
+            "--secret-header",
+            "X-Key: hidden-1234",
+            "--map",
+            "total=fundraiser.raised",
+        ],
+        r##"ok | Added the source feed. | {"name":"feed"}"##,
+    ),
+    (
+        &["source", "add", "feed", "fetch", "https://example.org/x", "--paused"],
+        r##"failed | There is already a source named feed."##,
+    ),
+    (
+        &["source", "add", "bad/name", "fetch", "https://example.org/x", "--paused"],
+        r##"usage | A source's name is 1 to 40 letters, digits, hyphens or underscores."##,
+    ),
+    (
+        &["source", "add", "other", "fetch", "ftp://example.org/x", "--paused"],
+        r##"usage | The address starts with http:// or https://."##,
+    ),
+    (
+        &["source", "add", "other", "fetch", "https://example.org/x", "--zzz"],
+        r##"usage | --zzz isn't something this command understands."##,
+    ),
+    (
+        &["source", "add", "other", "--json", "nonsense"],
+        r##"usage | The kind of source is fetch, sse, websocket or file."##,
+    ),
+    (&["source", "add", "--json", "nonsense"], r##"usage | The settings given couldn't be read (line 1, column 2)."##),
+    (
+        &["source", "add", "--json", r#"{"name":"json","kind":"file","url":"FOLDER/feed.json","paused":true}"#],
+        r##"ok | Added the source json. | {"name":"json"}"##,
+    ),
+    (&["source", "add", "half", "file", "feed.json", "--paused"], r##"usage | A file is given by its full path."##),
+    (
+        &["source", "edit"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (
+        &["source", "edit", "nobody", "--every", "60"],
+        r##"not_found | There is no source named nobody. | {"param":"source"}"##,
+    ),
+    (&["source", "edit", "feed", "--every", "60"], r##"ok | Changed the source feed. | {"name":"feed"}"##),
+    (&["source", "edit", "feed", "--every", "0"], r##"usage | The time between fetches is 1 to 86,400 seconds."##),
+    (
+        &["source", "edit", "feed", "--url", "https://example.org/y", "--no-headers"],
+        r##"ok | Changed the source feed. | {"name":"feed"}"##,
+    ),
+    (
+        &["source", "edit", "json", "--json", r#"{"name":"zzz","kind":"file","url":"FOLDER/feed.json"}"#],
+        r##"ok | Changed the source json. | {"name":"json"}"##,
+    ),
+    (
+        &["source", "pause", "feed"],
+        r##"ok | Paused the source feed: its values keep what they last showed. | {"name":"feed","paused":true}"##,
+    ),
+    (&["source", "pause", "nobody"], r##"not_found | There is no source named nobody. | {"param":"source"}"##),
+    (
+        &["source", "pause"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (&["source", "resume", "json"], r##"ok | The source json runs again. | {"name":"json","paused":false}"##),
+    (&["source", "resume", "json"], r##"ok | The source json runs again. | {"name":"json","paused":false}"##),
+    (
+        &["source", "pause", "json"],
+        r##"ok | Paused the source json: its values keep what they last showed. | {"name":"json","paused":true}"##,
+    ),
+    (
+        &["source", "remove"],
+        r##"usage | Write it as: source list | add NAME KIND ADDRESS [--format F] [--every SECONDS] [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO] [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}' | edit NAME [options] | remove NAME | pause NAME | resume NAME | test NAME"##,
+    ),
+    (&["source", "remove", "nobody"], r##"not_found | There is no source named nobody. | {"param":"source"}"##),
+    (&["source", "delete", "json"], r##"ok | Removed the source json. | {"name":"json"}"##),
+    (&["source", "remove", "feed"], r##"ok | Removed the source feed. | {"name":"feed"}"##),
+    (&["sources"], r##"ok | There are no sources. | {"sources":[]}"##),
+    (&["outputs", "add"], r##"usage | outputs lists the outputs; output add, set and the rest change them."##),
+    (
+        &["output", "zzz"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "add"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "add", "osc"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "add", "osc", "192.168.250.20:9000", "--keys", "song,slide", "--rate", "5", "--paused"],
+        r##"ok | Added osc-1: OSC to 192.168.250.20:9000. | {"id":"osc-1","kind":"osc","target":"192.168.250.20:9000"}"##,
+    ),
+    (
+        &["output", "add", "osc", "nonsense"],
+        r##"usage | Give the OSC program's address and port, such as 192.168.1.20:8000."##,
+    ),
+    (
+        &["output", "add", "osc", "192.168.250.20:9000", "--zzz"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "add", "osc", "192.168.250.20:9000", "--rate", "0"],
+        r##"usage | --rate is how many times a second, 1 to 30."##,
+    ),
+    (
+        &["output", "add", "files", "FOLDER/now", "--paused"],
+        r##"ok | Added files-1: files to FOLDER/now. | {"id":"files-1","kind":"files","target":"FOLDER/now"}"##,
+    ),
+    (
+        &["output", "add", "files", "relative", "--paused"],
+        r##"usage | Give the folder by its full path, from the top of the disk."##,
+    ),
+    (
+        &[
+            "output",
+            "add",
+            "webhook",
+            "https://hooks.example.org/x/k3y0123456789abcdef",
+            "--events",
+            "slide.changed",
+            "--paused",
+        ],
+        r##"ok | Added webhook-1: webhook to https://hooks.example.org/x/k3y0123456789abcdef. Its secret signs each request and is shown only now: SECRET | {"id":"webhook-1","kind":"webhook","secret":"SECRET","target":"https://hooks.example.org/x/k3y0123456789abcdef"}"##,
+    ),
+    (
+        &["output", "add", "webhook", "nonsense"],
+        r##"usage | Give the webhook's full address, starting with https://."##,
+    ),
+    (
+        &["output", "set"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "set", "osc-1"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (&["output", "set", "osc-1", "rate=10"], r##"ok | Changed osc-1. | {"id":"osc-1"}"##),
+    (
+        &["output", "set", "osc-1", "zzz=1"],
+        r##"usage | osc-1 takes: target=HOST:PORT keys=KEY,…|all rate=N events=NAME,…|all|none"##,
+    ),
+    (
+        &["output", "set", "osc-1", "folder=/tmp"],
+        r##"usage | osc-1 takes: target=HOST:PORT keys=KEY,…|all rate=N events=NAME,…|all|none"##,
+    ),
+    (
+        &["output", "set", "osc-9", "rate=10"],
+        r##"not_found | There's no output osc-9. See: sp output list | {"param":"output"}"##,
+    ),
+    (&["output", "set", "files-1", "folder=FOLDER/then"], r##"ok | Changed files-1. | {"id":"files-1"}"##),
+    (
+        &["output", "set", "webhook-1", "url=https://hooks.example.org/y/k3y0123456789abcdef"],
+        r##"ok | Changed webhook-1. | {"id":"webhook-1"}"##,
+    ),
+    (
+        &["output", "set", "webhook-1", "secret=new"],
+        r##"ok | Changed webhook-1. Its new secret is shown only now: SECRET | {"id":"webhook-1","secret":"SECRET"}"##,
+    ),
+    (
+        &["output", "pause", "osc-1"],
+        r##"ok | Paused osc-1: it sends nothing until it is resumed. | {"id":"osc-1","paused":true}"##,
+    ),
+    (
+        &["output", "pause", "OSC-1"],
+        r##"ok | Paused osc-1: it sends nothing until it is resumed. | {"id":"osc-1","paused":true}"##,
+    ),
+    (
+        &["output", "pause", "osc-9"],
+        r##"not_found | There's no output osc-9. See: sp output list | {"param":"output"}"##,
+    ),
+    (
+        &["output", "pause"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "remove"],
+        r##"usage | Write it as: output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | set ID key=value… | remove ID | pause ID | resume ID | test ID"##,
+    ),
+    (
+        &["output", "remove", "osc-9"],
+        r##"not_found | There's no output osc-9. See: sp output list | {"param":"output"}"##,
+    ),
+    (&["output", "delete", "files-1"], r##"ok | Removed files-1. | {"id":"files-1"}"##),
+    (&["output", "remove", "osc-1"], r##"ok | Removed osc-1. | {"id":"osc-1"}"##),
+    (&["output", "remove", "webhook-1"], r##"ok | Removed webhook-1. | {"id":"webhook-1"}"##),
+    (&["outputs"], r##"ok | No outputs. | []"##),
+    (
+        &["slide", "link"],
+        r##"usage | slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1"],
+        r##"usage | slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "1", "zzz"],
+        r##"usage | slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "1", "fields"],
+        r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "1", "fields"],
+        r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"],
+        r##"ok | Fundraiser, slide 1: Bar follows fill fundraiser.raised / fundraiser.goal. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "Bar", "fill", "///"],
+        r##"failed | "///" isn't a value's part, or one out of another (fundraiser.raised / fundraiser.goal)."##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "1", "Bar", "picture", "speaker"],
+        r##"failed | Only a picture shows a picture value."##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "all", "1", "show-when", "speaker"],
+        r##"ok | Fundraiser, every slide: Main follows show-when speaker. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (
+        &["slide", "link", "Fundraiser", "all", "Bar", "off"],
+        r##"ok | Fundraiser, every slide: Bar follows no live values. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (&["slide", "link", "Fundraiser", "all", "Nothing", "off"], r##"failed | No slide has that object."##),
+    (&["slide", "link", "Fundraiser", "9", "Bar", "off"], r##"failed | Slide numbers go from 1 to 2."##),
+    (&["slide", "link", "Nobody", "1", "Bar", "off"], r##"not_found | No song called “Nobody”. | {"param":"song"}"##),
+    (
+        &["slide", "link", "Fundraiser", "1", "1", "off"],
+        r##"ok | Fundraiser, slide 1: Main follows no live values. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
+    ),
+    (
+        &["prop", "link"],
+        r##"usage | prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (
+        &["prop", "link", "Ticker", "1", "zzz"],
+        r##"usage | prop link PROP OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (&["prop", "link", "Ticker", "1", "fields"], r##"ok | Ticker: Words follows fields."##),
+    (&["prop", "link", "Ticker", "1", "fields"], r##"ok | Ticker: Words follows fields."##),
+    (&["prop", "link", "Ticker", "1", "picture", "speaker"], r##"failed | Only a picture shows a picture value."##),
+    (
+        &["prop", "link", "Ticker", "9", "fields"],
+        r##"not_found | Object numbers on this prop go from 1 to 1. | {"param":"object"}"##,
+    ),
+    (&["prop", "link", "Nobody", "1", "fields"], r##"not_found | No prop called “Nobody”. | {"param":"prop"}"##),
+    (&["prop", "link", "Ticker", "1", "off"], r##"ok | Ticker: Words follows no live values."##),
+    (
+        &["theme", "link"],
+        r##"usage | theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (&["theme", "link", "Evening", "Blank", "1", "fields"], r##"failed | Only a text box has fields."##),
+    (
+        &["theme", "link", "Nobody", "Blank", "1", "fields"],
+        r##"not_found | No theme called “Nobody”. | {"param":"theme"}"##,
+    ),
+    (
+        &["theme", "link", "Evening", "Nobody", "1", "fields"],
+        r##"not_found | No template called “Nobody”. Evening has: Two languages, One language, Bible, Blank. | {"param":"template"}"##,
+    ),
+    (
+        &["theme", "link", "Evening", "Blank", "1", "zzz"],
+        r##"usage | theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]"##,
+    ),
+    (
+        &["theme", "link", "Evening", "Blank", "Bar", "fill", "a.b", "/", "a.c"],
+        r##"ok | Evening, Blank: Bar follows fill a.b / a.c. | {"changed":[{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}]}"##,
+    ),
+    (
+        &["theme", "link", "Evening", "Blank", "Bar", "fill", "a.b", "/", "a.c"],
+        r##"ok | Evening, Blank: Bar follows fill a.b / a.c."##,
+    ),
+    (
+        &["theme", "link", "Evening", "Blank", "Bar", "picture", "a.b"],
+        r##"failed | Only a picture shows a picture value."##,
+    ),
+    (
+        &["theme", "link", "Evening", "Blank", "Bar", "off"],
+        r##"ok | Evening, Blank: Bar follows no live values. | {"changed":[{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}]}"##,
+    ),
+];
+
+/// Remote Control's devices and pairings while it is off, a room box let go, and the Updates
+/// row's keys, as [`VALUE_STEPS`]: held as they were before the rows were on plan and apply.
+const REMOTE_STEPS: &[(&[&str], &str)] = &[
+    (&["remote", "password"], r##"failed | Give the password on the standard input: sp remote password"##),
+    (&["remote", "password", "short"], r##"failed | A password needs at least 10 letters, figures or signs."##),
+    (
+        &["remote", "password", "a-long-enough-password"],
+        r##"ok | The password is set; every device signs in again with it.
+Remote Control listens on every network this computer is on.
+Pages connected: 0   Devices remembered: 0 | {"address":null,"address_by_ip":null,"devices":[],"fingerprint":null,"listen":"network","name":null,"on":false,"pages":[],"pairing":null,"password_set":true,"password_short":false,"port":4316,"port_problem":null}"##,
+    ),
+    (&["remote", "forget"], r##"usage | remote forget ID|all"##),
+    (&["remote", "forget", "nobody"], r##"failed | No device nobody is remembered (sp remote lists them)."##),
+    (
+        &["remote", "forget", "all"],
+        r##"ok | Forgot every device.
+Remote Control listens on every network this computer is on.
+Pages connected: 0   Devices remembered: 0 | {"address":null,"address_by_ip":null,"devices":[],"fingerprint":null,"listen":"network","name":null,"on":false,"pages":[],"pairing":null,"password_set":true,"password_short":false,"port":4316,"port_problem":null}"##,
+    ),
+    (&["remote", "forget", "ALL"], r##"failed | No device ALL is remembered (sp remote lists them)."##),
+    (
+        &["remote", "disconnect"],
+        r##"usage | remote disconnect N   (use the page number listed under Pages connected in sp remote)"##,
+    ),
+    (
+        &["remote", "disconnect", "x"],
+        r##"usage | remote disconnect N   (use the page number listed under Pages connected in sp remote)"##,
+    ),
+    (&["remote", "disconnect", "4"], r##"failed | No page 4 is connected. See Pages connected in sp remote."##),
+    (&["remote", "pair"], r##"failed | Switch Remote Control on first: sp remote on."##),
+    (&["remote", "pair", "--editing"], r##"failed | Switch Remote Control on first: sp remote on."##),
+    (&["remote", "pair", "--read"], r##"failed | Switch Remote Control on first: sp remote on."##),
+    (&["remote", "pair", "--main"], r##"failed | Switch Remote Control on first: sp remote on."##),
+    (
+        &["remote", "pair", "--agent"],
+        r##"failed | Pairing a program as an agent isn't built yet. An AI assistant on this computer connects through sp mcp."##,
+    ),
+    (&["remote", "pair", "zzz"], r##"usage | remote pair [--editing | --read | --main] | remote pair off"##),
+    (&["remote", "pair", "--read", "more"], r##"usage | remote pair [--editing | --read | --main] | remote pair off"##),
+    (&["remote", "pair", "off"], r##"ok | Pairing is closed."##),
+    (&["remote", "pair", "OFF"], r##"ok | Pairing is closed."##),
+    (
+        &["remote", "overlays", "pair"],
+        r##"failed | Turn on Remote Control first: a browser source on another computer comes in through it."##,
+    ),
+    (
+        &["remote", "overlays", "pair", "off"],
+        r##"ok | The overlay pairing is closed.
+The overlay pages are off for this computer (sp remote overlays on).
+For another computer, switch Remote Control on (sp remote on).
+Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"streams":0},"logo":false,"pages":["words","song","next","message","bug","all","timer","value"],"remote":{"address":null}}"##,
+    ),
+    (
+        &["remote", "overlays", "pair", "zzz"],
+        r##"usage | remote overlays [status] | on | off | port N | pair | pair off | logo FILE | logo off | custom | custom example"##,
+    ),
+    (
+        &["remote", "overlays", "logo", "off"],
+        r##"ok | No corner mark's picture was chosen.
+The overlay pages are off for this computer (sp remote overlays on).
+For another computer, switch Remote Control on (sp remote on).
+Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"streams":0},"logo":false,"pages":["words","song","next","message","bug","all","timer","value"],"remote":{"address":null}}"##,
+    ),
+    (
+        &["remote", "overlays", "zzz"],
+        r##"usage | remote overlays [status] | on | off | port N | pair | pair off | logo FILE | logo off | custom | custom example"##,
+    ),
+    (
+        &["room", "detach"],
+        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME"##,
+    ),
+    (&["room", "detach", "Hall"], r##"failed | No room attached is Hall."##),
+    (&["room", "detach", "Main", "Hall"], r##"failed | No room attached is Main Hall."##),
+    (
+        &["room", "zzz"],
+        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME"##,
+    ),
+    (&["update", "agree"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (&["update", "agree", "on"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (&["update", "agree", "off"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (&["update", "agree", "maybe"], r##"usage | update agree [on|off]"##),
+    (
+        &["update", "agree", "on", "now"],
+        r##"usage | update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off"##,
+    ),
+    (&["update", "cancel"], r##"failed | Nothing is downloading. This is version 0.9.0."##),
+    (
+        &["update", "cancel", "now"],
+        r##"usage | update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off"##,
+    ),
+    (&["update", "daily"], r##"usage | update daily on|off"##),
+    (
+        &["update", "daily", "on"],
+        r##"ok | SoftPresenter checks for a newer version once a day, never while anything is on the screens."##,
+    ),
+    (&["update", "daily", "off"], r##"ok | SoftPresenter checks for a newer version only when asked."##),
+    (&["update", "daily", "maybe"], r##"usage | update daily on|off"##),
+    (
+        &["update", "zzz"],
+        r##"usage | update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off"##,
+    ),
+];
+
+/// The things [`VALUE_STEPS`] change: a song, a prop and a theme of its own, each with an object
+/// a value can be linked to, and a file a source reads.
+fn value_things(run: &Run, copy: &Copy<'_>) {
+    copy.ok(&["song", "new", "Fundraiser", "--words", "[Verse 1]\nTotal\n\n[Verse 2]\nMore"]);
+    copy.ok(&["object", "add", "slide", "Fundraiser", "1", "shape", "name=Bar"]);
+    copy.ok(&["prop", "new", "Ticker"]);
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    copy.ok(&["object", "add", "template", "Evening", "Blank", "shape", "name=Bar"]);
+    std::fs::write(run.root.join("feed.json"), "{}").expect("the feed");
+}
+
+/// The words of a step, with the test's folder where it says `FOLDER`.
+fn in_folder(run: &Run, words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.replace("FOLDER", &run.root.to_string_lossy())).collect()
+}
+
+/// Sends each step in turn, and holds its reply to the one pinned.
+fn answer_as_pinned(run: &Run, copy: &Copy<'_>, steps: &[(&[&str], &str)]) {
+    let mut wrong = Vec::new();
+    for (words, expected) in steps {
+        let said = steady(run, &copy.raw(&json!({"v": 4, "args": in_folder(run, words)})));
+        if said != *expected {
+            wrong.push(format!("    (&{words:?}, r##\"{said}\"##),"));
+        }
+    }
+    assert!(wrong.is_empty(), "replies not as pinned:\n{}{}", wrong.join("\n"), run.context());
+}
+
+#[test]
+fn remote_devices_pairings_rooms_and_the_updates_keys_answer_as_they_did() {
+    let Some(run) = Run::new("remote_devices_pairings_rooms_and_the_updates_keys_answer_as_they_did") else { return };
+    let copy = run.start();
+    answer_as_pinned(&run, &copy, REMOTE_STEPS);
+    copy.quit();
+}
+
+#[test]
+fn live_values_sources_outputs_and_links_answer_as_they_did() {
+    let Some(run) = Run::new("live_values_sources_outputs_and_links_answer_as_they_did") else { return };
+    let copy = run.start();
+    value_things(&run, &copy);
+    answer_as_pinned(&run, &copy, VALUE_STEPS);
+    copy.quit();
+}
+
 /// An assistant's dry run (`sp mcp` marks it, beside a check) is decided at the level the person
 /// chose and carries nothing out: a change it may make is allowed, one that needs the person's
 /// yes is said to ask first and is never asked, and one it may not is refused as it would be,
