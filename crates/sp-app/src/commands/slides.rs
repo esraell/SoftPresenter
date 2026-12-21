@@ -167,6 +167,12 @@ enum Edit {
     Several { picks: Vec<Pick>, how: Many },
     /// One slide, by its number or id, and the words after it (`--yes` left out).
     One { number: String, value: String, how: One },
+    /// `slide template SONG N TEMPLATE|auto`: the template by its name as typed, found in the
+    /// theme the song has when the change is worked out.
+    Template { number: String, wanted: String },
+    /// `slide transition SONG N KIND [SECONDS] | none`: a direction left out is the one the slide
+    /// or its song has when the change is worked out.
+    Transition { number: String, kind: Vec<String> },
 }
 
 /// What a new slide holds.
@@ -489,8 +495,9 @@ fn edit_of(desk: &impl Desk, id: &str, words: &[String]) -> Result<(usize, Edit)
         "slide.checked" => one_slide(desk, words, One::Checked)?,
         "slide.transition" => match words {
             [song, number, kind @ ..] if !kind.is_empty() => {
-                let transition = parse_transition(kind, transition_was(desk, song, number))?;
-                one_slide(desk, &[song.clone(), number.clone()], One::Transition(transition))?
+                // One that can't be read is refused before the song is looked for.
+                parse_transition(kind, None)?;
+                (desk.found(song)?, Edit::Transition { number: number.clone(), kind: kind.to_vec() })
             }
             _ => return Err("slide transition SONG N KIND [SECONDS] | none".to_owned()),
         },
@@ -501,19 +508,8 @@ fn edit_of(desk: &impl Desk, id: &str, words: &[String]) -> Result<(usize, Edit)
             if name.is_empty() {
                 return Err(usage.to_owned());
             }
-            let theme = desk.theme(desk.found(song)?);
-            let wanted = name.join(" ");
-            let template = if wanted.eq_ignore_ascii_case("auto") {
-                None
-            } else {
-                let names: Vec<String> = theme.templates.iter().map(|t| t.name.clone()).collect();
-                let ids: Vec<Uuid> = theme.templates.iter().map(|t| t.id).collect();
-                let at = find_by_id("template", &names, &ids, &wanted).map_err(|problem| {
-                    format!("{problem} The theme {} has: {}, or auto.", theme.name, names.join(", "))
-                })?;
-                Some((ids[at], names[at].clone()))
-            };
-            one_slide(desk, &[song.clone(), number.clone()], One::Template(template))?
+            let at = desk.found(song)?;
+            (at, Edit::Template { number: number.clone(), wanted: name.join(" ") })
         }
         // The picture or video from the media bin put behind the words when the slide goes on
         // screen.
@@ -575,11 +571,8 @@ fn valued(desk: &impl Desk, words: &[String], usage: &str, how: One) -> Result<(
 }
 
 /// The transition a slide's new one takes its direction from, unless one is typed: its own, else
-/// its song's, else the one under the slides, as the slide menu's picker starts; none when the
-/// song isn't found (`App::slide_transition_was`).
-fn transition_was(desk: &impl Desk, song: &str, number: &str) -> Option<Transition> {
-    let at = desk.found(song).ok()?;
-    let presentation = desk.show().presentations().get(at)?;
+/// its song's, else the one under the slides, as the slide menu's picker starts.
+fn transition_was(desk: &impl Desk, presentation: &Presentation, number: &str) -> Option<Transition> {
     let own = number
         .parse::<usize>()
         .ok()
@@ -957,21 +950,24 @@ fn build(desk: &impl Desk, at: usize, song: &Arc<Presentation>, edit: &Edit) -> 
                 None => Built { after: None, ..put((**song).clone(), words, data, text) },
             }
         }
-        Edit::One { number, value, how } => {
-            let count = song.slide_count();
-            let index = match slide_by_id(song, number)? {
-                Some(index) => index,
-                None => {
-                    number
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=count).contains(n))
-                        .ok_or_else(|| no_such_slide(title, count, number))?
-                        - 1
-                }
+        Edit::One { number, value, how } => one_built(song, number, value, how)?,
+        Edit::Template { number, wanted } => {
+            let theme = desk.theme(at);
+            let template = if wanted.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                let names: Vec<String> = theme.templates.iter().map(|t| t.name.clone()).collect();
+                let ids: Vec<Uuid> = theme.templates.iter().map(|t| t.id).collect();
+                let at = find_by_id("template", &names, &ids, wanted).map_err(|problem| {
+                    format!("{problem} The theme {} has: {}, or auto.", theme.name, names.join(", "))
+                })?;
+                Some((ids[at], names[at].clone()))
             };
-            let (changed, said, words, data) = one(song, index, value, how)?;
-            put(changed, words, data, format!("{title}: {said}."))
+            one_built(song, number, "", &One::Template(template))?
+        }
+        Edit::Transition { number, kind } => {
+            let transition = parse_transition(kind, transition_was(desk, song, number))?;
+            one_built(song, number, "", &One::Transition(transition))?
         }
     };
     built.screens = screens(desk, at, &built);
@@ -980,6 +976,30 @@ fn build(desk: &impl Desk, at: usize, song: &Arc<Presentation>, edit: &Edit) -> 
         built.words.push_str(&screens.said());
     }
     Ok(built)
+}
+
+/// One slide's change ([`one`]), the slide found by its number or id in the song as it is.
+fn one_built(song: &Presentation, number: &str, value: &str, how: &One) -> Result<Built, String> {
+    let (title, count) = (song.title.as_str(), song.slide_count());
+    // (A song read again may have fewer slides than when the place was first looked at.)
+    if let One::Move(target) = how
+        && !(1..=count).contains(target)
+    {
+        return Err(format!("{title} has {count} slides; there is no place {target}."));
+    }
+    let index = match slide_by_id(song, number)? {
+        Some(index) => index,
+        None => {
+            number
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=count).contains(n))
+                .ok_or_else(|| no_such_slide(title, count, number))?
+                - 1
+        }
+    };
+    let (changed, said, words, data) = one(song, index, value, how)?;
+    Ok(put(changed, words, data, format!("{title}: {said}.")))
 }
 
 /// A song changed as the window changes its slides, shown at once.
@@ -1004,7 +1024,8 @@ fn edited(after: Presentation, touched: Vec<usize>, words: String, data: Value, 
 /// What the screens do once `built` is put, while a slide of the song at `at` is on screen: a
 /// change to the objects of the slide on screen shows at once with Live Edit on, and else when
 /// it is next shown; any other change to the song shows at once, but the slide on screen comes
-/// off when the song has no slide at its place any more (`Show::replace_presentation`).
+/// off when the song has no slide at its place any more (`Show::replace_presentation`), and one
+/// kept on screen as it was, since a change made with Live Edit off, stays so until next shown.
 fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     let after = built.after.as_ref()?;
     let live = desk.show().live().filter(|live| live.presentation == at)?;
@@ -1016,7 +1037,17 @@ fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
             Screens::WhenShown
         });
     }
-    Some(if live.slide >= after.slide_count() { Screens::TakenOff } else { Screens::Now })
+    let held = match (desk.show().live_presentation(), desk.show().presentations().get(at)) {
+        (Some((shown, _)), Some(now)) => !Arc::ptr_eq(shown, now),
+        _ => false,
+    };
+    Some(if live.slide >= after.slide_count() {
+        Screens::TakenOff
+    } else if held {
+        Screens::WhenShown
+    } else {
+        Screens::Now
+    })
 }
 
 /// One slide's change: the song as it would be, what the reply says of it, the words for a
@@ -1462,7 +1493,10 @@ fn same_song(now: &Arc<Presentation>, was: &Arc<Presentation>) -> bool {
 /// `data.moved` naming the part to look at again.
 fn moved(desk: &impl Desk, planned: &Planned) -> Option<Refusal> {
     let now = desk.show().presentations().get(planned.at);
-    let removed = desk.state().is_some_and(|state| state.removed_songs.contains(&planned.at));
+    // (Edit Words with no song named opens on the song the window shows, a deleted one too when
+    // it was the only one.)
+    let shown = matches!(planned.change, Change::Words { named: false, .. });
+    let removed = !shown && desk.state().is_some_and(|state| state.removed_songs.contains(&planned.at));
     if !removed && now.is_some_and(|now| same_song(now, &planned.song)) {
         return None;
     }
@@ -1491,6 +1525,8 @@ mod tests {
         state: HomeState,
         theme: Arc<Theme>,
         outside: Vec<(usize, Arc<Presentation>)>,
+        /// The theme the song read again from its file is drawn with, if another.
+        outside_theme: Option<Arc<Theme>>,
         read_again: Vec<usize>,
         put: Vec<usize>,
         edited: Vec<usize>,
@@ -1519,6 +1555,9 @@ mod tests {
             let Some(place) = self.outside.iter().position(|(song, _)| *song == at) else { return false };
             let (_, read) = self.outside.remove(place);
             self.show.replace_presentation(at, read);
+            if let Some(theme) = self.outside_theme.take() {
+                self.theme = theme;
+            }
             true
         }
 
@@ -1549,6 +1588,7 @@ mod tests {
             state: HomeState::default(),
             theme: Arc::new(Theme::builtin()),
             outside: Vec::new(),
+            outside_theme: None,
             read_again: Vec::new(),
             put: Vec::new(),
             edited: Vec::new(),
@@ -1997,6 +2037,55 @@ mod tests {
         );
     }
 
+    /// What is found in the song or its theme is found in them as read again: a template by its
+    /// name in the theme the file now names, a transition's direction from the slide as it now
+    /// is, and a place the song no longer has is refused.
+    #[test]
+    fn a_name_in_a_slide_change_is_found_in_the_song_as_read_again() {
+        let mut bench = a_bench();
+        let name = bench.theme.templates[0].name.clone();
+        let was = bench.theme.templates[0].id;
+        let mut other = Theme::builtin();
+        other.templates[0].id = Uuid::from_u128(77);
+        bench.outside_theme = Some(Arc::new(other));
+        bench.outside.push((RIVER, Arc::new(Presentation { loops: true, ..river(&bench).clone() })));
+        let planned = plan_on(&bench, &parsed(&["slide", "template", "River", "2", &name])).expect("planned");
+        assert_eq!(planned.data()["template"]["id"], was.to_string());
+        apply_on(&mut bench, planned, "slide").expect("carried out");
+        assert_eq!(slide(&bench, 2).template, Some(Uuid::from_u128(77)), "the template of the theme it has now");
+
+        let push =
+            |direction: &str| parse_transition(&["push".to_owned(), direction.to_owned()], None).expect(direction);
+        let mut bench = a_bench();
+        let mut file = river(&bench).clone();
+        file.transition = push("top");
+        bench.outside.push((RIVER, Arc::new(file)));
+        let planned = plan_on(&bench, &parsed(&["slide", "transition", "River", "2", "push"])).expect("planned");
+        apply_on(&mut bench, planned, "slide").expect("carried out");
+        assert_eq!(slide(&bench, 2).transition.map(|made| made.direction), push("top").map(|made| made.direction));
+
+        let mut bench = a_bench();
+        let shorter = river(&bench).without_slide(2).expect("two slides");
+        bench.outside.push((RIVER, Arc::new(shorter)));
+        let planned = plan_on(&bench, &parsed(&["slide", "move", "River", "1", "to", "3"])).expect("planned");
+        let Refusal(refused) = apply_on(&mut bench, planned, "slide").expect_err("no place 3 any more");
+        assert_eq!(refused.text, "River has 2 slides; there is no place 3.");
+        assert!(bench.put.is_empty());
+    }
+
+    /// Edit Words with no song named opens on the song the window shows, as it always did, when
+    /// that song is the only one and was deleted; named, a deleted song's plan is refused.
+    #[test]
+    fn edit_words_opens_on_the_song_shown_though_it_was_deleted() {
+        let mut bench = a_bench();
+        let named = plan_on(&bench, &parsed(&["view", "words", "Amazing Grace"])).expect("planned");
+        bench.state.removed_songs.push(AMAZING);
+        assert!(apply_on(&mut bench, named, "view").is_err());
+        let shown = plan_on(&bench, &parsed(&["view", "words"])).expect("planned");
+        apply_on(&mut bench, shown, "view").expect("carried out");
+        assert!(bench.state.reflow.is_some());
+    }
+
     /// A slide on screen: a change to its objects shows there at once only with Live Edit on, and
     /// else waits for it to be shown again, as the Edit view's does; any other change shows at
     /// once, and a slide the song no longer has at its place comes off. The plan says which.
@@ -2021,6 +2110,13 @@ mod tests {
             }));
             let answer = apply_on(&mut bench, planned, "slide").expect("carried out");
             assert_eq!(answer.text.ends_with(held), then, "{}", answer.text);
+            // A label after it: the slide kept on screen as it was stays so.
+            let shown = bench.show.live_slide().map(|(_, slide)| slide.clone());
+            let planned = plan_on(&bench, &parsed(&["slide", "label", "River", "3", "End"])).expect("planned");
+            assert_eq!(planned.data()["on_screen"], word);
+            apply_on(&mut bench, planned, "slide").expect("carried out");
+            let kept = bench.show.live_slide().map(|(_, slide)| slide.clone()) == shown;
+            assert_eq!(kept, !live_edit, "the slide on screen");
         }
         // Another slide's objects: the screens show what they did.
         let bench = on_screen(false);

@@ -163,10 +163,12 @@ impl crate::App {
         let Some(run) = parsed.spec.run.filter(|_| parsed.spec.id == id) else {
             return Reply::failed(format!("{id} isn't carried out by plan and apply."));
         };
+        self.songs_found.replace(Some(Vec::new()));
         let mut planned = (run.plan)(self, parsed);
+        let found = self.songs_found.take().unwrap_or_default();
         // Refused: a song it names whose file changed outside the app is read again, as finding
         // it by its name reads it, and the row planned once more (`songs::read_again_named`).
-        if planned.is_err() && super::songs::read_again_named(self, parsed) {
+        if planned.is_err() && super::songs::read_again_named(self, parsed, &found) {
             planned = (run.plan)(self, parsed);
         }
         let plan = match planned {
