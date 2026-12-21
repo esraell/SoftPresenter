@@ -1898,6 +1898,55 @@ fn fresh_ids(value: &mut Value, made: &mut u32) {
     }
 }
 
+/// The commands that keep the app's version of a song, refused: the song is never read again for
+/// them, though its file changed outside the app, so it is as it was and Undo still takes back
+/// the last change to it.
+#[test]
+fn a_refused_keep_mine_leaves_the_song_and_its_undo_as_they_were() {
+    let Some(run) = Run::new("a_refused_keep_mine_leaves_the_song_and_its_undo_as_they_were") else { return };
+    // A song's file with these words in it, once the app's save of it is there.
+    let saved = |words: &str| {
+        let until = Instant::now() + COMMAND_WITHIN;
+        loop {
+            if let Some(file) = song_file_with(&run.data, words) {
+                return file;
+            }
+            assert!(Instant::now() < until, "{words:?} was never saved{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let outside = |file: &Path, from: &str, to: &str| {
+        let text = std::fs::read_to_string(file).expect("the song's file");
+        std::fs::write(file, text.replace(from, to)).expect("changed outside");
+    };
+    let copy = run.start();
+    for (k, keep) in [["catalog", "keep-mine"], ["timelychurch", "keep-mine"], ["song", "keep"]].iter().enumerate() {
+        let (river, brook) = (format!("River {k}"), format!("Brook {k}"));
+        let (flows, turns) = (format!("The river flows {k}"), format!("The river turns {k}"));
+        copy.ok(&["song", "new", &river, "--words", &flows]);
+        copy.ok(&["song", "new", &brook, "--words", "The brook"]);
+        copy.ok(&["slide", "text", &river, "1", &turns]);
+        copy.ok(&["slide", "text", &brook, "1", &format!("The brook runs {k}")]);
+        // Brook's save, sent after River's, is over once the app reads what its file was then
+        // changed to: so is River's, and nothing but the command keeps River from being read.
+        let (file, other) = (saved(&turns), saved(&format!("The brook runs {k}")));
+        outside(&other, "The brook runs", "The brook dries");
+        let until = Instant::now() + COMMAND_WITHIN;
+        while !copy.ok(&["slide", &brook, "1"]).data().to_string().contains("The brook dries") {
+            assert!(Instant::now() < until, "Brook was never read again{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        outside(&file, &turns, "As the file says");
+        let refused = copy.sp(&[keep[0], keep[1], &river]);
+        assert!(!refused.ok() && refused.text().contains(&river), "{keep:?}: {}", refused.reply);
+        let undone = copy.sp(&["undo"]);
+        assert!(undone.ok() && undone.data()["song"] == river, "{keep:?}: {}{}", undone.reply, run.context());
+        let slide = copy.ok(&["slide", &river, "1"]).data().to_string();
+        assert!(slide.contains(&flows), "{keep:?}: River as it was before its last change: {slide}");
+    }
+    copy.quit();
+}
+
 /// `go SONG N` for a slide added to the song's file outside the app: the plan, reading the song
 /// as the app has it, refuses it; the real call then reads the song again (`App::perform`,
 /// `songs::read_again_named`) and puts the new slide on screen, which its `#id` finds too. A dry

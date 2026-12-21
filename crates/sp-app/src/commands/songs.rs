@@ -539,7 +539,8 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
             Change::Keep { at, title }
         }
         _ => {
-            let (at, edit, fresh) = edit_of(shelf, id, words)?;
+            let (at, edit) = edit_of(shelf, id, words)?;
+            let fresh = !parsed.spec.song_as_is;
             let song = shelf.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
             let built = Box::new(build(shelf, at, &song, &edit)?);
             Change::Song { at, edit, fresh, built }
@@ -596,10 +597,9 @@ fn playlists_using(shelf: &impl Shelf, at: usize) -> usize {
         .count()
 }
 
-/// A song row's words read as its handler read them: the song (its place), what is asked, and
-/// whether the song is read again first when its file changed outside the app (found by its
-/// name, as the handler found it). Each refusal in the handler's order.
-fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edit, bool), String> {
+/// A song row's words read as its handler read them: the song (its place) and what is asked.
+/// Each refusal in the handler's order.
+fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edit), String> {
     let edit = match id {
         "song.rename" => match split_at_word(words, "to") {
             (song, Some(title)) => {
@@ -675,13 +675,12 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             let [song, verb, rest @ ..] = words else { return Err(ARRANGEMENT_USAGE.to_owned()) };
             (shelf.song(song)?, Edit::Arrangement { verb: verb.to_lowercase(), rest: rest.to_vec() })
         }
-        // As the catalog's handler finds it: as the app has it, never read again.
         "catalog.keep-mine" => {
             let typed = words.join(" ");
             if typed.trim().is_empty() {
                 return Err("catalog keep-mine SONG".to_owned());
             }
-            return Ok((shelf.song(&typed)?, Edit::KeepMine, false));
+            (shelf.song(&typed)?, Edit::KeepMine)
         }
         "timelychurch.keep-mine" => {
             let typed = words.join(" ");
@@ -693,11 +692,11 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             if song.catalog.as_ref().is_none_or(|mark| mark.source != crate::timelychurch::SOURCE) {
                 return Err(format!("{} isn't from TimelyChurch.", song.title));
             }
-            return Ok((at, Edit::KeepMine, false));
+            (at, Edit::KeepMine)
         }
         other => return Err(format!("{other} isn't a song command.")),
     };
-    Ok((edit.0, edit.1, true))
+    Ok(edit)
 }
 
 /// After any planned row's plan is refused, in a real call (never a dry run): each song the plan
@@ -705,9 +704,13 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
 /// song (`go SONG N` and `song rename SONG to TITLE` alike), read again if its file changed
 /// outside the app, as finding it by its name reads it (`App::find_song`), so what the file
 /// gained (a group, an arrangement, a slide) is found. Whether one was read again, for the row to
-/// be planned once more (`App::perform`); one whose file is as it was reads nothing.
+/// be planned once more (`App::perform`); one whose file is as it was reads nothing. Nor does a
+/// row that takes its song as the app has it (`Spec::song_as_is`).
 pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed, found: &[usize]) -> bool {
     use super::catalog::{Kind, Param};
+    if parsed.spec.song_as_is {
+        return false;
+    }
     let takes_a_song = parsed.spec.params.iter().any(|param| {
         let mut param = param;
         while let Param::Optional(inner) | Param::AfterKey(inner) = param {
@@ -1958,8 +1961,6 @@ mod tests {
             &["song", "arrangement", "River", "delete", "Short"],
             &["song", "arrangement", "River", "chorus-after"],
             &["song", "delete", "River", "--yes"],
-            &["song", "keep", "River"],
-            &["catalog", "keep-mine", "River"],
         ] {
             bench.read_again.clear();
             let words = parsed(words);
@@ -1981,6 +1982,29 @@ mod tests {
             let found = bench.found.take();
             assert!(!read_again_named(&mut bench, &parsed(words), &found), "{words:?}");
             assert!(bench.read_again.is_empty(), "{words:?}: nothing read again");
+        }
+    }
+
+    /// Keep, and both Keep Mines, take the song as the app has it: refused, its file isn't read
+    /// again for them, though it changed outside the app.
+    #[test]
+    fn a_row_that_keeps_the_apps_version_never_reads_the_songs_file_again() {
+        for words in [
+            &["song", "keep", "River"][..],
+            &["catalog", "keep-mine", "River"],
+            &["timelychurch", "keep-mine", "River"],
+        ] {
+            let mut bench = a_bench();
+            bench.waiting.clear();
+            let before = bench.show.presentations()[RIVER].clone();
+            bench.outside.push((RIVER, Arc::new(sp_model::parse_song_text("River", "[Verse 1]\nAs the file says"))));
+            let words = parsed(words);
+            assert!(plan_on(&bench, &words).is_err(), "{}", words.spec.id);
+            let found = bench.found.take();
+            assert_eq!(found, [RIVER], "{}: refused after its song was found", words.spec.id);
+            assert!(!read_again_named(&mut bench, &words, &found), "{}", words.spec.id);
+            assert!(bench.read_again.is_empty(), "{}", words.spec.id);
+            assert_eq!(bench.show.presentations()[RIVER], before, "{}", words.spec.id);
         }
     }
 

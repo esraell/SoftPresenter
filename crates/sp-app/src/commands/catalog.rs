@@ -66,6 +66,11 @@ pub struct Spec {
     /// (`commands::perform`): every way in then reaches it through `App::perform`, and a dry run
     /// answers from its plan. `None` for a row whose handler still carries it out at once.
     pub run: Option<&'static super::perform::Run>,
+    /// It takes its song as the app has it, whatever the song's file now says: it keeps the app's
+    /// version, so the file is never read again for it, carried out or refused (that would drop
+    /// the song's undo history). Every other planned row that names a song reads one whose
+    /// file changed outside the app again (`commands::songs::read_again_named`).
+    pub song_as_is: bool,
 }
 
 /// What a row opens beside its `reach`, each closed unless the row says so.
@@ -411,6 +416,7 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         logged: false,
         opens: Opens { room: false, read: false, password: false, by_number: false },
         run: None,
+        song_as_is: false,
     }
 }
 
@@ -476,6 +482,11 @@ impl Spec {
     /// Carried out by plan and apply (see [`Spec::run`]).
     const fn runs(self, run: &'static super::perform::Run) -> Self {
         Spec { run: Some(run), ..self }
+    }
+
+    /// Never reads its song's file again (see [`Spec::song_as_is`]).
+    const fn song_as_is(self) -> Self {
+        Spec { song_as_is: true, ..self }
     }
 }
 
@@ -2049,6 +2060,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["timelychurch use-newer \"Amazing Grace\""]),
     row("timelychurch.keep-mine", Settings, &["timelychurch", "keep-mine"], Edit, Admin)
         .runs(&SONG_ROWS)
+        .song_as_is()
         .params(&[SONG])
         .says("Keep your version of a song, not TimelyChurch's newer one.")
         .ex(&["timelychurch keep-mine \"Amazing Grace\""]),
@@ -2968,6 +2980,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["catalog use-newer \"Amazing Grace\""]),
     row("catalog.keep-mine", Songs, &["catalog", "keep-mine"], Edit, NotButtons)
         .runs(&SONG_ROWS)
+        .song_as_is()
         .room()
         .params(&[SONG])
         .says("Keep your version of a song, and not be offered the newer one again.")
@@ -3189,6 +3202,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song reload", "song reload all"]),
     row("song.keep", Import, &["song", "keep"], Edit, NotButtons)
         .runs(&SONG_ROWS)
+        .song_as_is()
         .room()
         .params(&[SONG])
         .says("Save SoftPresenter's version over a file changed outside it.")
