@@ -10,7 +10,9 @@
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
 //! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
-//! song, library and slide rows have no other arm. The show's handlers keep theirs for the words none
+//! song, library and slide rows have no other arm. The media handlers carry out the same plans
+//! for the words none of their rows fits (`audio stop now`, `backdrop none`), through
+//! `App::media_now`, so both answer alike. The show's handlers keep theirs for the words none
 //! of its rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used,
 //! as ever) and for its rows not on plan yet (`go --aim`, `words show`, `announce SONG`…); a
 //! move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
@@ -63,6 +65,7 @@ pub enum Step {
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
     Settings(super::settings::Planned),
+    Media(super::media::Planned),
 }
 
 impl Plan {
@@ -76,6 +79,7 @@ impl Plan {
             Step::Song(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
             Step::Settings(planned) => planned.words(),
+            Step::Media(planned) => planned.words(),
         }
     }
 
@@ -87,6 +91,7 @@ impl Plan {
             Step::Song(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
             Step::Settings(planned) => planned.data(),
+            Step::Media(planned) => planned.data(),
         }
     }
 
@@ -103,6 +108,8 @@ impl Plan {
             Step::Song(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
             Step::Settings(planned) => planned.changed(),
+            // A media bin delete names what it takes out; nothing else here keeps a revision.
+            Step::Media(planned) => planned.changed(),
         }
     }
 }
@@ -160,10 +167,12 @@ impl crate::App {
         let Some(run) = parsed.spec.run.filter(|_| parsed.spec.id == id) else {
             return Reply::failed(format!("{id} isn't carried out by plan and apply."));
         };
+        self.songs_found.replace(Some(Vec::new()));
         let mut planned = (run.plan)(self, parsed);
+        let found = self.songs_found.take().unwrap_or_default();
         // Refused: a song it names whose file changed outside the app is read again, as finding
         // it by its name reads it, and the row planned once more (`songs::read_again_named`).
-        if planned.is_err() && super::songs::read_again_named(self, parsed) {
+        if planned.is_err() && super::songs::read_again_named(self, parsed, &found) {
             planned = (run.plan)(self, parsed);
         }
         let plan = match planned {
@@ -201,13 +210,60 @@ mod tests {
         "words.hide",
         "hotkey",
         "continuous",
+        "video.play",
+        "video.pause",
+        "video.restart",
+        "video.seek",
+        "video.loop",
+        "video.mute",
+        "video.end",
+        "video.starts-at",
+        "video.ends-at",
+        "video.level-set",
+        "media.next",
+        "media.previous",
+        "media.set",
         "go",
         "select",
         "clear",
         "audience",
         "stage",
         "view",
+        "media.delete",
+        "media.move",
+        "media.move-to",
+        "media.input.rename",
+        "media.input.mute",
+        "backdrop.clear",
+        "media-playlist.stop",
         "announce.stop",
+        "audio.pause",
+        "audio.pause-set",
+        "audio.stop",
+        "audio.volume",
+        "audio.mute",
+        "audio.shuffle",
+        "audio.through",
+        "audio.crossfade",
+        "audio.loop",
+        "audio.seek",
+        "audio.playlist.new",
+        "audio.playlist.delete",
+        "audio.playlist.use",
+        "audio.playlist.rename",
+        "audio.track.move",
+        "audio.track.rename",
+        "audio.track.remove",
+        "media-playlist.new",
+        "media-playlist.add",
+        "media-playlist.remove",
+        "media-playlist.off",
+        "media-playlist.on",
+        "media-playlist.seconds",
+        "media-playlist.item-seconds",
+        "media-playlist.follow",
+        "media-playlist.follow-off",
+        "media-playlist.delete",
         "voxlive.look-set",
         "voxlive.refresh",
         "canva.stop",
@@ -354,7 +410,15 @@ mod tests {
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
         // read one yet.
         (Area::Playlists, 1),
-        (Area::Media, 58),
+        // `audio play`, `audio next` and `audio previous`: whether the track can be played, and
+        // whether the sound output answers, are known only once it is tried (`audio_outcome`);
+        // `next` with Shuffle on picks at random as it goes. `media show`: a camera or capture
+        // input opens as it is shown, and its reply waits on it. `media-playlist play`: a
+        // followed folder is read again as it starts (`check_folders`, `&mut`), so what it starts
+        // with is known only then. `media add`, `audio add`, `backdrop set`: the files are read
+        // as they are added. `media samples`: it writes the sample pictures first. `media input
+        // add|set`: the inputs are looked for as they are named (`input_typed`, `&mut`).
+        (Area::Media, 11),
         (Area::Themes, 18),
         (Area::Screens, 8),
         (Area::Timers, 7),

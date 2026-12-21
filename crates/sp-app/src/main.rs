@@ -723,11 +723,16 @@ fn ask_of_video(
     use home::VideoRequest;
     let before = live.settings;
     match request {
+        VideoRequest::Playing(on) if on == player.playing() => {}
         VideoRequest::TogglePause if player.playing() => {
             player.pause();
             showstate::emit("media.paused", serde_json::json!({"name": live.name}));
         }
-        VideoRequest::TogglePause => {
+        VideoRequest::Playing(false) => {
+            player.pause();
+            showstate::emit("media.paused", serde_json::json!({"name": live.name}));
+        }
+        VideoRequest::TogglePause | VideoRequest::Playing(true) => {
             player.play();
             showstate::emit("media.resumed", serde_json::json!({"name": live.name}));
         }
@@ -3898,6 +3903,10 @@ struct App {
     /// songs (`Show::version`), which presentation, and what it came to. Asked on every wake
     /// while the end of a song is marked or the copyright line shows on last slides.
     last_sung: std::cell::Cell<Option<(u64, usize, Option<end_mark::Last>)>>,
+    /// The songs a command's plan finds by their names while it is made (`App::perform`), so
+    /// that one refused for what a song holds is planned again from the song's file; `None`
+    /// at any other time.
+    songs_found: std::cell::RefCell<Option<Vec<usize>>>,
     options: Options,
     /// Wakes the event loop from other threads (the output thread, for a new live preview).
     waker: Option<LoopWaker>,
@@ -19551,6 +19560,7 @@ fn main() -> ExitCode {
         _control: control,
         show,
         last_sung: std::cell::Cell::new(None),
+        songs_found: std::cell::RefCell::new(None),
         sources,
         bible_slots,
         voxlive_slot,

@@ -4613,6 +4613,612 @@ fn video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_lin
     assert_eq!(bin.matches("PC (Wide)").count(), 2, "both tiles kept: {bin}");
 }
 
+/// A reply's words with every id in them (8-4-4-4-12 hexadecimal digits) put as `ID`: a media
+/// item's or a tile's, which are new in each run.
+fn ids_as_id(text: &str) -> String {
+    let is_id = |chars: &[char]| {
+        chars.len() == 36
+            && chars.iter().enumerate().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => *c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    while at < chars.len() {
+        if at + 36 <= chars.len() && is_id(&chars[at..at + 36]) {
+            out.push_str("ID");
+            at += 36;
+        } else {
+            out.push(chars[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// The `video` commands answer word for word as they always have, and leave the video's points,
+/// end and sound as they always did, with a video up and with an input tile behind the words.
+#[test]
+fn the_video_commands_answer_as_they_always_have() {
+    let name = "the_video_commands_answer_as_they_always_have";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Trim.mkv", 24) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    copy.ok(&["media", "show", "Trim"]);
+    let settled = |playing: bool| {
+        copy.wait_for("the video's length, and it playing or paused", Duration::from_secs(30), |_| {
+            let status = copy.sp(&["video", "status"]);
+            status.data["ends_at"].as_f64() == Some(24.0) && status.data["playing"].as_bool() == Some(playing)
+        });
+    };
+    settled(true);
+    // Each command with what it settles before it: the video playing, or paused.
+    let commands: &[(&[&str], Option<bool>)] = &[
+        (&["video", "status", "--layer", "announcements"], None),
+        (&["video", "play", "--layer", "announcements"], None),
+        (&["video", "mute", "on", "--layer", "announcements"], None),
+        (&["video", "--layer", "media", "play"], None),
+        (&["video", "play", "--layer", "stage"], None),
+        (&["video", "play", "--layer", "media", "--layer", "media"], None),
+        (&["video", "play"], Some(true)),
+        (&["video", "PLAY", "--layer", "media"], Some(true)),
+        (&["video", "pause"], Some(true)),
+        (&["video", "pause"], Some(false)),
+        (&["video", "seek"], None),
+        (&["video", "seek", "x"], None),
+        (&["video", "seek", "-3"], None),
+        (&["video", "seek", "99"], None),
+        (&["video", "seek", "10"], None),
+        (&["video", "seek", "12.34", "--layer", "media"], None),
+        (&["video", "loop"], None),
+        (&["video", "loop", "maybe"], None),
+        (&["video", "loop", "on"], None),
+        (&["video", "loop", "off"], None),
+        (&["video", "end"], None),
+        (&["video", "end", "zzz"], None),
+        (&["video", "end", "next"], None),
+        (&["video", "end", "clear"], None),
+        (&["video", "end", "stop"], None),
+        (&["video", "mute"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "off"], None),
+        (&["video", "starts-at"], None),
+        (&["video", "starts-at", "x"], None),
+        (&["video", "starts-at", "30"], None),
+        (&["video", "starts-at", "5"], None),
+        (&["video", "ends-at", "3"], None),
+        (&["video", "ends-at", "25"], None),
+        (&["video", "ends-at", "20"], None),
+        (&["video", "starts-at", "reset"], None),
+        (&["video", "ends-at", "reset"], None),
+        (&["video", "restart"], None),
+        (&["video", "zzz"], None),
+        (&["video"], None),
+        (&["video", "level", "90"], None),
+        (&["media", "show", "Lectern"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "off"], None),
+        (&["video", "mute"], None),
+        (&["video", "play"], None),
+        (&["video", "mute", "on", "--layer", "media"], None),
+    ];
+    let mut said = Vec::new();
+    for (words, playing) in commands {
+        if let Some(playing) = playing {
+            settled(*playing);
+        }
+        if words == &["video", "mute", "on"] && said.iter().any(|line: &String| line.starts_with("media show Lectern"))
+        {
+            copy.wait_for("the NDI item on screen", Duration::from_secs(15), |status| {
+                status["media_ndi_source"] == "PC (Lectern)"
+            });
+        }
+        let reply = copy.sp(words);
+        let mut line = format!("{} => ", words.join(" "));
+        match (&reply.ok, &reply.code) {
+            (true, _) => line.push_str("ok"),
+            (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
+        }
+        line.push_str(&format!(": {}", reply.text));
+        let mut data = reply.data.clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("state");
+        }
+        if !data.is_null() && data != serde_json::json!({}) {
+            line.push_str(&format!(" [data {data}]"));
+        }
+        // What is kept: the video's end and points, and its sound.
+        let status = copy.sp(&["video", "status"]).data;
+        let kept: Vec<String> = ["end_action", "starts_at", "ends_at", "muted"]
+            .iter()
+            .map(|key| format!("{key}={}", status[*key]))
+            .collect();
+        line.push_str(&format!(" | {}", kept.join(" ")));
+        said.push(ids_as_id(&line));
+    }
+    let expected: &[&str] = &[
+        "video status --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute on --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video --layer media play => failed: --layer comes after what the video is to do: video play --layer announcements | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer stage => failed: Which layer's video: --layer media or --layer announcements? | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer media --layer media => failed: Name one layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play => ok: The video is playing already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video PLAY --layer media => ok: The video is playing already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video pause => ok: Paused the video. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video pause => ok: The video is paused already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek x => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek -3 => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 99 => failed: The video is 24 seconds long. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 10 => ok: The video is at 10 seconds. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 12.34 --layer media => ok: The video is at 12.3 seconds. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop => failed: Say on or off. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop maybe => failed: Say on or off. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop on => ok: At the end: loop. The video starts again. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop off => ok: At the end: stop. The video stays on its last picture. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end zzz => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end next => ok: At the end: next. Next goes on, and the video is taken off. | end_action=\"next\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end clear => ok: At the end: clear. The video is taken off. | end_action=\"clear\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end stop => ok: At the end: stop. The video stays on its last picture. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute => failed: Say on or off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute on => ok: The video's sound is off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=true",
+        "video mute on => ok: The video's sound is off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=true",
+        "video mute off => ok: The video's sound is on. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at x => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at 30 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at 5 => ok: Starts at: 5.00 s. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 3 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 25 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 20 => ok: Ends at: 20.00 s. | end_action=\"stop\" starts_at=5.0 ends_at=20.0 muted=false",
+        "video starts-at reset => ok: Starts at: reset. | end_action=\"stop\" starts_at=0.0 ends_at=20.0 muted=false",
+        "video ends-at reset => ok: Ends at: reset. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video restart => ok: The video starts again. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video zzz => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video level 90 => ok: Every video's level is 90. [data {\"level\":90}] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "media show Lectern => ok: Showing Lectern. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute on => ok: The NDI item's sound is off. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute off => ok: The NDI item's sound is on. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute => failed: Say on or off. | end_action=null starts_at=null ends_at=null muted=null",
+        "video play => failed: No video is playing behind the words. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute on --layer media => ok: The NDI item's sound is off. | end_action=null starts_at=null ends_at=null muted=null",
+    ];
+    if said != expected {
+        panic!("the video commands answered otherwise:\n{said:#?}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A dry run of a media change changes nothing, and the real call then names in `data.changed`
+/// what the dry run named: an input tile renamed (the media bin's only rename), and a picture
+/// deleted from the bin while a service playlist shows it (named alone, removed, with its place).
+#[test]
+fn a_media_dry_run_changes_nothing_and_the_real_call_names_what_it_named() {
+    let Some(run) = Run::new("a_media_dry_run_changes_nothing_and_the_real_call_names_what_it_named") else {
+        return;
+    };
+    let picture = run.file("Sea.png");
+    write_png(&picture, [20, 60, 120]);
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media", "1", "in", "Sunday"]);
+    let seen = || (copy.ok(&["media", "--ids"]).data, copy.ok(&["playlist", "Sunday"]).data);
+    for (words, named) in [
+        (&["media", "input", "rename", "Lectern", "to", "Pulpit"][..], 0),
+        (&["media", "delete", "Sea.png", "--yes"], 1),
+    ] {
+        let before = seen();
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.ok(&dry);
+        assert_eq!(dry.data["dry_run"], "plan", "{words:?}: {:?}", dry.data);
+        assert_eq!(seen(), before, "{words:?}: the dry run changed nothing");
+        let real = copy.ok(words);
+        assert_eq!(dry.data["changed"], real.data["changed"], "{words:?}: {:?} / {:?}", dry.data, real.data);
+        let changed = real.data["changed"].as_array().cloned().unwrap_or_default();
+        assert_eq!(changed.len(), named, "{words:?}: {:?}", real.data);
+        if named == 1 {
+            assert_eq!(
+                (&changed[0]["kind"], &changed[0]["was"], &changed[0]["removed"]),
+                (&"media".into(), &1.into(), &true.into())
+            );
+        }
+        assert_ne!(seen().0, before.0, "{words:?}: the real call changed the bin");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// The media and audio commands answer word for word as they always have, in each shape and each
+/// refusal: whether done, the code, the words, the data and what is named as changed
+/// (`data.changed`), and the picture or video behind the words after each. A command that becomes
+/// a plan then that plan carried out must answer exactly so: this is held to the answers of the
+/// build before. (No track plays and no video is up here, so nothing waits on a sound output or a
+/// decoder.)
+#[test]
+fn the_media_and_audio_commands_answer_as_they_always_have() {
+    let Some(run) = Run::new("the_media_and_audio_commands_answer_as_they_always_have") else { return };
+    let pictures: Vec<String> = ["Olive.png", "Sky.png", "Sea.png"]
+        .iter()
+        .zip([[90, 110, 60], [40, 90, 200], [20, 60, 120]])
+        .map(|(name, rgb)| {
+            let path = run.file(name);
+            write_png(&path, rgb);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let sounds: Vec<String> = ["Prelude.wav", "Organ.wav"]
+        .iter()
+        .map(|name| {
+            let path = run.file(name);
+            write_wav(&path, 1);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let folder = run.file("Notices");
+    std::fs::create_dir_all(&folder).expect("a folder to follow");
+    let folder = folder.to_string_lossy().into_owned();
+    let root = run.root.to_string_lossy().into_owned();
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)|PC (Wide)")]);
+    let added: Vec<&str> = ["media", "add"].into_iter().chain(pictures.iter().map(String::as_str)).collect();
+    copy.ok(&added);
+    let added: Vec<&str> = ["audio", "add"].into_iter().chain(sounds.iter().map(String::as_str)).collect();
+    copy.ok(&added);
+    let commands: &[&[&str]] = &[
+        &["audio", "shuffle"],
+        &["audio", "shuffle", "maybe"],
+        &["audio", "shuffle", "on"],
+        &["audio", "shuffle", "off"],
+        &["audio", "through", "off"],
+        &["audio", "loop", "on"],
+        &["audio", "through", "on"],
+        &["audio", "loop", "off"],
+        &["audio", "loop", "on", "now"],
+        &["audio", "crossfade"],
+        &["audio", "crossfade", "13"],
+        &["audio", "crossfade", "2s"],
+        &["audio", "crossfade", "0"],
+        &["audio", "pause", "on", "off"],
+        &["audio", "pause", "maybe"],
+        &["audio", "pause", "on"],
+        &["audio", "pause", "off"],
+        &["audio", "pause"],
+        &["audio", "stop"],
+        &["audio", "stop", "now"],
+        &["audio", "volume"],
+        &["audio", "volume", "101"],
+        &["audio", "volume", "x"],
+        &["audio", "volume", "80"],
+        &["audio", "mute"],
+        &["audio", "mute", "on"],
+        &["audio", "mute", "on"],
+        &["audio", "mute", "off"],
+        &["audio", "mute", "off"],
+        &["audio", "seek"],
+        &["audio", "seek", "10"],
+        &["audio", "playlist"],
+        &["audio", "playlist", "new"],
+        &["audio", "playlist", "new", "audio"],
+        &["audio", "playlist", "new", "Walk-in"],
+        &["audio", "playlist", "use", "Nope"],
+        &["audio", "playlist", "use", "Walk-in"],
+        &["audio", "playlist", "rename", "Walk-in"],
+        &["audio", "playlist", "rename", "Nope", "to", "X"],
+        &["audio", "playlist", "rename", "Walk-in", "to", "Audio"],
+        &["audio", "playlist", "rename", "Walk-in", "to", "Gathering"],
+        &["audio", "track", "move", "Prelude", "to", "1"],
+        &["audio", "playlist", "use", "Audio"],
+        &["audio", "track", "move", "Prelude", "to", "3"],
+        &["audio", "track", "move", "Prelude", "to", "2"],
+        &["audio", "track", "move", "Prelude"],
+        &["audio", "track", "rename", "Organ"],
+        &["audio", "track", "rename", "Organ", "to", "Organ in G"],
+        &["audio", "track", "remove", "Nope"],
+        &["audio", "track", "remove", "Prelude"],
+        &["audio", "track"],
+        &["audio", "track", "zzz", "Organ in G"],
+        &["audio", "playlist", "delete", "Nope"],
+        &["audio", "playlist", "delete", "Gathering"],
+        &["audio", "playlist", "delete", "Audio"],
+        &["audio", "playlist", "delete", "Audio", "--yes"],
+        &["audio", "playlists"],
+        &["media-playlist", "new"],
+        &["media-playlist", "new", "Loop"],
+        &["media-playlist", "new", "loop"],
+        &["media-playlist", "add", "Olive.png"],
+        &["media-playlist", "add", "Nope", "to", "Loop"],
+        &["media-playlist", "add", "Olive.png", "to", "Nope"],
+        &["media-playlist", "add", "Olive.png", "to", "Loop"],
+        &["media-playlist", "add", "Olive.png", "to", "Loop"],
+        &["media-playlist", "add", "Olive.png", "Sky.png", "to", "Loop"],
+        &["media-playlist", "remove", "Sky.png", "from", "Loop"],
+        &["media-playlist", "remove", "Sky.png", "from", "Loop"],
+        &["media-playlist", "off", "Olive.png"],
+        &["media-playlist", "off", "Sea.png", "in", "Loop"],
+        &["media-playlist", "off", "Olive.png", "in", "Loop"],
+        &["media-playlist", "off", "Olive.png", "in", "Loop"],
+        &["media-playlist", "on", "Olive.png", "in", "Loop"],
+        &["media-playlist", "on", "Olive.png", "in", "Loop"],
+        &["media-playlist", "seconds", "Loop"],
+        &["media-playlist", "seconds", "Loop", "0"],
+        &["media-playlist", "seconds", "Nope", "10"],
+        &["media-playlist", "seconds", "Loop", "10"],
+        &["media-playlist", "seconds", "Loop", "usual"],
+        &["media-playlist", "item-seconds", "Olive.png", "in", "Loop"],
+        &["media-playlist", "item-seconds", "Sea.png", "in", "Loop", "5"],
+        &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "5"],
+        &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"],
+        &["media-playlist", "follow", "Loop"],
+        &["media-playlist", "follow", "Nope", "off"],
+        &["media-playlist", "follow", "Loop", "off"],
+        &["media-playlist", "follow", "Loop", &folder],
+        &["media-playlist", "follow", "Loop", "/no/such/folder"],
+        &["media-playlist", "follow", "Loop", "off"],
+        &["media-playlist", "stop"],
+        &["media-playlist", "stop", "now"],
+        &["media-playlist", "delete", "Loop"],
+        &["media-playlist", "delete", "Nope", "--yes"],
+        &["media", "set"],
+        &["media", "set", "Olive.png"],
+        &["media", "set", "Nope", "scaling=fill"],
+        &["media", "set", "Olive.png", "scaling=huge"],
+        &["media", "set", "Olive.png", "zoom=2"],
+        &["media", "set", "Olive.png", "loop=on"],
+        &["media", "set", "Olive.png", "scaling=fill"],
+        &["media", "set", "Olive.png", "fit=stretch"],
+        &["media", "next"],
+        &["media", "next"],
+        &["media", "previous"],
+        &["media", "prev"],
+        &["media", "back"],
+        &["media", "next", "zzz"],
+        &["media", "input", "add", "Lectern"],
+        &["media", "input", "rename", "Olive.png", "to", "X"],
+        &["media", "input", "rename", "Nope", "to", "X"],
+        &["media", "input", "rename", "Lectern", "to", "Pulpit"],
+        &["media", "input", "rename", "Pulpit", "to", "Pulpit"],
+        &["media", "input", "rename", "Pulpit"],
+        &["media", "input", "mute", "Lectern"],
+        &["media", "input", "mute", "Lectern", "maybe"],
+        &["media", "input", "mute", "Olive.png", "on"],
+        &["media", "input", "mute", "Lectern", "on"],
+        &["media", "input", "mute", "Lectern", "on"],
+        &["media", "input", "mute", "Lectern", "off"],
+        &["media", "move"],
+        &["media", "move", "Olive.png"],
+        &["media", "move", "Olive.png", "sideways"],
+        &["media", "move", "Olive.png", "earlier"],
+        &["media", "move", "Lectern", "later"],
+        &["media", "move", "Olive.png", "later"],
+        &["media", "move", "Olive.png", "to", "9"],
+        &["media", "move", "Olive.png", "to", "x"],
+        &["media", "move", "Olive.png", "to", "1"],
+        &["media", "move", "Lectern", "to", "2"],
+        &["backdrop", "clear"],
+        &["backdrop", "clear", "now"],
+        &["backdrop", "none"],
+        &["backdrop", "remove"],
+        &["media", "delete", "Sea.png"],
+        &["media", "delete", "1,9", "--yes"],
+        &["media", "delete", "Nope", "--yes"],
+        &["media", "delete", "Sea.png", "--yes"],
+        &["media-playlist", "delete", "Loop", "--yes"],
+        &["video", "play"],
+        &["video", "pause", "--layer", "announcements"],
+        &["video", "seek", "10"],
+        &["video", "seek"],
+        &["video", "mute", "on"],
+        &["video", "mute", "maybe"],
+        &["video", "loop", "on"],
+        &["video", "end", "next"],
+        &["video", "end", "zzz"],
+        &["video", "starts-at", "5"],
+        &["video", "ends-at", "here"],
+        &["video", "restart"],
+        &["video", "level"],
+        &["video", "level", "101"],
+        &["video", "level", "80"],
+        &["video", "level", "80", "--layer", "media"],
+        &["video", "level", "80", "90"],
+        &["video", "level", "--layer", "media"],
+        &["video", "level", "70%"],
+        &["video", "zzz"],
+    ];
+    let mut said = Vec::new();
+    for words in commands {
+        let reply = copy.sp(words);
+        let mut line = format!("{} => ", words.join(" ").replace(&root, "ROOT"));
+        match (&reply.ok, &reply.code) {
+            (true, _) => line.push_str("ok"),
+            (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
+        }
+        line.push_str(&format!(": {}", reply.text.replace(&root, "ROOT")));
+        // The state's token is new in each run.
+        let mut data = reply.data.clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("state");
+        }
+        if !data.is_null() && data != serde_json::json!({}) {
+            line.push_str(&format!(" [data {data}]"));
+        }
+        let behind = copy.status()["media"].clone();
+        line.push_str(&format!(" | behind the words: {behind}"));
+        said.push(ids_as_id(&line));
+    }
+    let expected: &[&str] = &[
+        "audio shuffle => usage: audio shuffle on|off | behind the words: null",
+        "audio shuffle maybe => usage: audio shuffle on|off | behind the words: null",
+        "audio shuffle on => ok: Tracks play in a random order, each once before any plays again. | behind the words: null",
+        "audio shuffle off => ok: Tracks play in order. | behind the words: null",
+        "audio through off => ok: Each track stops at its end. | behind the words: null",
+        "audio loop on => ok: The track playing plays again at its end (Play through is off, so it doesn't go on to the next). | behind the words: null",
+        "audio through on => ok: After a track, the next one plays, and after the last, the first. | behind the words: null",
+        "audio loop off => ok: The audio stops after the last track. | behind the words: null",
+        "audio loop on now => ok: The playlist goes round: after the last track, the first plays again. | behind the words: null",
+        "audio crossfade => usage: audio crossfade SECONDS   (0 to 12) | behind the words: null",
+        "audio crossfade 13 => usage: audio crossfade SECONDS   (0 to 12) | behind the words: null",
+        "audio crossfade 2s => ok: The next track fades in over the last 2 s of the one before. | behind the words: null",
+        "audio crossfade 0 => ok: No crossfade: each track starts as the one before ends. | behind the words: null",
+        "audio pause on off => usage: audio pause [on|off] | behind the words: null",
+        "audio pause maybe => usage: audio pause [on|off] | behind the words: null",
+        "audio pause on => failed: No track is playing or paused. | behind the words: null",
+        "audio pause off => failed: No track is playing or paused. | behind the words: null",
+        "audio pause => ok: Paused the audio, or played it on if it was paused. | behind the words: null",
+        "audio stop => ok: Stopped the audio. | behind the words: null",
+        "audio stop now => ok: Stopped the audio. | behind the words: null",
+        "audio volume => usage: audio volume 0-100 | behind the words: null",
+        "audio volume 101 => failed: The volume goes from 0 to 100, not 101. | behind the words: null",
+        "audio volume x => usage: audio volume 0-100 | behind the words: null",
+        "audio volume 80 => ok: Volume 80. | behind the words: null",
+        "audio mute => usage: audio mute on|off | behind the words: null",
+        "audio mute on => ok: Muted the audio. | behind the words: null",
+        "audio mute on => ok: The audio is muted already. | behind the words: null",
+        "audio mute off => ok: The audio is back, at volume 80. | behind the words: null",
+        "audio mute off => ok: The audio isn't muted. | behind the words: null",
+        "audio seek => failed: No track is playing or paused. | behind the words: null",
+        "audio seek 10 => failed: No track is playing or paused. | behind the words: null",
+        "audio playlist => usage: audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW | behind the words: null",
+        "audio playlist new => usage: audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW | behind the words: null",
+        "audio playlist new audio => failed: There is an audio playlist called audio already. | behind the words: null",
+        "audio playlist new Walk-in => ok: Made the audio playlist Walk-in. | behind the words: null",
+        "audio playlist use Nope => not_found: No audio playlist called “Nope”. [data {\"param\":\"audio_playlist\"}] | behind the words: null",
+        "audio playlist use Walk-in => ok: The Audio tab shows Walk-in; Add puts tracks there. | behind the words: null",
+        "audio playlist rename Walk-in => usage: audio playlist rename NAME to NEW | behind the words: null",
+        "audio playlist rename Nope to X => not_found: No audio playlist called “Nope”. [data {\"param\":\"audio_playlist\"}] | behind the words: null",
+        "audio playlist rename Walk-in to Audio => failed: There is an audio playlist called Audio already. | behind the words: null",
+        "audio playlist rename Walk-in to Gathering => ok: Renamed the audio playlist Walk-in to Gathering. | behind the words: null",
+        "audio track move Prelude to 1 => not_found: No track called “Prelude”. The Audio tab shows Gathering. [data {\"param\":\"track\"}] | behind the words: null",
+        "audio playlist use Audio => ok: The Audio tab shows Audio; Add puts tracks there. | behind the words: null",
+        "audio track move Prelude to 3 => failed: Audio has 2 tracks; a track can go at 1 to 2. | behind the words: null",
+        "audio track move Prelude to 2 => ok: Moved Prelude to place 2 in Audio. | behind the words: null",
+        "audio track move Prelude => usage: audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK | behind the words: null",
+        "audio track rename Organ => usage: audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK | behind the words: null",
+        "audio track rename Organ to Organ in G => ok: Renamed Organ to Organ in G in Audio. | behind the words: null",
+        "audio track remove Nope => not_found: No track called “Nope”. The Audio tab shows Audio. [data {\"param\":\"track\"}] | behind the words: null",
+        "audio track remove Prelude => ok: Took Prelude out of Audio; the sound file stays. | behind the words: null",
+        "audio track => usage: audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK | behind the words: null",
+        "audio track zzz Organ in G => usage: audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK | behind the words: null",
+        "audio playlist delete Nope => not_found: No audio playlist called “Nope”. [data {\"param\":\"audio_playlist\"}] | behind the words: null",
+        "audio playlist delete Gathering => ok: Deleted the audio playlist Gathering; the sound files stay. | behind the words: null",
+        "audio playlist delete Audio => failed: Audio is the only audio playlist; there is always one. | behind the words: null",
+        "audio playlist delete Audio --yes => failed: Audio is the only audio playlist; there is always one. | behind the words: null",
+        "audio playlists => ok:   1. Audio (1 tracks) [data [\"Audio (1 tracks)\"]] | behind the words: null",
+        "media-playlist new => usage: media-playlist new NAME | behind the words: null",
+        "media-playlist new Loop => ok: Made the media playlist Loop. | behind the words: null",
+        "media-playlist new loop => failed: There is a media playlist called loop already. | behind the words: null",
+        "media-playlist add Olive.png => usage: media-playlist add ITEM… to PLAYLIST   (media bin items by name; quote names with spaces) | behind the words: null",
+        "media-playlist add Nope to Loop => not_found: No media item called “Nope”. [data {\"param\":\"media_item\"}] | behind the words: null",
+        "media-playlist add Olive.png to Nope => not_found: No media playlist called “Nope”. [data {\"param\":\"media_playlist\"}] | behind the words: null",
+        "media-playlist add Olive.png to Loop => ok: Added to Loop: Olive.png. | behind the words: null",
+        "media-playlist add Olive.png to Loop => failed: Nothing changed: in Loop already. | behind the words: null",
+        "media-playlist add Olive.png Sky.png to Loop => ok: Added to Loop: Sky.png. | behind the words: null",
+        "media-playlist remove Sky.png from Loop => ok: Took out of Loop: Sky.png. | behind the words: null",
+        "media-playlist remove Sky.png from Loop => failed: Nothing changed: not in Loop. | behind the words: null",
+        "media-playlist off Olive.png => usage: media-playlist off ITEM… in PLAYLIST   (media bin items by name; quote names with spaces) | behind the words: null",
+        "media-playlist off Sea.png in Loop => failed: Sea.png isn't in the media playlist Loop. | behind the words: null",
+        "media-playlist off Olive.png in Loop => ok: Off in Loop (passed over when it plays): Olive.png. | behind the words: null",
+        "media-playlist off Olive.png in Loop => failed: Nothing changed: off in Loop already. | behind the words: null",
+        "media-playlist on Olive.png in Loop => ok: On again in Loop: Olive.png. | behind the words: null",
+        "media-playlist on Olive.png in Loop => failed: Nothing changed: on in Loop already. | behind the words: null",
+        "media-playlist seconds Loop => usage: media-playlist seconds PLAYLIST N|usual   (how long it shows each picture) | behind the words: null",
+        "media-playlist seconds Loop 0 => failed: An item's time is a whole number of seconds from 1 to 3600, or usual, not 0. | behind the words: null",
+        "media-playlist seconds Nope 10 => not_found: No media playlist called “Nope”. [data {\"param\":\"media_playlist\"}] | behind the words: null",
+        "media-playlist seconds Loop 10 => ok: Loop shows each picture for 10 seconds. | behind the words: null",
+        "media-playlist seconds Loop usual => ok: Loop shows each picture for 8 seconds. | behind the words: null",
+        "media-playlist item-seconds Olive.png in Loop => usage: media-playlist item-seconds ITEM… in PLAYLIST N|usual | behind the words: null",
+        "media-playlist item-seconds Sea.png in Loop 5 => failed: Sea.png isn't in the media playlist Loop. | behind the words: null",
+        "media-playlist item-seconds Olive.png in Loop 5 => ok: In Loop, shown for 5 seconds: Olive.png. | behind the words: null",
+        "media-playlist item-seconds Olive.png in Loop usual => ok: In Loop, shown for the playlist's 8 seconds again: Olive.png. | behind the words: null",
+        "media-playlist follow Loop => usage: media-playlist follow PLAYLIST FOLDER|off | behind the words: null",
+        "media-playlist follow Nope off => not_found: No media playlist called “Nope”. [data {\"param\":\"media_playlist\"}] | behind the words: null",
+        "media-playlist follow Loop off => ok: Loop no longer follows a folder. | behind the words: null",
+        "media-playlist follow Loop ROOT/files/Notices => ok: Loop follows Notices: its pictures and videos come and go with the folder's. | behind the words: null",
+        "media-playlist follow Loop /no/such/folder => failed: There is no folder /no/such/folder. | behind the words: null",
+        "media-playlist follow Loop off => ok: Loop no longer follows a folder. | behind the words: null",
+        "media-playlist stop => ok: Stopped the media playlist. | behind the words: null",
+        "media-playlist stop now => ok: Stopped the media playlist. | behind the words: null",
+        "media-playlist delete Loop => failed: This deletes the media playlist Loop (its pictures and videos stay in the bin). Add --yes to do it. | behind the words: null",
+        "media-playlist delete Nope --yes => not_found: No media playlist called “Nope”. [data {\"param\":\"media_playlist\"}] | behind the words: null",
+        "media set => usage: media set ITEM scaling=fit|fill|stretch loop=on|off | behind the words: null",
+        "media set Olive.png => usage: media set ITEM scaling=fit|fill|stretch loop=on|off | behind the words: null",
+        "media set Nope scaling=fill => not_found: No media item called “Nope”. [data {\"param\":\"media_item\"}] | behind the words: null",
+        "media set Olive.png scaling=huge => failed: scaling is fit, fill or stretch, not huge. | behind the words: null",
+        "media set Olive.png zoom=2 => failed: zoom isn't a media setting: scaling, loop. | behind the words: null",
+        "media set Olive.png loop=on => failed: Olive.png is a picture: loop is for videos. | behind the words: null",
+        "media set Olive.png scaling=fill => ok: Olive.png: filling the screen. | behind the words: null",
+        "media set Olive.png fit=stretch => ok: Olive.png: stretched to the screen. | behind the words: null",
+        "media next => ok: Showing Olive.png behind the words. | behind the words: \"Olive.png\"",
+        "media next => ok: Showing Sky.png behind the words. | behind the words: \"Sky.png\"",
+        "media previous => ok: Showing Olive.png behind the words. | behind the words: \"Olive.png\"",
+        "media prev => ok: Showing Sea.png behind the words. | behind the words: \"Sea.png\"",
+        "media back => ok: Showing Sky.png behind the words. | behind the words: \"Sky.png\"",
+        "media next zzz => ok: Showing Sea.png behind the words. | behind the words: \"Sea.png\"",
+        "media input add Lectern => ok: Added the video input PC (Lectern) to the media bin as Lectern (number 4). [data {\"id\":\"ID\",\"item\":\"Lectern\",\"number\":4,\"source\":\"PC (Lectern)\"}] | behind the words: \"Sea.png\"",
+        "media input rename Olive.png to X => failed: Olive.png isn’t a video input: media input works on the bin’s input tiles. | behind the words: \"Sea.png\"",
+        "media input rename Nope to X => not_found: No media item called “Nope”. [data {\"param\":\"media_item\"}] | behind the words: \"Sea.png\"",
+        "media input rename Lectern to Pulpit => ok: Lectern is called Pulpit now. [data {\"id\":\"ID\",\"item\":\"Pulpit\"}] | behind the words: \"Sea.png\"",
+        "media input rename Pulpit to Pulpit => ok: The tile is called Pulpit already. [data {\"id\":\"ID\",\"item\":\"Pulpit\"}] | behind the words: \"Sea.png\"",
+        "media input rename Pulpit => ok: Pulpit is called Lectern now. [data {\"id\":\"ID\",\"item\":\"Lectern\"}] | behind the words: \"Sea.png\"",
+        "media input mute Lectern => usage: media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off | behind the words: \"Sea.png\"",
+        "media input mute Lectern maybe => usage: media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off | behind the words: \"Sea.png\"",
+        "media input mute Olive.png on => failed: Olive.png isn’t a video input: media input works on the bin’s input tiles. | behind the words: \"Sea.png\"",
+        "media input mute Lectern on => ok: Lectern’s sound is muted now. [data {\"id\":\"ID\",\"item\":\"Lectern\",\"muted\":true}] | behind the words: \"Sea.png\"",
+        "media input mute Lectern on => ok: Lectern’s sound is muted already. [data {\"id\":\"ID\",\"item\":\"Lectern\",\"muted\":true}] | behind the words: \"Sea.png\"",
+        "media input mute Lectern off => ok: Lectern’s sound is heard now. [data {\"id\":\"ID\",\"item\":\"Lectern\",\"muted\":false}] | behind the words: \"Sea.png\"",
+        "media move => usage: media move ITEM earlier|later | media move ITEM to N | behind the words: \"Sea.png\"",
+        "media move Olive.png => usage: media move ITEM earlier|later | media move ITEM to N | behind the words: \"Sea.png\"",
+        "media move Olive.png sideways => usage: media move ITEM earlier|later | media move ITEM to N | behind the words: \"Sea.png\"",
+        "media move Olive.png earlier => failed: Olive.png is already first. | behind the words: \"Sea.png\"",
+        "media move Lectern later => failed: Lectern is already last. | behind the words: \"Sea.png\"",
+        "media move Olive.png later => ok: Olive.png is now number 2 in the media bin. [data [\"Sky.png\",\"Olive.png\",\"Sea.png\",\"Lectern\"]] | behind the words: \"Sea.png\"",
+        "media move Olive.png to 9 => failed: The media bin has 4 items; there is no place 9. | behind the words: \"Sea.png\"",
+        "media move Olive.png to x => usage: media move ITEM earlier|later | media move ITEM to N | behind the words: \"Sea.png\"",
+        "media move Olive.png to 1 => ok: Olive.png is now number 1 in the media bin. [data [\"Olive.png\",\"Sky.png\",\"Sea.png\",\"Lectern\"]] | behind the words: \"Sea.png\"",
+        "media move Lectern to 2 => ok: Lectern is now number 2 in the media bin. [data [\"Olive.png\",\"Lectern\",\"Sky.png\",\"Sea.png\"]] | behind the words: \"Sea.png\"",
+        "backdrop clear => ok: No backdrop: the screens are black when nothing is showing. [data {\"backdrop\":null}] | behind the words: \"Sea.png\"",
+        "backdrop clear now => ok: No backdrop: the screens are black when nothing is showing. [data {\"backdrop\":null}] | behind the words: \"Sea.png\"",
+        "backdrop none => ok: No backdrop: the screens are black when nothing is showing. [data {\"backdrop\":null}] | behind the words: \"Sea.png\"",
+        "backdrop remove => ok: No backdrop: the screens are black when nothing is showing. [data {\"backdrop\":null}] | behind the words: \"Sea.png\"",
+        "media delete Sea.png => failed: Deleting Sea.png from the media bin can't be undone. Add --yes to do it. | behind the words: \"Sea.png\"",
+        "media delete 1,9 --yes => not_found: There is no media item 9. Nothing was deleted. [data {\"given\":\"9\",\"param\":\"media_item\"}] | behind the words: \"Sea.png\"",
+        "media delete Nope --yes => not_found: No media item called “Nope”. [data {\"param\":\"media_item\"}] | behind the words: \"Sea.png\"",
+        "media delete Sea.png --yes => ok: Deleted Sea.png from the media bin (the file stays where it is). [data {\"changed\":[{\"id\":\"ID\",\"kind\":\"media\",\"name\":\"Sea.png\",\"removed\":true,\"was\":4}]}] | behind the words: null",
+        "media-playlist delete Loop --yes => ok: Deleted the media playlist Loop. | behind the words: null",
+        "video play => failed: No video is playing behind the words. | behind the words: null",
+        "video pause --layer announcements => failed: No video is playing on the Announcements layer. | behind the words: null",
+        "video seek 10 => failed: No video is playing behind the words. | behind the words: null",
+        "video seek => failed: No video is playing behind the words. | behind the words: null",
+        "video mute on => failed: No video is playing behind the words. | behind the words: null",
+        "video mute maybe => failed: No video is playing behind the words. | behind the words: null",
+        "video loop on => failed: No video is playing behind the words. | behind the words: null",
+        "video end next => failed: No video is playing behind the words. | behind the words: null",
+        "video end zzz => failed: No video is playing behind the words. | behind the words: null",
+        "video starts-at 5 => failed: No video is playing behind the words. | behind the words: null",
+        "video ends-at here => failed: No video is playing behind the words. | behind the words: null",
+        "video restart => failed: No video is playing behind the words. | behind the words: null",
+        "video level => ok: Every video's level: 100. [data {\"level\":100}] | behind the words: null",
+        "video level 101 => usage: video level [0-100] | behind the words: null",
+        "video level 80 => ok: Every video's level is 80. [data {\"level\":80}] | behind the words: null",
+        "video level 80 --layer media => failed: The level is every video's, on either layer: video level [0-100], without --layer. | behind the words: null",
+        "video level 80 90 => usage: video level [0-100] | behind the words: null",
+        "video level --layer media => failed: The level is every video's, on either layer: video level [0-100], without --layer. | behind the words: null",
+        "video level 70% => ok: Every video's level is 70. [data {\"level\":70}] | behind the words: null",
+        "video zzz => failed: No video is playing behind the words. | behind the words: null",
+    ];
+    if said != expected {
+        let lines: Vec<String> = said.iter().map(|line| format!("        {line:?},")).collect();
+        panic!("the media and audio commands answered:\n{}{}", lines.join("\n"), run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Settings › Keys from the command line: each change said, read back by `keys`, and kept with
 /// the settings as one made in the window is; the audio's pause as a switch.
 #[test]

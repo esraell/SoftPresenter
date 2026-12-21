@@ -5,11 +5,11 @@
 
 use serde_json::json;
 
-use crate::control::{Reply, find, find_media};
+use crate::control::{Reply, find};
 use crate::home::MediaRequest;
 use crate::ndi_in::{NdiView, Why};
 
-const USAGE: &str = "media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off";
+pub(crate) const USAGE: &str = "media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off";
 
 /// How an input comes in, as a word: `ndi`, or how its device is connected (`usb`, `card`,
 /// `builtin`, `other`).
@@ -178,15 +178,7 @@ impl crate::App {
     /// The media bin's tile for a video input, by its name or number: refused for a picture or
     /// a video.
     fn input_tile(&self, typed: &str) -> Result<(sp_model::Uuid, sp_model::MediaItem), String> {
-        let at = find_media(self.show.media(), typed)?;
-        let item = self.show.media()[at].clone();
-        if item.ndi.is_none() {
-            return Err(format!(
-                "{} isn\u{2019}t a video input: media input works on the bin\u{2019}s input tiles.",
-                item.name
-            ));
-        }
-        Ok((item.id, item))
+        crate::commands::media::input_tile(self.show.media(), typed)
     }
 
     /// Carries out a request as the window makes it, by its own handler.
@@ -236,7 +228,8 @@ impl crate::App {
         ))
     }
 
-    /// `media input add|set|rename|mute`.
+    /// `media input add|set`; `rename` and `mute` are carried out by plan and apply
+    /// (`commands::media`).
     pub(crate) fn ctl_media_input(&mut self, args: &[String]) -> Result<Reply, String> {
         let words = args.get(3..).unwrap_or_default();
         match args.get(2).map(|word| word.to_lowercase()).as_deref() {
@@ -295,41 +288,6 @@ impl crate::App {
                     .unwrap_or_default();
                 let renamed = if name == item.name { String::new() } else { format!(", named {name} after it") };
                 Ok(Reply::with(format!("{} shows {} now{renamed}.", item.name, source_name(&source)), data(&name)))
-            }
-            // The tile's name; left out, its input's own name again (as the rename field
-            // emptied).
-            Some("rename") if !words.is_empty() => {
-                let (item, name) = split_to(words).unwrap_or_else(|| (words.join(" "), String::new()));
-                let (id, item) = self.input_tile(&item)?;
-                self.media_request(MediaRequest::Rename(id, name));
-                let name = self
-                    .show
-                    .media()
-                    .iter()
-                    .find(|kept| kept.id == id)
-                    .map(|kept| kept.name.clone())
-                    .unwrap_or_default();
-                let data = json!({"item": name, "id": id.to_string()});
-                if name == item.name {
-                    return Ok(Reply::with(format!("The tile is called {name} already."), data));
-                }
-                Ok(Reply::with(format!("{} is called {name} now.", item.name), data))
-            }
-            // The input's sound, kept with its tile: whether it is heard when its input is up.
-            Some("mute") if words.len() >= 2 => {
-                let muted = match words.last().map(|word| word.to_lowercase()).as_deref() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    _ => return Err(USAGE.to_owned()),
-                };
-                let (id, item) = self.input_tile(&words[..words.len() - 1].join(" "))?;
-                let data = json!({"item": item.name, "id": id.to_string(), "muted": muted});
-                let said = |muted| if muted { "muted" } else { "heard" };
-                if item.ndi.as_ref().is_some_and(|ndi| ndi.muted == muted) {
-                    return Ok(Reply::with(format!("{}\u{2019}s sound is {} already.", item.name, said(muted)), data));
-                }
-                self.media_request(MediaRequest::NdiMute(id, muted));
-                Ok(Reply::with(format!("{}\u{2019}s sound is {} now.", item.name, said(muted)), data))
             }
             _ => Err(USAGE.to_owned()),
         }

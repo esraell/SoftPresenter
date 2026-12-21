@@ -20,6 +20,7 @@
 pub mod catalog;
 pub mod codes;
 pub mod ids;
+pub mod media;
 pub mod objects;
 pub mod perform;
 pub mod playlists;
