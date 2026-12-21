@@ -688,34 +688,34 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
     Ok((edit.0, edit.1, true))
 }
 
-/// After a song row's plan is refused, in a real call (never a dry run): the song it names read
-/// again if its file changed outside the app, as its own command always read it before looking
-/// inside it, so a group or arrangement added in the file is found. Whether it was read again,
-/// for the row to be planned once more (`App::perform`); a refusal that reading again can't
-/// change (no such song, the words' shape) reads nothing.
-pub(crate) fn read_again_after(shelf: &mut impl Shelf, parsed: &Parsed) -> bool {
-    let words = parsed.rest();
-    let typed = match parsed.spec.id {
-        "song.rename" => match split_at_word(words, "to") {
-            (song, Some(_)) => song.join(" "),
-            _ => return false,
-        },
-        "song.theme"
-        | "song.transition"
-        | "song.info-set"
-        | "song.loop"
-        | "song.words"
-        | "song.text-file"
-        | "song.arrangement.use"
-        | "song.arrangement.set"
-        | "song.arrangement.delete"
-        | "song.arrangement.chorus-after" => match words.first() {
-            Some(song) => song.clone(),
-            None => return false,
-        },
-        _ => return false,
-    };
-    shelf.song(&typed).is_ok_and(|at| shelf.read_again(at))
+/// After any planned row's plan is refused, in a real call (never a dry run): each song its
+/// words name (a param that is a song, `go SONG N` and `song rename SONG to TITLE` alike) read
+/// again if its file changed outside the app, as finding it by its name reads it
+/// (`App::find_song`), so what the file gained (a group, an arrangement, a slide) is found.
+/// Whether one was read again, for the row to be planned once more (`App::perform`); a song not
+/// found, or one whose file is as it was, reads nothing.
+pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed) -> bool {
+    use super::catalog::{Kind, Param};
+    let Ok(params) = super::structured::params_of(parsed.spec, &parsed.words) else { return false };
+    let mut named = Vec::new();
+    for param in parsed.spec.params {
+        let mut param = param;
+        while let Param::Optional(inner) | Param::AfterKey(inner) = param {
+            param = *inner;
+        }
+        if let Param::Name { key, of: Kind::Song } = param
+            && let Some(typed) = params.get(*key).and_then(Value::as_str)
+        {
+            named.push(typed.to_owned());
+        }
+    }
+    let mut read = false;
+    for typed in named {
+        if let Ok(at) = shelf.song(&typed) {
+            read |= shelf.read_again(at);
+        }
+    }
+    read
 }
 
 pub(crate) const ARRANGEMENT_USAGE: &str = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
@@ -1907,8 +1907,8 @@ mod tests {
 
     /// A song row refused for what its song holds, in a real call: the song is read again when
     /// its file changed outside the app, as its command read it before looking inside it, and the
-    /// row planned once more finds what the file added. A refusal reading again can't change,
-    /// and a row that never reads its song again, read nothing.
+    /// row planned once more finds what the file added. Every planned row that names a song
+    /// finds it so; a row that names none, or a song that isn't there, reads nothing.
     #[test]
     fn a_song_refused_for_what_it_holds_is_read_again_and_planned_once_more() {
         let mut bench = a_bench();
@@ -1924,22 +1924,43 @@ mod tests {
         bench.outside.push((RIVER, Arc::new(outside)));
         let use_it = parsed(&["song", "arrangement", "River", "use", "Evening"]);
         assert!(plan_on(&bench, &use_it).is_err(), "not in River as the app has it");
-        assert!(read_again_after(&mut bench, &use_it), "River's file changed outside the app");
+        assert!(read_again_named(&mut bench, &use_it), "River's file changed outside the app");
         let planned = plan_on(&bench, &use_it).expect("found once River is read again");
         apply_on(&mut bench, planned, command(&use_it)).expect("carried out");
         assert_eq!(song(&bench, RIVER).arrangement, Some(evening));
         // Nothing has changed outside since: nothing new is read.
-        assert!(!read_again_after(&mut bench, &use_it));
+        assert!(!read_again_named(&mut bench, &use_it));
+        // Each planned row that names a song finds it to read again.
+        let file = std::env::temp_dir().join("words.txt").to_string_lossy().into_owned();
+        for words in [
+            &["song", "rename", "River", "to", "Rivers"][..],
+            &["song", "theme", "River", "Dark"],
+            &["song", "transition", "River", "cut"],
+            &["song", "info", "River", "artist=Ann"],
+            &["song", "loop", "River", "on"],
+            &["song", "words", "River", "[Verse 1]\nNew"],
+            &["song", "text", "River", file.as_str()],
+            &["song", "arrangement", "River", "set", "Short", "Chorus"],
+            &["song", "arrangement", "River", "delete", "Short"],
+            &["song", "arrangement", "River", "chorus-after"],
+            &["song", "delete", "River", "--yes"],
+            &["song", "keep", "River"],
+            &["catalog", "keep-mine", "River"],
+        ] {
+            bench.read_again.clear();
+            let words = parsed(words);
+            assert!(words.spec.run.is_some(), "{}", words.spec.id);
+            read_again_named(&mut bench, &words);
+            assert_eq!(bench.read_again, [RIVER], "{}", words.spec.id);
+        }
         for words in [
             &["song", "arrangement", "Nowhere", "use", "Evening"][..],
-            &["song", "rename", "River"],
             &["library", "add", "River", "to", "Youth"],
-            &["catalog", "keep-mine", "Morning"],
-            &["song", "keep", "River"],
+            &["library", "remove", "River", "from", "Youth"],
         ] {
-            let before = bench.read_again.len();
-            assert!(!read_again_after(&mut bench, &parsed(words)), "{words:?}");
-            assert_eq!(bench.read_again.len(), before, "{words:?}: nothing read again");
+            bench.read_again.clear();
+            assert!(!read_again_named(&mut bench, &parsed(words)), "{words:?}");
+            assert!(bench.read_again.is_empty(), "{words:?}: nothing read again");
         }
     }
 
