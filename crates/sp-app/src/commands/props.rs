@@ -14,7 +14,6 @@
 use serde_json::{Value, json};
 use sp_model::{ShowAction, Uuid};
 
-use super::codes::Code;
 use super::ids::find;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
@@ -322,14 +321,7 @@ pub(crate) fn as_found<T: PartialEq + std::fmt::Debug>(now: &[T], found: &[T]) -
 
 /// A plan refused because `what`, a thing of this kind, changed since it was made.
 pub(crate) fn gone_stale(what: &str, kind: &str) -> Refusal {
-    let text = tf(
-        "control.plan.moved",
-        "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
-        &[("what", what)],
-    );
-    let mut reply = Reply::refused(Code::Changed, text);
-    reply.put("moved", json!([kind]));
-    Refusal(reply)
+    Refusal::moved(kind, what)
 }
 
 /// A change to the list of props, made: the Props tab's Rename, Duplicate and settings and the

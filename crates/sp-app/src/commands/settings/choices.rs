@@ -10,9 +10,8 @@
 use serde_json::{Value, json};
 use sp_model::{EndLook, Theme, Transition};
 
-use super::moved;
 use crate::commands::codes::Code;
-use crate::commands::perform::Outcome;
+use crate::commands::perform::{Outcome, Refusal};
 use crate::control::Reply;
 use crate::home::{HomeState, SlideView};
 use crate::i18n::{Choice, t, tf};
@@ -517,13 +516,13 @@ pub(crate) fn plan_on(desk: &impl Desk, words: &[String]) -> Result<Planned, Str
 pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
     let Planned { asked, theme } = planned;
     let Some(state) = desk.state() else {
-        return Err(crate::commands::perform::Refusal::of("The app isn't ready.".to_owned(), "settings"));
+        return Err(Refusal::of("The app isn't ready.".to_owned(), "settings"));
     };
     if let Some(set) = asked.sets.iter().find(|set| set.to.now(desk, state) != set.was) {
-        return Err(moved(set.to.name(), set.to.name()));
+        return Err(Refusal::moved(set.to.name(), set.to.name()));
     }
     if theme.is_some_and(|theme| desk.main_theme().map(|now| now.id) != Some(theme.id)) {
-        return Err(moved("end_look", "end_look"));
+        return Err(Refusal::moved("end_look", "end_look"));
     }
     give(desk, asked.sets);
     Ok(reply(&asked.said))
@@ -532,7 +531,6 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::perform::Refusal;
     use crate::commands::resolve::resolve;
 
     /// The window's choices, the main theme and the app's language, without the app. `redrawn`:

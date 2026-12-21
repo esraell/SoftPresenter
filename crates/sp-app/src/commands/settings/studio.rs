@@ -13,7 +13,6 @@
 
 use serde_json::{Value, json};
 
-use super::moved;
 use crate::atem::{self, Atem};
 use crate::commands::perform::{Outcome, Refusal};
 use crate::i18n::{t, tf};
@@ -85,7 +84,7 @@ pub(crate) fn plan_switcher(atem: &Atem, args: &[String]) -> Result<Switcher, St
 pub(crate) fn apply_desk(mixer: &mut Connection, planned: Desk) -> Outcome {
     let Desk { change, now, kept: was } = planned;
     if desk_now(mixer, &change) != now || kept(mixer, &change) != was {
-        return Err(moved("mixer", t("control.plan.mixer.settings", "What is kept about the mixer")));
+        return Err(Refusal::moved("mixer", t("control.plan.mixer.settings", "What is kept about the mixer")));
     }
     mixer::carry_out(mixer, change).map_err(|text| Refusal::of(text, "mixer"))
 }
@@ -94,7 +93,7 @@ pub(crate) fn apply_desk(mixer: &mut Connection, planned: Desk) -> Outcome {
 pub(crate) fn apply_switcher(atem: &mut Atem, planned: Switcher) -> Outcome {
     let Switcher { change, now } = planned;
     if switcher_now(atem, &change) != now {
-        return Err(moved("atem", t("control.plan.atem.settings", "What is kept about the ATEM")));
+        return Err(Refusal::moved("atem", t("control.plan.atem.settings", "What is kept about the ATEM")));
     }
     atem::carry_out(atem, change).map_err(|text| Refusal::of(text, "atem"))
 }

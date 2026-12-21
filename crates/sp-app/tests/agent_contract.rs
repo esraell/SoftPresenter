@@ -1034,9 +1034,8 @@ fn a_request_id_is_echoed_back() {
 /// §4.5, the policy kind: `sp --dry-run` answers which command it is, what it changes and
 /// whether undo takes it back, and changes nothing; a refusal in a dry run (a name that isn't
 /// there) is the real call's, with the same code and exit. What exactly a change would make
-/// needs the change planned apart from made, built so far for the playlist, song and library
-/// changes and the show's live moves (the plan kind, below); any other command's reply says
-/// which kind of dry run it was: `"dry_run": "policy"`.
+/// needs the change planned apart from made, as it is for the rows on plan and apply (the plan
+/// kind, below); any other command's reply says which kind of dry run it was: `"dry_run": "policy"`.
 #[test]
 fn dry_run_says_what_would_change_and_changes_nothing() {
     let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };

@@ -6,7 +6,6 @@
 
 use serde_json::{Value, json};
 
-use super::moved;
 use crate::commands::perform::Outcome;
 use crate::control::Reply;
 use crate::control::show_keys::{USAGE, action_of, click_words, entry, key_of, layout_of, layout_word};
@@ -311,7 +310,7 @@ pub(crate) fn plan_on(state: &HomeState, args: &[String]) -> Result<Planned, Str
 pub(crate) fn apply_on(state: &mut HomeState, planned: Planned) -> Outcome {
     let click = (state.slide_click(), state.slide_click_chosen.is_some());
     if state.keys != planned.table || click != (planned.click, planned.chosen) {
-        return Err(moved("keys", t("control.plan.keys.table", "What the keys do")));
+        return Err(crate::commands::perform::Refusal::moved("keys", t("control.plan.keys.table", "What the keys do")));
     }
     Ok(carry_out(state, planned.change))
 }

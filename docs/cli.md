@@ -257,7 +257,7 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     theme or stage layout made has no `id` there, and a theme or layout given a new template,
     version or object no `rev`. Props have no revision and are never named.
 
-    The live values are planned too, and with what feeds and sends them: `value add`, `edit`, `set`,
+    The live values are planned too, with what feeds and sends them: `value add`, `edit`, `set`,
     `set-many`, `clear`, `next`, `prev`, `current` and `remove`, `source add`, `edit`,
     `remove`, `pause` and `resume`, `output add`, `set`, `remove`, `pause` and `resume`, `prop
     link` and `theme link`; the updater's `update agree`, `cancel` and `daily`; and `remote

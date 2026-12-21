@@ -15,7 +15,6 @@
 
 use serde_json::{Map, Value, json};
 
-use super::moved;
 use crate::commands::perform::{Outcome, Refusal};
 use crate::control::{Reply, VOXLIVE_LOOK_USAGE, find, setting_value};
 use crate::i18n::{t, tf};
@@ -274,7 +273,7 @@ pub(super) fn apply_on(app: &mut App, planned: Planned, command: &str) -> Outcom
             "voxlive" => "VoxLive",
             other => other,
         };
-        return Err(moved(command, what));
+        return Err(Refusal::moved(command, what));
     }
     carry_out(app, planned.change).map_err(|text| Refusal::of(text, command))
 }

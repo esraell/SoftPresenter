@@ -12,13 +12,10 @@
 //! What a plan says of a setting is what the command that reads it (`settings`, `keys`, `mixer`) says to
 //! whoever may change it. Nothing here opens a connection, reads a file or asks the system.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::codes::Code;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
-use crate::control::Reply;
-use crate::i18n::tf;
 
 pub(crate) mod choices;
 pub(crate) mod keys;
@@ -120,17 +117,4 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         Planned::Atem(planned) => studio::apply_switcher(&mut app.gear.atem, planned),
         Planned::Service(planned) => services::apply_on(app, planned, command),
     }
-}
-
-/// The refusal of a plan when what it was found against has moved since: `changed`, naming the
-/// part to look at again.
-fn moved(part: &str, what: &str) -> Refusal {
-    let text = tf(
-        "control.plan.moved",
-        "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
-        &[("what", what)],
-    );
-    let mut reply = Reply::refused(Code::Changed, text);
-    reply.put("moved", json!([part]));
-    Refusal(reply)
 }

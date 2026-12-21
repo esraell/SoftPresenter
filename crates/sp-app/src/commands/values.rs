@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use sp_model::values::LiveValue;
 use sp_model::{Object, Slide, Theme, Uuid};
 
-use super::codes::Code;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
 use crate::control::Reply;
@@ -274,14 +273,7 @@ impl ValuePlan {
 /// Refused, and nothing done, because `name` isn't as it was found when this was planned:
 /// `changed`, saying of what kind (`part`) it is in `data.moved`.
 pub(crate) fn moved(name: &str, part: &str) -> Reply {
-    let text = tf(
-        "control.plan.moved",
-        "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
-        &[("what", name)],
-    );
-    let mut reply = Reply::refused(Code::Changed, text);
-    reply.put("moved", json!([part]));
-    reply
+    Refusal::moved(part, name).0
 }
 
 /// Who a plan is made for: whoever a dry run is for, else who the command being carried out came
@@ -573,10 +565,16 @@ fn value_set(store: &mut LiveValues, planned: ValuePlan, now: u64) -> Result<(Re
     Ok((reply, None))
 }
 
+/// Whether a thing is still as a plan found it, one with a number that isn't one (NaN) too
+/// (`props::as_found`).
+fn same<T: PartialEq + std::fmt::Debug>(now: &T, found: &T) -> bool {
+    super::props::as_found(std::slice::from_ref(now), std::slice::from_ref(found))
+}
+
 /// Puts a prop's slide as planned: saved, and can be undone; a prop on screen shows it at once.
 fn link_prop(state: &mut crate::home::HomeState, link: PropLink) -> Reply {
     let PropLink { at, id, name, was, now, object, links } = link;
-    if !state.props.get(at).is_some_and(|prop| prop.id == id && prop.name == name && prop.slide == was) {
+    if !state.props.get(at).is_some_and(|prop| prop.id == id && prop.name == name && same(&prop.slide, &was)) {
         return moved(&name, "prop");
     }
     if now != was {
@@ -592,7 +590,8 @@ fn link_theme(themes: &mut [Theme], link: ThemeLink) -> Reply {
     let (at, index, own) = link.at;
     let found = themes.get_mut(at).filter(|theme| theme.id == link.ids.0);
     let template = found.and_then(|theme| theme.templates.get_mut(index)).filter(|found| found.id == link.ids.1);
-    let object = template.and_then(|template| template.objects.get_mut(own)).filter(|object| **object == link.was);
+    let object =
+        template.and_then(|template| template.objects.get_mut(own)).filter(|object| same(&**object, &link.was));
     let Some(object) = object else { return moved(&link.names.0, "theme") };
     let said = follows(&object_name(&link.now), &link_words(&link.now));
     *object = link.now;
