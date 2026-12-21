@@ -11013,6 +11013,13 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
     assert_eq!(open(&copy.status()), before, "what the window has open");
     let said = copy.ok(&["status"]).text;
     assert!(said.contains("Next: John 3:17"), "{said}");
+    // The playlist's copy of the passage is marked as the one on screen, as before; a page aims
+    // Next at it then, and it goes on verse by verse too.
+    assert_eq!(copy.status()["live"]["item"], 2);
+    copy.ok(&["next", "--aim", "2"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["previous"]);
+    copy.assert_live("John 3:1-36", 16);
     copy.ok(&["next"]);
     copy.assert_live("John 3:1-36", 17);
     copy.ok(&["next", "--aim", "Beta"]);

@@ -2435,6 +2435,23 @@ fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, 
     }
 }
 
+/// Looks a passage up for a command and puts it in one of the Bible page's places, which it
+/// returns: not the one on screen, nor, with neither on screen, the one with a verse the operator
+/// has lined up for Enter; one that has to give way is lined up no more. `None`, with the page's
+/// message why, when there is no such passage.
+fn look_up_for_a_command(show: &mut Show, state: &mut HomeState, reference: &str) -> Option<usize> {
+    let slots = state.bible.slots?;
+    let on_screen = show.live().map(|at| at.presentation).filter(|at| slots.contains(at));
+    let lined_up = state.lined_up_passage();
+    state.bible.lookup = reference.to_owned();
+    state.bible.look_up_from_control(on_screen.or(lined_up));
+    let (slot, passage) = state.bible.pending.take()?;
+    state.place_taken(slot);
+    let asked = state.bible.asked_slides(slot);
+    place_passage(show, slot, passage, asked);
+    Some(slot)
+}
+
 /// What a key does to a slide picked (`running::pick_key`) while it is set to `action`, as the
 /// prototype has it: only Next and Previous touch the pick. → doing Next moves it on; any other
 /// key doing Next takes it, as Space and Enter do, since Next starts what is lined up when
@@ -4620,11 +4637,15 @@ impl App {
             if matches!(command, Command::First | Command::Last) && running.home_state.song_report_from.is_none() {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
             }
-            // Only Next and Previous go on with a reading a command put up (`HomeState::reads_on`).
+            // A reading a command put up (`HomeState::reads_on`) ends with a slide of anything else.
+            let reading = running.home_state.reading.map(|reading| reading.slot);
             match command {
-                Command::GoTo(_) | Command::GoToStep { .. } | Command::First | Command::Last => {
+                Command::GoTo(sp_engine::SlideRef { presentation, .. }) | Command::GoToStep { presentation, .. }
+                    if reading != Some(presentation) =>
+                {
                     running.home_state.reading = None;
                 }
+                Command::First | Command::Last => running.home_state.reading = None,
                 Command::Select(_) => {
                     if let Some(reading) = running.home_state.reading.as_mut() {
                         reading.song_chosen = true;
@@ -7340,6 +7361,12 @@ impl App {
                 .filter(|at| matches!(stops[*at], running::Stop::Song { at, .. } if at == presentation))
                 .collect()
         }
+    }
+
+    /// Home and End, `first` and `last` (see `HomeState::end_command`).
+    pub(crate) fn go_to_end(&mut self, last: bool) {
+        let Some(running) = self.running.as_ref() else { return };
+        self.apply(vec![running.home_state.end_command(&self.show, last)]);
     }
 
     /// Next (`forward`) or Previous, from a key, the menu or the command line: the keys act on
@@ -16143,13 +16170,13 @@ impl App {
             | KeyAction::ClearAudio
             | KeyAction::ClearMessages
             | KeyAction::HideWords
-            | KeyAction::ShowAgain
-            | KeyAction::First
-            | KeyAction::Last => {
+            | KeyAction::ShowAgain => {
                 if let Some(command) = action_command(action) {
                     self.apply(vec![command]);
                 }
             }
+            KeyAction::First => self.go_to_end(false),
+            KeyAction::Last => self.go_to_end(true),
             // What Enter puts on screen: the slide picked, else the open item from its first slide.
             KeyAction::ShowSelected => self.enter_key(),
             // The window's own, each as the control it stands for (`window_key_action`).
@@ -17702,6 +17729,11 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
                     let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
                     place_passage(&mut self.show, slot, passage, asked);
+                    if let Some(state) = self.running.as_mut().map(|running| &mut running.home_state)
+                        && state.reading.is_some_and(|reading| reading.slot == slot)
+                    {
+                        state.reading = None;
+                    }
                     // A slide of a playlist's passage clicked goes on screen once the passage is in
                     // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
                     let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -21313,7 +21345,9 @@ mod tests {
                 }
                 return;
             }
-            if let Some(command) = action_command(action) {
+            if matches!(action, KeyAction::First | KeyAction::Last) {
+                self.show.apply(self.state.end_command(&self.show, action == KeyAction::Last));
+            } else if let Some(command) = action_command(action) {
                 self.show.apply(command);
             } else if action == KeyAction::ShowSelected {
                 self.enter();
@@ -24281,6 +24315,78 @@ mod tests {
         assert_eq!(keyboard.show.cursor(), None, "John 3:16's place in the place is let go of");
         assert_eq!(keyboard.state.cleared_verse(&keyboard.show), None);
         keyboard
+    }
+
+    /// The Service view with a playlist listed, and the second slide of one of its passages
+    /// (John 3:1-3) lined up for Enter by a click, slides being shown with a double-click
+    /// (`pick_passage_slide` in `home/slides.rs`); and that slide.
+    fn a_playlists_verse_lined_up() -> (Keyboard, Uuid) {
+        let state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
+        let mut keyboard = Keyboard::new(state);
+        keyboard.state.bible.lookup = "John 3:1-3".to_owned();
+        keyboard.state.bible.look_up(Some(0));
+        let saved = keyboard.state.bible.saved().expect("a passage to keep");
+        keyboard.state.bible.open_saved(&saved, Some(0), home::SlidesOf::Passage);
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
+        super::place_passage(&mut keyboard.show, slot, passage, None);
+        keyboard.show.apply(Command::Select(slot));
+        keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 1 }, false);
+        let slide = keyboard.show.presentations()[slot].slide(1).expect("a second verse").1.id;
+        (keyboard, slide)
+    }
+
+    #[test]
+    fn a_passage_a_command_looks_up_never_takes_the_place_of_a_verse_lined_up_for_enter() {
+        let (mut keyboard, verse) = a_playlists_verse_lined_up();
+        super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("looked up");
+        keyboard.press(Key::Named(NamedKey::Enter));
+        let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+        assert_eq!(shown, Some(verse), "Enter puts the verse lined up on screen: {:?}", live_name(&keyboard));
+
+        // Kept with the Edit view open too, for when it is closed.
+        let (mut keyboard, verse) = a_playlists_verse_lined_up();
+        keyboard.state.editing =
+            super::EditDraft::of(&keyboard.show, sp_engine::SlideRef { presentation: 0, slide: 0 });
+        super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("looked up");
+        keyboard.state.editing = None;
+        let kept = keyboard.state.pick(&keyboard.show).expect("still lined up");
+        let slide = keyboard.show.presentations()[kept.presentation].slide(kept.slide).expect("there").1.id;
+        assert_eq!(slide, verse);
+
+        // With the other place on screen, the one lined up gives way, and is lined up no more.
+        let (mut keyboard, _) = a_playlists_verse_lined_up();
+        let lined_up = keyboard.state.pick(&keyboard.show).expect("lined up").presentation;
+        let up = super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("one");
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: up, slide: 15 }));
+        assert!(keyboard.state.pick(&keyboard.show).is_some(), "still lined up as the reading goes up");
+        let next = super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117").expect("two");
+        assert_eq!(next, lined_up);
+        assert_eq!(keyboard.state.pick(&keyboard.show), None);
+        keyboard.press(Key::Named(NamedKey::Enter));
+        assert_eq!(keyboard.live(), Some((up, 15)), "Enter puts nothing never lined up on screen");
+    }
+
+    /// Home and End stay in a reading a command put up, in the Service and Bible views, until a
+    /// song is chosen; with none, they are the song chosen's as ever.
+    #[test]
+    fn home_and_end_stay_in_a_reading_a_command_put_up() {
+        for bible_open in [false, true] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open, ..home::HomeState::default() });
+            keyboard.show.apply(Command::Select(1));
+            let slot =
+                super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("made");
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: slot, slide: 15 }));
+            keyboard.state.reading = Some(home::Reading { slot, song_chosen: false });
+            keyboard.press(Key::Named(NamedKey::Home));
+            assert_eq!(keyboard.live(), Some((slot, 0)), "bible view {bible_open}");
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((slot, 35)), "bible view {bible_open}");
+            keyboard.state.reading = Some(home::Reading { slot, song_chosen: true });
+            keyboard.press(Key::Named(NamedKey::Home));
+            assert_eq!(keyboard.live(), Some((1, 0)), "the song chosen since");
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((1, 2)));
+        }
     }
 
     #[test]

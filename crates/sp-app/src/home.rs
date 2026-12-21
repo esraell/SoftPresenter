@@ -504,8 +504,8 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
-    /// The reading a command put on screen (`bible REFERENCE --show`), until a slide is put on
-    /// screen any other way than by Next and Previous.
+    /// The reading a command put on screen (`bible REFERENCE --show`), until a slide of anything
+    /// else, or an item of the playlist, is put on screen.
     pub reading: Option<Reading>,
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
@@ -2804,6 +2804,53 @@ impl HomeState {
             && !open.is_some_and(|open| holds.contains(&open))
     }
 
+    /// What Home and End, `first` and `last` do: the song chosen's first or last slide, or, while a
+    /// reading a command put up is on screen and no song has been chosen since, the reading's.
+    pub fn end_command(&self, show: &Show, last: bool) -> Command {
+        self.reading
+            .filter(|reading| !reading.song_chosen)
+            .filter(|reading| show.live().is_some_and(|live| live.presentation == reading.slot))
+            .and_then(|reading| {
+                let slides = show.presentations().get(reading.slot)?.slide_count();
+                let slide = if last { slides.checked_sub(1)? } else { 0 };
+                Some(Command::GoTo(SlideRef { presentation: reading.slot, slide }))
+            })
+            .unwrap_or(if last { Command::Last } else { Command::First })
+    }
+
+    /// The Bible page's place holding a playlist's passage with a slide lined up in the Service
+    /// view, waiting for Enter there: another passage put in it would go on screen instead.
+    pub fn lined_up_passage(&self) -> Option<usize> {
+        let picked = self.picked.as_ref().filter(|picked| picked.passage.is_none())?;
+        self.bible.slots.is_some_and(|slots| slots.contains(&picked.at.presentation)).then_some(picked.at.presentation)
+    }
+
+    /// Another passage takes this place of the Bible page's for a command: the verse lined up in
+    /// it goes, never to be put on screen by Enter as a verse of the new one, and so does the
+    /// reading that was there.
+    pub fn place_taken(&mut self, slot: usize) {
+        if self.lined_up_passage() == Some(slot) {
+            self.picked = None;
+        }
+        self.reading = self.reading.filter(|reading| reading.slot != slot);
+    }
+
+    /// Why a command's passage is refused now, in words for a page (in the app's language) or for
+    /// the command line: a Bible slide is open in the editor.
+    pub fn passage_refused(&self, remote: bool) -> Option<String> {
+        use crate::i18n::{Language, current, with_language};
+        let language = if remote { current() } else { Language::English };
+        self.editing_a_passage().then(|| {
+            with_language(language, || {
+                t(
+                    "remote.refused.passage_editing",
+                    "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.",
+                )
+                .to_owned()
+            })
+        })
+    }
+
     /// Whether the slide open in the editor is one of the Bible page's two places: another passage
     /// put there would take the slide away from under the draft.
     pub fn editing_a_passage(&self) -> bool {
@@ -3178,6 +3225,7 @@ impl HomeState {
     pub fn show_from_item(&mut self, item: Option<usize>) {
         self.song_report_from = Some(item);
         if item.is_some() {
+            self.reading = None;
             self.live_item = item;
         }
     }
@@ -3294,10 +3342,10 @@ impl HomeState {
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
     /// another view asked for), or its draft has gone without that. Go to the Slide on Screen,
     /// a find result opened, an import that has finished, a new song, Reflow and a song of the
-    /// song catalog all put the draft away to show something else. From that moment the window is not in the Edit view
-    /// ([`HomeState::edit_kind`]), so the keys that run the show act at once; the app closes
-    /// what is left of the editor after the next drawing, or from its idle loop when the
-    /// window isn't being drawn.
+    /// song catalog all put the draft away to show something else. From that moment the window
+    /// is not in the Edit view ([`HomeState::edit_kind`]), so the keys that run the show act at
+    /// once; the app closes what is left of the editor after the next drawing, or from its idle
+    /// loop when the window isn't being drawn.
     pub fn theme_editor_is_left(&self) -> bool {
         self.theme_edit.as_ref().is_some_and(|edit| edit.leave || self.editing.is_none())
     }
@@ -19901,7 +19949,8 @@ mod tests {
         let mut state = HomeState::default();
         state.bible.slots = Some([2, 3]);
         assert_eq!(press_edit_key(&ctx, &show, &mut state), Some(0), "the song on screen");
-        // A Bible passage chosen (as `sp playlist go` with a slide leaves it) and on screen: a song, not the passage.
+        // A Bible passage chosen (as `sp playlist go` with a slide leaves it) and on screen: a
+        // song, not the passage.
         let mut show = service_with_bible_places();
         let mut state = HomeState::default();
         state.bible.slots = Some([2, 3]);
@@ -19938,9 +19987,14 @@ mod tests {
         let draft = |at| EditDraft::of(&show, SlideRef { presentation: at, slide: 0 });
         state.editing = draft(0);
         assert!(state.editing.is_some() && !state.editing_a_passage(), "a song's slide");
+        assert_eq!(state.passage_refused(false), None);
         let slot = state.bible.slots.expect("two places")[state.bible.showing];
         state.editing = draft(slot);
         assert!(state.editing.is_some() && state.editing_a_passage(), "a Bible slide");
+        let refused = "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.";
+        assert_eq!(state.passage_refused(false).as_deref(), Some(refused));
+        let german = crate::i18n::with_language(crate::i18n::Language::German, || state.passage_refused(true));
+        assert!(german.is_some_and(|words| words != refused), "a page is told in the app's language");
         // One of a theme's templates is no presentation's, before the page has its places too.
         let theme = Theme::builtin();
         state.editing = Some(EditDraft::of_template(&theme.templates[0], 0));

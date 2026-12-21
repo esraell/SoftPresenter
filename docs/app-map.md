@@ -98,7 +98,7 @@ keyboard clears there (see Keys in the Edit view).
 | ← | Previous slide; starts another item opened, as Space does; at a song's first slide, with Continuous on, goes back into the item before |
 | ↑, ↓ | Opens the playlist item above or below (nothing, and no notice, at either end); in the Bible view under Slides, picks the verse before or after without putting it on screen; on the Bible page, as ← and → (with a verse picked and nothing on screen, moves the pick to the verse above or below; with something on screen, goes on with it) |
 | Enter | The slide picked goes on screen (the first slide or verse of what the find box or the reference field just opened, or the verse ↑ or ↓ picked in the Bible view); with none, the open item from its first slide (with a library listed, the song chosen) |
-| Home, End | First, last slide of the song |
+| Home, End | First, last slide of the song, or of the passage a command put on screen (`bible REFERENCE --show`) until a song is chosen |
 | Escape (off a Mac, F1 too) | Clear all; with the chooser of playlists and libraries or Edit Words open, Escape closes it instead (Edit Words without keeping what was typed) and clears nothing |
 | F2, F3, F4, F5, F6 (off a Mac) | Clear slide, media, props, audio, messages. A Mac's F keys are the system's, so there these are the layer keys' alone ("Button only" in the list of keys) |
 | A letter | The slide with that hot key, or the group it stands for (A for the first verse, S for the second, C for the chorus, E for the ending…; the letter shows at the right of a group's bar). In the Bible view a letter or number starts the next reference in the reference field instead |

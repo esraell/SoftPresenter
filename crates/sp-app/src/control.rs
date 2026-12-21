@@ -2424,11 +2424,11 @@ impl crate::App {
                 let said = match word.as_str() {
                     "next" => self.step_aimed(true, aim)?,
                     "first" => {
-                        self.go_to_an_end(false);
+                        self.go_to_end(false);
                         None
                     }
                     "last" => {
-                        self.go_to_an_end(true);
+                        self.go_to_end(true);
                         None
                     }
                     _ => self.step_aimed(false, aim)?,
@@ -4678,38 +4678,25 @@ impl crate::App {
         if reference.trim().is_empty() {
             return Err("Which passage? For example: bible John 3:16-18".to_owned());
         }
-        let live = self.show.live().map(|at| at.presentation);
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
         }
         // The operator's window stays as it is, shown on screen or not: a command never takes the
         // view, the playlist or the editor open at the computer. A Bible slide open in the editor
         // would have the passage put in its place, so that is refused.
-        if self.running.as_ref().is_some_and(|running| running.home_state.editing_a_passage()) {
-            const SAID: &str =
-                "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.";
-            return Err(if self.remote_call {
-                crate::i18n::t("remote.refused.passage_editing", SAID).to_owned()
-            } else {
-                SAID.to_owned()
-            });
+        if let Some(refused) =
+            self.running.as_ref().and_then(|running| running.home_state.passage_refused(self.remote_call))
+        {
+            return Err(refused);
         }
-        let (found, message, title, first) = {
-            let running = self.running.as_mut().ok_or("The app isn't ready.")?;
-            let state = &mut running.home_state;
-            state.bible.lookup = reference.clone();
-            state.bible.look_up_from_control(live);
-            // Said back as the Bible page names it to the operator, in the language typed; the
-            // slides are made from the translations chosen there, as before. The passage's first
-            // verse is what goes on screen, among its chapter's slides when they were made.
-            let first = state.bible.passage_slides().start;
-            (state.bible.pending.take(), state.bible.message.clone(), state.bible.reading.clone(), first)
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let Some(slot) = crate::look_up_for_a_command(&mut self.show, state, &reference) else {
+            return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
         };
-        let Some((slot, passage)) = found else {
-            return Err(message.unwrap_or_else(|| format!("Could not look up {reference}.")));
-        };
-        let asked = self.running.as_ref().and_then(|running| running.home_state.bible.asked_slides(slot));
-        crate::place_passage(&mut self.show, slot, passage, asked);
+        // Said back as the Bible page names it to the operator, in the language typed; the slides
+        // are made from the translations chosen there, as before. The passage's first verse is
+        // what goes on screen, among its chapter's slides when they were made.
+        let (title, first) = (state.bible.reading.clone(), state.bible.passage_slides().start);
         if let Some(into) = add_to {
             let list = self.playlist_at_for_cli(into.as_deref())?;
             let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
@@ -4741,26 +4728,6 @@ impl crate::App {
         self.with_state(|state| {
             state.reading = up.then_some(crate::home::Reading { slot: at.presentation, song_chosen: false });
         });
-    }
-
-    /// `first` and `last`: the song chosen's, or, while a reading a command put up is on screen
-    /// and no song has been chosen since, the reading's.
-    fn go_to_an_end(&mut self, last: bool) {
-        let reading = self
-            .running
-            .as_ref()
-            .and_then(|running| running.home_state.reading)
-            .filter(|reading| !reading.song_chosen)
-            .filter(|reading| self.show.live().is_some_and(|live| live.presentation == reading.slot));
-        let end = reading.and_then(|reading| {
-            let deck = self.show.presentations().get(reading.slot)?;
-            let slide = if last { deck.slide_count().checked_sub(1)? } else { 0 };
-            Some(SlideRef { presentation: reading.slot, slide })
-        });
-        match end {
-            Some(end) => self.show_reading(end),
-            None => self.apply(vec![if last { Command::Last } else { Command::First }]),
-        }
     }
 
     fn ctl_song(&mut self, args: &[String]) -> Result<Reply, String> {

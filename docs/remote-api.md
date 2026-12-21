@@ -1014,8 +1014,9 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 - Following changes what Next is aimed at, not what the page shows: it never scrolls, changes the
   tab, or drops picks or the cue.
 
-`first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows; from a
-page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
+`first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
+`last` on the passage `bible REFERENCE --show` put on screen, until a song is chosen); from a page
+use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
 is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the

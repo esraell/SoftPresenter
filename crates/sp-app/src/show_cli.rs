@@ -146,6 +146,7 @@ impl crate::App {
         if !(1..=count).contains(&number) {
             return Err(format!("{shown} has {count} slides; there is no slide {number}."));
         }
+        self.with_state(|state| state.reading = None);
         self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: number - 1 })]);
         Ok(Reply::done(format!("{shown}: {}", self.live_words())))
     }
