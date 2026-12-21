@@ -1368,6 +1368,33 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
     copy.quit();
 }
 
+/// A song change refused for what the app has of the song, whose file changed outside the app:
+/// the real call reads the song again, as its command always read it first, and plans it once
+/// more, so an arrangement added in the file is found then, and on each call after. A dry run
+/// reads nothing again: it says the refusal, and changes nothing.
+#[test]
+fn a_song_change_refused_on_an_outdated_song_reads_it_again_and_goes_through() {
+    let Some(run) = Run::new("a_song_change_refused_on_an_outdated_song_reads_it_again_and_goes_through") else {
+        return;
+    };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Chorus]\nAnd on"]);
+    copy.ok(&["song", "arrangement", "River", "set", "Long", "Verse 1", "Chorus"]);
+    copy.quit();
+    let copy = run.start();
+    let file = song_file_with(&run.data, "The river flows").expect("River's file");
+    let text = std::fs::read_to_string(&file).expect("River's file");
+    assert!(text.contains("\"Long\"") && !text.contains("\"Short\""), "the arrangement in the file");
+    std::fs::write(&file, text.replace("\"Long\"", "\"Short\"")).expect("changed outside");
+    let dry = copy.sp(&["--dry-run", "song", "arrangement", "River", "use", "Short"]);
+    assert_eq!((dry.ok(), dry.reply["code"].as_str()), (false, Some("not_found")), "{}", dry.reply);
+    let used = copy.sp(&["song", "arrangement", "River", "use", "Short"]);
+    assert!(used.ok(), "River read again, then the change made: {}{}", used.reply, run.context());
+    let again = copy.sp(&["song", "arrangement", "River", "use", "Short"]);
+    assert!(again.ok(), "{}", again.reply);
+    copy.quit();
+}
+
 /// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
 /// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
 /// and nothing is done. A dry run (version 4) of a change changes nothing, and is never kept by

@@ -143,7 +143,13 @@ impl crate::App {
         let Some(run) = parsed.spec.run.filter(|_| parsed.spec.id == id) else {
             return Reply::failed(format!("{id} isn't carried out by plan and apply."));
         };
-        let plan = match (run.plan)(self, parsed) {
+        let mut planned = (run.plan)(self, parsed);
+        // Refused: a song whose file changed outside the app is read again, as its command read
+        // it before looking inside it, and planned once more (`songs::read_again_after`).
+        if planned.is_err() && super::songs::read_again_after(self, parsed) {
+            planned = (run.plan)(self, parsed);
+        }
+        let plan = match planned {
             Ok(plan) => plan,
             Err(Refusal(reply)) => return reply,
         };
