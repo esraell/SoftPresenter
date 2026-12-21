@@ -1552,6 +1552,60 @@ fn go_to_a_slide_added_outside_the_app_reads_the_song_again_and_shows_it() {
     copy.quit();
 }
 
+/// A slide command for a slide added to the song's file outside the app goes through, however it
+/// is typed (`--yes`, `reset`, a label of several words, the slide's `#id`): its plan, refused on
+/// the song as the app has it, is made again from the song's file (`App::perform`).
+#[test]
+fn a_slide_added_outside_the_app_is_changed_however_the_command_is_typed() {
+    let Some(run) = Run::new("a_slide_added_outside_the_app_is_changed_however_the_command_is_typed") else {
+        return;
+    };
+    let words = "[Verse 1]\nThe river flows\n\n[Chorus]\nAnd on";
+    let by_id = "#";
+    let cases: [&[&str]; 8] = [
+        &["slide", "delete", "River", "3", "--yes"],
+        &["slide", "style", "River", "3", "reset"],
+        &["slide", "label", "River", "3", "Big", "Ending"],
+        &["slide", "label", "River", by_id, "Ending"],
+        &["slide", "delete", "River", by_id],
+        &["slide", "disable", "River", by_id],
+        &["slide", "text", "River", by_id, "New"],
+        &["slide", "move", "River", "1", "to", "3"],
+    ];
+    let copy = run.start();
+    for k in 0..cases.len() {
+        let title = format!("River {k}");
+        copy.ok(&["song", "new", &title, "--words", &format!("{words} {k}")]);
+    }
+    copy.quit();
+    let copy = run.start();
+    for (k, typed) in cases.iter().enumerate() {
+        let file = song_file_with(&run.data, &format!("And on {k}")).expect("the song's file");
+        let text = std::fs::read_to_string(&file).expect("the song's file");
+        let mut song: Value = serde_json::from_str(&text).expect("the song as data");
+        let mut bridge = song["groups"][1].clone();
+        fresh_ids(&mut bridge, &mut (k as u32 * 100));
+        bridge["name"] = json!("Bridge");
+        let id = format!("#{}", bridge["slides"][0]["id"].as_str().expect("the new slide's id"));
+        song["groups"].as_array_mut().expect("the song's groups").push(bridge);
+        std::fs::write(&file, serde_json::to_string_pretty(&song).expect("as text")).expect("changed outside");
+        let title = format!("River {k}");
+        let typed: Vec<&str> = typed
+            .iter()
+            .map(|word| match *word {
+                "River" => title.as_str(),
+                "#" => id.as_str(),
+                word => word,
+            })
+            .collect();
+        let dry = copy.sp(&[&["--dry-run"][..], &typed].concat());
+        assert!(!dry.ok(), "{typed:?}: a dry run reads nothing again: {}", dry.reply);
+        let real = copy.sp(&typed);
+        assert!(real.ok(), "{typed:?}: {}{}", real.reply, run.context());
+    }
+    copy.quit();
+}
+
 /// A request in the structured form (version 3: `cmd`, a command's id, with `params`) is carried
 /// out as the row's words are; one of the wrong shape is refused with its code, naming the param,
 /// and nothing is done. A dry run (version 4) of a change changes nothing, and is never kept by

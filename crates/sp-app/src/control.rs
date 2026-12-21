@@ -3414,8 +3414,17 @@ impl crate::App {
     }
 
     /// The song a name, number or id stands for, as the app has it. Its id (as `song info` and
-    /// the JSON replies give it) tells apart songs that share a title.
+    /// the JSON replies give it) tells apart songs that share a title. Noted for a plan being made
+    /// (`songs_found`).
     pub(crate) fn find_song_as_is(&self, typed: &str) -> Result<usize, String> {
+        let at = self.song_named(typed)?;
+        if let Some(found) = self.songs_found.borrow_mut().as_mut() {
+            found.push(at);
+        }
+        Ok(at)
+    }
+
+    fn song_named(&self, typed: &str) -> Result<usize, String> {
         if let Ok(id) = sp_model::Uuid::parse_str(typed.trim())
             && let Some(at) = (0..self.show.presentations().len())
                 .find(|at| self.show.presentations()[*at].id == id && self.is_listed(*at))
