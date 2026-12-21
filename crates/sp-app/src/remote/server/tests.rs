@@ -268,9 +268,9 @@ fn a_connection_offering_the_post_quantum_key_exchange_is_made_with_it() {
 /// The page works out for itself which item Next, Previous and Enter are aimed at. It once opened a
 /// playlist's first song whatever was on screen, so Next could put the wrong song on the screens;
 /// one fix for it (9602758ea) was then lost the same day when the page was packed again from a
-/// design source without it (ee8c5c881). There is no JavaScript engine to run the page in here, so
-/// this reads its text; what it does is checked by `remote-page/sample/remotetest.js` and by the end
-/// to end test `next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back`.
+/// design source without it (ee8c5c881). This is a check of the page's text only, since
+/// there is no JavaScript engine to run it in here: it says that the lines are there, not that they
+/// work. What the page does is checked by `remote-page/sample/remotetest.js` (`checks.py --all`).
 #[test]
 fn the_pages_open_item_follows_what_is_on_screen() {
     let page = |has: &str, does: &str| {

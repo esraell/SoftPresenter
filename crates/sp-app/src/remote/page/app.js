@@ -8877,7 +8877,7 @@ function remoteApply(all, changed = []) {
   remoteOpen(all ? 'connected' : '');
   remoteTimes();
   fixState(); render();
-  if (REMOTE.stepped && (has('live') || has('media'))) REMOTE.stepped();
+  if (REMOTE.stepped) REMOTE.stepped();
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
@@ -8927,12 +8927,13 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // The page's open item, decided here and nowhere else (the owner, 25 November: Next always moves what the audience sees;
 // opening an item only lines it up; putting one of its slides on screen makes Next move it from then on). It follows the item
 // of the playlist in front that is on screen, whoever put it there: this page, another, the computer, `sp`, or Continuous.
-// One opened here that isn't on screen is lined up: it stays open until it goes on screen (a picture or video shown, a media
-// playlist playing), is taken out, or another is opened. With the open item gone and nothing of this playlist on screen,
-// nothing is open, and Next is a plain `next`: the computer's own, from what is open there. The same while something from
-// outside the playlist is on screen (a verse of the Bible page, a library's song) with nothing lined up (REMOTE.away): the
-// open item keeps its place in the list, but aimed at it, a Next at the end of the verse starts again the song sung before.
-// The computer's stays there (not while its window isn't drawn, minimised say: what is open there is then out of date).
+// One opened here that isn't on screen is lined up: it stays open until it goes on screen (a picture or video shown, on the
+// media or the Announcements layer, or a media playlist playing), is taken out, or another is opened. With the open item gone
+// and nothing of this playlist on screen, nothing is open, and Next is a plain `next`: the computer's own. The same while
+// something from outside the playlist is on screen (a verse of the Bible page, a library's song) with nothing lined up
+// (REMOTE.away): the open item keeps its place in the list, but Next is sent with no aim. At the end of that song or verse it
+// then does what the computer's Next does, which may start the playlist's open item again (a verse stays at its end only
+// while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
 // 'connected' (a snapshot) and 'switched' (another playlist put in front): with nothing on screen and nothing open, the first
@@ -8940,7 +8941,7 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
-  const up = i => !!i && (i === live || (i.kind === 'media' && !!M.showing && i.media === M.showing.id) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
+  const up = i => !!i && (i === live || (i.kind === 'media' && ((!!M.showing && i.media === M.showing.id) || (!!M.announcements && i.media === M.announcements.item))) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
   if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
@@ -9136,7 +9137,7 @@ remoteWrap('go', (orig, key, q, s) => {
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)
   if (aim) { state.openItem = key; remoteOpen('opened'); return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]); }
-  if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]); }
+  if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir) => {
@@ -9152,10 +9153,10 @@ remoteWrap('step', (orig, dir) => {
   REMOTE.stepping = done;
   remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]).then(r => {
     if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
-    REMOTE.stepped = done; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply); if none does, nothing it did shows
+    REMOTE.stepped = () => { if (remoteUp() !== up) done(); }; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply): one that moves what is on screen, not any change of the live part; if none does, nothing it did shows
 });
 // What the audience sees of the slides and pictures, as far as a step can change it
-const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id]); };
+const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id, (M.announcements || {}).item]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's

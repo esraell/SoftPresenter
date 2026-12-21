@@ -6,6 +6,7 @@
   const ok = (name, cond) => { n++; if (!cond) fails.push(`${area}: ${name}`); };
   const wait = (ms = 30) => new Promise(r => setTimeout(r, ms));
   const until = async (f, ms = 3000) => { for (let t = 0; t < ms; t += 30) { if (f()) return true; await wait(30); } return false; };
+  const stepped = async () => { await until(() => !REMOTE.stepping, 1000); await wait(100); };      // a Next whose change moves nothing on screen (the stand-in's, past the last slide) is done at the page's 500 ms backstop
   const click = s => { const e = typeof s === 'string' ? q(s.startsWith('[') || s.startsWith('#') || s.startsWith('.') ? s : `[data-a="${s}"]`) : s; if (!e) throw new Error('no element ' + s); e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); };
   const key = k => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
   const sentSince = i => REMOTE.sent.slice(i).map(a => a.join(' '));
@@ -76,7 +77,7 @@
     ok('a slide picture the app can’t give leaves its words showing', img.hidden && /harbour lights are shining/i.test(q(`[data-a="go:${HK()},0"] .sl-words`).textContent));
     let i = REMOTE.sent.length; key('ArrowRight'); key('ArrowRight'); key('ArrowRight');
     ok('a held key doesn’t flood the app', sentSince(i).filter(x => x.startsWith('next')).length === 1);
-    await wait(120);
+    await stepped();
     const atEnd = refusals, hintWas = (q('#hint') || {}).textContent; i = REMOTE.sent.length; key('ArrowLeft'); await wait(40);
     ok('at an end the app answers ok with the why, and the page says nothing', sentSince(i).some(x => x.startsWith('previous')) && refusals === atEnd && (q('#hint') || {}).textContent === hintWas);
   });
@@ -90,7 +91,7 @@
     remoteTake({ type: 'change', version: v + 2, parts: { playlist: { ...pl, rev: 'reordered1', items: [h, { ...b, item: 2 }, { ...a, item: 3 }, ...rest.map(x => ({ ...x }))] } } });
     const open = playlist().items.find(x => x.id === state.openItem), so = open && byId(DOC.songs, open.song);
     ok('reordered elsewhere, the open item follows its song, not its place', !!so && so.title === 'Harbour Lights' && open.num === 3);
-    await wait(120); i = REMOTE.sent.length; key('ArrowRight');
+    await stepped(); i = REMOTE.sent.length; key('ArrowRight');
     ok('and Next is aimed at where it now is, with the new rev', sentSince(i).includes(HARB().uid ? `next --aim ${HARB().uid}` : 'next --aim 3 --rev reordered1'));
     await wait(120);
   });
@@ -99,7 +100,7 @@
     const withUid = pl.items.map((x, n) => ({ ...x, item: n + 1, uid: uids[n] }));
     remoteTake({ type: 'change', version: v + 1, parts: { playlist: { ...pl, rev: 'u1', items: withUid } } });
     const harbourItem = playlist().items.find(x => x.song && byId(DOC.songs, x.song).title === 'Harbour Lights'); state.openItem = harbourItem.id; render();
-    await wait(120); let i = REMOTE.sent.length; key('ArrowRight');
+    await stepped(); let i = REMOTE.sent.length; key('ArrowRight');
     ok('an item with its own id is aimed by it, with no rev needed', harbourItem.id === 'ru' + harbourItem.uid && sentSince(i).includes(`next --aim ${harbourItem.uid}`));
     const [h, a2, b2, ...rest] = withUid;
     remoteTake({ type: 'change', version: v + 2, parts: { playlist: { ...pl, rev: 'u2', items: [h, { ...b2, item: 2 }, { ...a2, item: 3 }, ...rest] } } });
@@ -306,6 +307,11 @@
       remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { timers: REMOTE.parts.timers } }); await wait(20);
       ok('a timer’s change between the answer and the slide does not let a waiting Next go early', said.length === i);
       show(3, 1); await wait(20); ok('the slide’s own does', said.slice(i).join() === `next --aim ${uid(3)}`); await settle(3, 2); }
+    // nor one of the live part that moves nothing (a message hidden at the computer, published before the step's own change)
+    { show(2, 2); await press(); await press(); const i = said.length; answer(); await wait(5);
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: null } } }); await wait(20);
+      ok('a change of the live part that moves nothing on screen doesn’t let it go either: aimed at the song before, it would start it again', said.length === i);
+      show(3, 1); await wait(20); ok('the step’s own change does', said.slice(i).join() === `next --aim ${uid(3)}`); await settle(3, 2); }
 
     { show(2, 2); const i = said.length; go(kid(3), 0); await wait(5);
       ok('a slide tapped is a go aimed at its item, and that item is open at once', said[i] === `go --aim ${uid(3)} 1` && state.openItem === kid(3));
@@ -322,20 +328,24 @@
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: { ...(P0.media || {}), showing: { id: DOC.media[0].id } } } }); await wait(5);
     ok('once it is up, Next moves the slide on screen again, not the picture', state.openItem === kid(2) && await press() === `next --aim ${uid(2)}`); await settle(2, 2);
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } });
+    show(2, 1); A.openItem([kid(5)]); await press(); answer(); await wait(5);      // a picture set to play on the Announcements layer
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: { ...(P0.media || {}), showing: null, announcements: { words: '', step: 1, item: DOC.media[0].id, since: 0, on_slide_screens: false } } } }); await wait(5);
+    ok('one that plays on the Announcements layer is up too: Next moves the slide on screen again', state.openItem === kid(2) && await press() === `next --aim ${uid(2)}`); await settle(2, 2);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } });
 
     show(7, 1); A.openItem([kid(3)]); take([uid(3)], uid(7));
     ok('the open item taken out at the computer: the item on screen opens in its place', state.openItem === kid(7));
     show(null); A.openItem([kid(4)]); take([uid(4)], null);
     ok('taken out with nothing of the playlist on screen: nothing is open, not the first song', state.openItem === null);
-    ok('and Next is the computer’s own, aimed at nothing', await press() === 'next'); answer(); await wait(5);
+    ok('and Next is the computer’s own, aimed at nothing', await press() === 'next'); answer(); await stepped();
     A.openItem([kid(7)]); take([uid(7)], null);
     ok('a song the playlist has twice: its other copy is not opened for it', state.openItem === null);
     // another playlist put in front (at the computer, or from here): with nothing on screen its first song opens, as on connecting
     { const its = c => items.filter(i => i.kind !== 'song' || i.item !== 7).map((i, at) => ({ ...i, item: at + 1, uid: i.uid.slice(0, -2) + c + at })), list2 = its('b'), song2 = list2.find(i => i.kind === 'song');      // each playlist's items have ids of their own
       const front = (name, on) => { const l = name === 'Service' ? list2 : its('c'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: on ? { ...liveOf(null, 1, l), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide: 1, slides: 2, words: 'For God so loved' } } : liveOf(null, 1, l),
         playlist: { ...P0.playlist, name, number: name === 'Service' ? 1 : 2, rev: 'g' + name.length, items: l, live_item: null }, playlists: (P0.playlists || []).map(p => ({ ...p, front: p.name === name })) } }); };
-      front('Service'); ok('another playlist put in front with nothing on screen: its first song is open, so Next starts it', state.openItem === 'ru' + song2.uid && await press() === `next --aim ${song2.uid}`); answer(); await wait(5);
-      front('Sunday Morning', true); ok('put in front while a verse is on screen: nothing is open, and Next goes on in the verse', state.openItem === null && await press() === 'next'); answer(); await wait(5); }
+      front('Service'); ok('another playlist put in front with nothing on screen: its first song is open, so Next starts it', state.openItem === 'ru' + song2.uid && await press() === `next --aim ${song2.uid}`); answer(); await stepped();
+      front('Sunday Morning', true); ok('put in front while a verse is on screen: nothing is open, and Next goes on in the verse', state.openItem === null && await press() === 'next'); answer(); await stepped(); }
 
     list = items; rev = 'f2'; show(7, 1);
     ok('put back: the item on screen is open', state.openItem === kid(7));
@@ -360,7 +370,7 @@
     { const outside = (slide = 1) => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(null, 1, list), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide, slides: 2, words: 'For God so loved' } } } });
       show(2, 1); outside();
       ok('something from outside the playlist on screen: the open item keeps its place in the list', state.openItem === kid(2));
-      ok('and Next is the computer’s own, so its end never starts again the song sung before it', await press() === 'next'); answer(); await wait(5); outside(2); await wait(5);
+      ok('and Next is sent with no aim: it does what the computer’s Next does there', await press() === 'next'); answer(); await wait(5); outside(2); await wait(5);
       ok('Previous likewise', await press(-1) === 'previous'); answer(); await wait(5); outside(1); await wait(5);
       A.openItem([kid(3)]); ok('an item opened meanwhile is what comes after it: Next is aimed at that', await press() === `next --aim ${uid(3)}`); answer(); await wait(5); outside(2); await wait(5);
       ok('it stays lined up while the other goes on', state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 1);
@@ -369,6 +379,8 @@
       const lib = async () => { click('src:lib,all'); await until(() => !!REMOTE.library && !!decks()[0] && !!decks()[0].slides.length); const i = said.length; go(decks()[0].key, 0); await wait(5); return said[i]; };
       show(2, 1); ok('a library’s slide tapped is a go for its song, and a Next at once after it is not aimed at the item before', /^go [0-9a-f-]{36} 1$/.test(await lib() || '') && await press() === 'next'); answer(); await wait(5); outside(2); await wait(5); click(`src:pl,${frontPl().id}`);
       ok('nor does the pad at the end of something from outside the playlist', REMOTE.away === true && await padBare());
+      show(2, 1); await lib(); remoteTake({ type: 'reply', id: waiting.pop(), reply: { ok: false, text: 'SoftPresenter is busy.' } }); await wait(5);
+      ok('a library’s slide the app doesn’t put up (refused, or busy) leaves Next aimed at the item on screen', !REMOTE.away && await press() === `next --aim ${uid(2)}`); await settle(2, 2); click(`src:pl,${frontPl().id}`);
       show(2, 1); A.openItem([kid(3)]); await lib(); const kept = state.openItem === kid(3); answer(); await wait(5); outside();
       ok('and an item lined up before it stays lined up: Next is aimed at that', kept && state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 1); click(`src:pl,${frontPl().id}`);
       // the find box

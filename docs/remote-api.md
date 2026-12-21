@@ -982,21 +982,25 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   on screen. (On connecting, or when another playlist is put in front, with nothing on screen and
   nothing open, the first song opens, so Next starts it.)
 - An item opened on the page that isn't on screen is lined up: it stays the open one, whatever
-  else the show does, until it goes on screen, is taken out of the playlist, or another is
-  opened. A slide of an item put on screen from the page opens that item at once, before the
-  reply. A connection lost and made again keeps it lined up only while the show is still on the
-  item it was on: if the show has moved on, the lined-up item may have been up already.
+  else the show does, until it goes on screen (a picture or video on the media layer or the
+  Announcements layer: `media.showing`, `media.announcements.item`), is taken out of the
+  playlist, or another is opened. A slide of an item put on screen from the page opens that item
+  at once, before the reply. A connection lost and made again keeps it lined up only while the
+  show is still on the item it was on: if the show has moved on, the lined-up item may have been
+  up already.
 - When the open item is taken out, the one on screen is open instead. With nothing of this
   playlist on screen none is, and Next is sent with no `--aim`: the computer's own Next, which
   goes by what is open in its window.
 - While something from outside the playlist is on screen (a verse of the Bible page, a library's
   song) and nothing is lined up, the open item keeps its place in the list but Next is sent with
-  no `--aim`. Aimed at it, a Next at the end of the verse starts again the song sung before it;
-  the computer's own stays there. (Not while its window isn't being drawn, minimised say: its
-  open item is then out of date, and its Next starts that one.) With an item lined up, Next is
-  aimed at it: the verse goes on, and that item comes after it.
-- A second Next waits for the first one's change (it comes right after the reply), so that it is
-  aimed at what is on screen by then; a press of anything else drops it.
+  no `--aim`. At the end of that song or verse it does what the computer's Next does, which may
+  start the playlist's open item again, from its first slide. (A verse stays at its end only while
+  the window's Bible page is open.) With an item lined up, Next is aimed at it: the verse goes on,
+  and that item comes after it. A library slide the app refuses changes none of
+  this.
+- A second Next waits until the first one's change has moved what is on screen (it comes right
+  after the reply; half a second at most), so that it is aimed at what is on screen by then. Only
+  one press waits, the last; the others are dropped, and a press of anything else drops it too.
 - Following changes what Next is aimed at, not what the page shows: it never scrolls, changes the
   tab, or drops picks or the cue.
 

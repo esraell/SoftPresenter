@@ -8796,8 +8796,10 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     (page, socket, name, token.to_owned())
 }
 
-/// A page that aims each command as the served page does (its `remoteOpen`): at the item on screen,
-/// as the change after its last command said, unless an item was opened on it since.
+/// Aims each command by the served page's rule (its `remoteOpen`), written again here: at the item
+/// on screen, as the change after its last command said. It never loads `page/app.js`, so it pins the
+/// app's side only: what the app does with such commands, and what it sends back. What the page
+/// itself does is checked by `remote-page/sample/remotetest.js`.
 struct AimingPage<'p> {
     page: &'p remote::Page,
     socket: remote::Socket,
