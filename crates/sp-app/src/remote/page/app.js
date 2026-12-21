@@ -10195,7 +10195,8 @@ render();      // the first drawing came before these were read
 if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
 if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
 qhPaint();
-if (DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+const runDemo = () => { const name = q.get('demo'); if (Object.prototype.hasOwnProperty.call(DEMOS, name)) DEMOS[name](); };      // a demo of the page's own only, never a name every object has
+runDemo();
 // The two screen switches are written in the page itself: their keys, as the computer names them
 for (const [id, k] of [['outAudience', '⇧⌘1'], ['outStage', '⇧⌘2']]) { const b = $(id); if (b) { b.title = b.title.replace(k, keyText(k)); const t = b.querySelector('.kh'); if (t) t.textContent = keyText(k); } }
 if (q.has('lang') || q.has('probe')) { const sc = document.createElement('script'); sc.src = 'langtool.js'; document.body.appendChild(sc); }      // Testing aid: the app's words in another language, or stretched, and where they don't fit
@@ -10219,7 +10220,7 @@ DEMOS.endlookdots = () => { DEMOS.slidesend(); themeFor().endMark = { mark: '•
 DEMOS.hidewords = () => { runKeyAction('hideWords'); };
 DEMOS.su0pj = () => { A.setup(['0']); A.suFrom(['yes']); };
 DEMOS.keyschangedsheet = () => { DOC.settings.keyDoes.Escape = 'clearSlide'; DOC.settings.keyDoes[' '] = 'nothing'; A.keysSheet(); };
-if (['keys2', 'keysheet', 'keyschanged', 'keyschangedsheet', 'keyspj', 'keyspjsheet', 'endmark', 'endmarkcopy', 'slidesend', 'endlook', 'endlookdots', 'hidewords', 'su0pj'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['keys2', 'keysheet', 'keyschanged', 'keyschangedsheet', 'keyspj', 'keyspjsheet', 'endmark', 'endmarkcopy', 'slidesend', 'endlook', 'endlookdots', 'hidewords', 'su0pj'].includes(q.get('demo'))) runDemo();
 DEMOS.arr = () => { const g = DOC.songs[0].arrangements[0].groups; g.splice(1, 1, 'Chorus', 'Chorus', 'Chorus'); deckCache = null; go(decks().find(d => d.song === DOC.songs[0]).key, 3); };      // Testing aid: a group sung three times
 if (q.get('demo') === 'arr') DEMOS.arr();
 
@@ -10229,14 +10230,14 @@ if (q.get('demo') === 'sound') DEMOS.sound();
 Object.assign(DEMOS, { messages: () => { state.tab = 'Messages'; render(); }, timers: () => { state.tab = 'Timers'; DOC.timers[0].run = true; render(); }, webctl: () => { state.mode = 'settings'; state.section = 'Web control'; render(); },
   bslides: () => { state.mode = 'bible'; B().view = 'slides'; render(); }, chooser: () => { state.srcMenu = true; render(); }, onescreen: () => { state.monScreen = DOC.screens[1].id; render(); }, cleared: () => { A.clear(['all']); },
   editwords: () => { A.mode(['edit']); const b = document.querySelector('[data-a^="edWords"], [data-a="words"]'); if (b) b.click(); }, scropen: () => { state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens[0].id; render(); } });
-if (['messages', 'timers', 'webctl', 'bslides', 'chooser', 'onescreen', 'cleared', 'editwords', 'scropen'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['messages', 'timers', 'webctl', 'bslides', 'chooser', 'onescreen', 'cleared', 'editwords', 'scropen'].includes(q.get('demo'))) runDemo();
 if (q.has('dump')) setTimeout(() => { const sc = document.createElement('script'); sc.src = 'handoff/dump.js'; document.body.appendChild(sc); }, 400);      // the hand-off's measuring pass
 if (q.has('schema')) setTimeout(() => { const sc = document.createElement('script'); sc.src = 'handoff/schema.js'; document.body.appendChild(sc); }, 300);
 // Testing aids: the find list with both kinds, a cued verse, a cued slide
 Object.assign(DEMOS, { findmix: () => { $('find').value = 'light'; renderFind(); }, cuebible: () => { lookUp(parseRef('gen 1 4')); }, cueshow: () => { A.openItem([decks().find(d => d.song).key, 'key']); } });
-if (['findmix', 'cuebible', 'cueshow'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['findmix', 'cuebible', 'cueshow'].includes(q.get('demo'))) runDemo();
 Object.assign(DEMOS, { blists: () => { lookUp(parseRef('jn 3 16')); DOC.settings.bibleBooks = 'lists'; render(); }, bru: () => { lookUp(parseRef('jn 3 16')); DOC.settings.bibleLang = 'ru'; render(); } });      // Testing aids: the book lists, and the page in Russian
-if (['blists', 'bru'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['blists', 'bru'].includes(q.get('demo'))) runDemo();
 // Testing aids: the Screens page in each state the hand-off measures
 Object.assign(DEMOS, {
   scrndi: () => { state.mode = 'settings'; state.section = 'Screens'; state.scrOpen = DOC.screens[1].id; render(); },
@@ -10247,7 +10248,7 @@ Object.assign(DEMOS, {
   scrident: () => { state.identify = true; state.mode = 'settings'; state.section = 'Screens'; render(); },
   scrnostage: () => { DOC.screens = DOC.screens.filter(x => x.kind !== 'Stage'); state.mode = 'settings'; state.section = 'Screens'; render(); },
 });
-if (['scrndi', 'scrstage', 'scrdeck', 'scrkey', 'scrclash', 'scrident', 'scrnostage'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['scrndi', 'scrstage', 'scrdeck', 'scrkey', 'scrclash', 'scrident', 'scrnostage'].includes(q.get('demo'))) runDemo();
 Object.assign(DEMOS, { picks: () => { const it = playlist().items; state.openItem = it[2].id; state.itemAnchor = it[2].id; state.itemPick = [it[2].id, it[3].id, it[5].id]; render(); } });      // Testing aid: several items picked
 if (q.get('demo') === 'picks') DEMOS.picks();
 Object.assign(DEMOS, { renaming: () => { const s = DOC.songs[1]; setTimeout(() => { const it = M.song([s.id]).find(x => x && x.t === 'Rename'); it.f(); }, 50); } });      // Testing aid: a song being renamed in place
@@ -10261,7 +10262,7 @@ Object.assign(DEMOS, {      // Testing aids: theme versions
   vers2: () => { playlist().items[3].version = 'ver-offering'; render(); go(playlist().items[3].id, 0); },
   vers3: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[0].id, tpl: DOC.themes[0].templates[3].id }; render(); },
   vers4: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[1].id, tpl: DOC.themes[1].templates[2].id }; render(); } });
-if (['vers1', 'vers2', 'vers3', 'vers4'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['vers1', 'vers2', 'vers3', 'vers4'].includes(q.get('demo'))) runDemo();
 Object.assign(DEMOS, { vers5: () => { A.mode(['edit']); A.edKind(['themes']); state.themeSel = { theme: DOC.themes[1].id, tpl: null }; render(); DOC.themes[1].templates = DOC.themes[1].templates.filter(t => !t.version); render(); A.versionNew(); } });      // Testing aid: adding a version to a theme
 if (q.get('demo') === 'vers5') DEMOS.vers5();
 Object.assign(DEMOS, { itemmenu: () => { playlist().items[3].version = 'ver-offering'; render(); setTimeout(() => { const b = document.querySelector(`[data-a="menu:item,${playlist().items[3].id}"]`); if (b) b.click(); }, 60); } });      // Testing aid: an item's menu with its Version section
@@ -10318,7 +10319,7 @@ Object.assign(DEMOS, {      // Testing aids: notices, the status button and its 
     : 'The sp command is ready for the terminal (~/.local/bin/sp). SoftPresenter added a line for it to ~/.zshrc. Settings › Integrations › Command Line can remove it.'); render(); },
   noteask: () => { state.changedOutside = DOC.songs[1].id; render(); },
   noterefuse: () => { render(); setTimeout(() => { go(playlist().items[7].id, 2); refuse('That playlist is empty'); }, 80); } });
-if (['notes', 'notesnew', 'noteask', 'noterefuse', 'notenewer', 'spready', 'mirror', 'mirrorask', 'mirrorbox'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['notes', 'notesnew', 'noteask', 'noterefuse', 'notenewer', 'spready', 'mirror', 'mirrorask', 'mirrorbox'].includes(q.get('demo'))) runDemo();
 Object.assign(DEMOS, {      // Testing aid: words styled inside a box, some of them selected (mixed looks) for the inspector
   words: () => { enterEdit(null, 0, DOC.songs[1].id); const m = DOC.songs[1].slides[0].objects.find(o => o.role === 'main'), t = m.text, a = t.indexOf('the light'), b = t.indexOf('You are');
     m.spans = [{ from: a, to: a + 9, italic: true, size: 104, color: '#8fc8ff' }]; state.sels = [m.id]; state.itab = 'Text'; state.tsel = { id: m.id, from: b, to: a + 9 }; render(); } });
@@ -10346,14 +10347,14 @@ Object.assign(DEMOS, {
   catchooser: () => { catSample(); state.srcMenu = true; render(); },
   catset: () => { catSample(); state.mode = 'settings'; state.section = 'Integrations'; state.integ = 'wla'; render(); },
 });
-if (/^(su|cat)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+if (/^(su|cat)/.test(q.get('demo') || '')) runDemo();
 // Testing aid: the sample backgrounds: offered in the media bin's list, offered by an empty bin, and once added
 Object.assign(DEMOS, {
   samplesmenu: () => setTimeout(() => { const el = document.querySelector('[data-a="menu:mediaSrc"]'), r = el.getBoundingClientRect(); openMenu(M.mediaSrc(), r.left, r.bottom + 4); }, 50),
   samplesempty: () => { DOC.media = []; DOC.mediaPlaylists.forEach(p => { p.items = []; }); state.mediaOn = null; render(); },
   samples: () => A.sampleBackgrounds(),
 });
-if (/^samples/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+if (/^samples/.test(q.get('demo') || '')) runDemo();
 // Testing aid: an NDI source in a slide: just added (its source to choose), finding none, without NDI, chosen, and stopped
 Object.assign(DEMOS, {
   ndiadd: () => { DEMOS.edit(); edInsert('ndi', null); render(); },
@@ -10363,17 +10364,17 @@ Object.assign(DEMOS, {
   ndilost: () => { DEMOS.edit(); edInsert('ndi', 'STREAM-PC (Camera 1)'); state.ndiLost = ['STREAM-PC (Camera 1)']; trouble('NDI “Camera 1” stopped sending. Its slides show without it until it is back.'); render(); },
   webadd: () => { DEMOS.edit(); edInsert('web', ''); render(); },
 });
-if (/^(ndi|webadd|deck|rmdevices|rmlocal|integask|scrvox|qhelp|mediarows|report)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+if (/^(ndi|webadd|deck|rmdevices|rmlocal|integask|scrvox|qhelp|mediarows|report)/.test(q.get('demo') || '')) runDemo();
 // Testing aid: the inspector's tabs for each kind: a picture, a web page's Box, and two kinds picked together
 Object.assign(DEMOS, {
   insppic: () => { DEMOS.edit(); edInsert('media', 'm1'); render(); },
   inspbox: () => { DEMOS.edit(); edInsert('web', 'https://example.org/live'); state.itab = 'Box'; render(); },
   inspmixed: () => { DEMOS.edit(); edInsert('web', 'https://example.org/live'); state.sels.push(edTarget().holder.objects[0].id); render(); },
 });
-if (/^insp/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+if (/^insp/.test(q.get('demo') || '')) runDemo();
 // Testing aid: the homes of what the Mac menu gave up: Settings › About, and the media strip folded
 Object.assign(DEMOS, { about: () => { state.mode = 'settings'; state.section = 'About'; render(); }, mediafold: () => { state.mediaHidden = true; render(); } });
-if (['about', 'mediafold'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
+if (['about', 'mediafold'].includes(q.get('demo'))) runDemo();
 // Installing and updating (26 November; the app's design doc, 6.6): the sample starts with a slide on screen, so each demo
 // clears the screens first unless its name ends in live. Every state of Settings › About › Updates, the notices,
 // the two sheets that offer a proper install, and the Windows Setup program's dialog. Add &keys=pc for Windows, &os=linux for apt.
@@ -10390,7 +10391,7 @@ if (['about', 'mediafold'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
     installpc: () => { clear('all'); updSt().place = 'folder'; render(); updOffer(); }, installpclive: () => { updSt().place = 'folder'; render(); updOffer(); },
     installedpc: () => { DEMOS.installpc(); A.sheetBtn([1]); A.notesOpen(); }, movemac: () => { clear('all'); updSt().place = 'outside'; render(); updOffer(); },
     wsetup1: mock('1'), wsetup1b: mock('1b'), wsetup2: mock('2'), wsetup2b: mock('2b'), wsetup3: mock('3'), wsetupfail: mock('fail'), wfinishing: mock('finishing') });
-  if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')](); }
+  if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '')) runDemo(); }
 
 // On a phone on the real page: the cards of Messages, Props, Timers and Macros do not open (their fields are changed at the computer for now),
 // and the media chooser only chooses.
