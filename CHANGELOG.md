@@ -7,6 +7,10 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 Deleting a song leaves your playlist open, and Update and Restart says what is on the screens and offers to clear them. On a Mac, a sleeping TV or display no longer freezes the window when a video or a track starts, and on older Windows PCs SoftPresenter no longer closes at the start.
 
+### Better
+
+- **Test builds stay with testers.** Check for Updates in version 1.0.0 tells you about finished versions only. A copy of a test build still hears about newer test builds, and moves on to the finished version when it is out.
+
 ### Fixed
 
 - **Deleting a song.** When you delete a song from the library while a playlist is open, the playlist stays open. It used to jump to a library. If no slide has been shown yet, the next song in the playlist opens. Once a slide has been shown, even if you cleared it, no other song opens, and Next goes on from that slide. If that slide was in the song you deleted, Next shows nothing until you open a song. The song also comes out of every playlist it was in, where its row used to stay behind. The question before deleting names that playlist, or says how many there are, and so does `sp song delete`.

@@ -194,6 +194,9 @@ struct Release {
     html_url: String,
     #[serde(default)]
     draft: bool,
+    /// Marked as a pre-release on GitHub, whatever its tag says.
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<Asset>,
 }
@@ -218,13 +221,15 @@ pub struct Newest {
 
 /// The highest version among GitHub's list of releases, with its page (the release's own when it
 /// is this repository's, else the page its tag would have) and its files. `None` when no release
-/// is a version.
-pub fn newest(json: &str) -> Result<Option<Newest>, String> {
+/// is a version. Pre-releases count only `with_pre_releases`: one is known by its version or by
+/// GitHub's mark, so that neither forgotten offers a test build to a church on a release.
+pub fn newest(json: &str, with_pre_releases: bool) -> Result<Option<Newest>, String> {
     let releases: Vec<Release> = serde_json::from_str(json)
         .map_err(|_| t("settings.updates.net.not_releases", "GitHub's answer wasn't a list of releases").to_owned())?;
     let newest = releases
         .into_iter()
         .filter(|release| !release.draft)
+        .filter(|release| with_pre_releases || !(release.prerelease || is_pre_release(&release.tag_name)))
         .filter_map(|release| Version::parse(&release.tag_name).map(|version| (version, release)))
         .max_by(|a, b| a.0.cmp(&b.0));
     Ok(newest.map(|(_, release)| {
@@ -244,10 +249,11 @@ pub fn newest(json: &str) -> Result<Option<Newest>, String> {
 /// [`newest`]'s version and page.
 #[cfg(test)]
 pub fn newest_release(json: &str) -> Result<Option<(String, String)>, String> {
-    Ok(newest(json)?.map(|newest| (newest.version, newest.page)))
+    Ok(newest(json, true)?.map(|newest| (newest.version, newest.page)))
 }
 
-/// What GitHub's list of releases says to a build of version `own`.
+/// What GitHub's list of releases says to a build of version `own`: a release is told of newer
+/// releases only, a pre-release of newer pre-releases too.
 #[cfg(test)]
 pub fn verdict(own: &str, json: &str) -> Found {
     verdict_with(own, json).0
@@ -255,7 +261,7 @@ pub fn verdict(own: &str, json: &str) -> Found {
 
 /// The same, with the newer release when there is one (its files, for the public updater).
 fn verdict_with(own: &str, json: &str) -> (Found, Option<Newest>) {
-    match newest(json) {
+    match newest(json, is_pre_release(own)) {
         Err(why) => (Found::Failed(why), None),
         Ok(Some(newest))
             if Version::parse(own)
@@ -2080,9 +2086,30 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_never_offered_a_pre_release() {
+        let json = r#"[{"tag_name": "v1.1.0-dev.2", "prerelease": true},
+                      {"tag_name": "v1.1.0-dev.1"},
+                      {"tag_name": "v1.2.0", "prerelease": true},
+                      {"tag_name": "v1.0.1"},
+                      {"tag_name": "v1.0.0"}]"#;
+        let offered = |own| match verdict(own, json) {
+            Found::Newer { version, .. } => Some(version),
+            _ => None,
+        };
+        assert_eq!(offered("1.0.0").as_deref(), Some("1.0.1"), "neither by its version nor by GitHub's mark");
+        assert_eq!(offered("1.0.1"), None, "only pre-releases are newer");
+        assert_eq!(offered("1.1.0-dev.1").as_deref(), Some("1.2.0"), "a pre-release hears of them all");
+        let released = r#"[{"tag_name": "v1.0.0"}, {"tag_name": "v0.9.0-dev.39", "prerelease": true}]"#;
+        assert!(
+            matches!(verdict("0.9.0-dev.39", released), Found::Newer { version, .. } if version == "1.0.0"),
+            "a pre-release moves on to the release"
+        );
+    }
+
+    #[test]
     fn a_tags_text_after_a_plus_is_never_taken_as_its_version() {
         let json = r#"[{"tag_name": "v0.9.1+<b>x</b>\"", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.1"}]"#;
-        let found = newest(json).unwrap().unwrap();
+        let found = newest(json, true).unwrap().unwrap();
         assert_eq!(found.version, "0.9.1");
     }
 

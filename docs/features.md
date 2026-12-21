@@ -4286,9 +4286,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is told apart from no connection: "Couldn't check: this network checks secure connections and
   blocked it." over "Try another network, or get it from the download page: softpresenter.com."
   An asked check's answer goes in the notices too. A build of the public source asks GitHub for
-  this repository's releases, pre-releases included (the app is 0.x), takes the highest version
-  among them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its
-  own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
+  this repository's releases, takes the highest version among them (the Bibles' releases, tagged
+  `bibles-N`, are passed over; so are pre-releases, by their version or GitHub's mark, unless the
+  copy that asks is a pre-release itself) and compares it with its own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
   - **A copy that updates itself** (a Mac app, or a Windows program, in a folder this user can
     write to) fetches a newer version from its release: it downloads the release's manifest,
     checks its signature against the two keys built into the app (the release key, or one a
