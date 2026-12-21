@@ -209,6 +209,12 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     add`, `duplicate`, `web`, and `group` with a new group). Several slides moved to where they
     are already name nothing, nor does Edit Words. As for a song, one whose file changed outside
     SoftPresenter is read again by the real call first.
+
+    Settings are planned too: `settings set` (all but `start_at_login=`, which is the computer's
+    own) and `keys set`, `add`, `remove`, `reset`, `layout` and `click`. `data.plan` has each
+    setting with its value `now` and the one it would have (`to`). `data.changed` names the main
+    theme, with the `rev` it would have, when the end of song look changes; other settings name
+    nothing.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.

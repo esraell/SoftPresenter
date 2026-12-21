@@ -13,7 +13,7 @@ use crate::home::HomeState;
 use crate::home::settings::keys_card;
 use crate::key_table::{KeyAction, KeyStyle, KeyTable, ShowKey, SlideClick};
 
-const USAGE: &str = "keys | keys set KEY ACTION | keys add KEY | keys remove KEY | keys reset | \
+pub(crate) const USAGE: &str = "keys | keys set KEY ACTION | keys add KEY | keys remove KEY | keys reset | \
                      keys layout standard|alternative | keys click one|double";
 
 /// The layout's word on the command line: `standard`, or `alternative` for the window's second
@@ -25,7 +25,7 @@ pub(crate) fn layout_word(style: KeyStyle) -> &'static str {
     }
 }
 
-fn layout_of(typed: &str) -> Option<KeyStyle> {
+pub(crate) fn layout_of(typed: &str) -> Option<KeyStyle> {
     match typed.trim().to_lowercase().as_str() {
         "standard" => Some(KeyStyle::SoftPresenter),
         "alternative" => Some(KeyStyle::SoftProjector),
@@ -34,7 +34,7 @@ fn layout_of(typed: &str) -> Option<KeyStyle> {
 }
 
 /// What puts a slide on screen with the pointer, in words.
-fn click_words(click: SlideClick) -> &'static str {
+pub(crate) fn click_words(click: SlideClick) -> &'static str {
     match click {
         SlideClick::One => "one click on any slide",
         SlideClick::Double => "a double-click (one click within the item on screen)",
@@ -75,7 +75,7 @@ pub(crate) fn key_of(typed: &str, mac: bool) -> Result<ShowKey, String> {
 }
 
 /// One row, as data: its name, its cap, what it does and what its layout gives it.
-fn entry(table: &KeyTable, key: ShowKey, mac: bool) -> Value {
+pub(crate) fn entry(table: &KeyTable, key: ShowKey, mac: bool) -> Value {
     let action = table.action(key);
     json!({
         "key": key.name(),
@@ -140,140 +140,19 @@ fn table_reply(state: &HomeState, f_keys: bool) -> Reply {
 impl crate::App {
     /// `keys`, and `keys set|add|remove|reset|layout|click`: Settings › Keys' table, read and
     /// changed as the card changes it. In English whatever the window speaks, the caps and the
-    /// actions' words too, as scripts read them (and name them).
+    /// actions' words too, as scripts read them (and name them). A change is carried out by plan
+    /// and apply (`commands::settings::keys`); words that fit none of its rows (`keys layout
+    /// other`, `keys frob`) come here, and are refused by the same function.
     pub(crate) fn ctl_keys(&mut self, args: &[String]) -> Result<Reply, String> {
-        crate::i18n::with_language(crate::i18n::Language::English, || self.keys_in_english(args))
-    }
-
-    fn keys_in_english(&mut self, args: &[String]) -> Result<Reply, String> {
-        let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
-        let rest = |from: usize| args.get(from..).unwrap_or_default().join(" ");
+        use crate::commands::settings::keys;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let f_keys = state.keys_card.f_keys();
-        let mac = !f_keys;
-        match (word(1).as_deref(), args.len()) {
-            (None, _) => Ok(table_reply(state, f_keys)),
-            (Some("set"), 4..) => {
-                let key = key_of(&args[2], mac)?;
-                let action = action_of(&rest(3))?;
-                let said = key.said_for(mac);
-                // Settings › Keys has a chooser for the rows it lists only.
-                if !state.keys.is_listed(key, f_keys) {
-                    return Err(format!("{said} has no row on this computer: keys add {} first.", key.name()));
-                }
-                let data = |table: &KeyTable| entry(table, key, mac);
-                if state.keys.action(key) == action {
-                    return Ok(Reply::with(format!("{said} does {} already.", action.words()), data(&state.keys)));
-                }
-                state.keys.set(key, action);
-                let default = KeyTable::default_action(state.keys.style, key);
-                let note = if state.keys.is_changed(key) && !state.keys.is_added(key) {
-                    format!(" (the layout's: {})", default.words())
-                } else {
-                    String::new()
-                };
-                Ok(Reply::with(format!("{said} does {} now{note}.", action.words()), data(&state.keys)))
-            }
-            (Some("add"), 3..) => {
-                let key = key_of(&rest(2), mac)?;
-                match state.keys.add_key(key, f_keys) {
-                    Ok(key) => {
-                        let action = state.keys.action(key);
-                        Ok(Reply::with(
-                            format!(
-                                "Added {} at the top of the list, doing {}: keys set {} ACTION says what it does.",
-                                key.said_for(mac),
-                                action.words(),
-                                key.name()
-                            ),
-                            entry(&state.keys, key, mac),
-                        ))
-                    }
-                    Err(refusal) => Err(refusal.reason(mac).unwrap_or_else(|| "No key to add.".to_owned())),
-                }
-            }
-            (Some("remove"), 3..) => {
-                let key = key_of(&rest(2), mac)?;
-                let said = key.said_for(mac);
-                if !state.keys.is_added(key) {
-                    return Err(if state.keys.is_listed(key, f_keys) {
-                        format!(
-                            "{said} is one of the rows every layout lists: it can't be taken out (keys set {} nothing makes it do nothing).",
-                            key.name()
-                        )
-                    } else {
-                        format!("{said} isn't in the list.")
-                    });
-                }
-                let did = state.keys.action(key);
-                state.keys.remove(key);
-                state.keys_card.say.clear();
-                Ok(Reply::with(
-                    format!("Took {said} out of the list (it did {}).", did.words()),
-                    json!({"key": key.name(), "removed": true}),
-                ))
-            }
-            (Some("reset"), 2) => {
-                let layout = layout_word(state.keys.style);
-                if !keys_card::differs(&state.keys, f_keys) {
-                    return Ok(Reply::with(
-                        format!("Every key is as the {layout} layout has it already."),
-                        json!({"layout": layout, "reset": false}),
-                    ));
-                }
-                let added: Vec<String> = state
-                    .keys
-                    .listed(f_keys)
-                    .into_iter()
-                    .filter(|key| state.keys.is_added(*key))
-                    .map(|key| key.said_for(mac))
-                    .collect();
-                keys_card::reset(state);
-                let gone = if added.is_empty() {
-                    String::new()
-                } else {
-                    format!("; the keys added are out of the list ({})", added.join(", "))
-                };
-                Ok(Reply::with(
-                    format!("Every key is back to the {layout} layout's{gone}."),
-                    json!({"layout": layout, "reset": true}),
-                ))
-            }
-            (Some("layout"), 3) => {
-                let style = layout_of(&args[2]).ok_or("keys layout standard|alternative")?;
-                let line = keys_card::style_line(style, mac);
-                let word = layout_word(style);
-                if style == state.keys.style {
-                    return Ok(Reply::with(
-                        format!("The key layout is {word} already. {line}"),
-                        json!({"layout": word, "click": state.slide_click().code()}),
-                    ));
-                }
-                // As the Key layout switch: every row does what the layout says; the keys added
-                // stay, each doing what it was set to.
-                state.keys.set_style(style);
-                let click = if state.slide_click_chosen.is_some() {
-                    String::new()
-                } else {
-                    format!(" Show a slide with: {}, as this layout has it.", click_words(state.slide_click()))
-                };
-                Ok(Reply::with(
-                    format!("Key layout: {word}. {line} Every row does what it says; the keys added stay.{click}"),
-                    json!({"layout": word, "click": state.slide_click().code()}),
-                ))
-            }
-            (Some("click"), 3) => {
-                let click = SlideClick::from_code(&args[2].to_lowercase()).ok_or("keys click one|double")?;
-                // A half clicked is the person's choice, the one already lit too: it stays,
-                // whatever the key layout is set to later.
-                state.choose_slide_click(click);
-                Ok(Reply::with(
-                    format!("Show a slide with: {}, whatever the key layout.", click_words(click)),
-                    json!({"click": click.code(), "click_chosen": true}),
-                ))
-            }
-            _ => Err(USAGE.to_owned()),
+        if args.len() < 2 {
+            return Ok(crate::i18n::with_language(crate::i18n::Language::English, || {
+                table_reply(state, state.keys_card.f_keys())
+            }));
         }
+        let change = keys::found(state, args)?;
+        Ok(keys::carry_out(state, change))
     }
 }
 

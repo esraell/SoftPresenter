@@ -34,7 +34,7 @@ use crate::private_folder;
 // The video inputs (`inputs`) and the media bin's input tiles (`media input …`).
 mod inputs;
 // The keys that run the show (Settings › Keys), from the command line.
-mod show_keys;
+pub(crate) mod show_keys;
 // Each kept thing's revision, what a change made or changed, and `if_rev`.
 pub(crate) mod dry;
 pub(crate) mod revs;

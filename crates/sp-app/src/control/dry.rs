@@ -6,7 +6,7 @@
 //! carried out, kept by a key, asked about or shown in the window.
 //!
 //! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist, song,
-//!   library and slide rows):
+//!   library, slide and settings rows):
 //!   its plan is made, as when it is sent, and said: what it would change, in words
 //!   (`data.plan`) and in `data.changed` as the real call's reply names it, or the very refusal
 //!   the command would get, with its code. Only the real call knows a new item's id, the id a

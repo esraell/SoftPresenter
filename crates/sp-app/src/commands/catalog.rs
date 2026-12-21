@@ -383,6 +383,8 @@ const SHOW: super::perform::Run = super::show::RUN;
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The settings rows on plan and apply.
+const SETTINGS_ROWS: super::perform::Run = super::settings::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -3596,6 +3598,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Each group's colour, and the letter key that jumps to it.")
         .ex(&["groups"]),
     row("settings.set", Settings, &["settings", "set"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Settings { keys: SETTINGS_KEYS }])
         .says("Set choices kept between runs: transitions, the copyright line, the end mark, the view.")
         .ex(&[
@@ -3608,6 +3611,7 @@ pub const CATALOG: &[Spec] = &[
         ]),
     // The window's language is the operator's: a page never changes it.
     row("settings.set-language", Settings, &["settings", "set"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Settings {
             keys: &[Key {
                 key: "language",
@@ -3629,30 +3633,36 @@ pub const CATALOG: &[Spec] = &[
         .says("Every show key and what it does, the key layout and how a click shows a slide.")
         .ex(&["keys"]),
     row("keys.set", Settings, &["keys", "set"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .params(&[SHOW_KEY, Param::Name { key: "action", of: Kind::KeyAction }])
         .says("What a key that runs the show does.")
         .ex(&["keys set esc clear_slide", "keys set space next"]),
     row("keys.add", Settings, &["keys", "add"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .params(&[SHOW_KEY])
         .says("A key added to the list, doing nothing until it is set.")
         .ex(&["keys add b"]),
     row("keys.remove", Settings, &["keys", "remove"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .params(&[SHOW_KEY])
         .says("A key added, taken out of the list.")
         .ex(&["keys remove b"]),
     row("keys.reset", Settings, &["keys", "reset"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .says("Every key back to what the key layout gives it, and the keys added out.")
         .ex(&["keys reset"]),
     row("keys.layout", Settings, &["keys", "layout"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .params(&[Param::Choice { key: "layout", values: &["standard", "alternative"] }])
         .says("The key layout: every row does what it gives it; the keys added stay.")
         .ex(&["keys layout alternative", "keys layout standard"]),
     row("keys.click", Settings, &["keys", "click"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .params(&[Param::Choice { key: "click", values: &["one", "double"] }])
         .says("What puts a slide on screen with the pointer: one click, or a double-click.")

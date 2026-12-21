@@ -98,8 +98,14 @@ pub(crate) fn end_look_set(look: EndLook, key: &str, value: &str) -> Option<Resu
 
 /// The look as `sp settings` says it.
 pub(crate) fn end_look_words(look: &EndLook) -> String {
+    format!("end mark look: {}", end_look_value(look))
+}
+
+/// The look in words: "star, 80%, the words' colour, under the words, under each language's
+/// words".
+pub(crate) fn end_look_value(look: &EndLook) -> String {
     format!(
-        "end mark look: {}, {}%, {}, {}, {}",
+        "{}, {}%, {}, {}, {}",
         mark_word(look.mark),
         look.size,
         look.colour.map_or("the words' colour".to_owned(), hex),

@@ -1474,6 +1474,86 @@ fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
     copy.quit();
 }
 
+/// §4.5, the plan kind: for each settings row on plan and apply, a dry run changes nothing the
+/// app says of its settings, and its `data.changed` is what the real call's reply then names: the
+/// main theme with the rev it would have, for the end of song look, and nothing for any other. A
+/// row that can't be carried out is refused alike by both.
+#[test]
+fn a_settings_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_settings_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let copy = run.start();
+    let kept = || SETTINGS_READ.map(|words| copy.ok(words).reply);
+    let mut tried = std::collections::BTreeSet::new();
+    let mut themes = 0;
+    for words in SETTINGS_TRIED {
+        let before = kept();
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}{}", dry.reply, run.context());
+        assert_eq!(kept(), before, "{words:?}: a dry run changes nothing");
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+        let real = copy.sp(words);
+        assert_eq!(dry.ok(), real.ok(), "§4.5: {words:?}: the dry run {} / the real call {}", dry.reply, real.reply);
+        if real.ok() {
+            // The list of things changed (`keys set` says in its own `changed`, as it always did,
+            // whether the key does something else than its layout gives it).
+            assert_eq!(
+                dry.data()["changed"].as_array(),
+                real.data()["changed"].as_array(),
+                "§4.5: {words:?}: the dry run {} / the real call {}",
+                dry.reply,
+                real.reply
+            );
+            themes += real.data()["changed"].as_array().map_or(0, Vec::len);
+        } else {
+            assert_eq!(
+                (&dry.reply["code"], dry.exit, dry.text()),
+                (&real.reply["code"], real.exit, real.text()),
+                "§4.5: {words:?}: a dry run's refusal is the real call's"
+            );
+        }
+    }
+    assert_eq!(themes, 1, "the end of song look names the main theme, once, and nothing else names anything");
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| SETTINGS_ROWS.iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each settings row a dry run plans is compared here");
+    copy.quit();
+}
+
+/// What the app says of its settings.
+const SETTINGS_READ: [&[&str]; 2] = [&["settings"], &["keys"]];
+
+/// How the settings rows' ids start.
+const SETTINGS_ROWS: &[&str] = &["settings.", "keys."];
+
+/// Each settings row on plan and apply, tried in turn on a copy just made.
+const SETTINGS_TRIED: &[&[&str]] = &[
+    &["settings", "set", "continuous=on", "transition=push:0.6:from-left", "copyright=first"],
+    &["settings", "set", "end_look_mark=bullet", "end_look_size=120"],
+    // The look it has already: the theme isn't named.
+    &["settings", "set", "end_look_mark=bullet"],
+    &["settings", "set", "live_edit=on"],
+    &["settings", "set", "church_languages=ru,en"],
+    &["settings", "set", "language=de"],
+    &["settings", "set", "language=en"],
+    &["settings", "set", "columns=9"],
+    &["settings", "set", "continuous"],
+    &["keys", "set", "esc", "clear_slide"],
+    &["keys", "add", "b"],
+    &["keys", "remove", "b"],
+    &["keys", "remove", "b"],
+    &["keys", "layout", "alternative"],
+    &["keys", "click", "double"],
+    &["keys", "reset"],
+];
+
 /// A song change refused for what the app has of the song, whose file changed outside the app:
 /// the real call reads the song again, as its command always read it first, and plans it once
 /// more, so an arrangement added in the file is found then, and on each call after. A dry run

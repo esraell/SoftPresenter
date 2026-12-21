@@ -3,14 +3,12 @@
 //! window saves it, and says what it did.
 
 use crate::commands::ids::find as find_by_id;
+use crate::commands::settings::choices;
 use crate::control::{Reply, find};
 use crate::mcp::policy::ScreenSetting;
 use crate::screens::{DeckLinkOut, Keyer, Kind, Output, Screen};
 
-/// A change to the window's state, made once every setting asked for has been read.
-type Change = Box<dyn FnOnce(&mut crate::home::HomeState)>;
-
-fn on_off(key: &str, value: &str) -> Result<bool, String> {
+pub(crate) fn on_off(key: &str, value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
         "on" | "yes" | "true" => Ok(true),
         "off" | "no" | "false" => Ok(false),
@@ -861,16 +859,10 @@ impl crate::App {
         Ok(Reply::with(crate::control::numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `settings`, and `settings set key=value…`: the choices kept between runs.
+    /// `settings`, and `settings set key=value…`: the choices kept between runs. Setting them is
+    /// carried out by plan and apply (`commands::settings::choices`); this sets them for the
+    /// words that aren't planned, those with `start_at_login=`, through the same functions.
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
-                     end_look_mark=star|dash|degree|bullet|dot|small-square|square end_look_size=40-160 \
-                     end_look_colour=words|#RRGGBB end_look_place=under|bottom end_look_under=each|last \
-                     church_languages=CODE,… \
-                     ccli_licence=TEXT continuous=on|off end_mark=on|off view=grid|words|table \
-                     slide_size=small|medium|large columns=2-7 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
-                     keys_on_buttons=on|off live_edit=on|off start_at_login=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -937,215 +929,28 @@ impl crate::App {
             data["start_at_login"] = serde_json::json!(start_at_login.ok());
             return Ok(Reply::with(lines.join("\n"), data));
         }
-        if !args[1].eq_ignore_ascii_case("set") || args.len() < 3 {
-            return Err(usage.to_owned());
+        if !args[1].eq_ignore_ascii_case("set") {
+            return Err(choices::USAGE.to_owned());
         }
-        let mut said = Vec::new();
-        let mut changes: Vec<Change> = Vec::new();
-        // The main theme's end of song look, and the church's languages: not the window's own
-        // choices but a theme's and the setup's, given once all the settings are read.
-        let (mut end_look, mut end_look_changed, mut church) = (self.end_look_now(), false, None);
-        // Start when this computer starts: the system's own, changed once every key is read.
-        let mut start_at_login = None;
-        for setting in args.get(2..).unwrap_or_default() {
-            let (key, value) = setting.split_once('=').ok_or_else(|| format!("{setting} isn't key=value. {usage}"))?;
-            match key.to_lowercase().as_str() {
-                "transition" | "media_transition" => {
-                    let words: Vec<String> =
-                        value.split([':', ' ']).filter(|w| !w.is_empty()).map(str::to_owned).collect();
-                    let media = key.eq_ignore_ascii_case("media_transition");
-                    // The direction not typed is the one it has, as Settings › Slides keeps it.
-                    let was = if media { state.media_transition } else { state.transition };
-                    let transition = crate::service_cli::parse_transition(&words, Some(was))?.unwrap_or_default();
-                    said.push(format!(
-                        "{} {}",
-                        if media { "media transition" } else { "transition" },
-                        crate::service_cli::transition_words(Some(&transition))
-                    ));
-                    changes.push(Box::new(move |state| {
-                        if media {
-                            state.media_transition = transition;
-                        } else {
-                            state.transition = transition;
-                        }
-                    }));
-                }
-                "copyright" => {
-                    let show = match value.to_lowercase().as_str() {
-                        "never" | "off" => crate::service::CopyrightShow::Never,
-                        "first" => crate::service::CopyrightShow::FirstSlide,
-                        "last" => crate::service::CopyrightShow::LastSlide,
-                        "every" | "all" => crate::service::CopyrightShow::EverySlide,
-                        other => return Err(format!("copyright is never, first, last or every, not {other}.")),
-                    };
-                    said.push(format!("copyright line {}", show.name().to_lowercase()));
-                    changes.push(Box::new(move |state| state.copyright_show = show));
-                }
-                // Any text on one line, as Settings › Slides' field takes it (a licence may have
-                // letters: CSPL-12345).
-                "ccli_licence" | "ccli" | "licence" | "license" => {
-                    if value.contains(['\n', '\r']) {
-                        let said = "A CCLI licence is one line.";
-                        crate::control::note_refusal(
-                            said,
-                            crate::commands::codes::Code::BadRequest,
-                            serde_json::json!({}),
-                        );
-                        return Err(said.to_owned());
-                    }
-                    let value = value.trim().to_owned();
-                    said.push(format!("CCLI licence {value}"));
-                    changes.push(Box::new(move |state| state.ccli_licence = value));
-                }
-                "start_audience" => {
-                    return Err("Starting with the audience screens off is a macro step now: macro new NAME, macro \
-                                add NAME audience off, then macro startup NAME on."
-                        .to_owned());
-                }
-                "continuous" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("continuous {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.continuous = on));
-                }
-                "end_mark" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("end mark {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.end_mark = on));
-                }
-                // Settings › Keys › Show keys on buttons (and the switch at the foot of the key
-                // list): a small tag beside each button with its key, all the time.
-                "keys_on_buttons" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("keys on buttons {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.keys_on_buttons = on));
-                }
-                // The Edit view's Live Edit checkbox, which follows it: with it on, a change to a
-                // slide on screen (from the window, `sp`, a page or an assistant) shows there at
-                // once; off, when the slide is next shown. Off again at every start, as the
-                // checkbox is.
-                "live_edit" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("Live Edit {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.live_edit = on));
-                }
-                "start_with" => {
-                    return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \
-                                announce SONG (or announce media ITEM, announce media-playlist NAME), then macro \
-                                startup NAME on."
-                        .to_owned());
-                }
-                "view" => {
-                    // `easy` is the old word for Words Only, kept for scripts.
-                    let (view, word) = match value.to_lowercase().as_str() {
-                        "grid" => (crate::home::SlideView::Grid, "grid"),
-                        "words" | "easy" => (crate::home::SlideView::Easy, "easy"),
-                        "table" => (crate::home::SlideView::Table, "table"),
-                        other => return Err(format!("view is grid, words or table, not {other}.")),
-                    };
-                    said.push(view_words(word).to_owned());
-                    changes.push(Box::new(move |state| state.slide_view = view));
-                }
-                // As View › Size: the slides' size, so as many go across as fit.
-                "slide_size" => {
-                    let typed = value.to_lowercase();
-                    let step = SLIDE_SIZE_NAMES
-                        .iter()
-                        .position(|name| *name == typed)
-                        .ok_or_else(|| format!("slide_size is small, medium or large, not {value}."))?;
-                    let size = crate::media_row::SLIDE_SIZES[step];
-                    said.push(format!("{typed} slides"));
-                    changes.push(Box::new(move |state| state.slide_size = Some(size)));
-                }
-                "columns" => {
-                    // The slides are drawn two to seven across, whatever is kept.
-                    let columns =
-                        value.parse::<usize>().ok().filter(|c| (2..=7).contains(c)).ok_or("columns is 2 to 7.")?;
-                    said.push(format!("{columns} slides across"));
-                    // So many across, whatever size View › Size had chosen.
-                    changes.push(Box::new(move |state| {
-                        state.columns = columns;
-                        state.slide_size = None;
-                    }));
-                }
-                // As Settings › Language: the app's own words, now (remote pages are
-                // sent the change, in their words too).
-                "language" => {
-                    let typed = value.to_lowercase();
-                    let choice = crate::i18n::Choice::ALL
-                        .into_iter()
-                        .find(|choice| choice.code() == typed)
-                        .ok_or_else(|| format!("language is auto, en, es, ru, uk or de, not {value}."))?;
-                    said.push(format!("language {}", choice.code()));
-                    changes.push(Box::new(move |_| crate::i18n::set_choice(choice)));
-                }
-                // As Settings › Slides › In your window: how large the windows draw everything.
-                "interface_size" | "size" => {
-                    use crate::interface_size::InterfaceSize;
-                    let size = interface_size_typed(value)?;
-                    said.push(match size {
-                        InterfaceSize::Automatic => "interface size automatic".to_owned(),
-                        InterfaceSize::Percent(n) => format!("interface size {n}%"),
-                    });
-                    changes.push(Box::new(move |state| state.interface_size = size));
-                }
-                // The name on the waiting screen of a copy that runs its screens only.
-                "room_name" | "room" => {
-                    let name = crate::room_screen::name_typed(value)?;
-                    said.push(if name.is_empty() {
-                        "room name the computer's".to_owned()
-                    } else {
-                        format!("room name {name}")
-                    });
-                    changes.push(Box::new(move |state| state.room_name = name));
-                }
-                // As Settings › Slides › Change how it looks…: the main theme's look.
-                look if look.starts_with("end_look_") => {
-                    let set = crate::settings_cli::end_look_set(end_look, look, value);
-                    let (changed, words) = set.unwrap_or_else(|| Err(format!("{look} isn't a setting. {usage}")))?;
-                    (end_look, end_look_changed) = (changed, true);
-                    said.push(words);
-                }
-                // As the setup's Languages step: the church's languages, top first.
-                "church_languages" => {
-                    let languages = crate::settings_cli::church_languages_typed(value)?;
-                    said.push(format!("church languages {}", languages.join(", ")));
-                    church = Some(languages);
-                }
-                // Settings › About › Start when this computer starts: the computer's sign-in
-                // items, which a test copy, or one not installed, leaves as they are.
-                "start_at_login" => start_at_login = Some(on_off(key, value)?),
-                other => return Err(format!("{other} isn't a setting. {usage}")),
-            }
-        }
+        let mut asked = choices::read(self, &args[2..])?;
         // The system's first: when it refuses, nothing else is changed either.
-        if let Some(on) = start_at_login {
+        if let Some(on) = asked.start_at_login {
             let now = crate::start_at_login::set(on)?;
             let words = if now { "on" } else { "off" };
             let kept = if now == on { "" } else { " (the computer kept it so)" };
-            said.push(format!("start with the computer {words}{kept}"));
+            asked.said.push(format!("start with the computer {words}{kept}"));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.start_at_login = None;
             }
         }
-        if let Some(running) = self.running.as_mut() {
-            for change in changes {
-                change(&mut running.home_state);
-            }
-            running.home_window.request_redraw();
-        }
-        if end_look_changed {
-            self.give_end_look(end_look);
-        }
-        if let Some(languages) = church {
-            self.keep_church_languages(languages);
-        }
-        Ok(Reply::done(format!("Settings: {}.", said.join(", "))))
+        choices::give(self, asked.sets);
+        Ok(choices::reply(&asked.said))
     }
 }
 
 /// The Interface size `sp settings set interface_size=` was given: `auto` (or `automatic`), or
 /// one of the percentages, with or without its `%`.
-fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceSize, String> {
+pub(crate) fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceSize, String> {
     use crate::interface_size::InterfaceSize;
     let typed = value.trim().trim_end_matches('%').to_lowercase();
     InterfaceSize::ALL
@@ -1181,7 +986,7 @@ fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) ->
 
 /// The words `settings` names View › Size's sizes by, in the order of
 /// [`crate::media_row::SLIDE_SIZES`].
-const SLIDE_SIZE_NAMES: [&str; 3] = ["small", "medium", "large"];
+pub(crate) const SLIDE_SIZE_NAMES: [&str; 3] = ["small", "medium", "large"];
 
 /// Which of View › Size's sizes a kept size is: the nearest.
 fn size_step(size: u16) -> usize {
@@ -1190,7 +995,7 @@ fn size_step(size: u16) -> usize {
 
 /// How big the slides are, as `settings` says it: the size View › Size chose, else so many
 /// across.
-fn slide_size_words(size: Option<u16>, columns: usize) -> String {
+pub(crate) fn slide_size_words(size: Option<u16>, columns: usize) -> String {
     match size {
         Some(size) => format!("{} slides", SLIDE_SIZE_NAMES[size_step(size)]),
         None => format!("{columns} across"),
@@ -1199,7 +1004,7 @@ fn slide_size_words(size: Option<u16>, columns: usize) -> String {
 
 /// How the slides' view is said, by the word the settings keep it by: "grid view", "Words
 /// Only", "table view".
-fn view_words(kept: &str) -> &'static str {
+pub(crate) fn view_words(kept: &str) -> &'static str {
     match kept {
         "easy" => "Words Only",
         "table" => "table view",

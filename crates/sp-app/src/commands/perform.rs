@@ -62,6 +62,7 @@ pub enum Step {
     Show(super::show::Planned),
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
+    Settings(super::settings::Planned),
 }
 
 impl Plan {
@@ -74,6 +75,7 @@ impl Plan {
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
+            Step::Settings(planned) => planned.words(),
         }
     }
 
@@ -84,6 +86,7 @@ impl Plan {
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
+            Step::Settings(planned) => planned.data(),
         }
     }
 
@@ -99,6 +102,7 @@ impl Plan {
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
+            Step::Settings(planned) => planned.changed(),
         }
     }
 }
@@ -263,6 +267,14 @@ mod tests {
         "slide.timer",
         "slide.web",
         "slide.web-off",
+        "settings.set",
+        "settings.set-language",
+        "keys.set",
+        "keys.add",
+        "keys.remove",
+        "keys.reset",
+        "keys.layout",
+        "keys.click",
         "view.words",
     ];
 
@@ -305,7 +317,19 @@ mod tests {
         (Area::Messages, 6),
         (Area::Props, 10),
         (Area::Macros, 8),
-        (Area::Settings, 101),
+        // `settings set start_at_login=`: its refusal and its answer are the system's, known only
+        // by asking it. `agents hold`, `live-lock`, `stop` and `undo`: the person's own safety
+        // controls, which must act on the instant and never be refused as a plan gone stale (and
+        // `undo` first keeps what was deleted, `&mut`). `notices answer` (all five): the answer
+        // is what the notices say after it. `menu`, `front` and `mcp`: answered by the window's
+        // own menu, or by `sp` without the app. `mixer mute` … `scene`: the rate a sender may
+        // send at is counted as each is looked at (`&mut`), by who sends it. The rows that hold
+        // a secret or read the keychain (`voxlive`, `canva` and `timelychurch connect`, the
+        // `retry`s, `voxlive` and `canva disconnect`), and those known to go through only once
+        // tried (`canva sync`, `import` and `presentation`, `mirror on|off`, `allow` and `deny`,
+        // `reports on|off`). `timelychurch use-newer`, `catalog` and `songbook`: made from what
+        // is read from disk or fetched. `deck`: its layout is read as it is first wanted.
+        (Area::Settings, 93),
         (Area::Stage, 10),
         (Area::Values, 25),
         (Area::Bible, 10),

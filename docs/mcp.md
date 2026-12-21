@@ -373,7 +373,7 @@ the tools keep:
   the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist, song,
-  library or slide change it is planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
+  library, slide or settings change it is planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
   with the playlist, song or library) and in `data.changed`, as the real call's reply would name it but for what
   only the real call knows, such as a new item's id, with `dry_run: "plan"`; for any other
   command, and a refusal by the level chosen, `dry_run: "policy"` ([what each kind looks at,

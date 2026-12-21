@@ -5024,6 +5024,31 @@ fn a_slide_text_dry_run_changes_nothing_and_names_what_the_real_call_changes() {
     copy.quit().assert_clean(&run);
 }
 
+/// A dry run of `settings set` (`commands::settings`) sets nothing and says what each setting is
+/// and would be; the real call sets them, and names the main theme as the dry run named it.
+#[test]
+fn a_settings_dry_run_sets_nothing_and_says_what_the_real_call_sets() {
+    let Some(run) = Run::new("a_settings_dry_run_sets_nothing_and_says_what_the_real_call_sets") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    let before = copy.ok(&["settings"]);
+    let change = ["settings", "set", "continuous=on", "ccli_licence=12345", "end_look_mark=bullet"];
+    let dry = copy.sp(&[&["--dry-run"][..], &change[..]].concat());
+    assert!(dry.ok, "{}{}", dry.text, run.context());
+    assert_eq!(dry.data["dry_run"], "plan", "{}", dry.text);
+    assert_eq!(dry.data["plan"]["settings"][1]["to"], "12345", "{}", dry.data);
+    let now = copy.ok(&["settings"]);
+    assert_eq!((&now.text, &now.data), (&before.text, &before.data), "the dry run set nothing");
+    let real = copy.ok(&change);
+    assert!(real.text.starts_with("Settings: continuous on, CCLI licence 12345, "), "{}", real.text);
+    assert_eq!(dry.data["changed"], real.data["changed"], "the real call changed what the dry run named");
+    assert_eq!(real.data["changed"][0]["kind"], "theme", "{}", real.data);
+    let after = copy.ok(&["settings"]);
+    assert!(after.text.contains("12345"), "{}", after.text);
+    copy.quit().assert_clean(&run);
+}
+
 /// A dry run of a move that starts an item of the playlist (`commands::show`), then the real
 /// call: the dry run shows nothing, and the real call does what its plan said. Its plan and
 /// `status` after the real call; the slide the plan names after it (`live`, when it names one)
