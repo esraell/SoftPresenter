@@ -215,7 +215,9 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     screens (`test`, `identify`, `screen add`, `set`, `delete` and `SCREEN voxlive on|off`) and
     the Bible page (`bible rows`, `view`, `books` and `language` with what to set, `bible
     install` of a Bible offered, and `bible remove`). `data.plan` says what is done (`does`) and
-    has the `timer`, `message`, `macro`, `screen` or `bible` with what it sets.
+    has the `timer`, `message`, `macro`, `screen` or `bible` with what it sets. For `screen
+    delete` and `bible remove` it has `yes`: false means the real call refuses until `--yes` is
+    given.
     `data.changed` names only a screen: one added by its name, without its `id` and `rev`; one
     changed with the `rev` it would have; or one `removed`. No display, output or card is opened
     for a dry run and no Bible is downloaded, so what goes wrong only then (a file that can't go

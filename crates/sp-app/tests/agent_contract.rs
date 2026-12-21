@@ -3182,3 +3182,62 @@ fn an_assistants_dry_run_is_refused_a_start_up_macro_and_checks_its_screen_set()
     copy.ok(&["macro", "startup", "Other", "on"]);
     copy.quit();
 }
+
+/// The words these handlers take that their rows don't list (another name for a choice, capitals,
+/// words after the last one read) are carried out as they always were, and each reply says what
+/// was done, never how the command is used.
+#[test]
+fn the_other_words_the_timer_message_macro_screen_and_bible_commands_take_still_work() {
+    let name = "the_other_words_the_timer_message_macro_screen_and_bible_commands_take_still_work";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start();
+    copy.ok(&["timer", "new", "Clock", "Countdown", "5"]);
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    copy.ok(&["macro", "new", "Start"]);
+    copy.ok(&["macro", "add", "Start", "clear", "slide"]);
+    copy.ok(&["macro", "add", "Start", "clear", "media"]);
+    for (words, says) in [
+        (&["bible", "rows", "KJV", "SYN"][..], "The Bible page shows KJV, then SYN."),
+        (&["BIBLE", "Books", "KEYS"], "The books are a keypad."),
+        (&["bible", "books", "list", "now"], "The books are lists."),
+        (&["bible", "view", "PAGE", "now"], "The Bible page shows the chapter as a page."),
+        (&["bible", "language", "English"], "The Bible page reads in English."),
+        (
+            &["bible", "language", "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}"],
+            "The Bible page reads in \u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}.",
+        ),
+        (&["TEST", "ColourBars"], "Colour bars on the audience screens."),
+        (&["test", "OFF", "now"], "The test pattern is off."),
+        (&["Identify", "ON", "now"], "Identifying the screens."),
+        (&["identify", "Off"], "Stopped identifying the screens."),
+        (&["timer", "set", "Clock", "DOWN", "1:30"], "The timer Clock counts down from 1:30."),
+        (&["timer", "set", "Clock", "Overrun", "ON"], "The timer Clock keeps counting past its end."),
+        (&["timer", "set", "Clock", "elapsed", "TO", "20"], "The timer Clock counts up to 20:00."),
+        (&["Timer", "RENAME", "Clock", "TO", "Walk", "in"], "Renamed the timer Clock to Walk in."),
+        (&["MESSAGE", "Hide", "welcome"], "The message Welcome isn't on the screens."),
+        (&["macro", "STARTUP", "start", "ON"], "Start runs when SoftPresenter opens."),
+        (&["macro", "Move", "Start", "2", "TO", "1"], "Start: Clear Media is now step 1."),
+        (&["screen", "ADD", "Audience", "Foyer", "ON", "Window"], "Added the audience screen Foyer, on a window."),
+        (
+            &["screen", "set", "Foyer", "VoxLive=NO"],
+            "The screen Foyer: shows nothing in place of VoxLive's captions while they are on screen.",
+        ),
+        (&["Screen", "foyer", "VOXLIVE", "On"], "The screen Foyer: shows VoxLive's captions while they are on screen."),
+    ] {
+        let done = copy.raw(&json!({"v": 3, "args": words}));
+        assert_eq!((&done["ok"], &done["text"]), (&json!(true), &json!(says)), "{words:?}: {done}{}", run.context());
+    }
+    // Words they never took are still refused with how the command is used, or what it takes.
+    for words in [
+        &["identify", "yes"][..],
+        &["macro", "startup", "Start", "true"],
+        &["timer", "set", "Clock", "overrun", "yes"],
+        &["timer", "new", "Later", "countdown", "5m"],
+        &["screen", "Foyer", "voxlive", "yes"],
+        &["test", "bar"],
+    ] {
+        let refused = copy.raw(&json!({"v": 3, "args": words}));
+        assert_eq!(refused["ok"], false, "{words:?}: {refused}");
+    }
+    copy.quit();
+}

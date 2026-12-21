@@ -8,8 +8,9 @@
 //! Screens window does: the outputs follow them from there. It is refused (`changed`) when the
 //! screens aren't as the plan found them.
 //!
-//! An AI assistant's `screen set` below Full control's reach is its own (`App::mcp_screen_setup`,
-//! with the person's yes) and never comes here, planned or carried out.
+//! An AI assistant's `screen set` never comes here, planned or carried out, at any level: what
+//! it may set is carried out by its own rules (`App::mcp_screen_setup`), under Full control too,
+//! and any other setting is refused before a plan is made (`mcp::policy`).
 //!
 //! Words no row fits (`screen`, `screen foo`, `test zzz`) come through the same two halves
 //! (`App::ctl_screen`, `App::ctl_test`), so there is one way of reading them.
@@ -44,12 +45,14 @@ enum Change {
     /// A test pattern on the audience screens, or none.
     Test(Option<TestPattern>),
     Identify(bool),
-    /// A new screen; it gets its id as it is made. `said`: where it goes, in the reply's words.
+    /// A new screen; it gets its id as it is made. `said`: where it goes, in the reply's words;
+    /// `waits`: that is a display not connected as it was planned.
     Add {
         kind: Kind,
         name: String,
         output: Output,
         said: String,
+        waits: bool,
     },
     /// The screen at `at` as it will be, with what the reply says of it, and the settings given.
     Set {
@@ -133,7 +136,7 @@ impl Planned {
             Change::Identify(false) => {
                 t("control.plan.screen.identify_off", "Stop showing each screen's name on it.").to_owned()
             }
-            Change::Add { kind, name, output, .. } => {
+            Change::Add { kind, name, output, waits, .. } => {
                 let made = if *kind == Kind::Stage {
                     tf("control.plan.screen.add_stage", "Add the stage screen {screen}.", &[("screen", name)])
                 } else {
@@ -141,8 +144,10 @@ impl Planned {
                 };
                 let goes = if *output == Output::Off {
                     t("control.plan.screen.goes_nowhere", "It goes nowhere until it is told where.")
+                } else if *waits {
+                    t("control.plan.screen.waits", "The display named isn't connected now, so the screen waits for it.")
                 } else {
-                    t("control.plan.screen.goes_out", "Its output opens at once.")
+                    t("control.plan.screen.goes_out", "It is assigned to the output named.")
                 };
                 format!("{made} {goes}")
             }
@@ -160,12 +165,13 @@ impl Planned {
     /// What is done (`does`), with the test pattern (`pattern`, null for none), whether the names
     /// are shown (`on`), or the `screen` (`id`, `name`; a new one's `name` and `kind`) with
     /// where a new one goes (`output`) or what each setting makes of it (`settings`), as the
-    /// reply says them.
+    /// reply says them. One to delete says whether `--yes` was given (`yes`): the real call
+    /// refuses without it.
     pub fn data(&self) -> Value {
         match &self.0 {
             Change::Test(pattern) => json!({"does": "test", "pattern": pattern.map(pattern_word)}),
             Change::Identify(on) => json!({"does": "identify", "on": on}),
-            Change::Add { kind, name, output, said } => json!({
+            Change::Add { kind, name, output, said, .. } => json!({
                 "does": "add",
                 "screen": {"name": name, "kind": if *kind == Kind::Stage { "stage" } else { "audience" }},
                 "output": (*output != Output::Off).then_some(said),
@@ -173,7 +179,9 @@ impl Planned {
             Change::Set { against, at, said, .. } => {
                 json!({"does": "set", "screen": named(&against[*at]), "settings": said})
             }
-            Change::Delete { against, at, .. } => json!({"does": "delete", "screen": named(&against[*at])}),
+            Change::Delete { against, at, yes } => {
+                json!({"does": "delete", "screen": named(&against[*at]), "yes": yes})
+            }
         }
     }
 
@@ -273,12 +281,14 @@ fn add(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
         return Err(format!("There is a screen called {name} already."));
     }
     let mut said = output_words(&output, look.found);
+    let mut waits = false;
     if let Output::Display(display) = &output
         && let Some(connected) = not_connected(look, display)
     {
+        waits = true;
         said.push_str(&format!(" (not connected now; the screen waits for it; connected: {connected})"));
     }
-    Ok(Planned(Change::Add { kind, name, output, said }))
+    Ok(Planned(Change::Add { kind, name, output, said, waits }))
 }
 
 fn taken(screens: &[Screen], name: &str) -> bool {
@@ -628,7 +638,7 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
     let moved = |name: &str| Refusal::moved("screens", name);
     match change {
         Change::Test(_) | Change::Identify(_) => Err(Refusal(Reply::failed("The app shows that itself."))),
-        Change::Add { kind, name, output, said } => {
+        Change::Add { kind, name, output, said, .. } => {
             if taken(&state.screens, &name) {
                 return Err(moved(&name));
             }
@@ -714,7 +724,7 @@ mod tests {
         (
             "screen.add",
             &["screen", "add", "audience", "Foyer", "on", "window"],
-            "Add the audience screen Foyer. Its output opens",
+            "Add the audience screen Foyer. It is assigned to the output named.",
         ),
         ("screen.add-ndi", &["screen", "add", "audience", "Web", "on", "ndi", "Web"], "Add the audience screen Web."),
         (
@@ -781,6 +791,7 @@ mod tests {
         let mut state = a_state();
         let words = |words: &[&str]| resolved(words).words;
         let planned = read(&look(&state, None), &words(&["screen", "delete", "Stream"])).expect("planned");
+        assert_eq!(planned.data()["yes"], false, "a dry run shows that the real call would refuse");
         let Err(Refusal(reply)) = change(&mut state, planned.0) else { panic!("deleted") };
         assert!(reply.text.contains("Add --yes") && state.screens.len() == 3, "{}", reply.text);
         let on = words(&["screen", "set", "Stream", "on=on"]);
@@ -788,6 +799,21 @@ mod tests {
         assert_eq!(read(&look(&state, Some("At the computer.")), &on).map(|_| ()), Err("At the computer.".to_owned()));
         state.screens.remove(1);
         assert!(read(&look(&state, None), &words(&["screen", "delete", "Main", "--yes"])).is_err());
+    }
+
+    /// A screen added on a display that isn't connected waits for it, and its plan says so.
+    #[test]
+    fn a_screen_added_on_a_display_not_connected_is_planned_to_wait() {
+        let state = a_state();
+        let add = |on: &[&str]| {
+            let words = [&["screen", "add", "audience", "Foyer", "on"], on].concat();
+            read(&look(&state, None), &resolved(&words).words).expect("planned")
+        };
+        assert_eq!(
+            add(&["display", "Nowhere"]).words(),
+            "Add the audience screen Foyer. The display named isn't connected now, so the screen waits for it."
+        );
+        assert_eq!(add(&["window"]).words(), "Add the audience screen Foyer. It is assigned to the output named.");
     }
 
     /// `test` and `identify` are read from their words alone: nothing else is looked at.

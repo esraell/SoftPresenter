@@ -102,7 +102,8 @@ impl Planned {
 
     /// What is done (`does`), with what is set: the `bibles` shown, by their short names, the
     /// `view`, the `books`, or the `language` (null for Auto); or the `bible` installed or
-    /// removed (its `name`, and `short` or `id`).
+    /// removed (its `name`, and `short` or `id`); for one to remove, whether `--yes` was given
+    /// (`yes`), without which the real call refuses.
     pub fn data(&self) -> Value {
         match &self.0 {
             Change::Rows { shorts, .. } => json!({"does": "rows", "bibles": shorts}),
@@ -117,7 +118,9 @@ impl Planned {
                 "does": if *busy { "nothing" } else { "install" },
                 "bible": {"name": bible.name, "short": bible.short},
             }),
-            Change::Remove { id, name, .. } => json!({"does": "remove", "bible": {"id": id, "name": name}}),
+            Change::Remove { id, name, yes } => {
+                json!({"does": "remove", "bible": {"id": id, "name": name}, "yes": yes})
+            }
         }
     }
 }
@@ -477,6 +480,7 @@ mod tests {
     fn a_bible_is_removed_only_with_yes() {
         let mut page = a_page();
         let planned = read(&page, "bible.remove", resolved(&["bible", "remove", "ASV"]).rest()).expect("planned");
+        assert_eq!(planned.data()["yes"], false, "a dry run shows that the real call would refuse");
         let Err(Refusal(reply)) = change(&mut page, planned) else { panic!("removed") };
         assert!(reply.text.contains("Add --yes") && page.shelf.position("asv").is_some(), "{}", reply.text);
         assert!(read(&page, "bible.remove", resolved(&["bible", "remove", "KJV"]).rest()).is_err());
