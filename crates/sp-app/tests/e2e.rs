@@ -1705,6 +1705,193 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
     assert!(!log.contains("panicked"), "nothing panicked{}", run.context());
 }
 
+/// What a start that couldn't make the home window's surface says (`App::start`) when the
+/// graphics library started no backend at all, so that none was there to make it: wgpu-core
+/// 30.0.2's `CreateSurfaceError::FailedToCreateSurfaceForAnyBackend` (`src/instance.rs`), whose
+/// words end with the map of each backend's error, empty when there was none to ask. A backend
+/// that started and then refused the surface (our OpenGL layer broken, say) names itself in the
+/// map, and fails the test.
+#[cfg(windows)]
+const NO_BACKEND_FOR_THE_SURFACE: &str =
+    "Could not draw to the home window: Failed to create surface for any enabled backend: {}";
+
+/// Whether an OpenGL test that can't use OpenGL fails instead of skipping: the tests' own switch
+/// `SOFTPRESENTER_E2E_REQUIRE_GL=1` (`0`, `off`, `no`, `false` or empty: skip), which runs on our
+/// own Windows PCs set, where OpenGL works and a skip would hide a fault. Never read by the app.
+#[cfg(windows)]
+fn opengl_required() -> bool {
+    std::env::var("SOFTPRESENTER_E2E_REQUIRE_GL")
+        .is_ok_and(|asked| !matches!(asked.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "no" | "false"))
+}
+
+/// A copy started through OpenGL (`WGPU_BACKEND=gl`) with these switches, once it answers and
+/// its log says it draws through OpenGL. `None`, said, on a PC where OpenGL can't be used
+/// (GitHub's runners have no OpenGL driver), and only by the start's own words for that: "No
+/// graphics device could be used" (`App::start`), or the home window's surface not made because
+/// no backend had started (`NO_BACKEND_FOR_THE_SURFACE`). A copy that ends before it answers for
+/// any other reason fails, and so does every one with `SOFTPRESENTER_E2E_REQUIRE_GL` set.
+#[cfg(windows)]
+fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) -> Option<Copy<'a>> {
+    let began = Instant::now();
+    let env: Vec<(&str, &str)> = [("WGPU_BACKEND", "gl")].into_iter().chain(switches.iter().copied()).collect();
+    let (child, err) = run.spawn(&env);
+    let mut copy = Copy { run, child, exit: None, err };
+    loop {
+        if let Ok(Some(status)) = copy.child.try_wait() {
+            copy.exit = Some(status);
+            let log = run.log();
+            let no_device = |line: &&str| line.contains("No graphics device could be used");
+            let no_backend = |line: &&str| line.trim_end().ends_with(NO_BACKEND_FOR_THE_SURFACE);
+            if let Some(why) = log.lines().find(|line| no_device(line) || no_backend(line)) {
+                let why = why.trim();
+                let context = run.context();
+                assert!(!opengl_required(), "OpenGL is required (SOFTPRESENTER_E2E_REQUIRE_GL): {why}{context}");
+                say_skipped(name, &format!("OpenGL can't be used on this PC: {why}"));
+                return None;
+            }
+            panic!("the copy stopped before it answered ({status}){}", run.context());
+        }
+        let mut command = run.program();
+        command.args(["status", "--json"]);
+        let (status, stdout, _, _) = run_to_end(command, None, COMMAND_WITHIN);
+        if status.is_some_and(|status| status.success()) && stdout.contains("\"ok\": true") {
+            break;
+        }
+        assert!(began.elapsed() < START_WITHIN, "the copy didn't answer within {START_WITHIN:?}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    say(&format!("{name}: copy answered after {:.1} s", began.elapsed().as_secs_f64()));
+    let log = run.log();
+    let graphics = log.lines().find(|line| line.contains("[gpu] ")).unwrap_or_default();
+    assert!(graphics.contains("(Gl, "), "the copy drew through OpenGL: {graphics:?}{}", run.context());
+    Some(copy)
+}
+
+/// The testing aid's holds of the OpenGL context, as the copy's standard error says them.
+#[cfg(windows)]
+fn context_holds<'a>(stderr: &'a str, ms: &str) -> Vec<&'a str> {
+    let held = format!("the OpenGL context was held {ms} ms longer");
+    stderr.lines().filter(|line| line.contains(&held)).collect()
+}
+
+/// The log's events for a wait of more than a second for the OpenGL context, each with its time
+/// and place (`long_context_wait`).
+#[cfg(windows)]
+fn long_context_waits(log: &str) -> Vec<&str> {
+    log.lines().filter(|line| line.contains("for the OpenGL context, asked for in")).collect()
+}
+
+/// How long the log says one thread waited for the other's painters, from the hand-off's line
+/// saying they were made (`output::wait_for_painters`); a failed test where there is none.
+#[cfg(windows)]
+fn painters_waited_for(run: &Run, log: &str, made: &str) -> f64 {
+    let line = log.lines().find(|line| line.contains(made));
+    line.and_then(|line| line.split(" waited ").nth(1))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or_else(|| panic!("the log says {made:?}{}", run.context()))
+}
+
+/// A PC whose graphics draw through OpenGL, with a driver slow to compile a shader (an Intel HD
+/// Graphics 5500 on Windows 10, 18 December 2026): the screens' painter and the window's were
+/// made at the same moment, on two threads, through the one OpenGL context the graphics library
+/// shares between them, and while one compiled a shader the other waited more than a second for
+/// the context, was told that meant a deadlock, and the start crashed. Now on OpenGL the
+/// screens' painter is made first, alone, and the window's thread waits for it. Here the first
+/// compute pipeline the screens' thread makes takes 7 s, the context held (testing aid:
+/// SOFTPRESENTER_SLOW_GL_PIPELINES), longer than the 6 s a thread waits for the context before
+/// it is taken for a deadlock. The start must only take longer, with no thread kept waiting.
+#[cfg(windows)]
+#[test]
+fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
+    let name = "a_slow_opengl_driver_holds_up_the_start_without_ending_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:1@output")]) else {
+        return;
+    };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "7000");
+    let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
+    assert_eq!((held.len(), screens), (1, 1), "the context was held once, by the screens: {held:#?}{}", run.context());
+    // The window's thread waited for the screens' painter, made, not for the context.
+    let waited = painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    assert!(waited >= 7.0, "the window's thread waited out the screens' painter's 7 s hold: {waited} s");
+    painters_waited_for(&run, &quitted.log, "the window's painters were made; the screens waited");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
+/// The other way round: the window's thread makes its painters while the screens' thread waits,
+/// before it draws anything, though messages that would each start a pass queue up for it
+/// meanwhile (a screen's window said to be uncovered every half second, testing aid:
+/// SOFTPRESENTER_UNCOVER_EVERY; each pass asks the device to look at what is done, which takes
+/// the context). The first compute pipeline the window's thread makes takes 7 s, the context
+/// held: the screens' thread must wait for the window's painters, not for the context, which
+/// would end it after 6 s.
+#[cfg(windows)]
+#[test]
+fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
+    let name = "a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:1@main"), ("SOFTPRESENTER_UNCOVER_EVERY", "500")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "7000");
+    let window = held.iter().filter(|line| line.contains("thread \"main\"")).count();
+    assert_eq!((held.len(), window), (1, 1), "the context was held once, by the window: {held:#?}{}", run.context());
+    painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    let waited = painters_waited_for(&run, &quitted.log, "the window's painters were made; the screens waited");
+    assert!(waited >= 7.0, "the screens' thread waited out the window's 7 s hold: {waited} s");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
+/// The same driver with the two painters made at the same moment, as before (testing aid:
+/// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines of the painters 1.5 s each,
+/// on both threads: each thread waits for the other's holds, longer than a second but under the
+/// 6 s a thread waits before it is taken for a deadlock, and each wait over a second is in the
+/// log with the thread's name: as an event with its time and place, and as a problem with only
+/// a range, for a report, said once for each thread and range in a run this short.
+#[cfg(windows)]
+#[test]
+fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() {
+    let name = "opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_PAINTERS_TOGETHER", "1"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "1500:6")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "1500");
+    assert_eq!(held.len(), 6, "the context was held six times{}", run.context());
+    assert!(!quitted.log.contains("painter was made first"), "the painters were made at once");
+    assert!(!quitted.log.contains("painters were made; the screens waited"), "the painters were made at once");
+    let waits = long_context_waits(&quitted.log);
+    assert!(!waits.is_empty(), "a wait of more than a second is in the log{}", run.context());
+    for wait in &waits {
+        let told = wait.contains("[gpu] The thread ") && wait.contains(" s for the OpenGL context, asked for in ");
+        assert!(told, "{wait}");
+    }
+    let range = |line: &&str| line.contains("[gpu] The thread ") && line.contains(" waited over ");
+    let gives_up = |line: &&str| line.contains(" s for the OpenGL context; the graphics library gives up at 6 s");
+    fn said(line: &str) -> Option<&str> {
+        line.split_once("[gpu] ").map(|(_, said)| said)
+    }
+    let problems: Vec<&str> = quitted.log.lines().filter(range).filter(gives_up).filter_map(said).collect();
+    // Each thread and range once (`LongWaitsSaid`, once a minute), and each thread that waited.
+    let mut once = problems.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), problems.len(), "each thread and range is said once: {problems:#?}");
+    for wait in &waits {
+        let thread = wait.split("The thread ").nth(1).and_then(|rest| rest.split(" waited ").next());
+        let over = format!("The thread {} waited over ", thread.unwrap_or_default());
+        assert!(problems.iter().any(|problem| problem.starts_with(&over)), "{over:?} is said: {problems:#?}");
+    }
+    say(&format!("{name}: {}", waits.join(" | ")));
+    quitted.assert_clean(&run);
+}
+
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
 /// what each said, unpacked. (Only the failed-start test, not run on Windows yet, uses it.)
 #[cfg(not(windows))]
@@ -4079,6 +4266,58 @@ fn an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off() {
     copy.quit().assert_clean(&run);
 }
 
+/// Something that can't play on the Announcements layer is refused and changes nothing there: what
+/// plays goes on, `sp status` says it, and each clear takes it off the screens (`cleared` in the
+/// log is the screens being told). The same asked for by `sp` and by a macro's step.
+#[test]
+fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
+    let name = "an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off";
+    let Some(run) = Run::new(name) else { return };
+    let picture = run.file("Gone.png");
+    write_png(&picture, [200, 40, 30]);
+    let copy = run.start(&[]);
+    for title in ["Notices", "Silent"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    copy.ok(&["slide", "disable", "Silent", "1"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "Silent"]);
+    copy.quit().assert_clean(&run);
+    std::fs::remove_file(&picture).expect("the picture goes");
+    let copy = run.start(&[]);
+    wait_until(&run, "the picture found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("isn't on this computer")
+    });
+    let playing = |after: &str| {
+        let status = copy.status();
+        assert_eq!(status["announcements"], "Notices, slide 1", "after {after}: {status}");
+    };
+    let clears: [&[&str]; 3] = [&["clear", "announcements"], &["clear"], &["announce", "stop"]];
+    for clear in clears {
+        copy.ok(&["announce", "Notices"]);
+        copy.refused(&["announce", "Silent"], "has no slide that is on");
+        playing("a song with every slide off");
+        copy.refused(&["announce", "media", "Gone.png"], "isn't on this computer");
+        playing("a picture that is missing");
+        copy.ok(&["macro", "run", "Opening"]);
+        // The step is carried out as the window's loop comes round.
+        std::thread::sleep(Duration::from_millis(500));
+        playing("a macro's step");
+        copy.ok(clear);
+        assert!(copy.status()["announcements"].is_null(), "{clear:?}: {}", copy.status());
+    }
+    // Refused again while it plays, itself: said, and it isn't said to play anew.
+    copy.ok(&["announce", "Notices"]);
+    copy.ok(&["slide", "disable", "Notices", "1"]);
+    copy.refused(&["announce", "Notices"], "has no slide that is on");
+    copy.ok(&["clear"]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let cleared = quitted.log.matches("[announcements] cleared").count();
+    assert_eq!(cleared, 4, "each clear reached the screens: {}", quitted.log);
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the
@@ -4245,6 +4484,83 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     let saved = song_file_with(&run.data, "Morning light on the hill").expect("the song's file in Songs");
     assert!(saved.contains("Sing out, the day is here"), "the changed words were saved: {saved}");
     assert!(!saved.contains("the day is new"), "{saved}");
+}
+
+/// What is on the screens, as the updaters and NDI's installer go by it, is one answer, which
+/// `sp update` names (`on_screen`): each kind on screen counts, a Clear of one layer leaves the
+/// others' (a picture left after the slide's), and after Clear All nothing is on screen. (The
+/// Updates row's words, its asking and the restart after Clear and Restart: `updates`'s tests;
+/// which kinds count and which don't, `on_screen`'s.)
+#[test]
+fn sp_update_names_what_is_on_screen_and_clear_all_leaves_nothing() {
+    let Some(run) = Run::new("sp_update_names_what_is_on_screen_and_clear_all_leaves_nothing") else { return };
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    assert_eq!(on_screen(), serde_json::json!([]), "nothing on screen at the start");
+    // A Backdrop is no layer: with only it up, nothing is on screen, and it stays through
+    // Clear All (below).
+    copy.ok(&["backdrop", "set", &picture.to_string_lossy()]);
+    assert!(!copy.status()["backdrop"].is_null());
+    assert_eq!(on_screen(), serde_json::json!([]), "the Backdrop alone");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Hill Road"]);
+    assert_eq!(on_screen(), serde_json::json!(["song"]));
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "show", "blue"]);
+    copy.ok(&["announce", "Sample song"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    copy.ok(&["prop", "show", "Banner"]);
+    copy.ok(&["message", "show", "--text", "Welcome, friends"]);
+    copy.ok(&["stage", "message", "Two minutes"]);
+    assert_eq!(
+        on_screen(),
+        serde_json::json!(["song", "picture", "announcement", "prop", "message", "stage_message"]),
+        "{}",
+        copy.status()
+    );
+    // Clearing the slide leaves the picture, and the rest.
+    copy.ok(&["clear", "slide"]);
+    assert_eq!(on_screen(), serde_json::json!(["picture", "announcement", "prop", "message", "stage_message"]));
+    // Clear All: nothing on screen, the stage message gone too, the Backdrop still there.
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]), "after Clear All: {}", copy.status());
+    assert!(!copy.status()["backdrop"].is_null(), "the Backdrop stays");
+    copy.quit().assert_clean(&run);
+}
+
+/// `sp update` names a Bible verse on screen by its kind, and after Clear All, nothing.
+#[test]
+fn sp_update_names_a_verse_on_screen() {
+    let Some(run) = Run::new("sp_update_names_a_verse_on_screen") else { return };
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    assert_eq!(on_screen(), serde_json::json!(["verse"]), "{}", copy.status());
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]));
+    copy.quit().assert_clean(&run);
+}
+
+/// `sp update` names a video on screen by its kind (not a picture), and after Clear All,
+/// nothing. Skipped where FFmpeg can't make the video.
+#[test]
+fn sp_update_names_a_video_on_screen() {
+    let name = "sp_update_names_a_video_on_screen";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Clip.mkv", 4) else { return };
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "Clip"]);
+    assert_eq!(on_screen(), serde_json::json!(["video"]), "{}", copy.status());
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]));
+    copy.quit().assert_clean(&run);
 }
 
 /// The objects of a prop, a stage layout, a theme's template and a song's slide, made and
@@ -9684,6 +10000,275 @@ fn sp_search_lists_a_hymns_number_first() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song deleted goes out of every playlist at once, and the playlist listed stays listed, with
+/// the song below it open, else the one above, else nothing: never a library. An undo after it
+/// brings none of it back.
+#[test]
+fn a_song_deleted_leaves_the_playlist_listed_without_it() {
+    let Some(run) = Run::new("a_song_deleted_leaves_the_playlist_listed_without_it") else { return };
+    let titles = |copy: &Copy<'_>, list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Beta", "Gamma", "Delta"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    for (list, songs) in [("Evening", &["Beta", "Alpha"][..]), ("Sunday", &["Beta", "Gamma", "Delta", "Beta"])] {
+        copy.ok(&["playlist", "new", list]);
+        for song in songs {
+            copy.ok(&["playlist", "add", song, "to", list]);
+        }
+    }
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    let now = |copy: &Copy<'_>| {
+        let status = copy.status();
+        assert_eq!(status["playlist"]["name"], "Sunday", "{status}");
+        assert_eq!(status["playlist"]["listed"], true, "the playlist stays listed: {status}");
+        status["playlist"]["item_last_opened"].as_str().map(str::to_owned)
+    };
+    assert_eq!(now(&copy).as_deref(), Some("Beta"));
+    // On screen from its item, which another item just taken out stands beside.
+    copy.ok(&["playlist", "remove", "4", "from", "Sunday"]);
+    // Before it is deleted, `sp` says what the window's question says of the playlists.
+    let refused = copy.refused(&["song", "delete", "Beta"], "It comes out of 2 playlists too.");
+    assert!(refused.text.contains("Add --yes to do it."), "{}", refused.text);
+    copy.refused(&["song", "delete", "Gamma"], "It comes out of the playlist “Sunday” too.");
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    assert_eq!(
+        (titles(&copy, "Sunday"), titles(&copy, "Evening")),
+        (vec!["Gamma".to_owned(), "Delta".to_owned()], vec!["Alpha".to_owned()])
+    );
+    run.sp(&["undo"]);
+    assert_eq!(titles(&copy, "Sunday"), ["Gamma", "Delta"], "nothing of the song comes back");
+    // The song on screen came off with it, and nothing is lined up in its place: no show key puts
+    // a song nobody chose on screen. The list stays.
+    let nothing_comes = |copy: &Copy<'_>| {
+        for key in ["next", "previous", "first", "last"] {
+            run.sp(&[key]);
+            let status = copy.status();
+            assert!(status["live"].is_null(), "{key} put nothing on screen: {status}");
+            assert!(status["selected_song"].is_null(), "{key}: {status}");
+            assert_eq!(now(copy), None, "{key}");
+        }
+    };
+    nothing_comes(&copy);
+    // With no slide for Next to go on from, the next song down is opened, else the one above; a
+    // picture on screen is no such slide.
+    copy.ok(&["playlist", "go", "Gamma"]);
+    assert_eq!(now(&copy).as_deref(), Some("Gamma"));
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "show", "Blue"]);
+    copy.ok(&["song", "delete", "Gamma", "--yes"]);
+    assert_eq!(now(&copy).as_deref(), Some("Delta"), "the next is open");
+    copy.ok(&["song", "delete", "Delta", "--yes"]);
+    assert!(titles(&copy, "Sunday").is_empty());
+    nothing_comes(&copy);
+    // A song the operator opens that the playlist doesn't have is shown from a library, as ever.
+    copy.ok(&["select", "Alpha"]);
+    wait_until(&run, "the library listed", Duration::from_secs(10), || copy.status()["playlist"]["listed"] == false);
+    copy.quit().assert_clean(&run);
+}
+
+/// What `sp status` says, line by line, but when the computer was last asked to stay awake.
+fn status_lines(copy: &Copy<'_>) -> Vec<String> {
+    let text = copy.ok(&["status"]).text;
+    text.lines().filter(|line| !line.starts_with("Display kept awake:")).map(str::to_owned).collect()
+}
+
+/// Next goes on from the slide on screen, or last on screen before it was cleared, whatever song
+/// is deleted beside it: the song open deleted lines up nothing in its place, so Next, Previous
+/// and what `sp status` says of them are as after Remove from Playlist, with that slide from the
+/// playlist, from a library or from the Bible page, and with a picture up since. In a library
+/// too, no show key starts a song nobody chose.
+#[test]
+fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
+    let Some(run) = Run::new("a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next") else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let files = ["Alpha", "Delta"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        let words = song_text(&[("Verse 1", &format!("{title} one")), ("Verse 2", &format!("{title} two"))]);
+        std::fs::write(&file, words).expect("the song's file");
+        file.to_string_lossy().into_owned()
+    });
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &files[0], &files[1]]);
+    copy.ok(&["song", "new", "Gamma", "--words", "Gamma words"]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let (page, mut socket, ..) = page_for_confirmation_test(&copy);
+    let mut asked = 0;
+    // All `sp status` says but the song shown in the window, which one only taken out of the
+    // playlist still is.
+    let said = |copy: &Copy<'_>| -> Vec<String> {
+        status_lines(copy).into_iter().filter(|line| !line.starts_with("Song shown in the window:")).collect()
+    };
+    let places = [("the playlist", "Alpha"), ("a library", "Delta"), ("the Bible page", "Psalm")];
+    // As it is, cleared, and cleared with a picture shown after it.
+    let afterwards = ["on screen", "cleared", "a picture"];
+    for ((place, title), since) in places.into_iter().flat_map(|place| afterwards.map(|since| (place, since))) {
+        let mut after = Vec::new();
+        for delete in [false, true] {
+            copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+            copy.ok(&["playlist", "new", "Sunday"]);
+            for song in ["Alpha", "Beta", "Gamma"] {
+                copy.ok(&["playlist", "add", song, "to", "Sunday"]);
+            }
+            match place {
+                "the playlist" => copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]),
+                "a library" => copy.ok(&["go", "Delta", "1"]),
+                // Two verses, the whole chapter's slides.
+                _ => copy.ok(&["bible", "Psalm 117:1", "--show"]),
+            };
+            if since != "on screen" {
+                copy.ok(&["clear"]);
+            }
+            if since == "a picture" {
+                copy.ok(&["media", "show", "Blue"]);
+            }
+            copy.ok(&["view", "service"]);
+            copy.ok(&["playlist", "open", "Sunday"]);
+            copy.ok(&["playlist", "go", "Beta"]);
+            let status = copy.status();
+            assert_eq!(status["playlist"]["item_last_opened"], "Beta", "{place}: {status}");
+            assert_eq!(status["live"].is_null(), since != "on screen", "{place}, {since}: {status}");
+            if delete {
+                copy.ok(&["song", "delete", "Beta", "--yes"]);
+            } else {
+                copy.ok(&["playlist", "remove", "2", "from", "Sunday"]);
+            }
+            let status = copy.status();
+            assert_eq!(status["playlist"]["listed"], true, "{place}: {status}");
+            let mut all = vec![said(&copy)];
+            for key in ["next", "next", "previous", "previous"] {
+                // From a phone, as from the keys.
+                asked += 1;
+                let reply = page.command(&mut socket, asked, &[key]);
+                all.push(vec![key.to_owned(), reply["text"].to_string()]);
+                all.push(said(&copy));
+            }
+            after.push((all, copy.live()));
+            copy.ok(&["clear"]);
+            copy.ok(&["playlist", "delete", "Sunday"]);
+            if !delete {
+                copy.ok(&["song", "delete", "Beta", "--yes"]);
+            }
+        }
+        let (removed, deleted) = (&after[0], &after[1]);
+        assert!(removed.1.as_ref().is_some_and(|(live, slide)| live.contains(title) && *slide == 1), "{removed:?}");
+        assert!(removed.0[0].iter().any(|line| line.starts_with("Next: ")), "{removed:?}");
+        assert_eq!(deleted, removed, "from {place}, {since}");
+    }
+    // A library listed, its song open deleted: none is opened in its place.
+    copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+    copy.ok(&["go", "Delta", "1"]);
+    copy.ok(&["select", "Beta"]);
+    wait_until(&run, "the library listed", Duration::from_secs(10), || copy.status()["playlist"]["listed"] == false);
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    let status = copy.status();
+    assert!(status["selected_song"].is_null(), "{status}");
+    for (key, slide) in [("first", 1), ("next", 2), ("last", 2), ("previous", 1)] {
+        copy.ok(&[key]);
+        copy.assert_live("Delta", slide);
+    }
+    // Cleared first: the same, and Next goes on from where Delta was.
+    copy.ok(&["song", "new", "Beta", "--words", "Beta words"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["select", "Beta"]);
+    let next = copy.status()["next_slide"].clone();
+    copy.ok(&["song", "delete", "Beta", "--yes"]);
+    let status = copy.status();
+    assert!(status["selected_song"].is_null(), "{status}");
+    assert_eq!(status["next_slide"], next, "{status}");
+    copy.ok(&["next"]);
+    assert_eq!(copy.live().map(|(song, _)| song).as_deref(), Some("Delta"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A song made, copied or brought in from the command line goes into the library while a playlist
+/// is listed, and the playlist stays open on what it had: the song shown, the item open, what is
+/// on screen and what comes next. With the library listed that shows it, it is opened.
+#[test]
+fn a_song_made_copied_or_imported_leaves_the_playlist_open() {
+    let Some(run) = Run::new("a_song_made_copied_or_imported_leaves_the_playlist_open") else { return };
+    let write = |title: &str, folder: &Path| {
+        std::fs::create_dir_all(folder).expect("the folder");
+        let file = folder.join(format!("{title}.txt"));
+        let words = song_text(&[("Verse 1", &format!("{title} one")), ("Verse 2", &format!("{title} two"))]);
+        std::fs::write(&file, words).expect("the song's file");
+        file.to_string_lossy().into_owned()
+    };
+    let (songs, hymns) = (run.file("songs"), run.file("Hymns"));
+    let [alpha, beta, epsilon] = ["Alpha", "Beta", "Epsilon"].map(|title| write(title, &songs));
+    write("Zeta", &hymns);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &alpha, &beta]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Sunday"]);
+    for on_screen in [false, true] {
+        copy.ok(&["playlist", "open", "Sunday"]);
+        copy.ok(&["playlist", "go", "Alpha"]);
+        if on_screen {
+            copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+        }
+        let before = status_lines(&copy);
+        assert!(before.iter().any(|line| line == "Song shown in the window: Alpha"), "{before:?}");
+        let hymns = hymns.to_string_lossy().into_owned();
+        for (args, done) in [
+            (&["song", "new", "Gamma", "--words", "Gamma words"][..], true),
+            (&["song", "duplicate", "Alpha"], true),
+            (&["song", "duplicate", "Beta", "as", "Delta"], true),
+            (&["song", "import", &epsilon], !on_screen),
+            // In a library of its own, and one here already that the playlist has.
+            (&["song", "import", &hymns], !on_screen),
+            (&["song", "import", &beta], false),
+        ] {
+            let reply = run.sp(args);
+            assert_eq!(reply.ok, done, "{args:?}: {}", reply.text);
+            assert_eq!(status_lines(&copy), before, "{args:?}");
+            // The left column follows the song shown as the window is next drawn.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(status_lines(&copy), before, "{args:?}");
+        }
+        copy.ok(&["next"]);
+        copy.assert_live("Alpha", if on_screen { 2 } else { 1 });
+        copy.ok(&["clear"]);
+    }
+    // All Presentations listed: what is made is opened, as it always was.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["song", "new", "Theta", "--words", "Theta words"]);
+    assert_eq!(copy.status()["selected_song"], "Theta");
+    copy.ok(&["song", "duplicate", "Theta"]);
+    assert_eq!(copy.status()["selected_song"], "Theta copy");
+    // `--library` says where a song goes, not which library is listed: one that the library
+    // listed doesn't show isn't opened, one that it does is.
+    copy.ok(&["library", "new", "Other"]);
+    for (listed, into, title, opens) in [
+        ("Hymns", "Other", "Iota", false),
+        ("Hymns", "none", "Kappa", false),
+        ("Hymns", "Hymns", "Lambda", true),
+        ("all", "Other", "Omicron", true),
+    ] {
+        let (file, made) = (write(title, &songs), format!("New {title}"));
+        copy.ok(&["library", "open", listed]);
+        for (song, args) in
+            [(made.as_str(), ["new", &made, "--words", "Some words"].as_slice()), (title, ["import", &file].as_slice())]
+        {
+            copy.ok(&["select", "Theta"]);
+            copy.ok(&[&["song"], args, &["--library", into]].concat());
+            let open = copy.status()["selected_song"].clone();
+            assert_eq!(open, if opens { song } else { "Theta" }, "{listed} listed, {song} into {into}");
+        }
+    }
+    let in_other = copy.ok(&["library", "Other"]).text;
+    assert!(in_other.contains("New Iota") && in_other.contains("Omicron"), "{in_other}");
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp song new` makes the song in the library only, even with a playlist listed in the left
 /// column: only the window's New Presentation sheet puts a new one into the playlist listed too.
 #[test]
@@ -10824,6 +11409,127 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     (page, socket, name, token.to_owned())
 }
 
+/// Aims each command by the served page's rule (its `remoteOpen`), written again here: at the item
+/// on screen, as the change after its last command said. It never loads `page/app.js`, so it pins the
+/// app's side only: what the app does with such commands, and what it sends back. What the page
+/// itself does is checked by `remote-page/sample/remotetest.js`.
+struct AimingPage<'p> {
+    page: &'p remote::Page,
+    socket: remote::Socket,
+    /// The parts it was sent, the newest of each.
+    parts: serde_json::Value,
+    id: u64,
+}
+
+impl AimingPage<'_> {
+    fn new<'p>(page: &'p remote::Page, token: &str) -> AimingPage<'p> {
+        let mut socket = page.socket(token);
+        page.send(&mut socket, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut socket, "snapshot");
+        AimingPage { page, socket, parts: snapshot["parts"].clone(), id: 0 }
+    }
+
+    /// The id of item `number` (from 1) of the playlist in front.
+    fn uid(&self, number: u64) -> String {
+        let items = self.parts["playlist"]["items"].as_array().expect("the playlist's items");
+        let item = items.iter().find(|item| item["item"] == number).expect("the item");
+        item["uid"].as_str().expect("the item's id").to_owned()
+    }
+
+    /// The number of the item on screen.
+    fn on_screen(&self) -> u64 {
+        self.parts["live"]["live_item"].as_u64().expect("an item on screen")
+    }
+
+    /// What is on screen, as "Alpha 1".
+    fn shown(&self) -> String {
+        let live = &self.parts["live"]["live"];
+        format!("{} {}", live["song"].as_str().unwrap_or("-"), live["slide"])
+    }
+
+    /// Sends a command and reads on until what it did has come: its reply, and the change of what is
+    /// on screen (there is none when the reply says an end was reached).
+    fn send(&mut self, args: &[&str]) -> serde_json::Value {
+        self.id += 1;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": self.id, "args": args}));
+        let (before, mut reply) = (self.shown(), None);
+        for _ in 0..500 {
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "reply" && message["id"] == self.id {
+                assert_eq!(message["reply"]["ok"], true, "{args:?}: {message}");
+                reply = Some(message["reply"].clone());
+            } else if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+            if let Some(reply) = reply.take_if(|reply| reply["data"]["at_end"] == true || self.shown() != before) {
+                return reply;
+            }
+        }
+        panic!("nothing came of {args:?}");
+    }
+}
+
+/// Continuous carries a page's Next through a whole playlist, and Previous back through it. The page
+/// used to stay aimed at the first song, so at the end of the second one Next began the first again.
+#[test]
+fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
+    let Some(run) = Run::new("next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Alpha", "Beta", "Gamma"] {
+        copy.ok(&["song", "new", title, "--words", &format!("{title} one\n\n{title} two")]);
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+
+    // Alpha's first slide is tapped, and Next pressed to the end of the playlist and past it.
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+    let mut seen = vec![phone.shown()];
+    for _ in 0..6 {
+        let reply = phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+        assert_eq!(reply["data"]["at_end"] == true, seen.len() == 6, "{seen:?}: {reply}");
+        if reply["data"]["at_end"] != true {
+            seen.push(phone.shown());
+        }
+    }
+    assert_eq!(seen, ["Alpha 1", "Alpha 2", "Beta 1", "Beta 2", "Gamma 1", "Gamma 2"]);
+    let live = copy.status()["live"].clone();
+    assert_eq!((&live["song"], &live["slide"]), (&"Gamma".into(), &2.into()), "the end stays on screen");
+    for back in ["Gamma 1", "Beta 2", "Beta 1", "Alpha 2", "Alpha 1"] {
+        phone.send(&["previous", "--aim", &phone.uid(phone.on_screen())]);
+        assert_eq!(phone.shown(), back);
+    }
+
+    // The computer moves the show: the page hears of it and its next Next goes on from there.
+    copy.ok(&["playlist", "go", "2", "1"]);
+    while phone.shown() != "Beta 1" {
+        let change = page.receive_type(&mut phone.socket, "change");
+        for (part, value) in change["parts"].as_object().into_iter().flatten() {
+            phone.parts[part] = value.clone();
+        }
+    }
+    phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+    assert_eq!(phone.shown(), "Beta 2");
+
+    // An item opened on the page is lined up: Next starts it, and goes on in it from then on.
+    phone.send(&["next", "--aim", &phone.uid(1)]);
+    assert_eq!(phone.shown(), "Alpha 1");
+    phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+    assert_eq!(phone.shown(), "Alpha 2");
+
+    // A page that connects now is told which item is on screen, so it can open that one.
+    copy.ok(&["playlist", "go", "3", "1"]);
+    let late = AimingPage::new(&page, &token);
+    assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
@@ -10832,6 +11538,8 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let id = added.data["id"].as_str().expect("the song's id");
     let file = run.data.join("Songs").join(format!("{id}.sppres"));
     wait_until(&run, "the song's file", Duration::from_secs(10), || file.is_file());
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Old Hymn", "to", "Sunday"]);
     let (page, mut socket, name, _) = page_for_confirmation_test(&copy);
     let asked = page.command(&mut socket, 1, &["song", "delete", "Old Hymn"]);
     assert_eq!(asked["ok"], false, "{asked}");
@@ -10841,6 +11549,8 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
         asked["text"].as_str().is_some_and(|text| text.starts_with("Delete “Old Hymn”?") && text.contains("Trash")),
         "{asked}"
     );
+    let playlists = "It comes out of the playlist “Sunday” too.";
+    assert!(asked["text"].as_str().is_some_and(|text| text.contains(playlists)), "{asked}");
     assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
     let declined = page.command(&mut socket, 5, &["song", "delete", "Old Hymn", "--yes"]);
     assert_eq!(declined["ok"], false, "{declined}");

@@ -315,6 +315,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only, unless it is given `--playlist PLAYLIST [at N]` (at its end or at that place, not opened);
   `--theme` and `--blank --template` are the sheet's Theme and template. `sp song import FILE…
   --playlist PLAYLIST [at N] --name NAME --theme THEME` does the same for files.
+  A playlist listed stays open on what it had; so it does with `sp song duplicate`, `sp song
+  import`, Import Folder… and the first start's song files. With a library listed that has the new
+  song, the song opens there.
 - **Importing files.** The **Import files** button and File › **Import…** (on a Mac) open the
   same file chooser. Choose songs, songbooks, song packs, presentations, PDFs, pictures or videos
   together and each comes in according to its format. Imported items go into the playlist listed
@@ -854,8 +857,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen, at once, keeping it clear of the bar at the top and of the fade at the bottom; it
   stays where it was scrolled otherwise. Only what is in view is drawn, so a playlist of
   thousands of slides scrolls like a short one, and each song's slides are drawn with that
-  song's own theme. A song chosen that the playlist doesn't have (one made with `sp song new`,
-  one found with the find box) is shown by itself, with the left column back on a library.
+  song's own theme. A song chosen that the playlist doesn't have (one
+  found with the find box, or chosen with `sp select`) is shown by itself, with the left column back on a library.
 - **The keys act on the open item.** While the open item is the one on screen, Next (Space,
   the right arrow) and Previous (the left arrow) step through it. Once ↑, ↓ or a click on a
   row has opened another item, the next Next or Previous starts that item at its first slide:
@@ -1454,6 +1457,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   can't bring back asks first, and the question always ends "This can't be undone.": songs
   deleted from the library, media bin items, a theme, a screen, and Disconnect for VoxLive and
   Canva Sync.
+  A song deleted also comes out of every library and every playlist, each copy of it. When a
+  playlist has it, the question says so: "It comes out of the playlist “Sunday” too.", or how
+  many playlists when there are several. An item whose song is only missing (its file is on a
+  drive that isn't there) stays. The playlist or library open stays open, scrolled where it was.
+  When no slide has been shown yet, the next song down opens in place of the one deleted, or the
+  one above when there is none below. Once a slide is on screen, or was until it was cleared, no
+  other song opens, so Next and Enter never put up a song nobody opened: Next goes on from that
+  slide, as after Remove from Playlist. When that slide was of the song deleted, Next puts up
+  nothing until a song is opened. Undo and Redo of earlier steps don't bring the song's items
+  back; a step whose playlist was renamed before the song was deleted can't be undone, and says so.
   `sp undo` and `sp redo` do the same from the command line whatever the window shows, and say
   which song and slides changed.
 - A song's menu (its ⋯, or a right-click): Add to the playlist in front, Add to Playlist (any
@@ -3008,15 +3021,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     signed it, and opens it as it is; NDI's installer shows NDI's licence and Windows asks for
     an administrator's permission (SoftPresenter never asks for a password). The window waits
     for it, with Stop Waiting. Remove… opens NDI's own uninstaller the same way, and only for
-    an NDI that NDI's runtime installer put there, never NDI Tools. **It waits while anything
-    is on screen:** NDI's installer resets the computer's network settings, which would cut
-    NDI, a stream or the phone remote, so while a slide or a video is on screen the keys that
-    would open it (Install NDI, Install Update, Try Again, and the window's Download) are
-    greyed, with "Something is on screen" and the reason beside them. An update whose download
-    ends with nothing on screen all the while goes straight on to NDI's installer; if anything
-    came on screen meanwhile it waits ("The NDI update is downloaded.") for the operator's
-    Install, greyed while something is on screen, and nothing ever opens by itself (the screens
-    may clear only between two songs). The installer's signature is checked again right before
+    an NDI that NDI's runtime installer put there, never NDI Tools. **It never runs while
+    anything is on screen:** NDI's installer resets the computer's network settings, which
+    would cut NDI, a stream or the phone remote. What counts as on screen is the one answer the
+    updaters go by too: a slide (a song, a Bible verse, live captions), a picture, a video, an
+    announcement, a prop, a message, the stage message or a web page on the screens; not the
+    Backdrop, the stage layout itself or a screen switched off. The keys that only open the
+    Install NDI window or start a download (Install NDI, Install Update, Try Again, and the
+    window's Download and Try Again) are never greyed and never clear anything: a download
+    changes nothing on the computer. An update whose download ends with nothing on screen all
+    the while goes straight on to NDI's installer; if anything came on screen meanwhile it waits
+    ("The NDI update is downloaded.", and in the window "NDI is downloaded.") for the operator's
+    Install, and nothing ever opens by itself (the screens may clear only between two songs).
+    That Install, the one key that opens the installer at once, stays live while anything is on
+    screen, and the line under says why and what is up ("NDI's installer resets this computer's
+    network settings. A song and a picture are on screen."). Pressed, it asks: in the card's row
+    "Clear the screens and install NDI?" with an amber Clear and Install and a quiet Cancel under
+    it (beside it where the key is under the words); in the window the same question, with
+    Cancel and Clear and Install at its foot (Enter never answers it). Clear and Install does the
+    window's Clear All, and the installer opens in the same pass, once the screens are clear; if
+    something went on screen again in between, nothing opens and the notices say "Something went
+    on screen again, so NDI's installer didn't open." (or, if it can't follow for another reason,
+    "The screens were cleared, but NDI's installer didn't open."). The question goes away by
+    itself when the screens clear, or after 30 seconds untouched. A double-click never answers
+    it: a key that has just changed what it says takes no press for a moment. The installer's signature is checked again right before
     it runs, the file held against any change until it has started.
   - **Updates.** NDI publishes no list of versions, so Check for Updates (and, at most once a
     day, opening the card; never in the background) asks NDI's server only what it says of
@@ -4147,7 +4175,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   English.
 - **The page keeps its own open item and picks**, so two computers never fight over the
   window's: it names the item each time (`next --aim ITEM`, `go --aim ITEM SLIDE`), and the
-  window's open item, picks and chosen song stay as they are.
+  window's open item, picks and chosen song stay as they are. The page's open item follows the
+  item on screen, whoever put it there (this page, another, the window, `sp`, or Next going on
+  into the next song with Continuous on), also when the page connects or connects again, so its
+  Next and Previous always move what the audience sees. An item opened on the page that isn't on
+  screen is lined up: it stays open until it goes on screen, is taken out of the playlist, or
+  another is opened (and through a break in the connection, if the show is still on the item it
+  was on). When the open item is taken out, the one on screen is open instead; with nothing of
+  the playlist on screen none is, and the page's Next is the window's own. It is the window's own
+  too while a verse of the Bible page or a song from a library is on screen and nothing is lined
+  up; at the end of a verse that starts the window's open item unless its Bible page is open, and
+  at the end of a library's song only if the window hasn't been drawn since (minimised, say). When
+  another playlist is put in front its first song opens: Next goes on in what is still on screen,
+  and starts that song once it is cleared. A Next pressed before the one before it shows waits
+  for it: one press waits, more are dropped, and a slide tapped, a Clear or an item opened after it
+  drops it.
 - **What it is sent**: the whole state when it connects, then only what changed, about twenty
   times a second at most (and once more for each command) and nothing while nothing changes,
   each change with a version number, so a page that reconnects is sent exactly what it missed.
@@ -4478,9 +4520,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is told apart from no connection: "Couldn't check: this network checks secure connections and
   blocked it." over "Try another network, or get it from the download page: softpresenter.com."
   An asked check's answer goes in the notices too. A build of the public source asks GitHub for
-  this repository's releases, pre-releases included (the app is 0.x), takes the highest version
-  among them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its
-  own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
+  this repository's releases, takes the highest version among them (the Bibles' releases, tagged
+  `bibles-N`, are passed over; so are pre-releases, by their version or GitHub's mark, unless the
+  copy that asks is a pre-release itself) and compares it with its own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
   - **A copy that updates itself** (a Mac app, or a Windows program, in a folder this user can
     write to) fetches a newer version from its release: it downloads the release's manifest,
     checks its signature against the two keys built into the app (the release key, or one a
@@ -4501,8 +4543,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     so.", with an amber Update When I Quit, and a notice says once "Update ready: SoftPresenter
     0.9.1. It goes in when you say so, in Settings › About." Once said yes to: "SoftPresenter
     0.9.1 goes in when you quit." over "Never while anything is on the screens.", with Update and
-    Restart (greyed, with "Something is on screen" under it, while anything is) and a quiet
-    Don't Update under it that takes the yes back. The app's own Quit then puts it in once the app
+    Restart and a quiet Don't Update under it that takes the yes back. Update and Restart is
+    never greyed for what is on screen (the same answer NDI's installer goes by: a slide, a
+    picture, a video, an announcement, a prop, a message, the stage message, a web page on the
+    screens; not the Backdrop or the stage layout): while anything is, the line under says what
+    ("A picture is on screen.", "A song and a picture are on screen.", past two "A song, a
+    picture and more are on screen."), and pressing it asks in the row: "Clear the screens and
+    restart?" over what is up, with an amber Clear and Restart and a quiet Cancel under it.
+    Clear and Restart does the window's Clear All, and the new version goes in once the screens
+    are clear; if something went on screen in between, nothing restarts and a notice says "Clear
+    the screens first, then press Update and Restart again." If the version can't be started
+    after that, the notice says "The screens were cleared, but the update couldn't be started."
+    Cancel leaves the screens as they are. The question goes away by itself when the screens
+    clear, or after 30 seconds untouched, Settings open or not. A double-click never answers it:
+    a key that has just changed what it says takes no press for a moment. Update and Restart,
+    pressed, never puts the version in from the press itself: the window's loop does, in its
+    next pass, and only if the screens are clear just then (if something went up in between, the
+    row asks). A development build's Update and Restart does the same. The app's own Quit then puts it in once the app
     has gone, unless something was on the screens as the quit began (a restart in the middle of a
     service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
     version, if the screens are still clear. A helper does it after the app has quit (on a Mac a

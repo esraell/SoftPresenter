@@ -25,8 +25,9 @@ here.
 
 ## What was changed
 
-Marked `SoftPresenter:` in the source, all of it in the Metal layer (`src/metal`). Removed from
-the published crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
+Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
+and in the OpenGL layer (`src/gles`), under its own heading below. Removed from the published
+crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
 repository's settings say, and it is otherwise unchanged.
 
@@ -54,6 +55,50 @@ are. Every other device, Apple's GPUs and AMD's included, is sent what the publi
 sends. The crate has `unsafe` code of its own throughout (calls into the systems' graphics);
 the changes add none.
 
+## The OpenGL layer
+
+- **`src/gles/wgl.rs`, Windows' OpenGL:** a thread waits up to 6 seconds for the adapter's one
+  context (`CONTEXT_LOCK_TIMEOUT_SECS`), as the EGL layer of the same crate waits (`egl.rs`,
+  raised from 1 to 6 in wgpu's pull request 8692 for slow Android devices), where the
+  published crate waits 1 second here and then panics, taking the wait for a deadlock. Every
+  thread that draws shares the context, and holding it longer is ordinary work: a pipeline's
+  shader translated, compiled and linked (`Device::create_compute_pipeline` holds it
+  throughout), or `Device::wait` waiting for the GPU in `client_wait_sync` for up to
+  `i32::MAX` nanoseconds (about 2.1 s), which wgpu-core does before each set-up of a
+  window's surface. On 18 December 2026 a PC with an Intel HD Graphics 5500 (driver
+  20.19.15.5063) on Windows 10, which draws only through OpenGL, crashed as it started: the
+  screens' thread and the window's each make a painter then, and one waited over a second
+  while the other's shader compiled. It panicked, panicked again while unwinding (the
+  pipelines already made, let go, wait for the context too) and the program aborted. A longer
+  wait still ends in a panic if the context is never let go: a deadlock is still reported,
+  only later. wgpu's issue 5299 is the same panic; wgpu's trunk still waited 1 second here on
+  18 December 2026. The 6 s are a margin, not a bound (a compile, or a drawing handed in, holds
+  the context as long as the driver takes), so SoftPresenter also makes its painters one after
+  the other where it draws through OpenGL: the screens' first, then the window's, before the
+  screens draw anything, each thread waiting up to 60 s for the other's
+  (`one_painter_at_a_time` in `crates/sp-app/src/output.rs`).
+- **`src/gles/wgl.rs` and `src/gles/mod.rs`, long waits told:** the lock both
+  `AdapterContext::lock` and `lock_with_dc` take is one function (`locked`), which first only
+  tries the lock and reads the clock only when another thread holds the context. A wait longer
+  than a second is told to the function SoftPresenter hands `tell_long_context_waits` (exported
+  from `gles` on Windows), with its length, the waiting thread's name and where the context was
+  asked for (`#[track_caller]`, as the panic's place is), so a computer's log shows how near it
+  came to the 6 s. SoftPresenter writes each wait in the log as it is, and as a problem with
+  only the thread and a range, over 1, 3 or 5 s, at most once a minute for each
+  (`long_context_wait` in `crates/sp-app/src/main.rs`). The function is called with the
+  context held, so the waiting thread's log line holds it a little longer. Nothing is told before it is asked, and a wait of a second or
+  less costs nothing more than the published crate's.
+- **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
+  `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made
+  through OpenGL (or only the first that many; only those made on the thread named, with one;
+  never the crate's own, labelled `(wgpu internal)`, unless `WGPU_DISCARD_HAL_LABELS` takes the
+  labels away) take that many milliseconds longer, the adapter's one context held all the
+  while, as a driver slow to compile a shader does, and says each hold on the standard error,
+  as it does a value not of that form. It is honoured only in a test copy of SoftPresenter (one
+  with `SOFTPRESENTER_DATA` set), read once, and does nothing otherwise. SoftPresenter's
+  end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
+  this copy.
+
 ## Checked
 
 On the Mac mini of 2014 (Intel Iris 5100, macOS 11.6, build 20G165): the device is made, every compute
@@ -61,6 +106,32 @@ pipeline the app builds is accepted (wgpu's own, Vello's last stage with a workg
 SoftPresenter's two with 64), and no crash report of the compiler is left. `CHANGELOG.md` and
 the commit say what was drawn with them.
 
+The OpenGL changes, on the conference PC (Intel UHD 770, Windows 11, OpenGL asked for with
+`WGPU_BACKEND=gl`, a slow driver played by the testing aid), 18 December 2026: with the wait at
+1 s and holds of 1.5 s, the start panicked (`Could not lock adapter context`) and ended; with
+6 s it answered. With the painters made one after the other and holds of 7 s,
+`a_slow_opengl_driver_holds_up_the_start_without_ending_it` passed, and the same start with
+them made at once (`SOFTPRESENTER_PAINTERS_TOGETHER`) panicked after its 6 s wait and ended.
+`opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long` passed, its log
+with an event for each wait over a second (`The thread main waited 1.50 s for the OpenGL
+context, asked for in device at line 726`) and a problem with its range (`… waited over 1 s …`).
+
+With the hand-off one way only (the window waited for the screens' painter, and the screens then
+drew at once) and the window's first pipeline held 7 s while a screen's window was said to be
+uncovered every 500 ms, the screens' thread panicked after 6 s (`device.rs:1818`, the poll of
+each pass) and started over. With it both ways,
+`a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen` passed, and the three
+tests passed twice in a row. With every pipeline of the painters held 1.5 s and the screens'
+passes coming every 500 ms, each thread waited about 30 s for the other's painters and no
+thread waited for the context. With the screens' first pipeline held 63 s, the window said at
+each 5 s that it was waiting, went ahead at 60 s with the problem saying so, waited 3.0 s for
+the context, and the start finished. A start with no testing aid waited 0.3 s each way. Not run
+on an Intel HD Graphics 5500 itself.
+
 ## Updating
 
-As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies.
+As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
+once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`) and
+can tell of a long wait; or with these changes carried over to it. The testing aid goes with
+the copy, and with it the end-to-end tests that use it; the app's call to
+`tell_long_context_waits` goes too, or is moved to what wgpu gives instead.

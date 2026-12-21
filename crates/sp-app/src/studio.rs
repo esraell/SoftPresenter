@@ -671,6 +671,42 @@ pub fn flat_button(
     response
 }
 
+/// How long, in seconds, a key that has just changed what it says or does takes no press:
+/// longer than a computer's double-click, so the rest of the clicks that changed it never press
+/// what it is now.
+pub const NEW_WORDS_WAIT: f64 = 0.6;
+
+/// Whether a press of the key `id`, which is `is` (what it says, and what it does where two of
+/// its states say the same: Cancel the question, then Cancel the download), is taken
+/// (`clicked`: it was clicked, or pressed from the keyboard, this frame). Only a press on its
+/// own is: never the second or third click of a double- or triple-click, and never one within
+/// [`NEW_WORDS_WAIT`] of the key first being `is`. A press refused then starts the wait again,
+/// so a run of quick clicks never gets through. A key seen for the first time has been what it
+/// is all along. For a key that, pressed, asks a question it then answers itself (Update and
+/// Restart, then Clear and Restart): the click after the one that asked never answers it.
+pub fn press_taken(ui: &egui::Ui, id: egui::Id, is: impl std::hash::Hash, clicked: bool) -> bool {
+    let said = {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        is.hash(&mut hasher);
+        hasher.finish()
+    };
+    let kept = id.with("said since");
+    let (now, more) = ui.input(|input| {
+        let primary = egui::PointerButton::Primary;
+        (input.time, input.pointer.button_double_clicked(primary) || input.pointer.button_triple_clicked(primary))
+    });
+    let since = match ui.data(|data| data.get_temp::<(u64, f64)>(kept)) {
+        Some((before, since)) if before == said => since,
+        Some(_) => now,
+        None => f64::NEG_INFINITY,
+    };
+    let taken = clicked && !more && now - since >= NEW_WORDS_WAIT;
+    let since = if clicked && !taken { now } else { since };
+    ui.data_mut(|data| data.insert_temp(kept, (said, since)));
+    taken
+}
+
 /// A flat key that is only an icon, as a card's start and reset keys are: the button grey,
 /// lighter under the pointer, with the icon `glyph` wide in the middle.
 pub fn icon_key(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon, glyph: f32, enabled: bool) -> egui::Response {
@@ -4769,8 +4805,13 @@ impl<'a> SongFinder<'a> {
         SongFinder { by_key, by_id, by_title, listed }
     }
 
+    /// Whether the song at this place is in the song list.
+    pub fn lists(&self, index: usize) -> bool {
+        self.listed.get(index).copied().unwrap_or(false)
+    }
+
     pub fn find(&self, key: &str) -> Option<usize> {
-        let listed = |index: usize| self.listed.get(index).copied().unwrap_or(false);
+        let listed = |index: usize| self.lists(index);
         self.by_key
             .get(key)
             .copied()

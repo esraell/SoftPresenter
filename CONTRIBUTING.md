@@ -29,6 +29,17 @@ checks run, with test windows kept out of the way:
 picture tests in `crates/sp-render/tests/golden.rs` compare against pictures made on the
 maintainer's Mac, so they may differ on yours; say so in your pull request if they do.
 
+### The Remote Control page
+
+The page a phone, tablet or laptop opens to run the show has a folder and a guide of its own,
+[remote-page/](remote-page/README.md). You can work on it with Python and a browser alone, without
+building SoftPresenter. The files in `crates/sp-app/src/remote/page/` are packed from it: never
+edit them by hand. If only the page changed, run its two checks in place of the three above, and
+leave those to the automatic checks:
+
+    python3 remote-page/bundle.py --check
+    python3 remote-page/checks.py --all
+
 ### Signing the Mac app you build
 
 `scripts/macos-app.sh` signs the app it makes. With no signing identity on your Mac it signs

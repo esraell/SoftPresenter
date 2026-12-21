@@ -1992,10 +1992,14 @@ pub struct OutputHandle {
     /// At a main desk with rooms attached: each frame and overlay sent is handed to them too
     /// (`room::link`).
     room_tee: Mutex<Option<Arc<crate::room::link::Tee>>>,
+    /// Sent to once the window's painters are made (`window_painters_made`).
+    window_made: Option<Sender<()>>,
 }
 
 impl OutputHandle {
-    /// Starts the thread. It shows nothing until it is given a window or an NDI name.
+    /// Starts the thread. It shows nothing until it is given a window or an NDI name. On OpenGL
+    /// this waits until the thread has made its painter, and the thread waits for
+    /// [`OutputHandle::window_painters_made`] before it draws (see `one_painter_at_a_time`).
     pub fn spawn(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -2033,6 +2037,10 @@ impl OutputHandle {
                 }
             });
         }
+        let one_at_a_time = one_painter_at_a_time(&device);
+        let (painter_made, screens_made) = channel::<()>();
+        let (window_made, window_painters) = channel::<()>();
+        let hand_off = HandOff { one_at_a_time, painter_made, window_made: window_painters };
         let thread = std::thread::Builder::new()
             .name("output".to_owned())
             .spawn(move || {
@@ -2051,9 +2059,12 @@ impl OutputHandle {
                         let _ = came.send(OutputMsg::InputPicture);
                     }
                 });
-                run(device, queue, theme, (from_ndi, rx), status, shared, waker)
+                run(device, queue, theme, (from_ndi, rx), status, shared, waker, hand_off)
             })
             .map_err(|e| format!("could not start the output thread: {e}"))?;
+        if one_at_a_time {
+            wait_for_painters(&screens_made, Painters::Screens, PAINTERS_WAIT, PAINTERS_SAID_EVERY);
+        }
         Ok(OutputHandle {
             tx,
             sent: Default::default(),
@@ -2063,7 +2074,17 @@ impl OutputHandle {
             live_preview,
             following: std::sync::atomic::AtomicBool::new(false),
             room_tee: Mutex::new(None),
+            window_made: Some(window_made),
         })
+    }
+
+    /// Tells the screens' thread that the window's painters are made, or that the start ends
+    /// (on OpenGL it waits for this before it draws: `one_painter_at_a_time`). Said once; a
+    /// handle let go without it says the same.
+    pub fn window_painters_made(&mut self) {
+        if let Some(made) = self.window_made.take() {
+            let _ = made.send(());
+        }
     }
 
     /// Which live preview texture holds the newest picture, and how many have been drawn.
@@ -2153,6 +2174,11 @@ impl OutputHandle {
         }
     }
 
+    /// Whether the Announcements layer has something on it, as the screens were last told.
+    pub fn holds_announcement(&self) -> bool {
+        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).announcement.is_some()
+    }
+
     /// The layers to clear in the window now that the screens have taken off what they could
     /// not draw (`taken_off` has gone up): those that still hold what was taken off (see
     /// [`TakenOff`]).
@@ -2227,6 +2253,8 @@ impl OutputHandle {
 
     /// Waits for the thread after asking it to stop.
     pub fn wait_for_shutdown(mut self) {
+        // A thread still waiting for the window's painters (`one_painter_at_a_time`) is let go.
+        self.window_made.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -3720,6 +3748,7 @@ fn screen_look(looks: &[(Uuid, crate::screens::Look)], id: Uuid) -> crate::scree
     looks.iter().find(|(have, _)| *have == id).map_or_else(crate::screens::Look::default, |(_, look)| *look)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -3728,11 +3757,17 @@ fn run(
     statuses: (NdiStatuses, decklink::Statuses),
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
+    hand_off: HandOff,
 ) {
     // The operator's window makes a painter of its own as the app starts, which fails the same
-    // way and ends the start with a message; here the log has been told.
+    // way and ends the start with a message; here the log has been told. (The window's thread,
+    // waiting on OpenGL, is told so as `hand_off` is let go with nothing sent.)
     let Some(painter) = screens_painter(&device, &queue) else { return };
     let mut output = Output::new(device, queue, painter, theme, from_ndi, statuses, live_preview, waker);
+    let _ = hand_off.painter_made.send(());
+    if hand_off.one_at_a_time {
+        wait_for_painters(&hand_off.window_made, Painters::Window, PAINTERS_WAIT, PAINTERS_SAID_EVERY);
+    }
     // The thread's work is done in `serve`, which comes back when the app closes. A panic in it
     // (a fault in the drawing, in the graphics library, in anything it calls) used to end the
     // thread, and with it every screen, NDI source and DeckLink output until the app was
@@ -3946,6 +3981,126 @@ fn minimised_words(name: &str, (w, h): (u32, u32)) -> String {
         "The window of \"{name}\" says it has no size (minimised): its pictures go on being drawn at {w} x {h}, and \
          nothing is set up again"
     )
+}
+
+/// Whether the screens' painter and the window's are made one after the other as the app starts
+/// (`OutputHandle::spawn`, `run`): only where the graphics draw through OpenGL. There every
+/// thread that draws shares the one context the graphics library keeps, held for the whole of
+/// each pipeline's compile and link and of each drawing handed in, however long the driver
+/// takes, and a thread that waits longer than 6 s for it is taken to be in a deadlock: the
+/// program ends. Painters made at the same moment had one thread wait for the other's compiles
+/// (an Intel HD Graphics 5500 on Windows 10 crashed so, when the limit was 1 s). So on OpenGL
+/// the screens' thread makes its painter and readies it for video while the window's thread
+/// waits; then the window's thread sets its window up and makes its painters while the screens'
+/// thread waits, before it draws anything (each of its passes asks the device to look at what
+/// is done, which takes the context too). Metal, DirectX 12 and Vulkan let each thread go on by
+/// itself: there both are made at once, as before.
+/// Testing aid: SOFTPRESENTER_PAINTERS_TOGETHER=1 makes them at once on OpenGL too (`0`, `off`,
+/// `no` or `false` leave it off, as an empty value does).
+fn one_painter_at_a_time(device: &wgpu::Device) -> bool {
+    let together = crate::testing_aids::var("SOFTPRESENTER_PAINTERS_TOGETHER")
+        .is_some_and(|asked| !matches!(asked.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "no" | "false"));
+    device.adapter_info().backend == wgpu::Backend::Gl && !together
+}
+
+/// The two ends of the start's hand-off on OpenGL (`one_painter_at_a_time`), the screens'
+/// thread's side: told the screens' painter is made, and waits for the window's.
+struct HandOff {
+    one_at_a_time: bool,
+    painter_made: Sender<()>,
+    window_made: Receiver<()>,
+}
+
+/// How long one thread waits for the other's painters as the app starts on OpenGL, at most:
+/// long enough for a slow driver's thirty-odd compiles, and then each goes on as on the other
+/// graphics, where a wait for the context over 6 s ends the program with a crash report instead
+/// of a start that never comes (a copy still starting blocks the next one, and on Windows its
+/// window isn't shown yet).
+const PAINTERS_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the log says a thread is still waiting for the other's painters.
+const PAINTERS_SAID_EVERY: Duration = Duration::from_secs(5);
+
+/// Whose painters a thread waits for (`wait_for_painters`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Painters {
+    /// The screens' painter, waited for by the window's thread.
+    Screens,
+    /// The window's painters, waited for by the screens' thread.
+    Window,
+}
+
+/// How a wait for the other thread's painters ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    /// They were made.
+    Made,
+    /// They couldn't be: the other thread let go without saying they were made (its painter
+    /// couldn't be made, it panicked, or the start ended).
+    NotMade,
+    /// Not in `most`: this thread goes on beside them.
+    TooLong,
+}
+
+/// Waits for the other thread's word that its painters are made, up to `most`, saying in the
+/// log every `every` that it is still waiting, and then how the wait ended.
+fn wait_for_painters(made: &Receiver<()>, whose: Painters, most: Duration, every: Duration) -> Waited {
+    let began = Instant::now();
+    let waited = loop {
+        let left = most.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            break Waited::TooLong;
+        }
+        match made.recv_timeout(every.min(left)) {
+            Ok(()) => break Waited::Made,
+            Err(RecvTimeoutError::Disconnected) => break Waited::NotMade,
+            Err(RecvTimeoutError::Timeout) if began.elapsed() < most => {
+                let now = began.elapsed().as_secs_f64();
+                let words = match whose {
+                    Painters::Screens => format!("OpenGL: the window has waited {now:.0} s for the screens' painter"),
+                    Painters::Window => format!("OpenGL: the screens have waited {now:.0} s for the window's painters"),
+                };
+                crate::applog::event("gpu", &words);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    };
+    let words = painters_waited_words(waited, whose, began.elapsed(), most);
+    match waited {
+        Waited::TooLong => crate::applog::problem("gpu", &words),
+        Waited::Made | Waited::NotMade => crate::applog::event("gpu", &words),
+    }
+    waited
+}
+
+/// What the log says of a wait for the other thread's painters (`wait_for_painters`). One that
+/// ran out is a problem, which a report keeps: said without an apostrophe after a word, which a
+/// report would take for a quotation (`reports::scrub::problem_line`).
+fn painters_waited_words(waited: Waited, whose: Painters, took: Duration, most: Duration) -> String {
+    let seconds = took.as_secs_f64();
+    let most = most.as_secs();
+    match (waited, whose) {
+        (Waited::Made, Painters::Screens) => {
+            format!("OpenGL: the screens' painter was made first, alone; the window's waited {seconds:.1} s for it")
+        }
+        (Waited::Made, Painters::Window) => {
+            format!("OpenGL: the window's painters were made; the screens waited {seconds:.1} s for them")
+        }
+        (Waited::NotMade, Painters::Screens) => {
+            format!("OpenGL: the screens' painter could not be made; the window goes ahead after {seconds:.1} s")
+        }
+        (Waited::NotMade, Painters::Window) => {
+            format!("OpenGL: the window's painters could not be made; the screens go ahead after {seconds:.1} s")
+        }
+        (Waited::TooLong, Painters::Screens) => format!(
+            "OpenGL: the painter of the screens was not made within {most} s; the window goes ahead beside it, \
+             and a wait for the context over 6 s ends the program again"
+        ),
+        (Waited::TooLong, Painters::Window) => format!(
+            "OpenGL: the painters of the window were not made within {most} s; the screens go ahead beside \
+             them, and a wait for the context over 6 s ends the program again"
+        ),
+    }
 }
 
 /// The screens' painter, readied for video: made as the thread starts, and again each time it
@@ -10025,6 +10180,40 @@ mod tests {
         assert_eq!(made.add(at(5100)), None);
         assert_eq!(made.add(at(60_000)), None);
         assert_eq!(made.times, 0);
+    }
+
+    /// The start's hand-off on OpenGL: a wait for the other thread's painters ends when they are
+    /// said to be made, when the other end is let go without it (not made), or after `most`, as
+    /// `PAINTERS_WAIT` ends it, saying so at every step meanwhile.
+    #[test]
+    fn a_wait_for_the_other_threads_painters_ends_made_not_made_or_after_the_most() {
+        let step = Duration::from_millis(10);
+        let (made, told) = channel::<()>();
+        made.send(()).unwrap();
+        assert_eq!(wait_for_painters(&told, Painters::Screens, Duration::from_secs(5), step), Waited::Made);
+        drop(made);
+        assert_eq!(wait_for_painters(&told, Painters::Window, Duration::from_secs(5), step), Waited::NotMade);
+        let (_kept, never) = channel::<()>();
+        let began = Instant::now();
+        let most = Duration::from_millis(60);
+        assert_eq!(wait_for_painters(&never, Painters::Screens, most, Duration::from_millis(25)), Waited::TooLong);
+        assert!((most..Duration::from_secs(5)).contains(&began.elapsed()), "{:?}", began.elapsed());
+        // Made a while after the wait began, after some of its steps.
+        let (made, told) = channel::<()>();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            made.send(()).unwrap();
+        });
+        assert_eq!(wait_for_painters(&told, Painters::Window, Duration::from_secs(5), step), Waited::Made);
+        later.join().unwrap();
+        // A wait that ran out is a problem a report keeps as it is.
+        let scrubber = crate::log_scrub::Scrubber::new(Some(r"C:\Users\Ana"), Some("Ana"));
+        for whose in [Painters::Screens, Painters::Window] {
+            let words = painters_waited_words(Waited::TooLong, whose, PAINTERS_WAIT, PAINTERS_WAIT);
+            assert!(words.contains("within 60 s"), "{words}");
+            let line = format!("[gpu] {words}");
+            assert_eq!(crate::reports::scrub::problem_line(&line, &scrubber), Some(line.clone()), "kept: {line}");
+        }
     }
 
     #[test]

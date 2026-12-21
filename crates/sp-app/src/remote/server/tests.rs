@@ -316,6 +316,43 @@ fn a_connection_offering_the_post_quantum_key_exchange_is_made_with_it() {
     assert_eq!(group, Some(rustls::NamedGroup::X25519MLKEM768));
 }
 
+/// The page works out for itself which item Next, Previous and Enter are aimed at. It once opened a
+/// playlist's first song whatever was on screen, so Next could put the wrong song on the screens;
+/// one fix for it (9602758ea) was then lost the same day when the page was packed again from a
+/// design source without it (ee8c5c881). This is a check of the page's text only, since
+/// there is no JavaScript engine to run it in here: it says that the lines are there, not that they
+/// work. What the page does is checked by `remote-page/sample/remotetest.js` (`checks.py --all`).
+#[test]
+fn the_pages_open_item_follows_what_is_on_screen() {
+    let page = |has: &str, does: &str| {
+        assert!(
+            APP_JS.contains(has),
+            "page/app.js no longer has `{has}`, by which {does}. Without it Next on a phone can put the wrong song on \
+             the screens. If the page was packed again, remote-page/src/remote.js lacks this: put it back \
+             there (remoteOpen), then run remote-page/bundle.py."
+        );
+    };
+    page("function remoteOpen(why) {", "one function decides the open item");
+    page("if (live && !REMOTE.lined) state.openItem = live.id;", "the open item follows the one on screen");
+    page("  remoteOpen(all ? 'connected' : '');\n", "it follows with every change the app sends, and on connecting");
+    page("state.openItem = key; remoteOpen('opened');\n    return remoteSend(['go',", "a slide tapped opens its item");
+    page(
+        "const aim = REMOTE.away ? null : aimOf(state.openItem)",
+        "Next and Previous are aimed at the open item, and at nothing while a song from outside the playlist is up",
+    );
+    page(
+        "if (REMOTE.left !== remoteItemUp()) REMOTE.lined = false;",
+        "an item opened before the connection was lost isn't started again after it",
+    );
+    page(
+        "remoteOpen(switched ? 'switched' : '');",
+        "another playlist put in front opens its first song, so Next doesn't go on in the old one's",
+    );
+    // Nothing else may choose the first song when the open item isn't in the playlist.
+    let first_song = "f.items.find(i => i.kind === 'song') || f.items[0]";
+    assert!(!APP_JS.contains(first_song), "page/app.js opens the playlist's first song again (`{first_song}`)");
+}
+
 #[test]
 fn the_page_and_the_sign_in_page_say_the_apps_language_before_anything_else_comes() {
     // The marks the language is written beside are in the files bundled (a new bundle that

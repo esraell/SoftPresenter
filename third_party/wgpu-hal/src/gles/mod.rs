@@ -112,6 +112,9 @@ pub use self::web::{Instance, Surface};
 use self::wgl::AdapterContext;
 #[cfg(windows)]
 pub use self::wgl::{Instance, Surface};
+// SoftPresenter: see `wgl::tell_long_context_waits`.
+#[cfg(windows)]
+pub use self::wgl::{tell_long_context_waits, LongContextWait};
 
 use alloc::{boxed::Box, string::String, string::ToString as _, sync::Arc, vec::Vec};
 use core::{

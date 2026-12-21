@@ -1,4 +1,7 @@
 {
+  "control.audio.quit_waiting": "{name} no empezó porque SoftPresenter se cerró mientras esperaba a que arrancara la salida de sonido.",
+  "control.audio.waiting_for_output": "{name} espera a que arranque la salida de sonido. Sonará en cuanto arranque.",
+  "control.audio.waiting_for_output_paused": "{name} espera a que arranque la salida de sonido y está en pausa.",
   "control.undo.slide_count": ", sus diapositivas (ahora son {n})",
   "control.undo.one_slide": ", diapositiva {n}",
   "control.undo.several_slides": ", diapositivas {first} y {last}",

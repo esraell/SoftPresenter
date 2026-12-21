@@ -1,4 +1,7 @@
 {
+  "control.audio.quit_waiting": "{name} не заграв: SoftPresenter закрився, поки трек чекав на запуск звукового виходу.",
+  "control.audio.waiting_for_output": "{name} чекає, поки запуститься звуковий вихід. Трек заграє, щойно вихід запуститься.",
+  "control.audio.waiting_for_output_paused": "{name} чекає, поки запуститься звуковий вихід, і стоїть на паузі.",
   "control.undo.slide_count": ", слайди (тепер {n})",
   "control.undo.one_slide": ", слайд {n}",
   "control.undo.several_slides": ", слайди {first} і {last}",

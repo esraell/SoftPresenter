@@ -1324,14 +1324,18 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
             dry.reply,
             real.reply
         );
-        // A song a playlist uses: the plan counts it, and Sunday keeps its item as it was (the
-        // real call names no playlist either), so only the song is named, removed.
+        // A song a playlist uses: the plan counts it, and it comes out of Sunday, so the song is
+        // named, removed, and then the playlist, with the revision it has without it.
         if words[..2] == ["song", "delete"] {
             let named = dry.data()["changed"].as_array().cloned().unwrap_or_default();
             assert_eq!(dry.data()["plan"]["playlists"], 1, "{}", dry.reply);
             assert!(
-                named.len() == 1 && named[0]["kind"] == "song" && named[0]["removed"] == true,
-                "the song is named, removed: {}",
+                named.len() == 2
+                    && named[0]["kind"] == "song"
+                    && named[0]["removed"] == true
+                    && named[1]["kind"] == "playlist"
+                    && named[1]["name"] == "Sunday",
+                "the song is named, removed, and the playlist it was in: {}",
                 dry.reply
             );
         }
@@ -2785,17 +2789,35 @@ Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"stre
         &["room", "zzz"],
         r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME"##,
     ),
-    (&["update", "agree"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
-    (&["update", "agree", "on"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
-    (&["update", "agree", "off"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
-    (&["update", "agree", "yes"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
-    (&["update", "agree", "no"], r##"failed | No new version is waiting for a yes. This is version 0.9.0."##),
+    (
+        &["update", "agree"],
+        concat!("failed | No new version is waiting for a yes. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
+    (
+        &["update", "agree", "on"],
+        concat!("failed | No new version is waiting for a yes. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
+    (
+        &["update", "agree", "off"],
+        concat!("failed | No new version is waiting for a yes. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
+    (
+        &["update", "agree", "yes"],
+        concat!("failed | No new version is waiting for a yes. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
+    (
+        &["update", "agree", "no"],
+        concat!("failed | No new version is waiting for a yes. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
     (&["update", "agree", "maybe"], r##"usage | update agree [on|off]"##),
     (
         &["update", "agree", "on", "now"],
         r##"usage | update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off"##,
     ),
-    (&["update", "cancel"], r##"failed | Nothing is downloading. This is version 0.9.0."##),
+    (
+        &["update", "cancel"],
+        concat!("failed | Nothing is downloading. This is version ", env!("CARGO_PKG_VERSION"), "."),
+    ),
     (
         &["update", "cancel", "now"],
         r##"usage | update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off"##,
@@ -3703,7 +3725,7 @@ fn asked_in_window(copy: &Copy<'_>, question: &str) -> Option<String> {
 
 /// §5.5, E6: under Full control, what can't be undone waits on the person's yes in the window,
 /// never on the assistant's `--yes`. It is told `needs_confirmation` with the question (worded
-/// from the song and how many playlists use it) and a token; the question is in the notices with
+/// from the song and the playlist it comes out of) and a token; the question is in the notices with
 /// Allow and Don't Allow; the token is good once, for that session and those words; Don't Allow
 /// ends it; a change to what it names after it was asked refuses it as `changed`; Stop assistants
 /// takes the question away; and a dry run is told the question without a token, asking nothing.
@@ -3724,7 +3746,11 @@ fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
     assert_eq!(dry["code"], "needs_confirmation", "{dry}");
     assert!(dry["data"]["confirm"]["token"].is_null(), "{dry}");
     let question = dry["data"]["confirm"]["question"].as_str().unwrap_or_default().to_owned();
-    assert!(question.contains("Delete \u{201c}Old Hymn\u{201d}?") && question.contains("1 playlist uses it."), "{dry}");
+    assert!(
+        question.contains("Delete \u{201c}Old Hymn\u{201d}?")
+            && question.contains("It comes out of the playlist \u{201c}Sunday\u{201d} too."),
+        "{dry}"
+    );
     assert!(question.starts_with("\u{201c}claude-code\u{201d} asks: "), "{dry}");
     assert_eq!(asked_in_window(&copy, &question), None, "a dry run asks nothing");
     // The real call: `--yes` is no yes. Asked once in the window, however often it is sent.

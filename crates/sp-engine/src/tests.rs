@@ -943,3 +943,35 @@ fn edge_on_screen_says_what_first_and_last_put_on_screen() {
     s.apply(Command::Select(1));
     check(&mut s, false, None, "nothing to show");
 }
+
+#[test]
+fn a_song_let_go_of_is_neither_chosen_nor_gone_on_in() {
+    // Chosen, and last on screen: nothing is chosen, and no key puts it back.
+    let mut s = show();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::Clear(Layer::Slides));
+    s.let_go_of(0);
+    assert!(s.presentations().get(s.selected()).is_none());
+    let none = s.selected();
+    for command in [
+        Command::Next,
+        Command::Previous,
+        Command::First,
+        Command::Last,
+        Command::GoTo(SlideRef { presentation: none, slide: 0 }),
+        Command::GoToStep { presentation: none, step: 0 },
+    ] {
+        assert_eq!((s.next_on_screen(), s.apply(command).slides, s.live()), (None, false, None), "{command:?}");
+    }
+    assert_eq!((s.group_start(&["verse 1"]), s.hot_key_slide('A')), (None, None));
+    // Another chosen: Next starts that one.
+    s.apply(Command::Select(1));
+    s.apply(Command::Next);
+    assert_eq!(s.live(), at(1, 0));
+    // Another let go of: the one on screen goes on, and the one chosen stays chosen.
+    s.let_go_of(0);
+    assert_eq!((s.selected(), s.live(), s.cursor()), (1, at(1, 0), at(1, 0)));
+    // On screen still, it stays there.
+    s.let_go_of(1);
+    assert_eq!((s.live(), s.cursor()), (at(1, 0), at(1, 0)));
+}

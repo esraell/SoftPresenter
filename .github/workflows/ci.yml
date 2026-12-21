@@ -49,6 +49,12 @@ jobs:
       - name: Formatting
         run: cargo fmt --all --check
       # After formatting, but run whatever it found, so that one problem doesn't hide the others.
+      # The Remote Control page the app serves is packed from remote-page/src. A change made in the
+      # packed files alone would be lost at the next packing, so they must match. A step here and not
+      # a test in Rust, so that cargo test goes on needing no Python.
+      - name: The Remote Control page is packed from its source
+        if: success() || failure()
+        run: python3 remote-page/bundle.py --check
       - name: Build
         if: success() || failure()
         run: cargo build --workspace

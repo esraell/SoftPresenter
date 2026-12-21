@@ -1,11 +1,35 @@
 # What's new in SoftPresenter
 
 What changed in SoftPresenter, newest first, for the volunteers who run services and the people testing it.
-Versions are numbered 0.x until version 1, and until then things may still change from one build to the next.
+Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
 Nothing yet.
+
+## 1.0.0 — 22 December 2026
+
+Next on a phone always goes on from what is on screen. Deleting a song leaves your playlist open, and Update and Restart says what is on the screens and offers to clear them. On a Mac, a sleeping TV or display no longer freezes the window when a video or a track starts, and on older Windows PCs SoftPresenter no longer closes at the start.
+
+### Better
+
+- **Test builds stay with testers.** Check for Updates in version 1.0.0 tells you about finished versions only. A copy of a test build still hears about newer test builds, and moves on to the finished version when it is out.
+
+### Fixed
+
+- **Next from a phone, tablet or laptop goes on from what is on screen.** In a playlist, Remote Control's Next and Previous now move the song the audience sees, whoever put it there: with Continuous on, after connecting or reconnecting, after tapping a slide, and after the open song was taken out at the computer. Before, Next could go back to an earlier song or to the first one. After you switch to another playlist and clear the screen, Next starts that playlist's first song, not the old one's. A song you open on the page but haven't shown yet still comes next.
+- **Clear All always takes the announcements off.** If `sp` or a macro asked for an announcement that couldn't be shown (a song with every slide switched off, or a missing picture) while another was playing, the one playing stayed on the screens and Clear All missed it. Now the one playing carries on as before, and Clear and Clear All take it off.
+- **Deleting a song.** When you delete a song from the library while a playlist is open, the playlist stays open. It used to jump to a library. If no slide has been shown yet, the next song in the playlist opens. Once a slide has been shown, even if you cleared it, no other song opens, and Next goes on from that slide. If that slide was in the song you deleted, Next shows nothing until you open a song. The song also comes out of every playlist it was in, where its row used to stay behind. The question before deleting names that playlist, or says how many there are, and so does `sp song delete`.
+- **New and imported songs.** Import Folder, `sp song new`, `sp song duplicate` and `sp song import` leave the open playlist open. They used to jump to a library, and could change what Next puts on the screens. With `--library`, a song that goes into a library other than the one listed no longer opens.
+- **Videos with sound on a Mac.** A video with sound no longer freezes the window when the sound goes to a display or TV that is asleep. The video waits, and starts in step once the sound output answers. `sp video status` says when a video is waiting (`waiting_for_sound_output` in its data).
+- **The Audio tab on a Mac.** Playing a track no longer freezes the window when the sound goes to a display or TV that is asleep. The track waits for the sound output, `sp audio status` says so, and it plays once the output starts.
+- **Update and Restart with something on screen.** Update and Restart in Settings › About was greyed while anything was on screen, and could stay grey after the screens were cleared or switched off. Now it says what is up ("A picture is on screen.") and asks once when pressed: Clear and Restart clears the screens and restarts, Cancel leaves them. A double-click never answers the question. Updates and NDI's installer go by the same list of what is on screen, and a web page loaded ahead for the next slide no longer counts.
+- **Installing NDI on Windows with something on screen.** Install NDI, Install Update and Download are no longer greyed while anything is on screen, since they only download. NDI's installer resets the computer's network settings, so it still never opens with something on screen, and Install asks to clear the screens first.
+- **No crash at the start on older Windows PCs.** On a PC whose graphics are slow to get ready, SoftPresenter could close seconds after it opened. Now it waits for them, and its log notes any long wait.
+- **Timers on the phone page after sleep.** After the computer slept, timers on the phone page and paired button panels were off by as long as it had slept, until SoftPresenter restarted. They now follow the computer's clock again.
+- **A box placed at an impossible number.** Typing something like `inf` as a box's place could lose the stage layouts or props at the next start. Such a number is no longer kept.
+- **`sp` behind a silent program.** `sp` no longer waits behind a program that connected and said nothing.
+- **Connecting too often.** A device refused for connecting too often is told when to try again.
 
 ## 0.9.0-dev.39 — 18 December 2026 (development build)
 

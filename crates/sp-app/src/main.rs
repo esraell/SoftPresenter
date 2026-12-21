@@ -95,6 +95,7 @@ mod ndi_in;
 mod ndi_network;
 mod no_graphics;
 mod notices;
+mod on_screen;
 mod one_copy;
 mod output;
 mod outputs;
@@ -955,6 +956,28 @@ impl ShowHistory {
         };
         self.undo.retain(keep);
         self.redo.retain(keep);
+    }
+
+    /// Drops every step of songs being deleted for good, and takes their items out of the steps
+    /// that hold others too. `places` are where their items are in each playlist now.
+    fn forget_songs(&mut self, gone: &removed::GoneSongs, places: &[removed::TheirPlaces]) {
+        for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
+            // The newest is taken back (or done again) first.
+            let mut places = places.to_vec();
+            let mut kept: Vec<_> = std::mem::take(steps)
+                .into_iter()
+                .rev()
+                .filter_map(|(mut step, when, by)| {
+                    let keep = match &mut step {
+                        ShowStep::Song(at, _) => !gone.has(*at),
+                        ShowStep::Removed(removed) => removed.forget_songs(gone, &mut places, redo),
+                    };
+                    keep.then_some((step, when, by))
+                })
+                .collect();
+            kept.reverse();
+            *steps = kept;
+        }
     }
 
     /// Where the history is now, for [`forget_before`](Self::forget_before).
@@ -1921,6 +1944,25 @@ pub(crate) fn duplicate_song(
         None => true,
     };
     Some((at, opens))
+}
+
+/// Takes songs deleted for good (`gone`, their places among the songs) out of all the window and
+/// the history name them in: the song list, every library, every item of theirs in every
+/// playlist, and the steps Undo and Redo hold, so neither brings back an item whose song is gone.
+/// No step is kept of it. Returns what opens another song in place of the one open, when that is
+/// one of them ([`home::HomeState::take_songs_away`]).
+fn delete_songs(
+    show: &mut Show,
+    state: &mut home::HomeState,
+    history: &mut ShowHistory,
+    gone: &[usize],
+) -> Option<Command> {
+    state.take_songs_away(show, gone, |show, state| {
+        let songs = removed::GoneSongs::new(show, state, gone);
+        let places = songs.places_in(&state.services);
+        history.forget_songs(&songs, &places);
+        state.delete_songs(gone, &places);
+    })
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
@@ -3928,8 +3970,8 @@ struct App {
     /// from 1 with the app, so job 1 of an earlier run (an assistant's task) can be told from
     /// this run's.
     run_word: String,
-    /// While `sp song import … --library NAME|none` runs: the library its songs (a folder's
-    /// included) go into, or none.
+    /// While `sp song new` or `sp song import … --library NAME|none` runs: the library its songs
+    /// (a folder's included) go into, or none ([`App::library_for_new`]).
     import_library_override: Option<Option<Uuid>>,
     /// Files dropped on the window, waiting until all of one drop have come, and where the
     /// pointer was at the drop (see `finish_drop`).
@@ -4500,6 +4542,9 @@ impl App {
         let mut clock = clock::SystemClock::default();
         clock.form(false);
         start_steps::mark("window placed");
+        // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
+        #[cfg(windows)]
+        wgpu::hal::gles::tell_long_context_waits(long_context_wait);
         let mut context = RenderContext::new();
         start_steps::mark("graphics instance made");
         context.memory_hints_for = Some(Box::new(gpu_memory_hints()));
@@ -4658,7 +4703,7 @@ impl App {
             });
             wake
         });
-        let output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
+        let mut output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
         start_steps::mark("screens' thread started");
 
         let egui_ctx = egui::Context::default();
@@ -4725,6 +4770,8 @@ impl App {
             None => None,
         };
         start_steps::mark("first preview painted");
+        // On OpenGL the screens' thread waits for this before it draws (`OutputHandle::spawn`).
+        output.window_painters_made();
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
         // for the picture of a stage screen it looks at (see `output::LivePreview`).
@@ -4895,10 +4942,9 @@ impl App {
                 self.player.stop();
             }
             // Clear All, and Clear Announcements, take the Announcements layer off.
-            if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Announcements))
-                && self.announcing.take().is_some()
-            {
-                running.home_state.announcement_live = None;
+            let on_screens = running.output.as_ref().is_some_and(|output| output.holds_announcement());
+            let live = &mut running.home_state.announcement_live;
+            if announcements::clear_layer(&mut self.announcing, live, on_screens, &command) {
                 if let Some(output) = &running.output {
                     output.send(OutputMsg::Announcement(None));
                 }
@@ -5421,7 +5467,13 @@ impl App {
             ));
         }
         let (id, player) = self.video.as_ref()?;
-        if *id != item.id || !player.ready() || !player.playing() || player.problem().is_some() {
+        // A video waiting for the sound's output (a display asleep) hasn't started: no countdown.
+        if *id != item.id
+            || !player.ready()
+            || !player.playing()
+            || player.waiting_for_output()
+            || player.problem().is_some()
+        {
             return None;
         }
         // It ends at its end point, if it has one.
@@ -5494,9 +5546,14 @@ impl App {
             let refused = shown_id.is_some() && self.video_refused == shown_id;
             let wont_play = !ended && (overdue || refused);
             // Its own time counts while it is seen playing: from its first picture on the
-            // screens, not while paused, and only with another item to go on to.
+            // screens, not while paused or waiting for the sound's output, and only with another
+            // item to go on to.
             let plays = self.video.as_ref().is_some_and(|(id, player)| {
-                Some(*id) == shown_id && player.ready() && player.playing() && player.problem().is_none()
+                Some(*id) == shown_id
+                    && player.ready()
+                    && player.playing()
+                    && !player.waiting_for_output()
+                    && player.problem().is_none()
             });
             let played = self
                 .media_cycle
@@ -7382,7 +7439,8 @@ impl App {
                 return;
             }
             Some(AudioRequest::Play(id)) => {
-                // A track chosen while another plays crossfades from it, if a crossfade is set.
+                // A track chosen while another plays crossfades from it, if a crossfade is set (and
+                // something has been heard: `Player::play_fading`).
                 let playing = self.player.playing();
                 let crossfade = Duration::from_secs_f32(state.audio.crossfade.clamp(0.0, 10.0));
                 let fade = if playing.track.is_some() && !playing.paused { crossfade } else { Duration::ZERO };
@@ -7531,9 +7589,11 @@ impl App {
             running.home_window.request_redraw();
         }
         state.audio_playing = playing;
-        // While a track plays, or one is on its way, look again soon.
-        ((playing.track.is_some() && !playing.paused) || self.player.busy())
-            .then(|| Instant::now() + Duration::from_millis(100))
+        // While a track plays, or one is on its way, look again soon (as soon as the wait for the
+        // sound output says, while it is waited for).
+        let soon =
+            self.player.look_again().map_or(Duration::from_millis(100), |again| again.min(Duration::from_millis(100)));
+        ((playing.track.is_some() && !playing.paused) || self.player.busy()).then(|| Instant::now() + soon)
     }
 
     /// Whether a track asked for can be played, when that is known at once (no sound output, say):
@@ -7893,7 +7953,8 @@ impl App {
             &format!(
                 "{name}{held}: {waited}went to {goes:?}; picked {}, chosen song {}, on screen {}, find box {}, keyboard with {keyboard}",
                 at(state.pick(&self.show)),
-                self.show.selected() + 1,
+                // None once the one chosen was deleted.
+                self.show.selected().checked_add(1).map_or_else(|| "none".to_owned(), |song| song.to_string()),
                 at(self.show.live()),
                 match (&state.library_search, state.search_resting) {
                     (Some(_), false) => "open",
@@ -10188,6 +10249,10 @@ impl App {
     /// saw it (see `outside`).
     fn write_song(&mut self, index: usize, file: PathBuf, make_folder: bool, keep_old_in: Option<PathBuf>) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
+        // Never a song deleted: its file went to the Trash, or is one the app leaves alone.
+        if self.running.as_ref().is_some_and(|running| running.home_state.removed_songs.contains(&index)) {
+            return;
+        }
         // Never over a library song file that couldn't be read (the built-in sample's, whose id
         // is fixed, edited while its saved file can't be read): said, and that file kept.
         if let Some(running) = self.running.as_mut()
@@ -11865,9 +11930,10 @@ impl App {
     /// and videos they show into the library's Media folder and the media bin; a large bundle is
     /// read on a thread of its own, and its songs come in when it has been. The first song's
     /// slides are shown, unless they were dropped on a playlist that isn't the one open in the
-    /// left column ([`shown_where_dropped`]). A song the library already has, word for word
-    /// under the same title, isn't added again (it still goes into the library or playlist
-    /// named). The window's notice says what happened.
+    /// left column ([`shown_where_dropped`]), or no playlist was named and the list in the left
+    /// column isn't a library that shows it ([`home::HomeState::opens_made_song`]). A song the
+    /// library already has, word for word under the same title, isn't added again (it still goes
+    /// into the library or playlist named). The window's notice says what happened.
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
         let _stall = stall::inside(stall::Doing::Importing);
         let started = Instant::now();
@@ -12013,12 +12079,15 @@ impl App {
     }
 
     /// The library songs imported go into, by what `to` says: the one it names (or none), else
-    /// the library shown.
+    /// the one new songs go into.
     fn library_for(&self, to: &SongsTo) -> Option<Uuid> {
-        match to.library {
-            Some(chosen) => chosen,
-            None => self.running.as_ref().and_then(|r| r.home_state.library_shown),
-        }
+        to.library.unwrap_or_else(|| self.library_for_new())
+    }
+
+    /// The library new songs go into: the one `--library` names (or none), else the library shown.
+    pub(crate) fn library_for_new(&self) -> Option<Uuid> {
+        self.import_library_override
+            .unwrap_or_else(|| self.running.as_ref().and_then(|running| running.home_state.library_shown))
     }
 
     /// Opens a song bundle to import: at once when it is small (and returns it, to be taken in
@@ -12184,7 +12253,13 @@ impl App {
                 }
             }
         }
-        let shown = self.add_imported_to_playlist(to, done);
+        let mut shown = self.add_imported_to_playlist(to, done);
+        // With no playlist for them to go into, only in the library listed, when it shows them.
+        if to.playlist.is_none()
+            && let (Some(first), Some(running)) = (done.first, self.running.as_ref())
+        {
+            shown = running.home_state.opens_made_song(first);
+        }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
         // in it now, and the notice says so.
@@ -13037,7 +13112,9 @@ impl App {
     /// from a file dropped on it, or a new song made with it listed): it goes in before it is
     /// chosen, so the left column stays on the playlist, with the new item open in it. Slides
     /// made from a file dropped on a playlist that isn't the one open in the left column go into
-    /// it, and the window stays as the operator has it ([`shown_where_dropped`]). Returns the
+    /// it, and the window stays as the operator has it ([`shown_where_dropped`]), as it does when
+    /// the song has no playlist to go into (`sp song new`) and the list in the left column isn't
+    /// a library that shows it ([`home::HomeState::opens_made_song`]). Returns the
     /// playlist's name if it went in.
     fn add_song_to(
         &mut self,
@@ -13047,23 +13124,26 @@ impl App {
     ) -> Option<String> {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
+        // A song made while a library is shown goes into that library, or the one named.
+        let library = self.library_for_new();
+        if let Some(state) = self.running.as_mut().map(|running| &mut running.home_state)
+            && let Some(library) = state.libraries.iter_mut().find(|have| Some(have.id) == library)
+        {
+            library.toggle(&key);
+            state.libraries_changed = true;
+        }
         let (placed, shown) = if let (Some(spot), Some(running)) = (playlist, self.running.as_mut()) {
             let shown = shown_where_dropped(&running.home_state, spot);
             let item = service::Item::song(key.clone(), title);
             (place_made_song(&mut self.deck_drops, &mut running.home_state, spot, item), shown)
         } else {
-            (None, true)
+            (None, self.running.as_ref().is_none_or(|running| running.home_state.opens_made_song(index)))
         };
         if shown {
             self.apply(vec![Command::Select(index)]);
         }
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
-            // A song made while a library is shown goes into that library.
-            if let Some(library) = state.library_shown.and_then(|id| state.libraries.iter_mut().find(|l| l.id == id)) {
-                library.toggle(&key);
-                state.libraries_changed = true;
-            }
             // Back to the slides of the new song.
             if shown {
                 state.editing = None;
@@ -13599,13 +13679,24 @@ impl App {
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
         let audience_on = self.show.output_enabled();
+        let up = self.on_screen();
         let Some(running) = self.running.as_mut() else {
             return;
         };
         // NDI downloaded or removed in the app (Linux): looked for again at once, and the
         // screens that found no NDI are started again (below).
-        // (On Windows NDI's installer waits while anything is on screen: it is told each frame.)
-        running.home_state.ndi_download.set_on_screen(self.show.anything_live());
+        // (On Windows NDI's installer waits while anything is on screen: it is told each frame,
+        // what is on screen being the one answer the updaters have too. After Clear and
+        // Install's Clear All, done in this same pass, the installer opens now if the screens
+        // are clear; if it can't, the notices say so: the screens were cleared for it.)
+        running.home_state.ndi_download.set_on_screen(up);
+        let wake = {
+            let ctx = running.egui_ctx.clone();
+            move || ctx.request_repaint()
+        };
+        if let Some(words) = running.home_state.ndi_download.after_clear(wake) {
+            running.home_state.notices.trouble(words);
+        }
         running.home_state.ndi_download.poll();
         if running.home_state.ndi_download.take_changed() {
             running.ndi_checked = None;
@@ -14919,6 +15010,11 @@ impl App {
                 }
             };
             commands.extend(home_ui(ui, show, home_state, theme, &mut thumb, preview, canvas));
+            // A key that clears the screens before it restarts or installs (Clear and Restart,
+            // Clear and Install): the window's own Clear All.
+            if on_screen::clear_asked(home_state) {
+                commands.push(Command::ClearAll);
+            }
         });
         repaints::laid_out(egui_ctx, laying_out.elapsed());
         egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
@@ -15809,7 +15905,7 @@ impl App {
     /// view's slides, or Delete.
     fn handle_slide_request(&mut self) {
         use home::SlideRequest;
-        let Some((at, request)) = self.running.as_mut().and_then(|r| r.home_state.slide_request.take()) else {
+        let Some((at, request)) = self.running.as_mut().and_then(|r| r.home_state.take_slide_request()) else {
             return;
         };
         let Some(song) = self.show.presentations().get(at.presentation).cloned() else { return };
@@ -16045,98 +16141,86 @@ impl App {
     }
 
     /// Carries out a change asked for from a song's right-click menu in the library, and
-    /// deletes songs Delete was pressed on, one by one, as a song's own Delete does.
+    /// deletes the songs Delete was answered yes for.
     fn handle_song_request(&mut self) {
-        let many = self.running.as_mut().map(|r| std::mem::take(&mut r.home_state.songs_to_delete)).unwrap_or_default();
-        for index in many {
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.song_request = Some((index, home::SongRequest::Delete));
-            }
-            self.handle_one_song_request();
-        }
-        self.handle_one_song_request();
+        let gone = self.running.as_mut().map(|r| std::mem::take(&mut r.home_state.songs_to_delete)).unwrap_or_default();
+        self.delete_songs(&gone);
+        self.duplicate_asked_for();
     }
 
-    fn handle_one_song_request(&mut self) {
-        use home::SongRequest;
-        let Some((index, request)) = self.running.as_mut().and_then(|r| r.home_state.song_request.take()) else {
+    fn duplicate_asked_for(&mut self) {
+        let Some((index, home::SongRequest::Duplicate { item })) =
+            self.running.as_mut().and_then(|r| r.home_state.song_request.take())
+        else {
             return;
         };
         if index >= self.show.presentations().len() {
             return;
         }
-        match request {
-            SongRequest::Duplicate { item } => {
-                // The copy, in the show and beside its original in the window; then its own
-                // file (handed to the library's writer before the libraries and playlists that
-                // name it are written), and it opens, unless the song on screen stays open.
-                let state = self.running.as_mut().map(|running| &mut running.home_state);
-                let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
-                let path = song_ids::library_path(self.show.presentations()[at].id);
-                if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
-                    let _ = std::fs::create_dir_all(folder);
-                }
-                self.sources.push(path);
-                self.unsaved.push(at);
-                self.save_unsaved();
-                if opens {
-                    self.apply(vec![Command::Select(at)]);
-                }
-            }
-            SongRequest::Delete => {
-                // A song made in the app goes to the Trash; one opened from elsewhere stays put.
-                // Its file goes on the library writer's thread, after any save of it still on
-                // its way (which would otherwise make the file again); a file that won't go is
-                // said then.
-                let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
-                if let (Some(Some(path)), Some(own)) = (self.sources.get(index), own)
-                    && path.starts_with(&own)
-                {
-                    let path = path.clone();
-                    self.writer.then(move || {
-                        if !path.exists() {
-                            return Ok(());
-                        }
-                        sweep::to_trash(&path).map_err(|e| {
-                            crate::i18n::tf(
-                                "notices.song.not_trashed",
-                                "Could not move the presentation to the Trash: {error}",
-                                &[("error", &e.to_string())],
-                            )
-                        })
-                    });
-                }
-                if self.show.live().is_some_and(|live| live.presentation == index) {
-                    self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
-                }
-                self.unsaved.retain(|at| *at != index);
-                // A deleted song can't be brought back by Undo, which would save it again.
-                self.history.forget(index);
-                if let Some(running) = self.running.as_mut() {
-                    let state = &mut running.home_state;
-                    state.removed_songs.push(index);
-                    state.notices.settle(outside::Waiting::Song(index));
-                    // Nor is it in any library any more.
-                    if let Some(key) = state.song_keys.get(index).cloned() {
-                        for library in &mut state.libraries {
-                            let before = library.songs.len();
-                            library.songs.retain(|have| *have != key);
-                            state.libraries_changed |= library.songs.len() != before;
-                        }
-                    }
-                }
-                // Another song is shown in its place.
-                let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-                let next = (0..self.show.presentations().len()).find(|at| !removed.contains(at) && !self.app_made(*at));
-                if self.show.selected() == index
-                    && let Some(next) = next
-                {
-                    self.apply(vec![Command::Select(next)]);
-                }
-            }
+        // The copy, in the show and beside its original in the window; then its own file (handed
+        // to the library's writer before the libraries and playlists that name it are written),
+        // and it opens, unless the song on screen stays open.
+        let state = self.running.as_mut().map(|running| &mut running.home_state);
+        let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
+        let path = song_ids::library_path(self.show.presentations()[at].id);
+        if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        self.sources.push(path);
+        self.unsaved.push(at);
+        self.save_unsaved();
+        if opens {
+            self.apply(vec![Command::Select(at)]);
         }
         if let Some(running) = self.running.as_mut() {
             running.home_window.request_redraw();
+        }
+    }
+
+    /// Deletes songs, by their places among the songs, for good: off the screens, out of the
+    /// song list, every library and every playlist (see [`delete_songs`]).
+    fn delete_songs(&mut self, gone: &[usize]) {
+        let gone: Vec<usize> = gone.iter().copied().filter(|at| *at < self.show.presentations().len()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        // What was taken out of a playlist just before goes in the history first, to be cleaned
+        // of these songs with the rest.
+        self.keep_removed();
+        // A song made in the app goes to the Trash; one opened from elsewhere stays put. Its
+        // file goes on the library writer's thread, after any save of it still on its way (which
+        // would otherwise make the file again); a file that won't go is said then.
+        let own = bible_store::data_dir().map(|dir| dir.join("Songs"));
+        for &index in &gone {
+            if let (Some(Some(path)), Some(own)) = (self.sources.get(index), &own)
+                && path.starts_with(own)
+            {
+                let path = path.clone();
+                self.writer.then(move || {
+                    if !path.exists() {
+                        return Ok(());
+                    }
+                    sweep::to_trash(&path).map_err(|e| {
+                        crate::i18n::tf(
+                            "notices.song.not_trashed",
+                            "Could not move the presentation to the Trash: {error}",
+                            &[("error", &e.to_string())],
+                        )
+                    })
+                });
+            }
+        }
+        if self.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
+            self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
+        }
+        self.unsaved.retain(|at| !gone.contains(at));
+        let Some(running) = self.running.as_mut() else { return };
+        for &index in &gone {
+            running.home_state.notices.settle(outside::Waiting::Song(index));
+        }
+        running.home_window.request_redraw();
+        if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
+            self.apply(vec![opens]);
         }
     }
 
@@ -17004,6 +17088,7 @@ impl App {
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
+        stall::quitting();
         // No more values come in, and a `source test` still running is answered.
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
@@ -18809,6 +18894,75 @@ fn app_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
     attrs
 }
 
+/// A wait for the one OpenGL context the threads that draw share on Windows, longer than a
+/// second (told by the graphics library's OpenGL layer, `third_party/wgpu-hal`, after it): the
+/// layer gives up after 6 s and ends the program, so the log, and a report, show how near this
+/// computer came. Every wait is an event in the log, with its time and where the context was
+/// asked for. The problem, which a report carries, says only the thread and a range (over 1, 3
+/// or 5 s), and is said at most once a minute for each thread and range
+/// ([`LongWaitsSaid`]): a report keeps each problem line only once, so waits that alternate
+/// between threads or ranges can't fill its list and push its other problems out.
+///
+/// Told on the thread that waited, with the context held by then. The screens' thread hands its
+/// lines to the log's own thread (`applog::never_wait_on_this_thread`); any other thread, the
+/// window's among them, writes them to the file at once, as it always does, and holds the
+/// context meanwhile, which is only ever after a wait of over a second.
+#[cfg(windows)]
+fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static std::panic::Location<'static>) {
+    static SAID: std::sync::Mutex<LongWaitsSaid> = std::sync::Mutex::new(LongWaitsSaid::new());
+    let (problem, exactly) = long_context_wait_words(waited, thread, asked_at.file(), asked_at.line());
+    applog::event("gpu", &exactly);
+    if SAID.lock().is_ok_and(|mut said| said.is_news(&problem, Instant::now())) {
+        applog::problem("gpu", &problem);
+    }
+}
+
+/// The problems said of long waits for the OpenGL context, each with when (`long_context_wait`):
+/// one line for each thread and range, so a handful at most.
+#[cfg(any(windows, test))]
+struct LongWaitsSaid(Vec<(String, Instant)>);
+
+#[cfg(any(windows, test))]
+impl LongWaitsSaid {
+    const AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Whether this problem is to be said now: not said yet, or not in the last minute. Noted as
+    /// said if so.
+    fn is_news(&mut self, problem: &str, now: Instant) -> bool {
+        match self.0.iter_mut().find(|(said, _)| said == problem) {
+            Some((_, at)) if now.saturating_duration_since(*at) < Self::AGAIN_AFTER => false,
+            Some((_, at)) => {
+                *at = now;
+                true
+            }
+            None => {
+                self.0.push((problem.to_owned(), now));
+                true
+            }
+        }
+    }
+}
+
+/// The words for [`long_context_wait`]: the problem's (without quotation marks, a slash or a
+/// file's name, for a report to carry it), and the event's, with the time and where the context
+/// was asked for (the file named without its folders or its ending).
+#[cfg(any(windows, test))]
+fn long_context_wait_words(waited: Duration, thread: Option<&str>, file: &str, line: u32) -> (String, String) {
+    let who = thread.unwrap_or("without a name");
+    let over = [5, 3].into_iter().find(|over| waited > Duration::from_secs(*over)).unwrap_or(1);
+    let file = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let file = file.strip_suffix(".rs").unwrap_or(file);
+    let seconds = waited.as_secs_f64();
+    (
+        format!("The thread {who} waited over {over} s for the OpenGL context; the graphics library gives up at 6 s"),
+        format!("The thread {who} waited {seconds:.2} s for the OpenGL context, asked for in {file} at line {line}"),
+    )
+}
+
 /// A graphics error nobody asked to catch, written in the log (a window program on Windows has no
 /// console for it to go to). One that comes on every frame is written once, then once a minute
 /// with how many times it came since, so it can't fill the log.
@@ -19782,6 +19936,76 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A problem of a long wait for the OpenGL context is said once a minute at most for each
+    /// thread and range, however the waits alternate.
+    #[test]
+    fn a_long_wait_for_the_opengl_context_is_a_problem_once_a_minute_for_each_thread_and_range() {
+        use super::{LongWaitsSaid, long_context_wait_words};
+        use std::time::{Duration, Instant};
+
+        let words = |ms, thread| long_context_wait_words(Duration::from_millis(ms), Some(thread), "device.rs", 698).0;
+        let (main_1, main_3, output_1) = (words(1500, "main"), words(3200, "main"), words(1500, "output"));
+        let mut said = LongWaitsSaid::new();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut told = Vec::new();
+        // Alternating between threads and ranges, every second for two minutes.
+        for s in 0..120 {
+            let problem = [&main_1, &output_1, &main_3][s as usize % 3];
+            if said.is_news(problem, at(s)) {
+                told.push((s, problem.clone()));
+            }
+        }
+        let expected = vec![
+            (0, main_1.clone()),
+            (1, output_1.clone()),
+            (2, main_3.clone()),
+            (60, main_1.clone()),
+            (61, output_1.clone()),
+            (62, main_3.clone()),
+        ];
+        assert_eq!(told, expected);
+        // The same words from another place are the same problem: only the event says where.
+        let elsewhere = long_context_wait_words(Duration::from_millis(1900), Some("main"), "queue.rs", 1910).0;
+        assert_eq!(elsewhere, main_1);
+        assert!(!said.is_news(&elsewhere, at(119)));
+        assert!(said.is_news(&elsewhere, at(120)));
+    }
+
+    /// A wait for the OpenGL context over a second is a `[gpu]` problem a report keeps as it is
+    /// (`reports::scrub::problem_line`), the same for waits in the same range on the same thread
+    /// (so a report counts them as one), for the threads that draw and wherever the graphics
+    /// library was built; the log's event has the time and the place.
+    #[test]
+    fn a_long_wait_for_the_opengl_context_is_said_in_words_a_report_keeps() {
+        use super::long_context_wait_words;
+        use std::time::Duration;
+
+        let scrubber = crate::log_scrub::Scrubber::new(Some(r"C:\Users\Ana"), Some("Ana"));
+        let asked = [
+            (Some("main"), r"third_party\wgpu-hal\src\gles\device.rs", "device", 1534, "1.53", 1),
+            (Some("main"), "third_party/wgpu-hal/src/gles/device.rs", "device", 2990, "2.99", 1),
+            (Some("output"), "third_party/wgpu-hal/src/gles/queue.rs", "queue", 3200, "3.20", 3),
+            (None, "wgl.rs", "wgl", 5900, "5.90", 5),
+        ];
+        for (thread, file, named, ms, seconds, over) in asked {
+            let (problem, exactly) = long_context_wait_words(Duration::from_millis(ms), thread, file, 698);
+            let who = thread.unwrap_or("without a name");
+            assert_eq!(
+                problem,
+                format!(
+                    "The thread {who} waited over {over} s for the OpenGL context; the graphics library gives up at 6 s"
+                )
+            );
+            assert_eq!(
+                exactly,
+                format!("The thread {who} waited {seconds} s for the OpenGL context, asked for in {named} at line 698")
+            );
+            let line = format!("[gpu] {problem}");
+            assert_eq!(crate::reports::scrub::problem_line(&line, &scrubber), Some(line.clone()), "kept: {line}");
+        }
+    }
+
     #[test]
     fn only_ndi_over_the_network_or_looking_for_it_has_ndi_fetched() {
         use super::{chooses_ndi_source, ndi_wanted_by};
@@ -22710,6 +22934,609 @@ mod tests {
     const NOTHING_TO_ADD: &str = "Open a presentation in a library, or a passage in Bible, to add it to the playlist.";
     const NOTHING_PICKED: &str = "Pick an item in the playlist to take it out.";
 
+    /// Alpha, Beta, Gamma and Delta, known by their ids as the library's songs are, the first
+    /// three in the playlist in front (Service), which is listed with nothing shown yet. Returns
+    /// where each is among the songs.
+    fn four_songs_three_listed() -> (Keyboard, [usize; 4]) {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        let mut more = |title: &str| {
+            keyboard.show.add_presentation(Arc::new(parse_song_text(title, "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n")))
+        };
+        let songs = [0, 1, more("Gamma"), more("Delta")];
+        keyboard.show = Show::new(keyboard.show.presentations().to_vec());
+        keyboard.state.song_keys = (0..keyboard.show.presentations().len()).map(|at| key_of(&keyboard, at)).collect();
+        for at in &songs[..3] {
+            let item = song_item(&keyboard, *at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.chosen = None;
+        (keyboard, songs)
+    }
+
+    fn key_of(keyboard: &Keyboard, song: usize) -> String {
+        keyboard.show.presentations()[song].id.to_string()
+    }
+
+    fn song_item(keyboard: &Keyboard, song: usize) -> crate::service::Item {
+        crate::service::Item::song(key_of(keyboard, song), keyboard.show.presentations()[song].title.clone())
+    }
+
+    /// A playlist item opened and picked, as a click on its row does, its song chosen.
+    fn open_item(keyboard: &mut Keyboard, item: usize, song: usize) {
+        open_and_pick(&mut keyboard.state, item);
+        keyboard.show.apply(Command::Select(song));
+        keyboard.draw();
+        keyboard.draw();
+    }
+
+    /// Return pressed at the question these songs' Delete asks, and the songs deleted as the app
+    /// deletes them (`App::delete_songs`); the window drawn after.
+    fn delete_for_good(keyboard: &mut Keyboard, history: &mut ShowHistory, songs: &[usize]) {
+        keyboard.state.confirm_delete_songs = songs.to_vec();
+        keyboard.draw();
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        keyboard.draw();
+        let gone = std::mem::take(&mut keyboard.state.songs_to_delete);
+        assert_eq!(gone, songs, "Return answers yes");
+        keep_removed(keyboard, history);
+        if keyboard.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
+            keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+        }
+        if let Some(opens) = delete_songs(&mut keyboard.show, &mut keyboard.state, history, &gone) {
+            keyboard.show.apply(opens);
+        }
+        keyboard.draw();
+        keyboard.draw();
+    }
+
+    /// What was just taken out goes in the history, as `App::keep_removed` does.
+    fn keep_removed(keyboard: &mut Keyboard, history: &mut ShowHistory) {
+        for removed in std::mem::take(&mut keyboard.state.removed) {
+            history.remember_removed(removed);
+        }
+    }
+
+    /// Undo (or Redo) of something taken out, as the app does it; false when it couldn't.
+    fn undo(keyboard: &mut Keyboard, history: &mut ShowHistory, redo: bool) -> bool {
+        let step = history.step_removed(redo).expect("a step");
+        let done = step.redo(&mut keyboard.state, !redo);
+        keyboard.draw();
+        keyboard.draw();
+        done
+    }
+
+    /// The open item's title, and the song chosen's.
+    fn open_now(keyboard: &Keyboard) -> (Option<String>, Option<String>) {
+        let state = &keyboard.state;
+        let item = state.services.chosen.map(|at| state.services.front().items[at].title().to_owned());
+        (item, keyboard.show.presentations().get(keyboard.show.selected()).map(|song| song.title.clone()))
+    }
+
+    fn both(title: &str) -> (Option<String>, Option<String>) {
+        (Some(title.to_owned()), Some(title.to_owned()))
+    }
+
+    /// An operator's report: deleting a song from within a playlist went to the library the song
+    /// was in, and sometimes left the song in the playlist. The playlist stays, without the song,
+    /// with the song below it open, or for the last one the song above.
+    #[test]
+    fn a_song_deleted_from_a_playlist_leaves_the_playlist_open_on_its_neighbour() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        // Beta, Gamma and Delta: the first song there is, Alpha, isn't in the playlist.
+        keyboard.state.services.list[0].items = [beta, gamma, delta].map(|at| song_item(&keyboard, at)).to_vec();
+        open_item(&mut keyboard, 0, beta);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert!(keyboard.state.playlist_open, "the playlist stays listed");
+        assert_eq!(playlist_items(&keyboard), ["Gamma", "Delta"], "without the song deleted");
+        assert!(keyboard.state.services.changed, "the playlists are to be saved");
+        assert_eq!((open_now(&keyboard), keyboard.show.selected()), (both("Gamma"), gamma), "the next is open");
+        open_item(&mut keyboard, 1, delta);
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert!(keyboard.state.playlist_open);
+        assert_eq!(playlist_items(&keyboard), ["Gamma"]);
+        assert_eq!((open_now(&keyboard), keyboard.show.selected()), (both("Gamma"), gamma), "the last: the one above");
+        assert!(!crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown.contains(&beta));
+        assert_eq!(crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown, [alpha, gamma]);
+        assert_eq!(keyboard.live(), None, "nothing went on screen");
+    }
+
+    /// With no other song in the playlist it stays listed, with what else it has or empty;
+    /// nothing is open, and Next has nothing to put on screen: not the song deleted, even when
+    /// it was the one on screen.
+    #[test]
+    fn the_last_song_of_a_playlist_deleted_leaves_it_listed_with_nothing_open() {
+        for header in [true, false] {
+            let mut history = ShowHistory::default();
+            let (mut keyboard, [_, beta, ..]) = four_songs_three_listed();
+            keyboard.state.services.remove_items(0, &[0, 2]);
+            let mut left = Vec::new();
+            if header {
+                keyboard.state.services.put_at(0, crate::service::Item::Header { name: "Welcome".to_owned() });
+                left.push("Welcome");
+            }
+            open_item(&mut keyboard, usize::from(header), beta);
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: beta, slide: 0 }));
+            keyboard.draw();
+            delete_for_good(&mut keyboard, &mut history, &[beta]);
+            assert!(keyboard.state.playlist_open, "the playlist stays listed");
+            assert_eq!(playlist_items(&keyboard), left);
+            assert_eq!(open_now(&keyboard), (None, None), "no other song is opened");
+            for command in [Command::Next, Command::Previous, Command::First] {
+                keyboard.show.apply(command);
+                assert_eq!(keyboard.live(), None, "{command:?}: a song deleted is never put on screen");
+            }
+            // A song opened by the operator that the playlist doesn't have: the library, as ever.
+            keyboard.show.apply(Command::Select(0));
+            keyboard.draw();
+            assert!(!keyboard.state.playlist_open);
+        }
+    }
+
+    /// Every item of the song goes, out of every playlist, whether it names the song by its key,
+    /// its id or its title; an item that means another song of the same title stays, and so does
+    /// one whose song is only missing. The open item stays open, at its new place.
+    #[test]
+    fn a_song_deleted_goes_out_of_every_playlist_and_nothing_else_does() {
+        use crate::service::Item;
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        // Beta is known by a file opened from elsewhere, and named by its id too.
+        keyboard.state.song_keys[beta] = "/songs/Beta".to_owned();
+        // Another song called Gamma, so a title alone doesn't say which.
+        let other = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nAnother\n")));
+        keyboard.state.song_keys.push(key_of(&keyboard, other));
+        let by_id = song_item(&keyboard, beta);
+        let items = [
+            Item::song("/songs/Beta", "Beta"),
+            Item::song("title:Gamma", "Gamma"),
+            song_item(&keyboard, other),
+            by_id.clone(),
+            Item::song("/Volumes/away/Beta", "Beta"),
+            Item::song("title:Beta", "Beta"),
+            song_item(&keyboard, alpha),
+        ];
+        keyboard.state.services.list[0].items = items.to_vec();
+        keyboard.state.services.add_service();
+        for item in [by_id, song_item(&keyboard, delta)] {
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.show(0);
+        (keyboard.state.libraries, keyboard.state.library_shown) =
+            (vec![crate::libraries::Library::new("Songs".to_owned())], None);
+        keyboard.state.libraries[0].songs = vec!["/songs/Beta".to_owned(), key_of(&keyboard, alpha)];
+        open_item(&mut keyboard, 6, alpha);
+        // Alpha is on screen from its item, and its row and Gamma's are picked.
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: alpha, slide: 1 }));
+        keyboard.draw();
+        keyboard.state.item_picks.places = vec![0, 2, 6];
+        keyboard.state.item_picks.made_in(&keyboard.state.services);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(
+            keyboard.state.services.list[0].items,
+            [items[1].clone(), items[2].clone(), items[4].clone(), items[6].clone()]
+        );
+        assert_eq!(keyboard.state.services.list[1].items, [song_item(&keyboard, delta)], "the other playlist too");
+        assert_eq!(keyboard.state.libraries[0].songs, [key_of(&keyboard, alpha)]);
+        assert_eq!((keyboard.state.services.chosen, keyboard.state.live_item), (Some(3), Some(3)), "Alpha's item");
+        assert_eq!(keyboard.state.item_picks.places, [1, 3], "the rows picked are the same ones");
+        assert_eq!(keyboard.live(), Some((alpha, 1)), "the screens don't change");
+        assert_eq!((keyboard.state.playlist_open, keyboard.show.selected()), (true, alpha));
+        // The other Gamma deleted: the item that could mean either now means the one left.
+        delete_for_good(&mut keyboard, &mut history, &[other]);
+        assert_eq!(keyboard.state.services.list[0].items, [items[1].clone(), items[4].clone(), items[6].clone()]);
+        delete_for_good(&mut keyboard, &mut history, &[gamma]);
+        assert_eq!(keyboard.state.services.list[0].items, [items[4].clone(), items[6].clone()]);
+        assert!(keyboard.state.removed.is_empty() && history.undo.is_empty(), "none of it is a step for Undo");
+    }
+
+    /// With a slide on screen, or one that was until it was cleared, deleting the song open beside
+    /// it opens nothing: Next goes on from that slide, and Enter has no song to put on that nobody
+    /// chose, with the playlist listed and with a library. The song of that slide itself deleted
+    /// comes off, and nothing is opened either.
+    #[test]
+    fn a_song_deleted_while_next_has_a_slide_to_go_on_from_opens_nothing_in_its_place() {
+        let cases = [(true, false), (true, true), (false, false), (false, true)];
+        for (cleared, (playlist, live_goes)) in [false, true].into_iter().flat_map(|on| cases.map(|case| (on, case))) {
+            let how = format!("cleared {cleared}, playlist listed {playlist}, the one on screen {live_goes}");
+            let mut history = ShowHistory::default();
+            let (mut keyboard, [alpha, beta, ..]) = four_songs_three_listed();
+            keyboard.state.playlist_open = playlist;
+            let live = if live_goes { beta } else { alpha };
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: live, slide: 0 }));
+            keyboard.draw();
+            if playlist {
+                open_item(&mut keyboard, 1, beta);
+            } else {
+                keyboard.show.apply(Command::Select(beta));
+                keyboard.draw();
+            }
+            if cleared {
+                keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+                keyboard.draw();
+            }
+            // Where Next goes on from the slide, with nothing deleted.
+            let next = (!live_goes).then(|| keyboard.show.next_on_screen()).flatten();
+            assert_eq!(next.is_some(), !live_goes, "{how}");
+            delete_for_good(&mut keyboard, &mut history, &[beta]);
+            assert_eq!((keyboard.state.playlist_open, open_now(&keyboard)), (playlist, (None, None)), "{how}");
+            let on_screen = (!live_goes && !cleared).then_some((alpha, 0));
+            assert_eq!(keyboard.live(), on_screen, "{how}");
+            keyboard.enter();
+            assert_eq!(keyboard.live(), on_screen, "{how}: Enter starts nothing");
+            keyboard.show.apply(Command::Next);
+            assert_eq!(keyboard.show.live(), next, "{how}: Next goes on from the slide");
+            keyboard.draw();
+            assert_eq!(keyboard.state.playlist_open, playlist, "{how}");
+        }
+        // The operator had already opened another song: it stays the one open.
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, _, gamma, _]) = four_songs_three_listed();
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: alpha, slide: 0 }));
+        keyboard.draw();
+        open_item(&mut keyboard, 2, gamma);
+        delete_for_good(&mut keyboard, &mut history, &[alpha]);
+        assert_eq!((keyboard.live(), open_now(&keyboard)), (None, both("Gamma")));
+    }
+
+    /// Nothing of a song deleted stays picked, open in an editor or waiting to be written: the
+    /// Delete key and Command-D then find nothing of it, a change asked for to its slides before
+    /// is dropped, and quitting puts no words back in it. A song opened from elsewhere keeps its
+    /// file when it is deleted, so nothing may write it again. What is another song's stays.
+    #[test]
+    fn nothing_acts_on_the_slides_of_a_song_deleted() {
+        use sp_engine::SlideRef;
+        for picking in [home::Picking::Slides, home::Picking::Nothing] {
+            let mut history = ShowHistory::default();
+            let (mut keyboard, [alpha, beta, ..]) = four_songs_three_listed();
+            open_item(&mut keyboard, 1, beta);
+            let theirs = SlideRef { presentation: beta, slide: 1 };
+            let other = SlideRef { presentation: alpha, slide: 1 };
+            let left = |song| home::WordsLeft { song, typed: "Typed".to_owned(), from: None };
+            let state = &mut keyboard.state;
+            state.picked_slides = vec![other, theirs];
+            state.selected_slide = Some(theirs);
+            state.spotlight = Some((theirs, None));
+            state.renaming_song = Some("Typed".to_owned());
+            state.picking = picking;
+            state.set_pick(&keyboard.show, theirs, false);
+            keyboard.draw();
+            let state = &mut keyboard.state;
+            // Deleted from `sp` or a phone, with its words and a slide of it open.
+            state.editing = EditDraft::of(&keyboard.show, theirs);
+            state.reflow = Some((beta, "Typed".to_owned()));
+            state.words_left = vec![left(alpha), left(beta)];
+            state.slide_request = Some((theirs, home::SlideRequest::DeleteMany(vec![1])));
+            let gone = [beta];
+            if let Some(opens) = delete_songs(&mut keyboard.show, &mut keyboard.state, &mut history, &gone) {
+                keyboard.show.apply(opens);
+            }
+            let state = &mut keyboard.state;
+            assert_eq!(state.take_slide_request(), None, "{picking:?}: asked for before it was deleted");
+            state.slide_request = Some((theirs, home::SlideRequest::DeleteMany(vec![1])));
+            assert_eq!(state.take_slide_request(), None, "{picking:?}: asked for after");
+            assert_eq!(state.picked_slides, [other], "{picking:?}");
+            assert_eq!((state.selected_slide, state.spotlight, &state.renaming_song), (None, None, &None));
+            assert!(state.editing.is_none() && state.pending_edit.is_none(), "{picking:?}");
+            assert_eq!(state.pick(&keyboard.show), None);
+            assert_eq!(state.words_to_keep(), [left(alpha)], "{picking:?}: at a quit");
+            keyboard.state.picked_slides.clear();
+            keyboard.draw();
+            keyboard.waiting.push(egui::Event::Key {
+                key: egui::Key::Delete,
+                physical_key: Some(egui::Key::Delete),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            keyboard.draw();
+            assert_eq!(keyboard.state.slide_request, None, "{picking:?}: Delete");
+            press_command_d(&mut keyboard);
+            assert_eq!(keyboard.state.slide_request, None, "{picking:?}: Command-D");
+        }
+        // A change to another song's slides goes through, and its open slide stays open.
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, ..]) = four_songs_three_listed();
+        let other = SlideRef { presentation: alpha, slide: 1 };
+        keyboard.state.editing = EditDraft::of(&keyboard.show, other);
+        keyboard.state.reflow = Some((alpha, "Typed".to_owned()));
+        keyboard.state.slide_request = Some((other, home::SlideRequest::DeleteMany(vec![1])));
+        delete_songs(&mut keyboard.show, &mut keyboard.state, &mut history, &[beta]);
+        assert!(keyboard.state.editing.is_some() && keyboard.state.reflow.is_some());
+        assert_eq!(keyboard.state.take_slide_request().map(|(at, _)| at), Some(other));
+    }
+
+    /// Deleting the song chosen while something else of the playlist is open (a passage, a header)
+    /// leaves that open.
+    #[test]
+    fn another_kind_of_item_open_stays_open_when_the_song_chosen_is_deleted() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [_, beta, gamma, _]) = four_songs_three_listed();
+        keyboard.state.services.add(crate::service::Item::Placeholder { name: "Offering".to_owned() });
+        open_item(&mut keyboard, 1, beta);
+        keyboard.state.services.chosen = Some(3);
+        keyboard.draw();
+        assert_eq!(open_now(&keyboard), (Some("Offering".to_owned()), Some("Beta".to_owned())));
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(open_now(&keyboard).0.as_deref(), Some("Offering"));
+        assert_eq!((keyboard.state.playlist_open, keyboard.show.selected()), (true, gamma));
+        // A playlist listed while the song chosen is one it doesn't have (opened in a library, then
+        // the playlist clicked): nothing of it is opened.
+        let (mut keyboard, [.., delta]) = four_songs_three_listed();
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(delta));
+        keyboard.draw();
+        keyboard.state.playlist_open = true;
+        keyboard.draw();
+        assert!(keyboard.state.playlist_open);
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert_eq!((keyboard.state.playlist_open, open_now(&keyboard)), (true, (None, None)));
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Gamma"]);
+    }
+
+    /// In a library the song the library lists next is opened (its own order, not the order the
+    /// songs were loaded in), else the one above; with no other, the library stays shown, empty.
+    #[test]
+    fn a_song_deleted_from_a_library_leaves_the_library_shown_on_its_neighbour() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, gamma, delta]) = four_songs_three_listed();
+        let mut library = crate::libraries::Library::new("Christmas".to_owned());
+        library.songs = [delta, gamma, beta].map(|at| key_of(&keyboard, at)).to_vec();
+        let id = library.id;
+        keyboard.state.libraries = vec![library];
+        keyboard.state.library_shown = Some(id);
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(gamma));
+        keyboard.draw();
+        let now = |keyboard: &Keyboard| (keyboard.state.library_shown, keyboard.state.playlist_open);
+        delete_for_good(&mut keyboard, &mut history, &[gamma]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((Some(id), false), beta), "the next in the library");
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((Some(id), false), delta), "the one above");
+        delete_for_good(&mut keyboard, &mut history, &[delta]);
+        assert_eq!((now(&keyboard), open_now(&keyboard).1), ((Some(id), false), None), "empty, and nothing is open");
+        assert!(keyboard.words.iter().any(|(words, _)| words == "Nothing is open"), "the middle says so");
+        assert_eq!(playlist_items(&keyboard), ["Alpha"], "they went out of the playlist too");
+        // Several picked out in All Presentations, the one open among them: its neighbour that stays.
+        let (mut keyboard, [alpha2, beta2, gamma2, delta2]) = four_songs_three_listed();
+        assert_eq!([alpha2, beta2, gamma2, delta2], [alpha, beta, gamma, delta]);
+        keyboard.state.playlist_open = false;
+        keyboard.show.apply(Command::Select(beta));
+        keyboard.draw();
+        delete_for_good(&mut keyboard, &mut history, &[beta, gamma]);
+        assert_eq!((now(&keyboard), keyboard.show.selected()), ((None, false), delta));
+        // Another song deleted, not the one open: nothing else is opened.
+        delete_for_good(&mut keyboard, &mut history, &[alpha]);
+        assert_eq!(keyboard.show.selected(), delta);
+    }
+
+    /// A step taken before the song was deleted puts nothing of it back: not the song's item
+    /// taken out of a playlist, nor the rows of it in a playlist deleted. What else the steps hold
+    /// goes back where it belongs, and the same steps can be done again.
+    #[test]
+    fn undo_and_redo_bring_back_nothing_that_names_a_song_deleted_since() {
+        let mut history = ShowHistory::default();
+        let (mut keyboard, [alpha, beta, _, delta]) = four_songs_three_listed();
+        // Service: Alpha, Beta, Gamma, Beta, Delta. Evening: Beta, Alpha.
+        for at in [beta, delta] {
+            let item = song_item(&keyboard, at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.add_service();
+        for at in [beta, alpha] {
+            let item = song_item(&keyboard, at);
+            keyboard.state.services.add(item);
+        }
+        keyboard.state.services.list[1].name = "Evening".to_owned();
+        keyboard.state.services.show(0);
+        open_item(&mut keyboard, 0, alpha);
+        // Taken out, in this order: Gamma; Beta (the first) and Delta; Alpha; then Evening deleted;
+        // and Evening's Undo, so it is a step to redo.
+        for places in [&[2][..], &[1, 3], &[0]] {
+            keyboard.state.take_out_items(0, places);
+            keep_removed(&mut keyboard, &mut history);
+        }
+        assert_eq!(playlist_items(&keyboard), ["Beta"]);
+        keyboard.state.delete_playlist(1);
+        keep_removed(&mut keyboard, &mut history);
+        assert!(undo(&mut keyboard, &mut history, false));
+        keyboard.state.services.show(0);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert!(playlist_items(&keyboard).is_empty());
+        let titles = |keyboard: &Keyboard, list: usize| -> Vec<String> {
+            keyboard.state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect()
+        };
+        assert_eq!(titles(&keyboard, 1), ["Alpha"]);
+        // Evening deleted again, and put back, without Beta.
+        assert!(undo(&mut keyboard, &mut history, true));
+        assert_eq!(keyboard.state.services.list.len(), 1);
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(titles(&keyboard, 1), ["Alpha"]);
+        for expected in [&["Alpha"][..], &["Alpha", "Delta"], &["Alpha", "Gamma", "Delta"]] {
+            assert!(undo(&mut keyboard, &mut history, false), "{expected:?}");
+            assert_eq!(titles(&keyboard, 0), expected);
+        }
+        assert!(history.undo.is_empty());
+        for expected in [&["Alpha", "Delta"][..], &["Alpha"], &[]] {
+            assert!(undo(&mut keyboard, &mut history, true), "{expected:?}");
+            assert_eq!(titles(&keyboard, 0), expected);
+        }
+        // A step that held only the song deleted is gone, so Undo takes back the one before it.
+        let (mut keyboard, [_, beta, ..]) = four_songs_three_listed();
+        let mut history = ShowHistory::default();
+        keyboard.state.take_out_items(0, &[0]);
+        keyboard.state.take_out_items(0, &[0]);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert_eq!(history.undo.len(), 1);
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Gamma"]);
+    }
+
+    /// The playlists moved about between an item taken out, a song deleted and the Undo: the item
+    /// goes back where it belongs, or, when its playlist can't be told, Undo says it can't and
+    /// changes nothing.
+    #[test]
+    fn undo_puts_an_item_back_where_it_belongs_after_the_playlists_were_moved_about() {
+        let titles = |keyboard: &Keyboard, list: usize| -> Vec<String> {
+            keyboard.state.services.list[list].items.iter().map(|item| item.title().to_owned()).collect()
+        };
+        // Sunday: Alpha, Beta, Gamma. Evening: Beta, Alpha, Gamma, Delta.
+        let start = || {
+            let (mut keyboard, songs) = four_songs_three_listed();
+            let [alpha, beta, gamma, delta] = songs;
+            keyboard.state.services.add_service();
+            for at in [beta, alpha, gamma, delta] {
+                let item = song_item(&keyboard, at);
+                keyboard.state.services.add(item);
+            }
+            keyboard.state.services.list[0].name = "Sunday".to_owned();
+            keyboard.state.services.list[1].name = "Evening".to_owned();
+            keyboard.state.services.show(0);
+            (keyboard, beta)
+        };
+        // Evening's Alpha and Sunday's Gamma taken out, then Evening dragged above Sunday.
+        let taken = |keyboard: &mut Keyboard| {
+            let mut history = ShowHistory::default();
+            keyboard.state.take_out_items(1, &[1]);
+            keyboard.state.take_out_items(0, &[2]);
+            keep_removed(keyboard, &mut history);
+            keyboard.state.move_playlist(1, 0);
+            history
+        };
+        let (mut keyboard, beta) = start();
+        let mut history = taken(&mut keyboard);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        keyboard.state.move_playlist(0, 1);
+        assert_eq!(
+            (titles(&keyboard, 0), titles(&keyboard, 1)),
+            (vec!["Alpha".to_owned()], { vec!["Gamma".to_owned(), "Delta".to_owned()] })
+        );
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(titles(&keyboard, 0), ["Alpha", "Gamma"]);
+        assert!(undo(&mut keyboard, &mut history, false));
+        assert_eq!(titles(&keyboard, 1), ["Alpha", "Gamma", "Delta"]);
+        // Done again, and back once more.
+        for _ in 0..2 {
+            assert!(undo(&mut keyboard, &mut history, true));
+        }
+        assert_eq!((titles(&keyboard, 0), titles(&keyboard, 1).len()), (vec!["Alpha".to_owned()], 2));
+        // Moved about by a deleted playlist's Undo in between: the same.
+        let (mut keyboard, beta) = start();
+        let mut history = taken(&mut keyboard);
+        keyboard.state.delete_playlist(0);
+        keep_removed(&mut keyboard, &mut history);
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        assert!(undo(&mut keyboard, &mut history, false), "Evening is back, above Sunday");
+        assert_eq!(titles(&keyboard, 0), ["Gamma", "Delta"]);
+        keyboard.state.move_playlist(0, 1);
+        for _ in 0..2 {
+            assert!(undo(&mut keyboard, &mut history, false));
+        }
+        assert_eq!(titles(&keyboard, 0), ["Alpha", "Gamma"]);
+        assert_eq!(titles(&keyboard, 1), ["Alpha", "Gamma", "Delta"]);
+        // Called something else while the song was deleted: which playlist the item is from can't
+        // be told, so it isn't put back a row out.
+        let (mut keyboard, beta) = start();
+        let mut history = taken(&mut keyboard);
+        keyboard.state.services.rename_at(0, "Night");
+        delete_for_good(&mut keyboard, &mut history, &[beta]);
+        keyboard.state.services.rename_at(0, "Evening");
+        keyboard.state.move_playlist(0, 1);
+        assert!(undo(&mut keyboard, &mut history, false), "Sunday's is known");
+        assert!(!undo(&mut keyboard, &mut history, false), "Evening's isn't");
+        assert_eq!(titles(&keyboard, 1), ["Gamma", "Delta"], "nothing changed");
+    }
+
+    /// Songs of one title deleted together leave what deleting them one by one leaves: an item
+    /// saved as that title goes with the last of them, and stays while one of them does.
+    #[test]
+    fn songs_of_one_title_deleted_together_take_the_item_of_that_title_as_one_by_one() {
+        let start = || {
+            let (mut keyboard, [.., gamma, _]) = four_songs_three_listed();
+            let mut more = || {
+                let at = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nAnother\n")));
+                keyboard.state.song_keys.push(keyboard.show.presentations()[at].id.to_string());
+                at
+            };
+            let songs = [gamma, more(), more()];
+            keyboard.state.services.list[0].items = vec![
+                crate::service::Item::song("title:Gamma", "Gamma"),
+                song_item(&keyboard, songs[1]),
+                crate::service::Item::song("title:Away", "Away"),
+            ];
+            (keyboard, songs)
+        };
+        for (gone, left) in
+            [(&[0, 1, 2][..], &["Away"][..]), (&[0, 1], &["Gamma", "Away"]), (&[0, 2], &["Gamma", "Gamma", "Away"])]
+        {
+            for together in [true, false] {
+                let (mut keyboard, songs) = start();
+                let gone: Vec<usize> = gone.iter().map(|at| songs[*at]).collect();
+                let said = crate::removed::out_of_playlists(&keyboard.show, &keyboard.state, &gone);
+                assert_eq!(said.is_some(), left.len() < 3, "{gone:?}: the question says the same");
+                let mut history = ShowHistory::default();
+                let parts: Vec<&[usize]> = if together { vec![&gone] } else { gone.chunks(1).collect() };
+                for part in parts {
+                    delete_songs(&mut keyboard.show, &mut keyboard.state, &mut history, part);
+                }
+                assert_eq!(playlist_items(&keyboard), left, "{gone:?}, together {together}");
+            }
+        }
+    }
+
+    /// Remove from Playlist and the Delete key on the item open, on screen, the last, and the
+    /// only one: the playlist stays listed, nothing else is opened, and Undo puts it back.
+    #[test]
+    fn an_item_taken_out_of_a_playlist_leaves_the_playlist_open() {
+        for (by_key, keep, live) in
+            [(true, 3, false), (true, 3, true), (true, 1, true), (false, 3, true), (false, 1, false)]
+        {
+            let mut history = ShowHistory::default();
+            let (mut keyboard, songs) = four_songs_three_listed();
+            if keep == 1 {
+                keyboard.state.services.remove_items(0, &[0, 1]);
+            }
+            let last = keep - 1;
+            open_item(&mut keyboard, last, songs[2]);
+            if live {
+                keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: songs[2], slide: 0 }));
+                keyboard.draw();
+            }
+            let (before, on_screen) = (playlist_items(&keyboard), keyboard.live());
+            if by_key {
+                keyboard.waiting.push(egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else {
+                let mut commands = Vec::new();
+                let remove = crate::studio::ItemAsk::Remove(last);
+                crate::studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut commands, remove);
+                assert!(commands.is_empty(), "{commands:?}");
+            }
+            keyboard.draw();
+            keyboard.draw();
+            let how = format!("by key {by_key}, {keep} items, on screen {live}");
+            assert!(keyboard.state.confirm_delete_songs.is_empty(), "{how}: no song is deleted");
+            assert!(keyboard.state.playlist_open, "{how}");
+            assert_eq!(playlist_items(&keyboard), before[..last], "{how}");
+            assert_eq!((keyboard.state.services.chosen, keyboard.live()), (None, on_screen), "{how}");
+            keep_removed(&mut keyboard, &mut history);
+            assert!(undo(&mut keyboard, &mut history, false), "{how}");
+            assert_eq!(playlist_items(&keyboard), before, "{how}");
+            assert_eq!((keyboard.state.playlist_open, open_now(&keyboard)), (true, both("Gamma")), "{how}");
+        }
+    }
+
     /// Command-D on a slide of the song on screen, pressed as the window gets it (Control-D off a
     /// Mac): it reaches the window, never the show (a slide's own hot key D included), and the
     /// copy the app then puts in leaves the audience on the same slide.
@@ -22763,7 +23590,7 @@ mod tests {
         keyboard.draw();
     }
 
-    /// The song Duplicate was asked for, copied as the app copies it (`handle_one_song_request`:
+    /// The song Duplicate was asked for, copied as the app copies it (`App::duplicate_asked_for`:
     /// `duplicate_song`, then the copy opened when it is to be), and the window drawn after.
     /// Returns the copy's place among the songs, and whether it was opened.
     fn duplicate_asked(keyboard: &mut Keyboard) -> (usize, bool) {

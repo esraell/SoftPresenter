@@ -673,11 +673,13 @@ impl App {
         // What Undo took away: a Redo writes only these again. A song Undo was refused for kept
         // its file, which a write expecting none would find changed and hold the song for.
         let taken: Vec<usize> = songs.iter().copied().filter(|at| state.removed_songs.contains(at)).collect();
+        let mut opens = None;
         if redo {
             state.removed_songs.retain(|at| !songs.contains(at));
         } else {
-            state.removed_songs.extend_from_slice(songs);
-            state.picked_songs.retain(|at| !songs.contains(at));
+            opens = state.take_songs_away(&mut self.show, songs, |_, state| {
+                state.removed_songs.extend_from_slice(songs);
+            });
         }
         for &at in songs {
             let (Some(Some(file)), Some(song)) =
@@ -708,12 +710,8 @@ impl App {
                 });
             }
         }
-        if !redo
-            && songs.contains(&self.show.selected())
-            && let Some(at) = (0..self.show.presentations().len())
-                .find(|&at| !state.removed_songs.contains(&at) && !state.app_made(at))
-        {
-            self.apply(vec![Command::Select(at)]);
+        if let Some(opens) = opens {
+            self.apply(vec![opens]);
         }
         true
     }

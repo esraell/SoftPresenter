@@ -609,6 +609,97 @@ impl super::Device {
     }
 }
 
+/// SoftPresenter: Testing aid: `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or `<ms>:<times>`, and
+/// either with `@<thread>`), in a test copy of SoftPresenter (one whose `SOFTPRESENTER_DATA` is
+/// set), has every compute pipeline of the painters made through OpenGL (or only the first that
+/// many; only those made on the thread of that name, with one) take that many milliseconds
+/// longer, the adapter's one context held all the while, as on a computer whose driver is slow
+/// to compile a shader (an Intel HD Graphics 5500 on Windows 10 was): every other thread that
+/// wants the context waits meanwhile. The graphics library's own pipelines, made as the device
+/// is, are left alone: they are known by their labels, which wgpu's `WGPU_DISCARD_HAL_LABELS`
+/// keeps from this layer, so with it set they are held too. Each hold is said on the standard
+/// error once it is over, with the thread and the pipeline's label. A value not of that form
+/// (an empty thread's name too) is said there as well, and holds nothing. Read once.
+#[cfg(native)]
+fn slow_pipeline_aid(label: Option<&str>) {
+    use core::sync::atomic::AtomicUsize;
+    use std::io::Write as _;
+    use std::sync::OnceLock;
+
+    struct Asked {
+        ms: u64,
+        times: usize,
+        thread: Option<String>,
+    }
+    fn read(value: &str) -> Option<Asked> {
+        let (value, thread) = match value.split_once('@') {
+            Some((_, thread)) if thread.trim().is_empty() => return None,
+            Some((value, thread)) => (value, Some(thread.trim().to_owned())),
+            None => (value, None),
+        };
+        let (ms, times) = value.trim().split_once(':').unwrap_or((value.trim(), ""));
+        let times = if times.trim().is_empty() {
+            usize::MAX
+        } else {
+            times.trim().parse().ok()?
+        };
+        Some(Asked {
+            ms: ms.trim().parse().ok()?,
+            times,
+            thread,
+        })
+    }
+    static ASKED: OnceLock<Option<Asked>> = OnceLock::new();
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    let asked = ASKED.get_or_init(|| {
+        let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+        if !test_copy {
+            return None;
+        }
+        let value = std::env::var("SOFTPRESENTER_SLOW_GL_PIPELINES").ok()?;
+        let asked = read(&value);
+        if asked.is_none() {
+            let _ = writeln!(
+                std::io::stderr(),
+                "SoftPresenter testing aid: SOFTPRESENTER_SLOW_GL_PIPELINES={value:?} is not \
+                 <ms>[:<times>][@<thread>]: no pipeline is held"
+            );
+        }
+        asked
+    });
+    let Some(asked) = asked else {
+        return;
+    };
+    if label.is_some_and(|label| label.starts_with("(wgpu internal)")) {
+        return;
+    }
+    let current = std::thread::current();
+    if let Some(thread) = &asked.thread {
+        if current.name() != Some(thread.as_str()) {
+            return;
+        }
+    }
+    let number = HELD.fetch_add(1, Ordering::Relaxed);
+    if number >= asked.times {
+        return;
+    }
+    std::thread::sleep(core::time::Duration::from_millis(asked.ms));
+    let _ = writeln!(
+        std::io::stderr(),
+        "SoftPresenter testing aid: the OpenGL context was held {} ms longer on the thread {:?} for the \
+         compute pipeline {:?} ({} of {})",
+        asked.ms,
+        current.name().unwrap_or("unnamed"),
+        label.unwrap_or("unnamed"),
+        number + 1,
+        if asked.times == usize::MAX {
+            "all".to_owned()
+        } else {
+            asked.times.to_string()
+        },
+    );
+}
+
 impl crate::Device for super::Device {
     type A = super::Api;
 
@@ -1620,6 +1711,9 @@ impl crate::Device for super::Device {
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
         let gl = &self.shared.context.lock();
+        // SoftPresenter: Testing aid: a slow driver (see `slow_pipeline_aid`).
+        #[cfg(native)]
+        slow_pipeline_aid(desc.label);
         let mut shaders = ArrayVec::new();
         shaders.push((naga::ShaderStage::Compute, &desc.stage));
         let inner = unsafe { self.create_pipeline(gl, shaders, desc.layout, desc.label, None) }?;

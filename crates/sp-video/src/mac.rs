@@ -3,6 +3,7 @@
 mod cover;
 mod drag;
 mod gpu;
+mod output;
 mod tap;
 pub use cover::{DisplayWatch, cover_display, terminate_app};
 pub use drag::{DragOffer, drag_offer};
@@ -17,8 +18,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
-    AVAsset, AVAssetImageGenerator, AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeVideo, AVPlayer,
-    AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
+    AVAsset, AVAssetImageGenerator, AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio, AVMediaTypeVideo,
+    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -39,6 +40,7 @@ use objc2_image_io::{
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
+use crate::gate::Gate;
 use crate::{Frame, Lent, PixelOrder};
 
 /// Video pictures wider than this are copied at half size.
@@ -123,6 +125,18 @@ fn nominal_fps(asset: &AVAsset) -> f64 {
     }
 }
 
+/// Whether the file has a sound track: the same synchronous reading of the header as
+/// `smaller_size`.
+fn has_sound(asset: &AVAsset) -> bool {
+    // SAFETY: reads a static the framework defines.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else { return false };
+    #[allow(deprecated)]
+    // SAFETY: plain getters on live objects.
+    unsafe {
+        asset.tracksWithMediaType(audio).count() > 0
+    }
+}
+
 /// Whether the first video track's format says its pictures may have clear parts (see
 /// [`may_carry_alpha`]).
 fn track_may_carry_alpha(asset: &AVAsset) -> bool {
@@ -170,6 +184,12 @@ pub struct Loaded {
     /// Whether its pictures may go to the GPU as they are (see [`track_may_carry_alpha`]).
     zero_copy: bool,
     fps: f64,
+    /// Its length, once read from the file here, so the main thread never asks the player.
+    length: Option<f64>,
+    /// Whether it has a sound track (see [`output`]).
+    has_sound: bool,
+    /// Its file's name, for the log.
+    name: String,
     /// How long reading it took.
     pub took: Duration,
 }
@@ -185,7 +205,17 @@ impl Loaded {
         let smaller = smaller_size(&asset);
         let zero_copy = !track_may_carry_alpha(&asset);
         let fps = nominal_fps(&asset);
-        Loaded { asset, smaller, zero_copy, fps, took: began.elapsed() }
+        let has_sound = has_sound(&asset);
+        // SAFETY: a plain getter on a live asset, whose header has been read just above.
+        let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
+        let name = shown_name(Path::new(text));
+        Loaded { asset, smaller, zero_copy, fps, length, has_sound, name, took: began.elapsed() }
+    }
+
+    /// Whether the file has sound: then its player is made only once the sound's output is seen
+    /// running (see [`OutputWait`]).
+    pub fn has_sound(&self) -> bool {
+        self.has_sound
     }
 
     /// A file's reading, done here, for a test to hand to an [`Opening::stand_in`] (late).
@@ -280,7 +310,11 @@ impl Opening {
     }
 }
 
-/// A video playing, with its sound. It lives on the main thread.
+/// A video playing, with its sound. It lives on the main thread, and nothing it does there
+/// waits on the sound's output: where the video is comes from its video output (as its
+/// pictures' times do), its length from the file, read on the thread that opened it, and
+/// whether it plays from what it was asked. A video with sound is made only once the output is
+/// seen running, and told to play again after a pause only then too (see [`OutputWait`]).
 pub struct Player {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
@@ -295,10 +329,125 @@ pub struct Player {
     fps: f64,
     pace: Arc<crate::pace::Pace>,
     looping: bool,
-    ended: bool,
     range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
     sound: Option<tap::Tapped>,
+    /// A seek the video output may not show yet (see [`place`]).
+    seeking: Option<Seeking>,
+    /// Its length, read with the file.
+    length: Option<f64>,
+    /// What it was asked to do, what the player was told, and when its sound last ran: whether
+    /// it waits for the sound's output when asked to play.
+    gate: Gate,
+    /// Waiting for the sound's output to be seen running before the player is told to play.
+    waiting: Option<OutputWait>,
+    /// Its file's name, for the log.
+    name: String,
+    /// Lines for the log (see [`Player::take_note`]).
+    notes: Vec<String>,
+}
+
+/// A seek asked for: to where, and when.
+#[derive(Clone, Copy, Debug)]
+struct Seeking {
+    to: f64,
+    at: Instant,
+}
+
+/// How near a seek's time the video output must read for the seek to have reached it.
+const SEEK_NEAR: f64 = 0.05;
+
+/// A seek the video output still doesn't show after this long is taken to have gone where it
+/// says (a time past the end, say, which the player cuts to the end).
+const SEEK_LANDS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Where a video is, from what its video output reads (`clock`), with a seek asked for that may
+/// not have reached it yet: the seek's time until it reads near it (or as far past it
+/// as the video can have played since), for at most [`SEEK_LANDS_WITHIN`]. So the time is never
+/// the old one just after a seek, which at the end of a looping video would send it round
+/// again and again.
+fn place(clock: f64, seeking: Option<Seeking>, now: Instant) -> f64 {
+    let Some(Seeking { to, at }) = seeking else { return clock };
+    let since = now.saturating_duration_since(at);
+    let reached = clock >= to - SEEK_NEAR && clock <= to + since.as_secs_f64() + SEEK_NEAR;
+    if reached || since >= SEEK_LANDS_WITHIN { clock } else { to }
+}
+
+/// A video with sound (or an audio track) that has waited this long for its output says so in
+/// the log.
+const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);
+
+/// A video with sound waiting for the sound's output to be seen running before its player is
+/// made, or told to play (see [`output`]): the system's player, asked to play sound that the
+/// output can't take (a display asleep, a TV switched off), holds its locks for 25 s while it
+/// waits for the output, and the window's thread with them. An audio track waits the same way
+/// before the output is opened for it (`crate::sound::OutputWait`).
+pub struct OutputWait {
+    wait: output::Wait,
+    said: bool,
+    /// What waits has pictures (a video), or is sound alone (an audio track): for the log.
+    pictures: bool,
+}
+
+impl OutputWait {
+    pub fn begin() -> OutputWait {
+        OutputWait { wait: output::Wait::begin(), said: false, pictures: true }
+    }
+
+    /// Begins to wait for an audio track: sound with no pictures.
+    pub fn begin_sound() -> OutputWait {
+        OutputWait { pictures: false, ..OutputWait::begin() }
+    }
+
+    /// Whether the video (or track) named `name` may be made or played now: `None` once the
+    /// output has been seen running (or that can't be found out), otherwise how soon to look
+    /// again. And what to put in the log, once each: that it waits, after a moment, and when it
+    /// stops.
+    pub fn look(&mut self, name: &str) -> (Option<Duration>, Option<String>) {
+        match self.wait.answer() {
+            output::Answer::Waiting(waited) => {
+                let note = (waited >= SAY_WAITING_AFTER && !self.said).then(|| {
+                    self.said = true;
+                    let output = output::Wait::output_name()
+                        .map_or_else(|| "the sound's output".to_owned(), |name| format!("the sound's output ({name})"));
+                    let then = if self.pictures {
+                        "its pictures and its sound start together once it does"
+                    } else {
+                        "it plays once it does"
+                    };
+                    format!(
+                        "{name} waits for {output}, which hasn't started after {:.0} s (a display asleep, or a TV \
+                         switched off?): {then}",
+                        waited.as_secs_f64()
+                    )
+                });
+                // Looked at often at first, as the output starts in a few milliseconds; then
+                // seldom, while it doesn't.
+                (Some(Duration::from_millis(if waited < Duration::from_secs(1) { 5 } else { 100 })), note)
+            }
+            output::Answer::Running => (
+                None,
+                self.said.then(|| {
+                    let with = if self.pictures { ", its pictures with its sound" } else { "" };
+                    format!("the sound's output has started: {name} plays now{with}")
+                }),
+            ),
+            output::Answer::CantTell(why) => {
+                static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+                let first = !SAID[usize::from(self.pictures)].swap(true, Ordering::Relaxed);
+                let what = if self.pictures { "videos with sound" } else { "audio tracks" };
+                (
+                    None,
+                    first.then(|| {
+                        format!(
+                            "whether the sound's output runs couldn't be found out ({why}): {what} play at once, as \
+                             before"
+                        )
+                    }),
+                )
+            }
+        }
+    }
 }
 
 /// A picture's time in the video, and when it was due on screen (see [`crate::pace`]).
@@ -318,7 +467,7 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, .. } = loaded;
+        let Loaded { asset, smaller, zero_copy, fps, length, has_sound, name, .. } = loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -373,9 +522,14 @@ impl Player {
             fps,
             pace,
             looping: false,
-            ended: false,
             range: Arc::default(),
             sound,
+            seeking: None,
+            length,
+            gate: Gate::new(has_sound),
+            waiting: None,
+            name,
+            notes: Vec::new(),
         })
     }
 
@@ -397,15 +551,45 @@ impl Player {
         self.fps
     }
 
+    /// Plays it: at once without sound, or once its sound's output is seen running (see
+    /// [`output`]); meanwhile it waits on its picture, and [`Player::tick`] tells the player.
     pub fn play(&mut self) {
-        if self.ended {
+        if self.gate.ended() {
             self.seek(0.0);
         }
-        // SAFETY: a plain call on a live object, on its thread.
-        unsafe { self.player.play() };
+        if self.gate.play(Instant::now()) {
+            self.tell_to_play();
+        } else if self.waiting.is_none() {
+            self.waiting = Some(OutputWait::begin());
+        }
     }
 
-    pub fn pause(&self) {
+    /// The sound's output has just been seen running (as it was made, or by the video playing
+    /// before it, which hands over to it): the next [`Player::play`] doesn't wait for it again.
+    pub fn output_seen_running(&mut self) {
+        self.gate.output_seen_running(Instant::now());
+    }
+
+    /// Whether its sound plays now, or stopped a moment ago (at its end, just before the video
+    /// lined up takes over): so the sound's output runs.
+    pub fn plays_sound(&self) -> bool {
+        self.gate.plays_sound(Instant::now())
+    }
+
+    /// Whether it was asked to play and waits for the sound's output to run.
+    pub fn waiting_for_output(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    fn tell_to_play(&mut self) {
+        // SAFETY: a plain call on a live object, on its thread.
+        unsafe { self.player.play() };
+        self.gate.told();
+    }
+
+    pub fn pause(&mut self) {
+        self.gate.stop(Instant::now(), false);
+        self.waiting = None;
         // SAFETY: a plain call on a live object, on its thread.
         unsafe { self.player.pause() };
         if let Some(sound) = &self.sound {
@@ -413,9 +597,27 @@ impl Player {
         }
     }
 
+    /// Whether it plays, as it was asked: also while it waits for its sound's output.
     pub fn playing(&self) -> bool {
-        // SAFETY: a plain getter on a live object.
-        unsafe { self.player.rate() != 0.0 && !self.ended }
+        self.gate.playing()
+    }
+
+    /// Something to say in the log once: that it waits for its sound's output, and when it
+    /// stops waiting.
+    pub fn take_note(&mut self) -> Option<String> {
+        (!self.notes.is_empty()).then(|| self.notes.remove(0))
+    }
+
+    /// While it waits for its sound's output: the player is told to play once the output has
+    /// been seen running. Says how soon to look again while it still waits.
+    fn wait_for_output(&mut self) -> Option<Duration> {
+        let (again, note) = self.waiting.as_mut()?.look(&self.name);
+        self.notes.extend(note);
+        if again.is_none() {
+            self.waiting = None;
+            self.tell_to_play();
+        }
+        again
     }
 
     /// Goes to a time, in seconds from the start, exactly.
@@ -429,23 +631,30 @@ impl Player {
     /// Goes to a time as [`Player::seek`] does, keeping the sound already handed to the screens
     /// that send sound: for going round at the end, where all of it has been played.
     fn go_to(&mut self, to: f64) {
-        self.ended = false;
+        self.gate.moved();
+        let to = to.max(0.0);
+        self.seeking = Some(Seeking { to, at: Instant::now() });
         // SAFETY: plain values; zero tolerance asks for the exact time.
         unsafe {
-            self.player.seekToTime_toleranceBefore_toleranceAfter(at_seconds(to.max(0.0)), kCMTimeZero, kCMTimeZero);
+            self.player.seekToTime_toleranceBefore_toleranceAfter(at_seconds(to), kCMTimeZero, kCMTimeZero);
         }
     }
 
-    /// How far in it is, in seconds.
+    /// How far in it is, in seconds: the time its video output says for now, the one the screens
+    /// take its pictures at, never the player's own answer (which waits on the player's queue, held
+    /// 25 s by a sound output that won't start); with a seek that hasn't reached it yet taken into
+    /// account. The output follows the item's clock wherever the item puts it.
     pub fn position(&self) -> f64 {
-        // SAFETY: a plain getter on a live object.
-        seconds(unsafe { self.player.currentTime() }).unwrap_or(0.0)
+        let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
+        // SAFETY: a video output may be asked from any thread (the screens ask it on theirs);
+        // these are plain values.
+        let time = seconds(unsafe { self.output.itemTimeForMachAbsoluteTime(host) });
+        place(time.unwrap_or(0.0).max(0.0), self.seeking, Instant::now())
     }
 
-    /// How long it is, once that is known.
+    /// How long it is, once that is known: read with its file.
     pub fn duration(&self) -> Option<f64> {
-        // SAFETY: a plain getter on a live object.
-        seconds(unsafe { self.item.duration() }).filter(|seconds| *seconds > 0.0)
+        self.length
     }
 
     pub fn set_looping(&mut self, looping: bool) {
@@ -469,7 +678,7 @@ impl Player {
 
     /// True once a video that doesn't loop has played to its end.
     pub fn ended(&self) -> bool {
-        self.ended
+        self.gate.ended()
     }
 
     /// Why the video can't play, once the system has tried and failed.
@@ -488,6 +697,9 @@ impl Player {
     /// Keeps it going: a looping video starts again at its end, and one that doesn't stops
     /// there. Says how soon to call again.
     pub fn tick(&mut self) -> Duration {
+        if let Some(wait) = self.wait_for_output() {
+            return wait;
+        }
         let Some(duration) = self.duration() else {
             return Duration::from_millis(100);
         };
@@ -500,7 +712,7 @@ impl Player {
             } else {
                 // SAFETY: a plain call on a live object, on its thread.
                 unsafe { self.player.pause() };
-                self.ended = true;
+                self.gate.stop(Instant::now(), true);
             }
             return Duration::from_millis(50);
         }
@@ -928,6 +1140,29 @@ fn draw_page(page: &CGPDFPage, max_width: u32, max_height: u32, space: &CGColorS
     Some(Frame { width: width as u32, height: height as u32, rgba })
 }
 
+/// Runs `work` on the main thread once that thread is free: put on the main queue, which the
+/// main thread runs between the other work it is given (the app's own, and the system's). For
+/// the app's watch on that thread.
+pub fn on_main_queue(work: fn()) {
+    unsafe extern "C" {
+        /// The main queue (what `dispatch_get_main_queue()` returns).
+        static _dispatch_main_q: std::ffi::c_void;
+        fn dispatch_async_f(
+            queue: *const std::ffi::c_void,
+            context: *mut std::ffi::c_void,
+            work: extern "C" fn(*mut std::ffi::c_void),
+        );
+    }
+    extern "C" fn run(context: *mut std::ffi::c_void) {
+        // SAFETY: the context is the `fn()` handed to `on_main_queue`, cast to a pointer there.
+        let work = unsafe { std::mem::transmute::<*mut std::ffi::c_void, fn()>(context) };
+        work();
+    }
+    // SAFETY: the main queue lives as long as the process; the context is a function pointer,
+    // which `run` turns back into the function it was.
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, work as *mut std::ffi::c_void, run) };
+}
+
 /// The home folder of the account the app runs as, from the system's own records of the
 /// account (not the `HOME` variable, which whatever started the app may have set).
 pub fn home_folder() -> Option<std::path::PathBuf> {
@@ -984,5 +1219,26 @@ mod tests {
         // One format of several that can is enough; a video with no format to read is taken to.
         assert!(may_carry_alpha(&[(code(b"avc1"), false), (code(b"ap4h"), false)]));
         assert!(may_carry_alpha(&[]));
+    }
+
+    /// Where a video is comes from its clock, but just after a seek it is where the seek goes
+    /// until the clock gets there: at the end of a looping video the clock still reads the end
+    /// a moment after the seek back to its start, and taken as it read, the video would be sent
+    /// round again at each look.
+    #[test]
+    fn just_after_a_seek_the_video_is_where_the_seek_goes_until_its_clock_gets_there() {
+        let at = Instant::now();
+        let ms = |ms| at + Duration::from_millis(ms);
+        assert_eq!(place(12.5, None, at), 12.5);
+        let round = Some(Seeking { to: 0.0, at });
+        assert_eq!(place(60.0, round, ms(50)), 0.0, "the clock still at the end");
+        assert_eq!(place(0.0, round, ms(80)), 0.0);
+        assert_eq!(place(0.3, round, ms(400)), 0.3, "there, and played on since");
+        assert_eq!(place(60.0, round, ms(2_000)), 60.0, "a seek the clock never shows is given up on");
+        // Forward, paused: the seek's time until the clock moves there, then the clock's.
+        let forward = Some(Seeking { to: 30.0, at });
+        assert_eq!(place(10.0, forward, ms(100)), 30.0);
+        assert_eq!(place(30.0, forward, ms(150)), 30.0);
+        assert_eq!(place(30.4, forward, ms(500)), 30.4);
     }
 }

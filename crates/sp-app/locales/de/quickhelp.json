@@ -113,6 +113,8 @@
   "quickhelp.ndi.install": "Das heruntergeladene NDI installieren.",
   "quickhelp.ndi.page": "Die Downloadseite von NDI in deinem Browser öffnen.",
   "quickhelp.ndi.stop_waiting": "Nicht mehr auf das Installationsprogramm von NDI warten und dieses Fenster schließen.",
+  "quickhelp.ndi.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird installiert.",
+  "quickhelp.ndi.clear_install": "Die Bildschirme leeren und das heruntergeladene NDI installieren.",
   "quickhelp.new.presentation": "Eine Präsentationsdatei oder ein PDF wählen, aus dem Folien werden.",
   "quickhelp.new.pictures": "Bilder wählen: Zusammen werden sie eine Präsentation.",
   "quickhelp.new.cancel": "Dieses Fenster schließen, ohne etwas zu erstellen.",
@@ -239,5 +241,7 @@
   "quickhelp.remote.overlays.local": "Die Overlay-Seiten nur diesem Computer anbieten.",
   "quickhelp.remote.overlays.pair.close": "Die Kopplung schließen: Der Code gilt dann nicht mehr.",
   "quickhelp.remote.overlays.pair": "Einen Code zeigen, der in einer Browserquelle auf einem anderen Computer eingegeben wird.",
-  "quickhelp.remote.overlays.copy": "Die Adresse kopieren, um sie in einem Browser zu öffnen."
+  "quickhelp.remote.overlays.copy": "Die Adresse kopieren, um sie in einem Browser zu öffnen.",
+  "quickhelp.about.clear_install": "Die Bildschirme leeren, dann die neue Version installieren und SoftPresenter neu starten.",
+  "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet."
 }

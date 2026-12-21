@@ -78,6 +78,9 @@ mod behind;
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 
+#[cfg(any(target_os = "macos", test))]
+mod gate;
+
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`), so a switch left set on a church's computer
 /// never slows its videos there (sp-app's `testing_aids` lists them all).
@@ -90,8 +93,8 @@ pub mod sound;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, pdf_draw,
-    pdf_sizes, picture, reduce_motion, terminate_app,
+    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, on_main_queue,
+    pdf_draw, pdf_sizes, picture, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -113,6 +116,12 @@ pub use pdf_windows::{pdf_draw, pdf_sizes, powershell};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Whether a video's pictures are coming, for the pace: playing, ready, and not waiting for the
+/// sound's output.
+fn moving(playing: bool, ready: bool, waiting_for_output: bool) -> bool {
+    playing && ready && !waiting_for_output
+}
 
 /// Videos the system's player is asked to play first; anything else goes to FFmpeg.
 const SYSTEM_VIDEOS: [&str; 4] = ["mp4", "mov", "m4v", "3gp"];
@@ -609,10 +618,13 @@ impl<'a> Lent<'a> {
 /// A video engine: the system's player, or FFmpeg; or the system's player still opening.
 enum Engine {
     #[cfg(target_os = "macos")]
-    System(mac::Player),
+    System(Box<mac::Player>),
     #[cfg(target_os = "macos")]
     SystemOpening(Box<SystemOpening>),
     Ffmpeg(Box<ffmpeg::Player>),
+    /// Stands in for the system's player in tests (see [`tests::Waiting`]).
+    #[cfg(test)]
+    Waiting(Box<tests::Waiting>),
 }
 
 /// Runs the same call on whichever engine it is.
@@ -624,6 +636,8 @@ macro_rules! either {
             #[cfg(target_os = "macos")]
             Engine::SystemOpening($engine) => $call,
             Engine::Ffmpeg($engine) => $call,
+            #[cfg(test)]
+            Engine::Waiting($engine) => $call,
         }
     };
 }
@@ -646,10 +660,15 @@ fn open_limit() -> Duration {
 
 /// A video the system's player is opening: its file is read on a thread of its own (see
 /// [`mac::Opening`]), and the player is made on the main thread once it has been, by
-/// [`Engine::finish_opening`]. What is asked of it meanwhile is kept, and done then.
+/// [`Engine::finish_opening`]; a file with sound, once the sound's output has been seen running
+/// too (see [`mac::OutputWait`]). What is asked of it meanwhile is kept, and done then.
 #[cfg(target_os = "macos")]
 struct SystemOpening {
     opening: mac::Opening,
+    /// Its file, read, with sound, while the sound's output isn't seen running yet: however long
+    /// that takes, it isn't given to FFmpeg (whose sound would wait for the output too). With how
+    /// soon that wait says to look again.
+    held: Option<(mac::Loaded, mac::OutputWait, Duration)>,
     path: PathBuf,
     since: Instant,
     looping: bool,
@@ -666,6 +685,7 @@ impl SystemOpening {
     fn new(opening: mac::Opening, path: &Path) -> Box<SystemOpening> {
         Box::new(SystemOpening {
             opening,
+            held: None,
             path: path.to_owned(),
             since: Instant::now(),
             looping: false,
@@ -725,8 +745,12 @@ impl SystemOpening {
         self.problem.clone()
     }
 
-    /// Looked at often while its file is read; seldom once it is known it won't play.
+    /// Looked at often while its file is read, or while it waits for the sound's output (as
+    /// often as that wait says); seldom once it is known it won't play.
     fn tick(&mut self) -> Duration {
+        if let Some((_, _, again)) = &self.held {
+            return *again;
+        }
         Duration::from_millis(if self.problem.is_some() { 500 } else { 20 })
     }
 
@@ -788,11 +812,30 @@ impl Engine {
             return None;
         }
         let name = opening.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let (mut engine, note) = match opening.opening.answer() {
+        // A file with sound is held until the sound's output has been seen running.
+        let (answer, waited) = match opening.held.take() {
+            Some((loaded, mut wait, _)) => {
+                let (again, note) = wait.look(&name);
+                if let Some(again) = again {
+                    opening.held = Some((loaded, wait, again));
+                    return note;
+                }
+                (Ok(Some(loaded)), Some(note))
+            }
+            None => (opening.opening.answer(), None),
+        };
+        let (mut engine, note) = match answer {
+            Ok(Some(loaded)) if loaded.has_sound() && waited.is_none() => {
+                opening.held = Some((loaded, mac::OutputWait::begin(), Duration::from_millis(5)));
+                return None;
+            }
             Ok(Some(loaded)) => {
                 let took = loaded.took;
                 match mac::Player::finish(loaded, pace.clone()) {
-                    Ok(player) => {
+                    Ok(mut player) => {
+                        if waited.is_some() {
+                            player.output_seen_running();
+                        }
                         let fps = player.fps();
                         let said = format!(
                             "opened {name} with the system's player in {took:?} (its file read on a thread of its \
@@ -803,7 +846,11 @@ impl Engine {
                                 "its pictures a second not said".to_owned()
                             }
                         );
-                        (Engine::System(player), said)
+                        let said = match waited.flatten() {
+                            Some(started) => format!("{started}; {said}"),
+                            None => said,
+                        };
+                        (Engine::System(Box::new(player)), said)
                     }
                     Err(problem) => {
                         opening.problem = Some(problem.clone());
@@ -862,6 +909,8 @@ impl Engine {
             #[cfg(target_os = "macos")]
             Engine::SystemOpening(opening) => opening.problem.is_some(),
             Engine::Ffmpeg(player) => player.ready(),
+            #[cfg(test)]
+            Engine::Waiting(engine) => engine.inner.ready(),
         }
     }
 
@@ -872,6 +921,8 @@ impl Engine {
             #[cfg(target_os = "macos")]
             Engine::SystemOpening(_) => Source::Opening,
             Engine::Ffmpeg(player) => Source::Ffmpeg(player.frames()),
+            #[cfg(test)]
+            Engine::Waiting(engine) => Source::Ffmpeg(engine.inner.frames()),
         }
     }
 
@@ -921,6 +972,46 @@ impl Engine {
 
     fn tick(&mut self) -> Duration {
         either!(self, engine => engine.tick())
+    }
+
+    /// Whether it was asked to play and waits for the sound's output to run (the system's
+    /// player, see [`mac::OutputWait`]).
+    fn waiting_for_output(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Engine::System(player) => player.waiting_for_output(),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(opening) => opening.held.is_some() && opening.playing,
+            Engine::Ffmpeg(_) => false,
+            #[cfg(test)]
+            Engine::Waiting(engine) => engine.waiting,
+        }
+    }
+
+    /// Whether its sound plays now through the system's player, so the sound's output runs.
+    fn plays_sound(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            return player.plays_sound();
+        }
+        #[cfg(test)]
+        if let Engine::Waiting(engine) = self {
+            return engine.gate.plays_sound(Instant::now());
+        }
+        false
+    }
+
+    /// The sound's output was just seen running: the system's player doesn't wait for it again
+    /// when next asked to play.
+    fn output_seen_running(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            player.output_seen_running();
+        }
+        #[cfg(test)]
+        if let Engine::Waiting(engine) = self {
+            engine.gate.output_seen_running(Instant::now());
+        }
     }
 }
 
@@ -1111,9 +1202,16 @@ impl Player {
     }
 
     /// Whether its pictures are coming now, for the pace: playing, and past the wait for FFmpeg
-    /// to give its first picture (time spent opening isn't time played).
+    /// to give its first picture and the system's player's for the sound's output (time spent
+    /// opening or waiting isn't time played).
     fn moving(&self) -> bool {
-        self.engine.playing() && self.engine.ready()
+        moving(self.engine.playing(), self.engine.ready(), self.engine.waiting_for_output())
+    }
+
+    /// Whether it was asked to play and waits for the sound's output to run first (a Mac's
+    /// display asleep, with its speakers): its pictures and sound start together once it does.
+    pub fn waiting_for_output(&self) -> bool {
+        self.engine.waiting_for_output()
     }
 
     /// Tells the pace the video's pictures a second once FFmpeg has said them.
@@ -1144,19 +1242,25 @@ impl Player {
             #[cfg(target_os = "macos")]
             Engine::System(_) | Engine::SystemOpening(_) => None,
             Engine::Ffmpeg(player) => Some(player.asked()),
+            #[cfg(test)]
+            Engine::Waiting(_) => None,
         }
     }
 
     /// Something to say in the log once, if there is something new: that FFmpeg couldn't decode
-    /// on the graphics chip, say.
+    /// on the graphics chip, say, or that the system's player waits for the sound's output.
     pub fn take_note(&mut self) -> Option<String> {
         if let Some(note) = self.note.take() {
             return Some(note);
         }
         match &mut self.engine {
             #[cfg(target_os = "macos")]
-            Engine::System(_) | Engine::SystemOpening(_) => None,
+            Engine::System(player) => player.take_note(),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(_) => None,
             Engine::Ffmpeg(player) => player.take_note(),
+            #[cfg(test)]
+            Engine::Waiting(_) => None,
         }
     }
 
@@ -1439,7 +1543,9 @@ impl Player {
         let went_round = position + 0.25 < self.last_position;
         self.last_position = position;
         let left = self.range.bounds(self.duration()).1.map(|end| end - position);
-        let playing = self.engine.playing();
+        // One waiting for the sound's output isn't moving yet, and is told to play only from its
+        // own tick (below), which a video playing would never reach.
+        let playing = self.engine.playing() && !self.engine.waiting_for_output();
         // A file FFmpeg hasn't given a picture of yet isn't handed over to: this one goes round
         // again (or stays on its last picture, until the wait for the other is over) rather than
         // the screens waiting on it.
@@ -1483,6 +1589,11 @@ impl Player {
                     return;
                 }
             }
+        }
+        // The video playing plays sound, so the output runs: the next one doesn't wait to see it,
+        // which would leave a gap between them.
+        if self.engine.plays_sound() {
+            next.output_seen_running();
         }
         next.play();
         self.fps_told = next.fps();
@@ -1599,6 +1710,204 @@ pub(crate) fn skipped(what: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Stands in for the system's player on a Mac, without one: FFmpeg plays its pictures, and
+    /// asked to play, it decides with the same [`gate::Gate`] whether to wait for the sound's
+    /// output (here a switch, `output_runs`), and is told to play only from its own `tick`, as
+    /// the system's player is (see `mac::Player::tick`). It stops at its end, as that one does.
+    pub(super) struct Waiting {
+        pub(super) inner: ffmpeg::Player,
+        pub(super) gate: gate::Gate,
+        /// Asked to play, waiting for the output.
+        pub(super) waiting: bool,
+        output_runs: Arc<AtomicBool>,
+        /// How many times it began to wait.
+        waits: Arc<AtomicUsize>,
+    }
+
+    impl Waiting {
+        /// A player for `path` (with sound, as far as the gate knows) whose stand-in output runs
+        /// while `output_runs` is on, counting its waits in `waits`.
+        fn player(path: &Path, begin: Begin, output_runs: &Arc<AtomicBool>, waits: &Arc<AtomicUsize>) -> Player {
+            let pace: Arc<pace::Pace> = Arc::default();
+            let inner = ffmpeg::Player::open(path, false, pace.clone(), begin).expect("FFmpeg opens the video");
+            let waiting = Waiting {
+                inner,
+                gate: gate::Gate::new(true),
+                waiting: false,
+                output_runs: output_runs.clone(),
+                waits: waits.clone(),
+            };
+            Player::with(Engine::Waiting(Box::new(waiting)), path, Lend::Rows, pace, begin)
+        }
+
+        fn tell(&mut self) {
+            self.inner.play();
+            self.gate.told();
+            self.waiting = false;
+        }
+
+        pub(super) fn fps(&self) -> f64 {
+            self.inner.fps()
+        }
+
+        pub(super) fn play(&mut self) {
+            if self.gate.ended() {
+                self.seek(0.0);
+            }
+            if self.gate.play(Instant::now()) {
+                self.tell();
+            } else if !self.waiting {
+                self.waiting = true;
+                self.waits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        pub(super) fn pause(&mut self) {
+            self.gate.stop(Instant::now(), false);
+            self.waiting = false;
+            self.inner.pause();
+        }
+
+        pub(super) fn playing(&self) -> bool {
+            self.gate.playing()
+        }
+
+        pub(super) fn seek(&mut self, to: f64) {
+            self.gate.moved();
+            self.inner.seek(to);
+        }
+
+        pub(super) fn position(&self) -> f64 {
+            self.inner.position()
+        }
+
+        pub(super) fn duration(&self) -> Option<f64> {
+            self.inner.duration()
+        }
+
+        pub(super) fn set_looping(&mut self, looping: bool) {
+            self.inner.set_looping(looping);
+        }
+
+        pub(super) fn set_volume(&mut self, volume: f32) {
+            self.inner.set_volume(volume);
+        }
+
+        pub(super) fn set_playback_range(&mut self, range: PlaybackRange) {
+            self.inner.set_playback_range(range);
+        }
+
+        pub(super) fn ended(&self) -> bool {
+            self.gate.ended()
+        }
+
+        pub(super) fn problem(&self) -> Option<String> {
+            self.inner.problem()
+        }
+
+        pub(super) fn tick(&mut self) -> Duration {
+            if self.waiting {
+                if !self.output_runs.load(Ordering::Relaxed) {
+                    return Duration::from_millis(5);
+                }
+                self.tell();
+            }
+            if self.inner.ended() && self.gate.playing() {
+                self.gate.stop(Instant::now(), true);
+            }
+            self.inner.tick()
+        }
+    }
+
+    /// Ticks the player for `time`, as the app does, noting where it is each time and what
+    /// took over.
+    fn run(player: &mut Player, time: Duration, seen: &mut Vec<f64>, handed: &mut Option<Result<PathBuf, String>>) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            let wait = player.tick();
+            seen.push(player.position());
+            if let Some(took) = player.take_handed_over() {
+                *handed = Some(took);
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(5)));
+        }
+    }
+
+    /// A video with sound played again after a pause waits for the sound's output, and is told
+    /// to play from its own tick. With a file lined up to follow (ready), that tick was never
+    /// reached: the video said it played but stood still, silent, and never handed over. It now
+    /// plays once the output runs, and the file lined up takes over at the end of its pass.
+    #[test]
+    fn a_video_waiting_for_its_sound_after_a_pause_plays_and_hands_over_with_a_file_lined_up() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the wait with a file lined up wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-resume-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
+        marker_video_of(&ffmpeg, &red, true, 3);
+        marker_video(&ffmpeg, &blue, false);
+        let (output_runs, waits) = (Arc::new(AtomicBool::new(true)), Arc::default());
+        let mut player = Waiting::player(&red, Begin::default(), &output_runs, &waits);
+        player.set_volume(0.0);
+        let (mut seen, mut handed) = (Vec::new(), None);
+        player.play();
+        run(&mut player, Duration::from_millis(300), &mut seen, &mut handed);
+        // Paused while the blue video is lined up and gets ready, then long enough that the
+        // output may have stopped meanwhile.
+        player.pause();
+        player.play_next(&blue).expect("the blue video is lined up");
+        let lined_up = Instant::now();
+        while player.next_waiting().is_some() && lined_up.elapsed() < Duration::from_secs(8) {
+            run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+        }
+        assert!(player.next_waiting().is_none(), "the blue video is ready to take over");
+        assert!(handed.is_none(), "not while the red video is paused");
+        run(&mut player, gate::OUTPUT_STILL_RUNS + Duration::from_millis(100), &mut seen, &mut handed);
+        player.seek(0.2);
+        player.play();
+        assert!(player.waiting_for_output(), "played again, it waits for the output");
+        let resumed = seen.len();
+        run(&mut player, Duration::from_secs(5), &mut seen, &mut handed);
+        let _ = std::fs::remove_dir_all(&dir);
+        let after = &seen[resumed..];
+        let furthest = after.iter().copied().fold(0.0, f64::max);
+        assert_eq!(waits.load(Ordering::Relaxed), 2, "it waited when first played and when played again");
+        assert!(furthest > 1.0, "it played on from 0.2 s once the output ran: furthest {furthest:.2} s");
+        assert_eq!(handed, Some(Ok(blue.clone())), "the blue video took over at the end of the red one's pass");
+        assert_eq!(player.path(), blue.as_path());
+    }
+
+    /// A loop between points whose end is the file's end stops at each pass's end and is played
+    /// again from its start point. Its sound stopped a moment before, so it doesn't wait for the
+    /// sound's output again: each pass waited, holding its first picture while the output was
+    /// looked at once more.
+    #[test]
+    fn a_loop_between_points_doesnt_wait_for_the_sound_output_at_each_pass() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the ranged loop wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-ranged-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = dir.join("red.mkv");
+        marker_video(&ffmpeg, &red, true);
+        let (output_runs, waits) = (Arc::new(AtomicBool::new(true)), Arc::default());
+        let range = PlaybackRange { starts_at: Some(0.3), ends_at: None };
+        let mut player = Waiting::player(&red, Begin { looping: true, range }, &output_runs, &waits);
+        player.set_volume(0.0);
+        let (mut seen, mut handed) = (Vec::new(), None);
+        player.play();
+        run(&mut player, Duration::from_secs(4), &mut seen, &mut handed);
+        let _ = std::fs::remove_dir_all(&dir);
+        let passes = seen.windows(2).filter(|two| two[1] + 0.3 < two[0]).count();
+        assert!(passes >= 2, "it went round between its points: {passes} times");
+        assert_eq!(waits.load(Ordering::Relaxed), 1, "it waited once, when first played, and not at each pass");
+        assert!(player.playing() && !player.waiting_for_output());
+    }
 
     /// A video whose first picture didn't come (on a Mac, its folder waiting for an answer
     /// macOS asked the person for) was looked at fifty times a second for as long as it stayed
@@ -1622,10 +1931,15 @@ mod tests {
     /// one colour (red, or blue) as bright as its number, so a picture says which video it is
     /// from and how far in.
     fn marker_video(ffmpeg: &Path, path: &Path, red: bool) {
+        marker_video_of(ffmpeg, path, red, 1);
+    }
+
+    /// A marker video as [`marker_video`] makes, `seconds` long.
+    fn marker_video_of(ffmpeg: &Path, path: &Path, red: bool, seconds: u32) {
         let colour = if red { "r='40+N*6':g='0':b='0'" } else { "r='0':g='0':b='40+N*6'" };
         let made = std::process::Command::new(ffmpeg)
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("color=c=black:s=64x36:r=30:d=1,format=rgb24,geq={colour}"))
+            .arg(format!("color=c=black:s=64x36:r=30:d={seconds},format=rgb24,geq={colour}"))
             .args(["-c:v", "ffv1"])
             .arg(path)
             .status()
@@ -1705,11 +2019,22 @@ mod tests {
         assert!(refused.is_err(), "the late answer was taken by someone");
     }
 
+    /// The time a video waits for the sound's output isn't counted as time its pictures came
+    /// (a Mac's display asleep showed 554 pictures expected, 83 shown, for a video that hadn't
+    /// started): it counts only once it plays.
+    #[test]
+    fn the_wait_for_the_sound_output_isnt_counted_as_pictures_expected() {
+        assert!(moving(true, true, false));
+        assert!(!moving(true, true, true), "waiting for the output");
+        assert!(!moving(true, false, false), "not ready");
+        assert!(!moving(false, true, false), "paused");
+    }
+
     /// A file lined up takes over where the video playing would go round: the screens' pictures
     /// go from the end of the one to the start of the other, through the same frames, with no
     /// black picture, no gap past a picture or two, and the first not started again. (FFmpeg
-    /// plays both here; `examples/handover.rs` checks the system's player, which must be on the
-    /// main thread.)
+    /// plays both here; `examples/check.rs --handover` checks the system's player, which must be
+    /// on the main thread.)
     #[test]
     fn a_file_lined_up_takes_over_at_the_end_of_the_pass_with_no_black_picture() {
         let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {

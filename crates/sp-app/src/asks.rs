@@ -9,7 +9,7 @@ use crate::App;
 use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, find_media_many};
 use crate::home::cant_undo;
-use crate::i18n::{quoted, t, tf, tn};
+use crate::i18n::{quoted, t, tf};
 
 pub struct Ask {
     pub question: String,
@@ -194,37 +194,14 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
                 "dialogs.delete_song.note",
                 "A presentation made in SoftPresenter goes to the Trash. One opened from elsewhere stays where it is on your Mac.",
             );
+            let playlists = app.zip(state).zip(at).and_then(|((app, state), at)| {
+                crate::removed::out_of_playlists_as(&app.show, state, &[at], |name| names_as.quoted(name))
+            });
+            let note = playlists.map_or_else(|| note.to_owned(), |playlists| format!("{playlists} {note}"));
             let live = app.and_then(|app| app.show.live()).is_some_and(|live| Some(live.presentation) == at);
             let note = if live {
                 let on_screen = t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.");
                 format!("{on_screen} {note}")
-            } else {
-                note.to_owned()
-            };
-            // How many playlists have it, as each finds its songs.
-            let lists = match (app, state, at) {
-                (Some(app), Some(state), Some(at)) => state
-                    .services
-                    .list
-                    .iter()
-                    .filter(|list| {
-                        list.items.iter().any(|item| {
-                            matches!(item, crate::service::Item::Song { key, .. }
-                                if crate::studio::playlist_song(&app.show, state, key) == Some(at))
-                        })
-                    })
-                    .count(),
-                _ => 0,
-            };
-            let note = if lists > 0 {
-                let used = tn(
-                    "dialogs.delete_song.playlists",
-                    lists as u64,
-                    "{n} playlist uses it.",
-                    "{n} playlists use it.",
-                    &[],
-                );
-                format!("{used} {note}")
             } else {
                 note
             };

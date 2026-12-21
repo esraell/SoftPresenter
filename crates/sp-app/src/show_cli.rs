@@ -309,10 +309,20 @@ impl crate::App {
         data["position"] = serde_json::json!(live.position);
         data["playing"] = serde_json::json!(live.playing);
         data["muted"] = serde_json::json!(live.muted);
+        // Asked to play, and waiting for the sound's output (a Mac's display asleep).
+        let waiting = player.is_some_and(sp_video::Player::waiting_for_output);
+        data["waiting_for_sound_output"] = serde_json::json!(waiting);
         let (start, end) = live.bounds();
         let end = end.map_or_else(|| "unknown".to_owned(), |end| format!("{end:.2} s"));
         let action = if live.in_playlist { "" } else { live.end_action.code() };
-        Ok(Reply::with(format!("At the end: {action}\nStarts at: {start:.2} s\nEnds at: {end}"), data))
+        let mut text = format!("At the end: {action}\nStarts at: {start:.2} s\nEnds at: {end}");
+        if waiting {
+            text.push_str(
+                "\nWaiting for the sound's output to start (a display or TV asleep?): the video plays, with \
+                 its sound, once it does.",
+            );
+        }
+        Ok(Reply::with(text, data))
     }
 
     /// The video a layer shows, as its handler finds it: what the window keeps of it, and its

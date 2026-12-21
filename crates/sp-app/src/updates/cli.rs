@@ -6,22 +6,19 @@
 //! and apply (`commands::updates`): [`App::update_key_plan`](crate::App::update_key_plan) says
 //! what the key would do, and nothing is asked of the updater before it is carried out.
 //! Whether a version ready can be put in is known only as it is tried, so `install` has no plan.
-//! Update and Restart is refused, never carried out
-//! silently, while anything is on the screens.
+//! Update and Restart is refused, saying so, while anything is on the screens: the window's key
+//! asks then (Clear and Restart, or Cancel), and a command neither asks nor clears the screens.
 
-use super::{Act, Build, CHECKS, DEV_VERSION, View, fetch, staged, status, view};
+use super::{Act, Build, CHECKS, DEV_VERSION, Restart, View, fetch, staged, status, view};
 use crate::commands::updates::Planned;
 use crate::control::Reply;
 use crate::i18n::t;
+use crate::on_screen::OnScreen;
 
 /// The keys the row offers in a state, each with whether it can be pressed: its key, and the
-/// quiet one under it while that line isn't saying why the key is greyed (as the row draws them).
+/// quiet one under it.
 pub(super) fn offered(shown: &View) -> Vec<(Act, bool)> {
-    let mut keys: Vec<(Act, bool)> = shown.key.iter().map(|key| (key.act.clone(), key.enabled)).collect();
-    if shown.under_key.is_empty() {
-        keys.extend(shown.quiet.iter().map(|key| (key.act.clone(), key.enabled)));
-    }
-    keys
+    shown.key.iter().chain(&shown.quiet).map(|key| (key.act.clone(), key.enabled)).collect()
 }
 
 /// Whether the row offers this key (`None`: it doesn't), and whether it can be pressed.
@@ -79,19 +76,33 @@ fn cancel_plan(shown: &View, staged: bool) -> Result<Planned, String> {
     }
 }
 
+/// Whether Update and Restart may be carried out with the row as `shown` and `up` on the screens,
+/// or its refusal. The row's key asks while anything is on the screens; a command is refused then,
+/// and nothing is cleared.
+fn may_install(shown: &View, up: OnScreen) -> Result<(), String> {
+    match offers(shown, &Act::Install) {
+        None => Err(format!("No new version is ready to put in. {}", shown.sentence)),
+        Some(_) if !up.is_empty() => Err(format!(
+            "{}: SoftPresenter can't restart now. {}",
+            t("settings.updates.waits", "Something is on screen"),
+            t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
+        )),
+        Some(false) => Err(format!("SoftPresenter can't put it in now. {}", shown.sentence)),
+        Some(true) => Ok(()),
+    }
+}
+
 impl crate::App {
-    /// The row's words now, as the window would draw them; `on_screen` adds what the window
-    /// knows of the screens this moment to what the updater says.
-    fn update_row(&self, on_screen: bool) -> View {
+    /// The row's words now, as the window would draw them for `build`.
+    fn update_row(&self, build: Build) -> View {
         let form = self.running.as_ref().map(|r| r.home_state.clock.known().clone()).unwrap_or_default();
-        let build = Build::now();
-        view(&status(), &form, Build { waits: build.waits || on_screen, ..build })
+        view(&status(), &form, build)
     }
 
     /// What `update agree [on|off]|cancel|daily on|off` would do now (`words`: those after
     /// `update`), or its refusal. Nothing is changed, and nothing asked of the updater.
     pub(crate) fn update_key_plan(&self, words: &[String]) -> Result<Planned, String> {
-        key_plan(words, || self.update_row(false), staged().is_some())
+        key_plan(words, || self.update_row(Build::now()), staged().is_some())
     }
 
     /// Does what the key was planned to do, as pressing it does.
@@ -102,7 +113,7 @@ impl crate::App {
                 if !said_already {
                     fetch::agree(yes);
                 }
-                Reply::done(self.update_row(false).sentence)
+                Reply::done(self.update_row(Build::now()).sentence)
             }
             // The download under way stops, and what came down is deleted.
             Planned::Cancel { asked_already: true } => {
@@ -127,30 +138,24 @@ impl crate::App {
     }
 
     /// Update and Restart: the version ready goes in and SoftPresenter starts again, as the key
-    /// does (the updater's own doing, on the window's next pass). Never while anything is on
-    /// the screens: refused, saying so, and nothing is cleared.
+    /// does (the window's loop puts it in at its next pass, if the screens are still clear then:
+    /// `restart_now`). Never while anything is on the screens: refused, saying so, and nothing is
+    /// cleared.
     pub(super) fn update_install(&mut self) -> Result<Reply, String> {
-        let on_screen = self.screens_in_use();
-        let shown = self.update_row(on_screen);
-        match offers(&shown, &Act::Install) {
-            None => Err(format!("No new version is ready to put in. {}", shown.sentence)),
-            // Something on the screens refuses it whether the row greys its key or asks there:
-            // a command never clears the screens.
-            Some(_) if on_screen || Build::now().waits => Err(format!(
-                "{}: SoftPresenter can't restart now. {}",
-                t("settings.updates.waits", "Something is on screen"),
-                t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
-            )),
-            Some(false) => Err(format!("SoftPresenter can't put it in now. {}", shown.sentence)),
-            Some(true) if staged().is_some() => Ok(Reply::done(STAGED)),
-            Some(true) => {
-                if let Some((install, _)) = CHECKS.install.get() {
-                    install();
-                }
-                crate::applog::event("update", "Update and Restart asked from the command line");
-                Ok(Reply::done(format!("{} SoftPresenter puts it in and starts again.", shown.sentence)))
-            }
+        // What is on the screens this moment, with what a testing aid's state shows on them; and
+        // the row as it is before it asks anything.
+        let now = self.on_screen();
+        let up = staged().map_or(now, |staged| OnScreen::from_bits(now.bits() | staged.up.bits()));
+        let shown = self.update_row(Build { up, asking: false, ..Build::now() });
+        may_install(&shown, up)?;
+        if staged().is_some() {
+            return Ok(Reply::done(STAGED));
         }
+        let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+        running.home_state.restart_asked = Some(Restart::Pressed);
+        running.home_window.request_redraw();
+        crate::applog::event("update", "Update and Restart asked from the command line");
+        Ok(Reply::done(format!("{} SoftPresenter puts it in and starts again.", shown.sentence)))
     }
 }
 
@@ -175,10 +180,16 @@ mod tests {
         // A development build's version ready: Update and Restart, and Check Now quietly.
         let ready = row(Fetch::Ready { version: version() }, keys);
         assert_eq!(acts(&ready), [(Act::Install, true), (Act::Check, true)]);
-        // Something on screen: the key is greyed, and the line under it says why (no quiet key).
-        let live = row(Fetch::Ready { version: version() }, Build { waits: true, ..keys });
-        assert_eq!(acts(&live), [(Act::Install, false)]);
-        assert_eq!(offers(&live, &Act::Install), Some(false));
+        assert_eq!(may_install(&ready, OnScreen::NOTHING), Ok(()));
+        // Something on screen: the key is never greyed, and pressing it asks; the command is
+        // refused, and so it is while the row asks.
+        let up = OnScreen::NOTHING.with(crate::on_screen::Up::Song);
+        let live = row(Fetch::Ready { version: version() }, Build { up, ..keys });
+        assert_eq!(acts(&live), [(Act::Install, true), (Act::Check, true)]);
+        assert!(may_install(&live, up).is_err_and(|said| said.starts_with("Something is on screen: ")));
+        let asking = row(Fetch::Ready { version: version() }, Build { up, asking: true, ..keys });
+        assert_eq!(acts(&asking), [(Act::ClearAndInstall, true), (Act::KeepScreens, true)]);
+        assert!(may_install(&asking, up).is_err());
         // The public updater's: Update When I Quit first; then Update and Restart, Don't Update.
         let asks = Build { asks: true, ..keys };
         assert_eq!(offers(&row(Fetch::Ready { version: version() }, asks), &Act::Agree), Some(true));

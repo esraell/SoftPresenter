@@ -38,7 +38,39 @@ use windows::{
 };
 
 /// The amount of time to wait while trying to obtain a lock to the adapter context
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 1;
+///
+/// SoftPresenter: 6 seconds, as the EGL layer waits (`egl.rs`, raised from 1 in wgpu's pull
+/// request 8692), where the published crate waits 1 here. Every thread that draws shares this
+/// one context, and a thread may hold it for over a second with nothing wrong: while the
+/// driver compiles and links a shader (`Device::create_compute_pipeline` holds it throughout),
+/// or while `Device::wait` waits for the GPU (`client_wait_sync`, up to `i32::MAX`
+/// nanoseconds, about 2.1 s), as wgpu-core has it do before each set-up of a window's surface.
+/// On an Intel HD Graphics 5500 with Windows 10 one thread's compile kept another waiting
+/// over a second, which was taken for a deadlock: a panic, then another while unwinding (the
+/// pipelines let go wait for the context too), and the program aborted. wgpu's issue 5299.
+const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
+
+/// SoftPresenter: a wait for the context longer than this is told (`tell_long_context_waits`),
+/// so that a computer's log shows how close it came to `CONTEXT_LOCK_TIMEOUT_SECS`.
+const LONG_CONTEXT_WAIT: Duration = Duration::from_secs(1);
+
+/// SoftPresenter: what is told of a wait for an adapter's context longer than a second: how
+/// long it was, the name of the thread that waited (if it has one), and where the context was
+/// asked for.
+pub type LongContextWait = fn(Duration, Option<&str>, &'static core::panic::Location<'static>);
+
+/// SoftPresenter: whom to tell, once asked (`tell_long_context_waits`).
+static LONG_CONTEXT_WAITS: std::sync::OnceLock<LongContextWait> = std::sync::OnceLock::new();
+
+/// SoftPresenter: has `told` called after every wait for an adapter's context longer than a
+/// second, on the thread that waited, with the context held by then: it must not draw, and
+/// every other thread that wants the context waits for it. SoftPresenter's writes the wait in
+/// its log, on most threads straight to the file (`long_context_wait` in `sp-app`), which holds
+/// the context a little longer but only ever after a wait of over a second. Only the first call
+/// counts; a wait of a second or less is told nothing.
+pub fn tell_long_context_waits(told: LongContextWait) {
+    let _ = LONG_CONTEXT_WAITS.set(told);
+}
 
 /// A wrapper around a `[`glow::Context`]` and the required WGL context that uses locking to
 /// guarantee exclusive access when shared with multiple threads.
@@ -65,12 +97,7 @@ impl AdapterContext {
     /// do rendering.
     #[track_caller]
     pub fn lock(&self) -> AdapterContextLock<'_> {
-        let inner = self
-            .inner
-            // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
-            // deadlock and should panic to show where we got stuck
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let inner = self.locked();
 
         if let Some(wgl) = &inner.context {
             wgl.make_current(inner.device.dc).unwrap()
@@ -86,16 +113,39 @@ impl AdapterContext {
     /// when `make_current` fails.
     #[track_caller]
     fn lock_with_dc(&self, device: Gdi::HDC) -> windows::core::Result<AdapterContextLock<'_>> {
-        let inner = self
-            .inner
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let inner = self.locked();
 
         if let Some(wgl) = &inner.context {
             wgl.make_current(device)?;
         }
 
         Ok(AdapterContextLock { inner })
+    }
+
+    /// SoftPresenter: the lock both of the above take (the published crate has this in each),
+    /// with a wait longer than `LONG_CONTEXT_WAIT` told (`tell_long_context_waits`). The clock
+    /// is read only when the context is held by another thread.
+    #[track_caller]
+    fn locked(&self) -> MutexGuard<'_, Inner> {
+        if let Some(inner) = self.inner.try_lock() {
+            return inner;
+        }
+        let asked = std::time::Instant::now();
+        let inner = self
+            .inner
+            // Don't lock forever. If it takes longer than `CONTEXT_LOCK_TIMEOUT_SECS` to get the
+            // lock we've got a deadlock and should panic to show where we got stuck
+            // (SoftPresenter: was "1 second", see the constant)
+            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
+            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let waited = asked.elapsed();
+        if waited > LONG_CONTEXT_WAIT {
+            if let Some(told) = LONG_CONTEXT_WAITS.get() {
+                let current = thread::current();
+                told(waited, current.name(), core::panic::Location::caller());
+            }
+        }
+        inner
     }
 }
 

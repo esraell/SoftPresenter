@@ -952,6 +952,39 @@ impl rodio::Source for Part {
     }
 }
 
+/// A wait for the computer's sound output to be seen running, before an audio track opens it
+/// ([`Output::open`]). On a Mac whose output can't start (its display asleep, a TV switched off),
+/// opening it holds the thread that opens it in `AudioDeviceStart` for seconds, and nothing is
+/// heard after: so it is opened once the output check that videos with sound wait on has seen it
+/// running (`mac::OutputWait`). Elsewhere it never waits.
+pub struct OutputWait {
+    #[cfg(target_os = "macos")]
+    wait: crate::mac::OutputWait,
+}
+
+impl OutputWait {
+    pub fn begin() -> OutputWait {
+        OutputWait {
+            #[cfg(target_os = "macos")]
+            wait: crate::mac::OutputWait::begin_sound(),
+        }
+    }
+
+    /// Whether the output may be opened now for the track named `name`: `None` once it has been
+    /// seen running (or that can't be found out; at once off a Mac), otherwise how soon to look
+    /// again. And what to put in the log, once each: that it waits, after a moment, and when it
+    /// stops.
+    #[cfg(target_os = "macos")]
+    pub fn look(&mut self, name: &str) -> (Option<Duration>, Option<String>) {
+        self.wait.look(name)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn look(&mut self, _name: &str) -> (Option<Duration>, Option<String>) {
+        (None, None)
+    }
+}
+
 /// What the sound library's thread said was wrong with an output on Linux since its keeper
 /// last looked: the first of it, and how many times it told of something.
 #[cfg(any(target_os = "linux", test))]

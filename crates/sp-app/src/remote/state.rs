@@ -605,7 +605,9 @@ impl crate::App {
                 "media": self.show.live_media().is_some(),
                 "props": state.is_some_and(|s| !s.props_live.is_empty()),
                 "messages": state.is_some_and(|s| s.message_live.is_some()),
-                "audio": state.is_some_and(|s| s.audio_playing.track.is_some() && !s.audio_playing.paused),
+                // A track waiting for the sound output to start isn't heard yet (as `remote_audio`).
+                "audio": state.is_some_and(|s| s.audio_playing.track.is_some() && !s.audio_playing.paused)
+                    && !self.player.waiting_for_output(),
                 "announcements": self.announcing.is_some(),
             },
             "test_pattern": state.and_then(|s| s.test_pattern).map(|pattern| format!("{pattern:?}")),
@@ -772,7 +774,9 @@ impl crate::App {
         let (shuffle, through, crossfade) = (state.audio.shuffle, state.audio.through, state.audio.crossfade);
         let looping = state.audio.looping;
         let volume = (state.audio_volume * 100.0).round() as u32;
-        let going = playing.track.is_some() && !playing.paused;
+        // A track waiting for the sound output to start (a Mac's display asleep) isn't going yet:
+        // its clock doesn't run on the page.
+        let going = playing.track.is_some() && !playing.paused && !self.player.waiting_for_output();
         let started_at = going.then(|| self.remote.looks.anchor(AUDIO, now, playing.position));
         json!({
             "track": track,

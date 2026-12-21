@@ -421,7 +421,6 @@ routes! {
     of_song, song_arm, SONG_ARMS: SongRequest {
         // From a playlist, the copy joins it as `--playlist P` puts it (L11).
         SongRequest::Duplicate { .. } => Songs, Command("song.duplicate");
-        SongRequest::Delete => Songs, Command("song.delete");
     }
 }
 
@@ -797,13 +796,7 @@ mod tests {
             mapped("VideoRequest", video_requests(), of_video, video_arm, VIDEO_ARMS),
             mapped("AudioRequest", audio_requests(), of_audio, audio_arm, AUDIO_ARMS),
             mapped("MediaRequest", media_requests(), of_media, media_arm, MEDIA_ARMS),
-            mapped(
-                "SongRequest",
-                [SongRequest::Duplicate { item: None }, SongRequest::Delete],
-                of_song,
-                song_arm,
-                SONG_ARMS,
-            ),
+            mapped("SongRequest", [SongRequest::Duplicate { item: None }], of_song, song_arm, SONG_ARMS),
             mapped(
                 "NewStart",
                 [NewStart::Words, NewStart::Blank, NewStart::Files],

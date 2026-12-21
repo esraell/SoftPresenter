@@ -113,6 +113,8 @@
   "quickhelp.ndi.install": "Instalar el NDI descargado.",
   "quickhelp.ndi.page": "Abrir la página de descarga de NDI en el navegador.",
   "quickhelp.ndi.stop_waiting": "Dejar de esperar al instalador de NDI y cerrar esta ventana.",
+  "quickhelp.ndi.keep_screens": "Dejar las pantallas como están. No se instala nada.",
+  "quickhelp.ndi.clear_install": "Despejar las pantallas e instalar el NDI descargado.",
   "quickhelp.new.presentation": "Elegir un archivo de presentación o un PDF para crear diapositivas.",
   "quickhelp.new.pictures": "Elegir imágenes: juntas forman una sola presentación.",
   "quickhelp.new.cancel": "Cerrar esta ventana sin crear nada.",
@@ -239,5 +241,7 @@
   "quickhelp.remote.overlays.local": "Servir las páginas de superposición solo a este ordenador.",
   "quickhelp.remote.overlays.pair.close": "Cerrar el emparejamiento: el código deja de servir.",
   "quickhelp.remote.overlays.pair": "Mostrar un código para escribirlo en una fuente de navegador de otro ordenador.",
-  "quickhelp.remote.overlays.copy": "Copiar la dirección, para abrirla en un navegador."
+  "quickhelp.remote.overlays.copy": "Copiar la dirección, para abrirla en un navegador.",
+  "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
+  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada."
 }

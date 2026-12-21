@@ -394,6 +394,12 @@ pub enum Note {
     NotRemoved(String),
     /// NDI's server couldn't be asked whether there is a newer NDI.
     NotChecked,
+    /// Clear and Install was pressed, and something went on screen again before NDI's
+    /// installer opened, so it didn't.
+    StillOnScreen,
+    /// Clear and Install cleared the screens, and NDI's installer didn't follow (its Clear All
+    /// wasn't done in time, or the download had gone).
+    NotOpened,
 }
 
 /// Installing NDI, as far as it has got. Kept on `HomeState`, so every place that offers it
@@ -429,10 +435,17 @@ pub struct NdiDownload {
     changed: bool,
     /// Set when an install has finished, for the screens that found no NDI to start again.
     restart: bool,
-    /// Whether anything is on the screens now, as the app last said.
-    on_screen: bool,
+    /// What is on the screens now, as the app last said ([`crate::on_screen`]).
+    on_screen: crate::on_screen::OnScreen,
     /// Whether anything was on screen at any time since the download under way began.
     came_on_screen: bool,
+    /// Install (Windows), pressed with something on screen: the row and the window ask (Clear
+    /// and Install, or Cancel), since then.
+    asking: Option<Instant>,
+    /// Clear and Install was pressed: the window is to do its Clear All.
+    clear_asked: bool,
+    /// And then NDI's installer, when it was pressed: opened once the screens are clear.
+    after_clear: Option<Instant>,
     /// For a test or a picture: whether NDI's own installer does the installing, whatever
     /// system this is.
     as_installer: Option<bool>,
@@ -472,8 +485,11 @@ impl Default for NdiDownload {
             note: None,
             changed: false,
             restart: false,
-            on_screen: false,
+            on_screen: crate::on_screen::OnScreen::NOTHING,
             came_on_screen: false,
+            asking: None,
+            clear_asked: false,
+            after_clear: None,
             as_installer: None,
             data: None,
             demo_found: None,
@@ -488,6 +504,12 @@ impl std::fmt::Debug for NdiDownload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "NdiDownload(installed: {:?}, note: {:?})", self.installed, self.note)
     }
+}
+
+/// What a made-up state shows on screen: a song and a picture.
+fn demo_screens() -> crate::on_screen::OnScreen {
+    use crate::on_screen::{OnScreen, Up};
+    OnScreen::NOTHING.with(Up::Song).with(Up::Picture)
 }
 
 /// The time of day as the card says it: "2:07".
@@ -525,10 +547,75 @@ impl NdiDownload {
         self.as_installer.unwrap_or_else(|| way().installer())
     }
 
-    /// The app says, every frame, whether anything is on the screens.
-    pub fn set_on_screen(&mut self, on_screen: bool) {
-        self.on_screen = on_screen;
-        self.came_on_screen |= on_screen && matches!(self.stage, Stage::Fetching);
+    /// The app says, every frame, what is on the screens: the one answer the updaters have too.
+    /// Install's question lasts [`row::ASK_FOR`], and never past the screens clearing, whether
+    /// the card or the window is in sight or not. A made-up state ([`NdiDownload::demo`]) keeps
+    /// its own.
+    pub fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
+        if self.demo_found.is_some() {
+            return;
+        }
+        self.on_screen = up;
+        self.came_on_screen |= !up.is_empty() && matches!(self.stage, Stage::Fetching);
+        self.asking = self.asking.filter(|at| !up.is_empty() && at.elapsed() < row::ASK_FOR);
+    }
+
+    /// True once after Clear and Install was pressed: the window does its Clear All.
+    pub fn take_clear_asked(&mut self) -> bool {
+        std::mem::take(&mut self.clear_asked)
+    }
+
+    /// Install, pressed with something on screen (Windows): the row and the window ask first.
+    fn ask_install(&mut self) {
+        if self.held() && matches!(self.stage, Stage::Held(_)) {
+            self.asking = Some(Instant::now());
+        }
+    }
+
+    /// Whether Install's question is being asked.
+    fn asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Clear and Install, the yes: the window is to do its Clear All, and NDI's installer opens
+    /// after it ([`NdiDownload::after_clear`]).
+    fn clear_then_install(&mut self) {
+        if self.asking.take().is_some() {
+            crate::applog::event("ndi", "Clear and Install was pressed: clearing the screens first");
+            self.clear_asked = true;
+            self.after_clear = Some(Instant::now());
+        }
+    }
+
+    /// Cancel, while Install asks: the screens stay as they are, and nothing is installed.
+    fn keep_screens(&mut self) {
+        self.asking = None;
+    }
+
+    /// After Clear and Install's Clear All, in the same pass of the window's loop, once it has
+    /// said what is on screen just then ([`NdiDownload::set_on_screen`]): NDI's installer opens
+    /// if the screens are clear. If it can't (something went on screen again, the Clear All
+    /// wasn't done within [`row::AFTER_CLEAR_WITHIN`], or the download has gone), nothing opens,
+    /// the card says why, and so do the words given back, for the notices: the screens were
+    /// cleared, so never in silence.
+    pub fn after_clear(&mut self, wake: impl FnOnce() + Send + 'static) -> Option<&'static str> {
+        let at = self.after_clear.take()?;
+        let note = if self.held() {
+            crate::applog::event("ndi", "Clear and Install: something went on screen again, so nothing was opened");
+            Note::StillOnScreen
+        } else if at.elapsed() > row::AFTER_CLEAR_WITHIN || !matches!(self.stage, Stage::Held(_)) {
+            crate::applog::event(
+                "ndi",
+                "Clear and Install: the screens were cleared, but NDI's installer didn't follow",
+            );
+            Note::NotOpened
+        } else {
+            self.install_downloaded(wake);
+            return None;
+        };
+        let words = if note == Note::StillOnScreen { row::still_on_screen_words() } else { row::not_opened_words() };
+        self.note = Some(note);
+        Some(words)
     }
 
     /// Install, once a download has waited (Windows): opens NDI's installer, unless anything
@@ -544,9 +631,10 @@ impl NdiDownload {
 
     /// True while NDI must not be installed: on Windows, where NDI's installer resets the
     /// computer's network settings (which would cut NDI, a stream or the phone remote), for as
-    /// long as anything is on screen. The keys that install are greyed meanwhile.
+    /// long as anything is on screen. A download goes on meanwhile, and waits for Install at its
+    /// end; Install asks first (Clear and Install), in the card and in the window.
     pub fn held(&self) -> bool {
-        self.installer() && self.on_screen
+        self.installer() && !self.on_screen.is_empty()
     }
 
     /// The runtime the app installed, if it did.
@@ -612,8 +700,9 @@ impl NdiDownload {
     /// page) and `SOFTPRESENTER_NDI_DEMO=<state>` (in the home window) put the card or the
     /// Install NDI window in a state with made-up numbers, to see it in a picture without NDI's
     /// server: `none`, `installed`, `newer`, `updating`, `updatefail`, `updated`, `install`,
-    /// `downloading`, `licence`, `licencelink`, `installing`, `done`, `update-done`, and
-    /// `fail-network`, `-blocked`, `-disk`, `-file`, `-closed`. Nothing is downloaded, written
+    /// `downloading`, `licence`, `licencelink`, `installing`, `done`, `update-done`,
+    /// `fail-network`, `-blocked`, `-disk`, `-file`, `-closed`, and on Windows with something on
+    /// screen `held`, `heldnewer`, `heldask`, `heldwindow`, `helddownloaded`. Nothing is downloaded, written
     /// or installed. Only in a copy with a data folder of its own. Whether NDI counts as
     /// installed in that state.
     pub fn demo(&mut self, name: &str, place: Place) -> bool {
@@ -668,22 +757,30 @@ impl NdiDownload {
                 Stage::Licence(Box::new(Ready { download: PathBuf::new(), taken, marks: Marks::default() }))
             }
             "installing" => Stage::Installing,
-            // Windows: an update downloaded, waiting for Install (greyed: something is on screen).
-            "helddownloaded" => {
+            // Windows: an update downloaded, waiting for Install, with a song and a picture on
+            // screen: Install says so (`heldask`: pressed, and the row asking), the window's too
+            // (`heldwindow`: the first install's, not an update).
+            "helddownloaded" | "heldask" | "heldwindow" => {
                 self.as_installer = Some(true);
-                self.on_screen = true;
-                self.update = true;
+                self.on_screen = demo_screens();
+                self.update = name != "heldwindow";
+                if name == "heldask" {
+                    // Asked a day ahead, so the question stays for the picture.
+                    self.asking =
+                        Some(Instant::now().checked_add(Duration::from_secs(86_400)).unwrap_or_else(Instant::now));
+                }
                 let ready = Ready { download: PathBuf::new(), taken: Taken::Installer, marks: Marks::default() };
                 Stage::Held(Box::new(ready))
             }
-            // Windows with something on screen: the row's keys, and the window's Download, greyed.
-            "held" | "heldnewer" | "heldwindow" => {
+            // Windows with a song and a picture on screen: Install NDI and Install Update stay
+            // as they are, and never ask (only Install, once a download waits, does).
+            "held" | "heldnewer" => {
                 self.as_installer = Some(true);
-                self.on_screen = true;
+                self.on_screen = demo_screens();
                 if name == "heldnewer" {
                     self.checked = Some(Some(Checked { at: now(), newer: true, marks: Marks::default() }));
                 }
-                if name == "heldwindow" { Stage::About } else { Stage::Idle }
+                Stage::Idle
             }
             "done" => Stage::Done { version: Some("6.1.1".to_owned()), waits: false },
             "update-done" => Stage::Done { version: Some("6.2.0".to_owned()), waits: true },
@@ -753,7 +850,7 @@ impl NdiDownload {
     /// Download, and Try Again: starts downloading NDI. `wake` is called when it has been
     /// read through (or has failed), to redraw the window.
     pub fn begin(&mut self, wake: impl FnOnce() + Send + 'static) {
-        if self.busy() || self.held() || matches!(self.stage, Stage::Licence(_) | Stage::Held(_)) {
+        if self.busy() || matches!(self.stage, Stage::Licence(_) | Stage::Held(_)) {
             return;
         }
         let Some(folder) = self.folder() else {
@@ -763,7 +860,7 @@ impl NdiDownload {
         };
         self.shared = Arc::default();
         self.note = None;
-        self.came_on_screen = self.on_screen;
+        self.came_on_screen = !self.on_screen.is_empty();
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
         let (address, way, stand_in) = source().clone();
         crate::applog::event("ndi", "downloading NDI from NDI's server");
@@ -780,7 +877,7 @@ impl NdiDownload {
 
     /// Install Update, and its Try Again: the same download, in the card's row with no window.
     pub fn update(&mut self, wake: impl FnOnce() + Send + 'static) {
-        if self.busy() || self.held() || matches!(self.stage, Stage::Licence(_) | Stage::Held(_) | Stage::About) {
+        if self.busy() || matches!(self.stage, Stage::Licence(_) | Stage::Held(_) | Stage::About) {
             return;
         }
         self.update = true;
@@ -1421,8 +1518,20 @@ pub mod testing {
 
     /// Draws with `draw` in a window 1100 by 700 and gives every text drawn and where.
     pub fn drawn(ctx: &egui::Context, events: Vec<Event>, draw: &mut dyn FnMut(&mut egui::Ui)) -> Vec<(String, Rect)> {
+        drawn_at(ctx, None, events, draw)
+    }
+
+    /// As [`drawn`], at `time` (seconds, as the toolkit counts them); `None`, a frame after the
+    /// last.
+    pub fn drawn_at(
+        ctx: &egui::Context,
+        time: Option<f64>,
+        events: Vec<Event>,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, Rect)> {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
+            time,
             events,
             ..Default::default()
         };
@@ -1433,22 +1542,30 @@ pub mod testing {
         found
     }
 
-    /// Draws, then clicks the middle of the text that is exactly `words`. False when no such
-    /// text was drawn.
-    pub fn click(ctx: &egui::Context, words: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> bool {
-        drawn(ctx, Vec::new(), draw);
-        let found = drawn(ctx, Vec::new(), draw);
-        let Some((_, place)) = found.iter().find(|(text, _)| text == words) else { return false };
-        let at = place.center();
+    /// A click at `at` beginning at `time`: the pointer comes there, then a press and a release,
+    /// each a frame of its own a hundredth of a second apart.
+    pub fn click_at(ctx: &egui::Context, at: egui::Pos2, time: f64, draw: &mut dyn FnMut(&mut egui::Ui)) {
         let press = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        drawn(ctx, vec![Event::PointerMoved(at)], draw);
-        drawn(ctx, vec![press(true)], draw);
-        drawn(ctx, vec![press(false)], draw);
+        drawn_at(ctx, Some(time), vec![Event::PointerMoved(at)], draw);
+        drawn_at(ctx, Some(time + 0.01), vec![press(true)], draw);
+        drawn_at(ctx, Some(time + 0.02), vec![press(false)], draw);
+    }
+
+    /// Draws, then clicks the middle of the text that is exactly `words`, a second after the
+    /// last frame and a second after the words were drawn: a click of its own, as a person
+    /// makes one (never part of a double-click, and on a key that has said its words a while:
+    /// `crate::studio::press_taken`). False when no such text was drawn.
+    pub fn click(ctx: &egui::Context, words: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> bool {
+        let start = ctx.input(|input| input.time) + 1.0;
+        drawn_at(ctx, Some(start), Vec::new(), draw);
+        let found = drawn_at(ctx, Some(start + 1.0), Vec::new(), draw);
+        let Some((_, place)) = found.iter().find(|(text, _)| text == words) else { return false };
+        click_at(ctx, place.center(), start + 1.01, draw);
         true
     }
 }

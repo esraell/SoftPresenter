@@ -54,6 +54,8 @@ ways and checks that the attribute is the only difference.
 
 ## Updating
 
-When wgpu takes a fix for issue 5827, move to that version and drop this copy and
-`third_party/wgpu-hal`. Until then, for a newer wgpu, copy the new crates here and carry the
-changes across; the two copies must be the version the `wgpu` in `Cargo.lock` asks for.
+When wgpu takes a fix for issue 5827, move to that version and drop this copy. Drop
+`third_party/wgpu-hal` only as its own `PROVENANCE.md` says under Updating: it also carries
+changes to the OpenGL layer on Windows (the 6 s wait for the context, the long waits told) that
+must go on until wgpu has them. Until then, for a newer wgpu, copy the new crates here and carry
+the changes across; the two copies must be the version the `wgpu` in `Cargo.lock` asks for.

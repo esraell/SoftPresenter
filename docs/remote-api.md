@@ -1455,8 +1455,9 @@ the window marks it; null with no slide on screen). `build` is the click build s
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
-`number`), each with its title in `song`. `main_theme` is the main theme's name as kept; the
-built-in theme under the name the app gave it has `main_theme_built_in: true` and, when the
+`number`), each with its title in `song`. `selected_song` is the song shown in the window, null
+when none is (as after the one open was deleted once a slide had been shown). `main_theme` is the
+main theme's name as kept; the built-in theme under the name the app gave it has `main_theme_built_in: true` and, when the
 window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)).
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.
@@ -1822,6 +1823,48 @@ act "on the open item" are told which item:
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
 
+Which item is open is the page's to keep right: aimed at the item before, a Next starts that one
+again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
+up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`:
+
+- The open item is the one on screen (`live_item`), whoever put it there: this page, another, the
+  window, `sp`, or Next going on into the next song with Continuous on. So take it from every
+  change, and from the snapshot on connecting, never the playlist's first song while something is
+  on screen.
+- On connecting with nothing on screen, the playlist's first song opens. With something from
+  outside the playlist on screen, nothing opens: Next is sent with no `--aim`, also once the screen
+  is cleared.
+- When another playlist is put in front, with nothing of it on screen and nothing open, its first
+  song opens. While something else is still on screen, Next goes on in that; once it is cleared,
+  Next starts the first song. (Sent with no `--aim` it would go on in the last song shown, one of
+  the playlist before.) Notice the switch by the `name` in `playlist`: `playlists` can come a
+  second later.
+- With no song in the playlist, its first picture, video or other item that can be started opens,
+  never a header or a placeholder.
+- An item opened on the page that isn't on screen is lined up: it stays the open one, whatever
+  else the show does, until it goes on screen (a picture or video on the media layer or the
+  Announcements layer: `media.showing`, `media.announcements.item`), is taken out of the
+  playlist, or another is opened. A slide of an item put on screen from the page opens that item
+  at once, before the reply. A connection lost and made again keeps it lined up only while the
+  show is still on the item it was on: if the show has moved on, the lined-up item may have been
+  up already.
+- When the open item is taken out, the one on screen is open instead. With nothing of this
+  playlist on screen none is, and Next is sent with no `--aim`: the computer's own Next, which
+  goes by what is open in its window.
+- While something from outside the playlist is on screen (a verse of the Bible page, a library's
+  song) and nothing is lined up, the open item keeps its place in the list but Next is sent with
+  no `--aim`: the computer's own Next. At the end of a library's song that one stays there, but it
+  starts the window's open item, from its first slide, if the window hasn't been drawn since
+  (minimised, say). At the end of a verse it starts that item unless the window's Bible page is
+  open. With an item lined up, Next is aimed at it: the verse goes on,
+  and that item comes after it. A slide the app refuses changes none of
+  this: what was open before the tap is open again.
+- A second Next waits until the first one's change has moved what is on screen (it comes right
+  after the reply; half a second at most), so that it is aimed at what is on screen by then. Only
+  one press waits, the last; the others are dropped, and a press of anything else drops it too.
+- Following changes what Next is aimed at, not what the page shows: it never scrolls, changes the
+  tab, or drops picks or the cue.
+
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows; from a
 page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
@@ -2033,8 +2076,9 @@ NDI receivers, DeckLink devices with the formats each can key).
 3. Replace parts whole on `snapshot` and `change`; draw from them. Speak `app.language`
    (`window.SP_LANGUAGE` until the first snapshot), switching with the change that brings a new
    one, and show `label || name` for a name with `built_in`.
-4. Keep the open item, picks and cue in the page; send `--aim ITEM --rev REV` with Next and
-   Previous, and `go --aim ITEM SLIDE` for Enter and clicks.
+4. Keep the open item, picks and cue in the page, the open item following what is on screen (see
+   "The page's own state"); send `--aim UID` with Next and Previous, and `go --aim UID SLIDE` for
+   Enter and clicks.
 5. Send every action as a command with an id; show `reply.text` (always the app's words) when
    `ok` is false.
 6. Compute times from `started_at` and `now` (never poll for them).

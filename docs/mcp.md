@@ -94,7 +94,7 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
 
 - The app answers `needs_confirmation`, with `data.confirm: {token, question}`. The question is
   worded from what the command names now, with who asks: “Claude Code” asks: Delete “Old Hymn”?
-  2 playlists use it. … This can't be undone. Each name in it is cleaned (one line, no format
+  It comes out of 2 playlists too. … This can't be undone. Each name in it is cleaned (one line, no format
   characters, its own quotation marks made plain apostrophes) and cut short at 120 letters, since
   an assistant may have chosen it a moment before.
 - The same question goes into the window's notices, with Allow and Don't Allow (or

@@ -142,8 +142,25 @@ impl Show {
         &self.presentations
     }
 
+    /// The presentation chosen, by its place. A place none has once the one chosen was let go of
+    /// ([`let_go_of`](Self::let_go_of)) and no other chosen since.
     pub fn selected(&self) -> usize {
         self.selected
+    }
+
+    /// The presentation at `index` was deleted. Its place stays, as the others are known by
+    /// theirs, but Next and Previous no longer go on in it, and if it was the one chosen, none is.
+    /// A slide of it on screen stays until it is cleared.
+    pub fn let_go_of(&mut self, index: usize) {
+        if self.selected == index {
+            self.selected = usize::MAX;
+        }
+        let of_it = |at: Option<SlideRef>| at.is_some_and(|at| at.presentation == index);
+        if of_it(self.cursor) && !of_it(self.live) {
+            self.cursor = None;
+            self.step = None;
+            self.taken_off = None;
+        }
     }
 
     pub fn live(&self) -> Option<SlideRef> {

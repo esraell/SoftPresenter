@@ -4,11 +4,15 @@
 //! into its one history with the songs' changes (`ShowHistory` in main.rs), so Undo puts it back
 //! where it was, picked, and Redo deletes it again.
 
+use std::collections::HashSet;
+
+use sp_engine::Show;
 use sp_model::{ThemeTemplate, ThemeVersion, Uuid};
 
 use crate::home::HomeState;
-use crate::i18n::{t, tf};
-use crate::service::{Item, Service};
+use crate::i18n::{t, tf, tn};
+use crate::service::{Item, Service, Services};
+use crate::studio::SongFinder;
 
 /// A kind of thing, as [`Removed::named`] gives it, in the language set: for what the window
 /// says.
@@ -41,6 +45,159 @@ pub struct RemovedItems {
     pub items: Vec<(usize, Item)>,
     pub live_item: Option<usize>,
     pub chosen: Option<usize>,
+}
+
+impl RemovedItems {
+    /// As [`Removed::forget_songs`]; `puts_back` is whether taking the step puts its items into
+    /// the playlist, not out of it.
+    fn forget_songs(&mut self, gone: &GoneSongs, places: &mut [TheirPlaces], puts_back: bool) -> bool {
+        // Its playlist by its name, the one at its place first: it may have been moved among the
+        // playlists since, and moved back before the step is taken. When it can't be told, the
+        // step's places can't be put right either: then it names no playlist, so taking it says
+        // it can't be done ([`redo_items`]).
+        let there = places.get(self.playlist).filter(|list| list.name == self.name).map(|_| self.playlist);
+        let found = there.or_else(|| {
+            let mut named = (0..places.len()).filter(|at| places[*at].name == self.name);
+            named.next().filter(|_| named.next().is_none())
+        });
+        if found.is_none() {
+            self.playlist = usize::MAX;
+        }
+        let all: Vec<usize> = self.items.iter().map(|(at, _)| *at).collect();
+        // Where the songs' items are while this step's items are in the playlist, its own included.
+        let mut theirs: Vec<usize> =
+            self.items.iter().filter(|(_, item)| gone.names(item)).map(|(at, _)| *at).collect();
+        let others = found.map(|at| &mut places[at].at);
+        theirs.extend(
+            others
+                .iter()
+                .flat_map(|others| others.iter())
+                .map(|at| if puts_back { place_after_putting_back(*at, &all) } else { *at }),
+        );
+        theirs.sort_unstable();
+        theirs.dedup();
+        self.items.retain(|(_, item)| !gone.names(item));
+        for (at, _) in &mut self.items {
+            *at -= theirs.partition_point(|gone| gone < at);
+        }
+        let now = |at| crate::service::place_after_taking_out(at, &theirs);
+        self.live_item = self.live_item.and_then(now);
+        self.chosen = self.chosen.and_then(now);
+        if let Some(others) = others {
+            let without = |at: &usize| crate::service::place_after_taking_out(*at, &all);
+            *others = if puts_back { theirs } else { theirs.iter().filter_map(without).collect() };
+        }
+        !self.items.is_empty()
+    }
+}
+
+/// Songs being deleted for good, while the song list still has them: which items name one of
+/// them, told as opening an item finds its song ([`SongFinder`]). So an item saved under a song's
+/// title goes with it, one that means another song of that title stays, and so does one whose
+/// song is only missing (a library on a drive that isn't there). A title several songs have says
+/// none of them; when all of them are deleted, its item goes too, as it does one by one.
+pub struct GoneSongs<'a> {
+    songs: HashSet<usize>,
+    finder: SongFinder<'a>,
+    /// The titles only they have.
+    titles: HashSet<&'a str>,
+}
+
+impl<'a> GoneSongs<'a> {
+    pub fn new(show: &'a Show, state: &'a HomeState, songs: &[usize]) -> GoneSongs<'a> {
+        let songs: HashSet<usize> = songs.iter().copied().collect();
+        let finder = SongFinder::new(show, state);
+        let (mut titles, mut stay) = (HashSet::new(), HashSet::new());
+        for (at, song) in show.presentations().iter().enumerate().filter(|(at, _)| finder.lists(*at)) {
+            if songs.contains(&at) { &mut titles } else { &mut stay }.insert(song.title.as_str());
+        }
+        titles.retain(|title| !stay.contains(title));
+        GoneSongs { songs, finder, titles }
+    }
+
+    /// Whether the song at this place is one of them.
+    pub fn has(&self, song: usize) -> bool {
+        self.songs.contains(&song)
+    }
+
+    fn named(&self, key: &str) -> bool {
+        match self.finder.find(key) {
+            Some(at) => self.has(at),
+            None => key.strip_prefix("title:").is_some_and(|title| self.titles.contains(title)),
+        }
+    }
+
+    fn names(&self, item: &Item) -> bool {
+        matches!(item, Item::Song { key, .. } if self.named(key))
+    }
+
+    fn places(&self, items: &[Item]) -> Vec<usize> {
+        (0..items.len()).filter(|at| self.names(&items[*at])).collect()
+    }
+
+    /// Where their items are in each playlist, in order.
+    pub fn places_in(&self, services: &Services) -> Vec<TheirPlaces> {
+        services.list.iter().map(|list| self.places_of(list)).collect()
+    }
+
+    fn places_of(&self, list: &Service) -> TheirPlaces {
+        TheirPlaces { name: list.name.clone(), at: self.places(&list.items) }
+    }
+}
+
+/// Where the items of songs being deleted are in a playlist, in order, with the playlist's name,
+/// which is how a step knows it again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TheirPlaces {
+    pub name: String,
+    pub at: Vec<usize>,
+}
+
+/// What the question asked before songs are deleted says of the playlists they are in, as they
+/// come out of them for good: the one playlist by its name, several by how many. `None` when no
+/// playlist has one.
+pub fn out_of_playlists(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
+    out_of_playlists_as(show, state, songs, crate::i18n::quoted)
+}
+
+/// The same, the playlist's name as `quoted` puts it: an AI assistant's question cleans and cuts
+/// short every name in it (`asks::Names`).
+pub(crate) fn out_of_playlists_as(
+    show: &Show,
+    state: &HomeState,
+    songs: &[usize],
+    quoted: impl Fn(&str) -> String,
+) -> Option<String> {
+    let gone = GoneSongs::new(show, state, songs);
+    let lists: Vec<&Service> =
+        state.services.list.iter().filter(|list| list.items.iter().any(|item| gone.names(item))).collect();
+    Some(match (lists.as_slice(), songs.len()) {
+        ([], _) => return None,
+        ([one], 1) => tf(
+            "dialogs.delete_song.playlist",
+            "It comes out of the playlist {playlist} too.",
+            &[("playlist", &quoted(&one.name))],
+        ),
+        ([one], _) => tf(
+            "dialogs.delete_songs.playlist",
+            "They come out of the playlist {playlist} too.",
+            &[("playlist", &quoted(&one.name))],
+        ),
+        (many, 1) => tn(
+            "dialogs.delete_song.playlists",
+            many.len() as u64,
+            "It comes out of {n} playlist too.",
+            "It comes out of {n} playlists too.",
+            &[],
+        ),
+        (many, _) => tn(
+            "dialogs.delete_songs.playlists",
+            many.len() as u64,
+            "They come out of {n} playlist too.",
+            "They come out of {n} playlists too.",
+            &[],
+        ),
+    })
 }
 
 /// Something deleted, as it was, with its place in its list.
@@ -192,7 +349,7 @@ fn take_again<T>(list: &mut Vec<T>, is_it: impl Fn(&T) -> bool) -> Option<T> {
 }
 
 fn items_words(count: usize) -> String {
-    crate::i18n::tn("notices.undo.items", count as u64, "{n} item", "{n} items", &[])
+    tn("notices.undo.items", count as u64, "{n} item", "{n} items", &[])
 }
 
 fn items_taken_out(name: &str, count: usize) -> String {
@@ -630,6 +787,47 @@ impl Removed {
         }
     }
 
+    /// Takes the items of songs being deleted for good out of the step, so Undo (or Redo, for a
+    /// step to `redo`) brings none of them back, and moves the places of its other items past
+    /// them. `places` are where such items are in each playlist as the playlists are before this
+    /// step is taken; they are left as they are after it, for the step before it. False when
+    /// nothing is left of the step.
+    pub fn forget_songs(&mut self, gone: &GoneSongs, places: &mut Vec<TheirPlaces>, redo: bool) -> bool {
+        use crate::file_import::Added;
+        match self {
+            Removed::Items(items) => items.forget_songs(gone, places, !redo),
+            Removed::Playlist { at, playlist } => {
+                let theirs = gone.places_of(playlist);
+                if !theirs.at.is_empty() {
+                    playlist.edit(|items| items.retain(|(item, _)| !gone.names(item)));
+                }
+                if !redo {
+                    places.insert((*at).min(places.len()), theirs);
+                } else if places.get(*at).is_some_and(|list| list.name == playlist.name) {
+                    places.remove(*at);
+                }
+                true
+            }
+            Removed::Library { library, .. } => {
+                library.songs.retain(|key| !gone.named(key));
+                true
+            }
+            // Adds: Redo puts the songs in, Undo takes them out.
+            Removed::Import(added) => match added.as_mut() {
+                Added::Playlist(items) => items.forget_songs(gone, places, redo),
+                Added::Library { songs, .. } => {
+                    songs.retain(|key| !gone.named(key));
+                    !songs.is_empty()
+                }
+                Added::AllSongs(songs) => {
+                    songs.retain(|at| !gone.has(*at));
+                    !songs.is_empty()
+                }
+            },
+            _ => true,
+        }
+    }
+
     /// For a template or a version: puts it back in its theme where it was (`back`; a version's
     /// last template comes back with its version), or deletes it again. Returns the set and the
     /// template the Theme Editor then shows, or `None`, changing nothing, when the theme has
@@ -785,6 +983,43 @@ impl HomeState {
             self.items_moved(|place| crate::service::place_after_taking_out(place, &taken));
         }
         items
+    }
+
+    /// Deletes songs for good: out of the song list, every library and every playlist, with no
+    /// step for Undo. `places` are where their items are in each playlist
+    /// ([`GoneSongs::places_in`]). In the playlist in front, everything that names an item by its
+    /// place follows it, and the slides stay where they were scrolled to.
+    pub fn delete_songs(&mut self, songs: &[usize], places: &[TheirPlaces]) {
+        for (playlist, TheirPlaces { at: places, .. }) in
+            places.iter().enumerate().filter(|(_, list)| !list.at.is_empty())
+        {
+            let front = playlist == self.services.current;
+            if front {
+                self.item_picks.check(&self.services);
+            }
+            self.services.remove_items(playlist, places);
+            if !front {
+                continue;
+            }
+            let now = |place| crate::service::place_after_taking_out(place, places);
+            let top = self.slides_top;
+            self.items_moved(now);
+            self.item_picks.kept_without(now, &self.services);
+            // The item at the top of the slides stays there, or the one after it when it went.
+            let last = self.services.front().items.len().checked_sub(1);
+            if let (Some((was, _)), Some(last)) = (top.filter(|(was, _)| places[0] <= *was), last) {
+                let after = was - places.partition_point(|at| *at < was);
+                let (item, into) = self.slides_top.unwrap_or((after.min(last), 0.0));
+                self.slides_hold = Some((item, into, crate::home::SLIDES_HOLD_PASSES));
+            }
+        }
+        let keys: HashSet<&String> = songs.iter().filter_map(|at| self.song_keys.get(*at)).collect();
+        for library in &mut self.libraries {
+            let before = library.songs.len();
+            library.songs.retain(|key| !keys.contains(key));
+            self.libraries_changed |= library.songs.len() != before;
+        }
+        self.removed_songs.extend_from_slice(songs);
     }
 
     /// Deletes a playlist, by its place: the playlist in front stays in front, unless it is
@@ -1022,6 +1257,99 @@ mod tests {
             state.props.iter().map(|it| it.name.clone()).collect(),
             state.macros.iter().map(|it| it.name.clone()).collect(),
         ]
+    }
+
+    /// Steps of an import, and a library deleted, forget a song deleted for good as well: Redo of
+    /// the import brings in the others only, where they belong, and a step of that song alone goes.
+    #[test]
+    fn steps_of_an_import_and_of_a_library_forget_a_song_deleted() {
+        use crate::file_import::Added;
+        let songs = ["Alpha", "Beta", "Gamma"].map(|title| sp_model::parse_song_text(title, "Words\n"));
+        let show = Show::new(songs.map(std::sync::Arc::new).to_vec());
+        let state = HomeState { song_keys: ["a", "b", "c"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        let gone = GoneSongs::new(&show, &state, &[1]);
+        let item = |key: &str| Item::song(key, key);
+        let import = |added: Added| Removed::Import(Box::new(added));
+        // Imported into a playlist at 1, 2 and 4, and Beta is in it at 0 too, from before.
+        let added = || RemovedItems {
+            playlist: 0,
+            name: "Service".to_owned(),
+            items: vec![(1, item("a")), (2, item("b")), (4, item("c"))],
+            live_item: None,
+            chosen: Some(4),
+        };
+        let left = |step: &Removed| match step {
+            Removed::Import(added) => match added.as_ref() {
+                Added::Playlist(items) => (items.items.iter().map(|(at, _)| *at).collect::<Vec<_>>(), items.chosen),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+        // To undo: they are in the playlist now, Beta at 0 and 2; before it, Beta was at 0.
+        let list = |at: &[usize]| vec![TheirPlaces { name: "Service".to_owned(), at: at.to_vec() }];
+        let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0, 2]));
+        assert!(step.forget_songs(&gone, &mut places, false));
+        assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0])));
+        // To redo: they aren't; after it, Beta would be at 0 and 2.
+        let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0]));
+        assert!(step.forget_songs(&gone, &mut places, true));
+        assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0, 2])));
+        // Into a library, and into All Presentations.
+        let id = Uuid::new_v4();
+        let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+        for (added, others) in [
+            (Added::Library { id, songs: keys(&["a", "b"]) }, true),
+            (Added::Library { id, songs: keys(&["b"]) }, false),
+            (Added::AllSongs(vec![1, 2]), true),
+            (Added::AllSongs(vec![1]), false),
+        ] {
+            let mut step = import(added);
+            assert_eq!(step.forget_songs(&gone, &mut list(&[]), true), others, "{step:?}");
+            match step {
+                Removed::Import(added) => match *added {
+                    Added::Library { songs, .. } => assert!(!songs.contains(&"b".to_owned())),
+                    Added::AllSongs(songs) => assert!(!songs.contains(&1)),
+                    Added::Playlist(_) => unreachable!(),
+                },
+                _ => unreachable!(),
+            }
+        }
+        let mut library = crate::libraries::Library::new("Christmas".to_owned());
+        library.songs = keys(&["b", "c", "away"]);
+        let mut step = Removed::Library { at: 0, library };
+        assert!(step.forget_songs(&gone, &mut list(&[]), false));
+        assert!(matches!(&step, Removed::Library { library, .. } if library.songs == ["c", "away"]));
+    }
+
+    /// A songbook removed with its library listed, and an import undone: what is open follows the
+    /// list listed, as when a song is deleted. With the whole library gone, All Presentations is
+    /// listed and no song of it is opened unasked.
+    #[test]
+    fn songs_taken_away_with_their_library_open_nothing_elsewhere() {
+        let songs = ["Alpha", "Beta", "Gamma"].map(|title| sp_model::parse_song_text(title, "Words\n"));
+        let mut show = Show::new(songs.map(std::sync::Arc::new).to_vec());
+        let mut library = crate::libraries::Library::new("Songbook".to_owned());
+        library.songs = vec!["b".to_owned(), "c".to_owned()];
+        let mut state = HomeState {
+            song_keys: ["a", "b", "c"].map(str::to_owned).to_vec(),
+            library_shown: Some(library.id),
+            libraries: vec![library],
+            picked_songs: vec![1],
+            ..HomeState::default()
+        };
+        show.apply(sp_engine::Command::Select(1));
+        // One of them: the other is opened.
+        let opens = state.take_songs_away(&mut show, &[1], |_, state| state.removed_songs.push(1));
+        assert_eq!((opens, state.picked_songs.len()), (Some(sp_engine::Command::Select(2)), 0));
+        show.apply(sp_engine::Command::Select(2));
+        // The rest, and the library with it.
+        let opens = state.take_songs_away(&mut show, &[2], |_, state| {
+            state.removed_songs.push(2);
+            state.libraries.clear();
+            state.library_shown = None;
+        });
+        assert_eq!((opens, show.presentations().get(show.selected()).is_none()), (None, true));
+        assert_eq!(crate::studio::listed_songs(&show, &mut state).shown, [0], "the library there is, listed");
     }
 
     #[test]

@@ -28,6 +28,7 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
+use crate::removed::GoneSongs;
 use crate::service_cli::{chooser_destination, parse_transition, split_at_word, transition_words};
 
 /// The song and library rows' two halves.
@@ -171,9 +172,9 @@ pub(crate) enum Change {
     /// A song changed. `fresh`: found by its name, so its file is read again first if it changed
     /// outside the app.
     Song { at: usize, edit: Edit, fresh: bool, built: Box<Built> },
-    /// A song deleted, `--yes` given or not; the playlists that use it, and whether it is on the
-    /// screens.
-    Delete { at: usize, title: String, yes: bool, playlists: usize, on_screen: bool },
+    /// A song deleted, `--yes` given or not; the playlists it comes out of (how many, and what
+    /// the window's question says of them), and whether it is on the screens.
+    Delete { at: usize, title: String, yes: bool, playlists: usize, out_of: Option<String>, on_screen: bool },
     /// SoftPresenter's version of a song saved over its file.
     Keep { at: usize, title: String },
     /// A library's change.
@@ -287,21 +288,15 @@ impl Planned {
     pub fn words(&self) -> String {
         match &self.change {
             Change::Song { built, .. } => built.words.clone(),
-            Change::Delete { title, playlists, on_screen, .. } => {
+            Change::Delete { title, out_of, on_screen, .. } => {
                 let mut words = tf("control.plan.song.delete", "Delete {song}.", &[("song", title)]);
                 if *on_screen {
                     words.push(' ');
                     words.push_str(t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off."));
                 }
-                if *playlists > 0 {
+                if let Some(out_of) = out_of {
                     words.push(' ');
-                    words.push_str(&tn(
-                        "dialogs.delete_song.playlists",
-                        *playlists as u64,
-                        "{n} playlist uses it.",
-                        "{n} playlists use it.",
-                        &[],
-                    ));
+                    words.push_str(out_of);
                 }
                 words
             }
@@ -374,34 +369,41 @@ fn song_data(song: &Presentation) -> Value {
 }
 
 /// The playlists whose items change once the songs are as they would be (the song at `at` as
-/// `after`, or deleted), as `data.changed` names them: each with the revision it would have.
+/// `after`, or deleted, its items out of them), as `data.changed` names them: each with the
+/// revision it would have.
 /// `control()` brings the playlists up to date with the songs before a command and again after
 /// it (a song's new title in them); this does both, on copies of them.
 fn playlists_after(shelf: &impl Shelf, at: usize, after: Option<&Arc<Presentation>>, deleted: bool) -> Vec<Value> {
     let Some(state) = shelf.state() else { return Vec::new() };
-    let before = refreshed(state, shelf.show(), &[]);
+    let before = refreshed(state, shelf.show(), None);
     let mut songs = shelf.show().presentations().to_vec();
     if let (Some(after), Some(place)) = (after, songs.get_mut(at)) {
         *place = after.clone();
     }
-    let gone = if deleted { vec![at] } else { Vec::new() };
-    let now = refreshed(state, &Show::new(songs), &gone);
+    let now = refreshed(state, &Show::new(songs), deleted.then_some(at));
     crate::control::revs::playlists_changed(&before, &now)
 }
 
 /// A copy of the playlists brought up to date with the songs of `show`, as
-/// `studio::refresh_playlist_song_titles` brings them, `gone` taken out besides those taken out
-/// already.
-fn refreshed(state: &HomeState, show: &Show, gone: &[usize]) -> Vec<crate::service::Service> {
+/// `studio::refresh_playlist_song_titles` brings them, the song at `gone` deleted, its items taken
+/// out of them as `HomeState::delete_songs` takes them.
+fn refreshed(state: &HomeState, show: &Show, gone: Option<usize>) -> Vec<crate::service::Service> {
     let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
     let finder = crate::studio::SongFinder::with_keys(show, &state.song_keys, |index| {
         !hidden.contains(&index)
             && !state.catalog.holds(index)
             && !state.removed_songs.contains(&index)
-            && !gone.contains(&index)
+            && gone != Some(index)
     });
     let voxlive = state.voxlive_slot;
-    let mut lists = state.services.list.clone();
+    let mut services = state.services.clone();
+    if let Some(gone) = gone {
+        let places = GoneSongs::new(show, state, &[gone]).places_in(&services);
+        for (playlist, theirs) in places.iter().enumerate() {
+            services.remove_items(playlist, &theirs.at);
+        }
+    }
+    let mut lists = services.list;
     for list in &mut lists {
         list.refresh_song_titles(|key| {
             finder
@@ -526,7 +528,8 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
             let at = shelf.song(&named.join(" "))?;
             let title = title_of(shelf, at);
             let on_screen = shelf.show().live().is_some_and(|live| live.presentation == at);
-            Change::Delete { at, title, yes, playlists: playlists_using(shelf, at), on_screen }
+            let playlists = playlists_using(shelf, at);
+            Change::Delete { at, title, yes, playlists, out_of: out_of_playlists(shelf, at), on_screen }
         }
         "song.keep" => {
             let at = shelf.song(&words.join(" "))?;
@@ -579,22 +582,16 @@ fn title_of(shelf: &impl Shelf, at: usize) -> String {
     shelf.show().presentations().get(at).map(|song| song.title.clone()).unwrap_or_default()
 }
 
-/// How many playlists have the song at `at`, as each finds its songs (as the window's question
-/// counts them).
+/// How many playlists the song at `at` comes out of when it is deleted.
 fn playlists_using(shelf: &impl Shelf, at: usize) -> usize {
     let Some(state) = shelf.state() else { return 0 };
-    let show = shelf.show();
-    state
-        .services
-        .list
-        .iter()
-        .filter(|list| {
-            list.items.iter().any(|item| {
-                matches!(item, crate::service::Item::Song { key, .. }
-                    if crate::studio::playlist_song(show, state, key) == Some(at))
-            })
-        })
-        .count()
+    let gone = GoneSongs::new(shelf.show(), state, &[at]);
+    gone.places_in(&state.services).iter().filter(|list| !list.at.is_empty()).count()
+}
+
+/// What the window's question says of the playlists the song at `at` comes out of.
+fn out_of_playlists(shelf: &impl Shelf, at: usize) -> Option<String> {
+    crate::removed::out_of_playlists(shelf.show(), shelf.state()?, &[at])
 }
 
 /// A song row's words read as its handler read them: the song (its place) and what is asked.
@@ -1246,11 +1243,16 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
             shelf.read_again(at);
             let title = title_of(shelf, at);
             if !yes {
-                return Err(refused(tf(
+                let mut refusal = tf(
                     "remote.presentation.delete_confirm",
                     "Deleting {title} can't be undone (a presentation made in SoftPresenter goes to the Trash). Add --yes to do it.",
                     &[("title", &title)],
-                )));
+                );
+                // As the window's question says it.
+                if let Some(playlists) = out_of_playlists(shelf, at) {
+                    refusal = format!("{refusal} {playlists}");
+                }
+                return Err(refused(refusal));
             }
             shelf.delete(at);
             Ok(crate::control::Reply::done(format!("Deleted {title}.")))
@@ -1469,11 +1471,8 @@ mod tests {
         }
 
         fn delete(&mut self, at: usize) {
-            self.state.removed_songs.push(at);
-            let key = self.state.song_keys[at].clone();
-            for library in &mut self.state.libraries {
-                library.songs.retain(|have| *have != key);
-            }
+            let places = GoneSongs::new(&self.show, &self.state, &[at]).places_in(&self.state.services);
+            self.state.delete_songs(&[at], &places);
         }
 
         fn keep(&mut self, at: usize) -> Result<String, String> {
@@ -1727,9 +1726,15 @@ mod tests {
             (&["song", "text", "River", path.as_str()], from_file.0.as_str(), from_file.1.as_str(), |bench| {
                 song(bench, RIVER).slide_count() == 2
             }),
-            (&["song", "delete", "River", "--yes"], "Delete River. 2 playlists use it.", "Deleted River.", |bench| {
-                bench.state.removed_songs == [RIVER]
-            }),
+            (
+                &["song", "delete", "River", "--yes"],
+                "Delete River. It comes out of 2 playlists too.",
+                "Deleted River.",
+                |bench| {
+                    let left: Vec<usize> = bench.state.services.list.iter().map(|list| list.items.len()).collect();
+                    bench.state.removed_songs == [RIVER] && left == [1, 0]
+                },
+            ),
             (
                 &["song", "keep", "River"],
                 "Save SoftPresenter's version of River over its file, which changed outside SoftPresenter.",
@@ -2073,7 +2078,7 @@ mod tests {
         let mut bench = a_bench();
         let planned = plan_on(&bench, &parsed(&["song", "delete", "River"])).expect("planned");
         let Err(Refusal(reply)) = apply_on(&mut bench, planned, "song") else { panic!("deleted") };
-        assert!(reply.text.contains("Add --yes"), "{}", reply.text);
+        assert!(reply.text.ends_with("Add --yes to do it. It comes out of 2 playlists too."), "{}", reply.text);
         assert!(bench.state.removed_songs.is_empty() && bench.read_again == [RIVER]);
     }
 }

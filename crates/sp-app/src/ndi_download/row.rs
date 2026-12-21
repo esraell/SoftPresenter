@@ -3,6 +3,17 @@
 //! runs in the row itself, with a bar along the foot of its words; the first install has the
 //! Install NDI window ([`super::window`]). Then Where it's used, Remove NDI, and NDI's
 //! trademark line.
+//!
+//! On Windows NDI's installer resets the computer's network settings, so with anything on
+//! screen ([`crate::on_screen`], the one answer the updaters have too) it never opens by
+//! itself: a download that ends with something on screen, or that had something on screen as
+//! it went, waits for Install. That key, the only one that opens the installer at once, stays
+//! live, says what is up, and asks first, in the row: Clear and Install (the window's Clear All,
+//! then the installer, once the screens are clear) or Cancel. The keys that only open the
+//! Install NDI window or start a download (Install NDI, Install Update, Try Again) never ask
+//! and never clear anything.
+
+use std::time::Duration;
 
 use egui::{Rect, pos2, vec2};
 
@@ -10,10 +21,11 @@ use super::sdk::Problem;
 use super::{NdiDownload, Note, Place, Stage, way};
 use crate::home::settings::parts::{self, Key};
 use crate::i18n::{t, tf};
+use crate::quick_help::Hint;
 use crate::studio::{BUTTON, Flat, TEXT};
 
 /// What the row's key does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
     /// Opens the Install NDI window (Install NDI, and Show… while it is under way).
     Open,
@@ -24,7 +36,20 @@ pub enum Act {
     Cancel,
     /// Install, once an update has been downloaded and waits (Windows).
     Install,
+    /// Clear and Install, the yes when Install was pressed with something on screen (Windows):
+    /// the window's Clear All, then NDI's installer, once the screens are clear.
+    ClearFirst,
+    /// Cancel under Clear and Install: the screens stay as they are, and nothing is installed.
+    KeepScreens,
 }
+
+/// How long the row (or the window) asks before it lets the question go by itself, untouched.
+pub(super) const ASK_FOR: Duration = Duration::from_secs(30);
+
+/// How soon after Clear and Install its Clear All is to be done for NDI's installer to follow
+/// (in the same pass of the window's loop, as a rule); later, nothing opens, and the operator
+/// is told.
+pub(super) const AFTER_CLEAR_WITHIN: Duration = Duration::from_secs(3);
 
 /// The row, as it stands now.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +155,7 @@ pub fn installed_line(version: Option<&str>) -> String {
 }
 
 /// Every wording the row's key can have, so it keeps one width.
-fn key_wordings() -> [&'static str; 7] {
+fn key_wordings() -> [&'static str; 8] {
     [
         t("integrations.ndi.key.install", "Install NDI"),
         t("integrations.ndi.key.check", "Check for Updates"),
@@ -139,20 +164,46 @@ fn key_wordings() -> [&'static str; 7] {
         t("integrations.ndi.key.cancel", "Cancel"),
         t("integrations.ndi.key.again", "Try Again"),
         t("integrations.ndi.key.install_now", "Install"),
+        t("integrations.ndi.key.clear_install", "Clear and Install"),
     ]
 }
 
-/// Why NDI isn't installed on Windows while anything is on screen.
-pub fn held_words() -> &'static str {
-    t(
-        "integrations.ndi.held",
-        "NDI\u{2019}s installer resets this computer\u{2019}s network settings. Install it when nothing is on screen.",
+/// The quiet key under Clear and Install (and in the window, beside it).
+pub(super) fn keep_screens_words() -> &'static str {
+    t("integrations.ndi.key.keep", "Cancel")
+}
+
+/// The yes, when Install asks first.
+pub(super) fn clear_install_words() -> &'static str {
+    key_wordings()[7]
+}
+
+/// Under Install, with something on screen (Windows): why it asks first, and what is up.
+pub(super) fn held_up_words(up: crate::on_screen::OnScreen) -> String {
+    tf(
+        "integrations.ndi.held.up",
+        "NDI\u{2019}s installer resets this computer\u{2019}s network settings. {up}",
+        &[("up", &up.words())],
     )
 }
 
-/// What a greyed key says under it, and as its hover.
-pub fn on_screen_words() -> &'static str {
-    t("integrations.ndi.held.key", "Something is on screen")
+/// What the row (or the window) asks once Install is pressed with something on screen.
+pub(super) fn ask_line() -> &'static str {
+    t("integrations.ndi.ask", "Clear the screens and install NDI?")
+}
+
+/// What Clear and Install's Clear All is for, said when NDI's installer didn't follow it.
+pub(super) fn not_opened_words() -> &'static str {
+    t("integrations.ndi.said.not_opened", "The screens were cleared, but NDI\u{2019}s installer didn\u{2019}t open.")
+}
+
+/// Said when something went on screen again between Clear and Install's Clear All and NDI's
+/// installer.
+pub(super) fn still_on_screen_words() -> &'static str {
+    t(
+        "integrations.ndi.said.still_on_screen",
+        "Something went on screen again, so NDI\u{2019}s installer didn\u{2019}t open.",
+    )
 }
 
 /// "NDI is downloaded.", in the window: NDI's installer waits for Install to be pressed.
@@ -174,26 +225,35 @@ pub fn install_opens_words() -> &'static str {
 }
 
 /// How the row stands: `found` says whether NDI is on this computer. On Windows, while
-/// anything is on screen, the keys that would open NDI's installer (Install NDI, Install
-/// Update, Try Again) are greyed, never live and refusing, and the line under says why.
+/// anything is on screen, Install (an update downloaded, waiting) stays live, and the line
+/// under says why it asks first and what is up; pressed, the row asks (Clear and Install)
+/// until it is answered, the screens clear, or [`ASK_FOR`] has gone by.
 pub fn row(download: &mut NdiDownload, found: bool) -> Row {
     let mut row = standing(download, found);
-    let [install, _, update, _, _, again, install_now] = key_wordings();
-    if download.held() && row.act.is_some() && [install, update, again, install_now].contains(&row.key) {
-        row.under = held_words().to_owned();
-        row.act = None;
+    let installs = asks_first(download, &row);
+    download.asking = download.asking.filter(|at| installs && at.elapsed() < ASK_FOR);
+    if installs {
+        row.under = held_up_words(download.on_screen);
+        if download.asking.is_some() {
+            row.line = ask_line().to_owned();
+            row.key = clear_install_words();
+            row.amber = true;
+            row.act = Some(Act::ClearFirst);
+        }
     }
     row
 }
 
-/// True for a row whose key is greyed because something is on screen.
-fn is_held(row: &Row) -> bool {
-    row.act.is_none() && row.under == held_words()
+/// Whether the row's key asks first: on Windows with something on screen, Install, the one key
+/// that opens NDI's installer at once; never one that only opens the Install NDI window or
+/// starts a download (Install NDI, Install Update, Try Again), nor any other.
+fn asks_first(download: &NdiDownload, row: &Row) -> bool {
+    download.held() && row.act == Some(Act::Install)
 }
 
 /// The row as it would stand with nothing on screen.
 fn standing(download: &mut NdiDownload, found: bool) -> Row {
-    let [install, check, update_key, show, cancel, again, install_now] = key_wordings();
+    let [install, check, update_key, show, cancel, again, install_now, _] = key_wordings();
     let version = download.version();
     let plain = |line: String, under: String, key, act| Row { line, under, key, amber: false, act, bar: None };
     let busy = || {
@@ -265,7 +325,7 @@ fn standing(download: &mut NdiDownload, found: bool) -> Row {
             bar: None,
         },
         // Downloaded, on Windows, with something on screen meanwhile: nothing opens until the
-        // operator presses Install (greyed, by `row`, while anything is on screen).
+        // operator presses Install (which asks first, by `row`, while anything is on screen).
         Stage::Held(_) if download.update => Row {
             line: update_downloaded_words().to_owned(),
             under: install_opens_words().to_owned(),
@@ -349,12 +409,12 @@ fn every_note(version: &str) -> Vec<String> {
     let none = t("integrations.ndi.none", "NDI isn\u{2019}t installed on this computer.");
     let newer = tf("integrations.ndi.newer", "A newer NDI may be available. You have {version}.", &version_words);
     let mut notes = vec![
+        newer,
         both(none, t("integrations.ndi.none.own", "SoftPresenter downloads it and keeps it in its own folder.")),
         both(
             none,
             t("integrations.ndi.none.installer", "SoftPresenter downloads NDI\u{2019}s own installer and opens it."),
         ),
-        both(none, held_words()),
         both(&installed, t("integrations.ndi.not_checked", "Not checked yet")),
         both(&installed, &tf("integrations.ndi.checked_at", "Checked at {time}. No newer NDI was found.", &time)),
         both(&installed, &tf("integrations.ndi.updated_at", "Updated at {time}.", &time)),
@@ -362,12 +422,10 @@ fn every_note(version: &str) -> Vec<String> {
             &installed,
             t("integrations.ndi.next_start", "Screens sent over NDI use it the next time SoftPresenter starts."),
         ),
-        both(&newer, held_words()),
         both(
             t("integrations.ndi.installer", "NDI\u{2019}s installer is open. Follow its steps."),
             t("integrations.ndi.installer.row", "Windows asks for an administrator\u{2019}s permission."),
         ),
-        both(update_downloaded_words(), held_words()),
         both(update_downloaded_words(), install_opens_words()),
         both(
             t("integrations.ndi.busy", "NDI is being installed\u{2026}"),
@@ -385,21 +443,24 @@ fn every_note(version: &str) -> Vec<String> {
         Problem::NoRuntime(std::env::consts::ARCH.to_owned()),
     ] {
         notes.push(both(&failed_line(&problem, true), &still));
-        notes.push(both(&failed_line(&problem, true), held_words()));
     }
     notes
 }
 
+/// Every line the row can have over Install, which, with something on screen (Windows), has
+/// [`held_up_words`] under it.
+fn held_lines() -> [&'static str; 2] {
+    [update_downloaded_words(), ask_line()]
+}
+
 /// How many lines the row's note keeps room for, `room` wide: those of its longest state, in
-/// the language set, and never fewer than what it shows now.
+/// the language set (with something on screen, its longest line over Install over the longest
+/// saying of what is up), and never fewer than what it shows now.
 fn kept_lines(ui: &egui::Ui, room: f32, version: &str, now: &str) -> usize {
-    every_note(version)
-        .iter()
-        .map(String::as_str)
-        .chain([now])
-        .map(|note| parts::note_lines(ui, note, room))
-        .max()
-        .unwrap_or(2)
+    let rows = |text: &str| parts::note_lines(ui, text, room);
+    let held = held_lines().into_iter().map(rows).max().unwrap_or(1)
+        + crate::on_screen::OnScreen::every_wording().into_iter().map(|up| rows(&held_up_words(up))).max().unwrap_or(1);
+    every_note(version).iter().map(String::as_str).chain([now]).map(rows).fold(held, usize::max)
 }
 
 /// What is said once, under the card's rows, after something ended.
@@ -452,7 +513,30 @@ fn said(note: &Note) -> (crate::cli_install::Tone, String) {
             Tone::Care,
             t("integrations.ndi.said.not_checked", "NDI\u{2019}s server couldn\u{2019}t be asked just now.").to_owned(),
         ),
+        Note::StillOnScreen => (Tone::Care, still_on_screen_words().to_owned()),
+        Note::NotOpened => (Tone::Care, not_opened_words().to_owned()),
     }
+}
+
+/// What a key of the row does when pressed. Install, pressed with something on screen
+/// ([`asks_first`]), asks instead; Clear and Install asks for the window's Clear All, and NDI's
+/// installer follows once it is done (`NdiDownload::after_clear`).
+fn press(download: &mut NdiDownload, act: Act, ask_first: bool, wake: impl Fn() + Clone + Send + 'static) {
+    match act {
+        Act::Install if ask_first => download.ask_install(),
+        Act::Open => download.open(Place::Settings),
+        Act::Check => download.check(wake),
+        Act::Update => download.update(wake),
+        Act::Cancel => download.cancel(),
+        Act::Install => download.install_downloaded(wake),
+        Act::ClearFirst => download.clear_then_install(),
+        Act::KeepScreens => download.keep_screens(),
+    }
+}
+
+/// What Cancel does while Install asks, in Quick Help.
+pub(super) fn keep_screens_hint() -> &'static str {
+    t("quickhelp.ndi.keep_screens", "Leave the screens as they are. Nothing is installed.")
 }
 
 /// The question Remove… asks first.
@@ -495,13 +579,29 @@ pub fn rows(ui: &mut egui::Ui, download: &mut NdiDownload, found: bool) -> bool 
     // (A version as long as any, where none is known yet, so the room doesn't change when it is.)
     let version = download.version().unwrap_or_else(|| "6.10.10".to_owned());
     let kept = kept_lines(ui, room, &version, &note);
+    let ask_first = asks_first(download, &now);
     let (clicked, words) = parts::keys_row_keeping(ui, "ndi", "NDI", (&note, kept), &[key], beside);
-    // A key greyed because something is on screen says so under it.
-    if is_held(&now) && beside {
-        let font = egui::FontId::proportional(11.0);
-        let under = parts::words(ui, on_screen_words(), font, crate::studio::TEXT_FAINT, 0.0, f32::INFINITY);
-        let at = pos2(words.min.x + width - under.size().x, words.center().y + 15.0 + 2.0);
-        ui.painter().galley(at, under, crate::studio::TEXT_FAINT);
+    // A press is taken only on its own ([`crate::studio::press_taken`]): Install's second click
+    // never answers the question its first one asked.
+    let taken = crate::studio::press_taken(ui, ui.scope_id().with("ndi key"), (now.key, now.act), clicked.is_some());
+    let mut pressed = if taken { now.act } else { None };
+    // While the row asks, Cancel: quiet words under Clear and Install, or beside it where the
+    // key is under the row's words.
+    if now.act == Some(Act::ClearFirst) {
+        let key_wide = parts::keys_width(ui, &[key]);
+        let place = if beside {
+            Rect::from_min_size(
+                pos2(words.min.x + width - key_wide, words.center().y + 15.0 + 2.0),
+                vec2(key_wide, 14.0),
+            )
+        } else {
+            Rect::from_min_size(pos2(words.min.x + key_wide + 8.0, words.max.y + 8.0), vec2(key_wide, 30.0))
+        };
+        let id = ui.scope_id().with("ndi keep screens");
+        let clicked = parts::key(ui, place, id, keep_screens_words(), true).hint(keep_screens_hint()).clicked();
+        if crate::studio::press_taken(ui, id, (keep_screens_words(), Act::KeepScreens), clicked) {
+            pressed = Some(Act::KeepScreens);
+        }
     }
     // An update's bar: a thin line along the foot of the row's words, in room the row has.
     if let Some(part) = now.bar {
@@ -509,15 +609,12 @@ pub fn rows(ui: &mut egui::Ui, download: &mut NdiDownload, found: bool) -> bool 
         ui.painter().rect_filled(track, 2.0, BUTTON);
         ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(track.width() * part, 4.0)), 2.0, TEXT);
     }
-    if clicked.is_some() {
-        match now.act {
-            Some(Act::Open) => download.open(Place::Settings),
-            Some(Act::Check) => download.check(wake.clone()),
-            Some(Act::Update) => download.update(wake.clone()),
-            Some(Act::Cancel) => download.cancel(),
-            Some(Act::Install) => download.install_downloaded(wake.clone()),
-            None => {}
-        }
+    if let Some(act) = pressed {
+        press(download, act, ask_first, wake.clone());
+        ui.ctx().request_repaint();
+    }
+    if let Some(at) = download.asking {
+        ui.ctx().request_repaint_after(ASK_FOR.saturating_sub(at.elapsed()));
     }
     // Where it's used: a key to Screens.
     let screens = t("integrations.ndi.where.key", "Screens");
@@ -575,6 +672,7 @@ pub fn rows(ui: &mut egui::Ui, download: &mut NdiDownload, found: bool) -> bool 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
+    use std::time::Instant;
 
     use super::super::check::{Checked, Marks};
     use super::super::{Installed, Step};
@@ -822,44 +920,255 @@ mod tests {
         });
     }
 
+    /// A picture on screen, as the app says it.
+    fn picture() -> crate::on_screen::OnScreen {
+        crate::on_screen::OnScreen::NOTHING.with(crate::on_screen::Up::Picture)
+    }
+
+    /// Presses the row's key, as a click on it does.
+    fn press_key(download: &mut NdiDownload, found: bool) {
+        let now = row(download, found);
+        let ask_first = asks_first(download, &now);
+        press(download, now.act.expect("a live key"), ask_first, || {});
+    }
+
     #[test]
-    fn on_windows_the_keys_that_install_are_greyed_while_anything_is_on_screen() {
+    fn show_still_opens_the_window_with_something_on_screen() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            let held = "NDI\u{2019}s installer resets this computer\u{2019}s network settings. Install it when nothing is on screen.";
-            // Not installed, a newer one, an update that failed: greyed, with the reason.
+            // An install under way in its window (not an update): the row's Show… opens the
+            // window again, whatever is on screen; only the keys that would open NDI's
+            // installer ask first.
+            let mut download = fresh("show");
+            download.as_installer = Some(true);
+            download.stage = Stage::Fetching;
+            download.set_on_screen(picture());
+            let now = row(&mut download, false);
+            assert_eq!((now.key, now.act), ("Show\u{2026}", Some(Act::Open)));
+            assert!(!asks_first(&download, &now));
+            press_key(&mut download, false);
+            assert_eq!(download.asking, None, "Show\u{2026} never asks");
+            assert_eq!(download.shown_in(), Some(Place::Settings), "the window opens");
+        });
+    }
+
+    const HELD_PICTURE: &str =
+        "NDI\u{2019}s installer resets this computer\u{2019}s network settings. A picture is on screen.";
+
+    /// What a download leaves to install, as NDI's own installer.
+    fn ready() -> super::super::Ready {
+        super::super::Ready {
+            download: std::path::PathBuf::from("/nonexistent/NDI 6 Runtime.exe"),
+            taken: super::super::Taken::Installer,
+            marks: Marks::default(),
+        }
+    }
+
+    /// On Windows, an update downloaded and waiting for Install, with a picture on screen.
+    fn held(name: &str) -> NdiDownload {
+        let mut download = fresh(name);
+        download.as_installer = Some(true);
+        download.installed = installed("6.1.1");
+        download.update = true;
+        download.stage = Stage::Held(Box::new(ready()));
+        download.set_on_screen(picture());
+        download
+    }
+
+    #[test]
+    fn on_windows_only_install_asks_and_the_keys_that_download_never_do() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            // Not installed, a newer one, an update that failed: with a picture on screen they
+            // are as they always are, and never ask; each only opens the window or starts a
+            // download, which waits for Install at its end.
             let mut download = fresh("held");
             download.as_installer = Some(true);
-            download.set_on_screen(true);
+            download.set_on_screen(picture());
             let now = row(&mut download, false);
-            assert_eq!((now.key, now.act, now.under.as_str()), ("Install NDI", None, held));
-            assert!(is_held(&now));
+            assert_eq!((now.key, now.act), ("Install NDI", Some(Act::Open)));
+            assert!(!now.under.contains("on screen") && !asks_first(&download, &now), "{}", now.under);
+            press_key(&mut download, false);
+            assert_eq!(download.asking, None, "Install NDI never asks");
+            assert_eq!(download.shown_in(), Some(Place::Settings), "the window opens at once");
+            assert!(!download.take_clear_asked(), "and nothing is cleared");
+            let mut download = fresh("held-newer");
+            download.as_installer = Some(true);
+            download.set_on_screen(picture());
             download.installed = installed("6.1.1");
             download.checked = Some(Some(Checked { at: 1, newer: true, marks: Marks::default() }));
             let now = row(&mut download, true);
-            assert_eq!((now.key, now.act, now.under.as_str()), ("Install Update", None, held));
+            assert_eq!((now.key, now.act, now.under.as_str()), ("Install Update", Some(Act::Update), ""));
+            assert!(!asks_first(&download, &now));
             download.update = true;
             download.stage = Stage::Failed { problem: Problem::Offline, step: Step::Download };
             let now = row(&mut download, true);
-            assert_eq!((now.key, now.act, now.under.as_str()), ("Try Again", None, held));
-            // Greyed keys do nothing if something asks all the same.
-            download.update(|| {});
-            assert!(matches!(download.stage, Stage::Failed { .. }), "no download starts");
-            download.stage = Stage::Idle;
-            download.update = false;
-            download.begin(|| {});
-            assert!(matches!(download.stage, Stage::Idle), "no download starts");
-            // Checking for a newer one is never held, and the screens clearing brings the key back.
-            download.checked = Some(None);
-            assert_eq!(row(&mut download, true).act, Some(Act::Check));
-            download.checked = Some(Some(Checked { at: 1, newer: true, marks: Marks::default() }));
-            download.set_on_screen(false);
+            assert_eq!((now.key, now.act), ("Try Again", Some(Act::Update)));
+            assert!(!now.under.contains("on screen") && !asks_first(&download, &now), "{}", now.under);
+            // Install, once an update has come down: live, with why it asks first and what is up.
+            let mut download = held("held-install");
             let now = row(&mut download, true);
-            assert_eq!((now.key, now.act, now.under.as_str()), ("Install Update", Some(Act::Update), ""));
-            // On a Mac and Linux, which install into the app's own folder, nothing is held.
+            assert_eq!((now.key, now.act, now.under.as_str()), ("Install", Some(Act::Install), HELD_PICTURE));
+            assert!(asks_first(&download, &now));
+            // Two kinds are both named.
+            download.set_on_screen(picture().with(crate::on_screen::Up::Song));
+            let now = row(&mut download, true);
+            assert!(now.under.ends_with("A song and a picture are on screen."), "{}", now.under);
+            // Pressed, it asks instead of installing.
+            press_key(&mut download, true);
+            let now = row(&mut download, true);
+            assert_eq!(
+                (now.line.as_str(), now.key, now.act),
+                ("Clear the screens and install NDI?", "Clear and Install", Some(Act::ClearFirst))
+            );
+            assert!(now.amber);
+            assert!(matches!(download.stage, Stage::Held(_)), "nothing was opened");
+            // The screens clearing lets the question go, the card in sight or not.
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
+            assert_eq!(download.asking, None);
+            let now = row(&mut download, true);
+            assert_eq!((now.key, now.act), ("Install", Some(Act::Install)));
+            assert_eq!(now.under, install_opens_words());
+            // On a Mac and Linux, which install into the app's own folder, nothing asks.
             let mut own = fresh("not-held");
             own.as_installer = Some(false);
-            own.set_on_screen(true);
-            assert_eq!(row(&mut own, false).act, Some(Act::Open));
+            own.set_on_screen(picture());
+            let now = row(&mut own, false);
+            assert_eq!(now.act, Some(Act::Open));
+            assert!(!now.under.contains("on screen"), "{}", now.under);
+        });
+    }
+
+    #[test]
+    fn the_ask_goes_by_itself_after_a_while_untouched() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut download = held("ask-expires");
+            press_key(&mut download, true);
+            assert_eq!(row(&mut download, true).act, Some(Act::ClearFirst));
+            download.asking = Instant::now().checked_sub(ASK_FOR + Duration::from_secs(1));
+            let now = row(&mut download, true);
+            assert_eq!((now.key, now.act), ("Install", Some(Act::Install)));
+            assert_eq!(download.asking, None);
+            // And with the card out of sight: the next word of what is on screen lets it go.
+            press_key(&mut download, true);
+            download.asking = Instant::now().checked_sub(ASK_FOR + Duration::from_secs(1));
+            download.set_on_screen(picture());
+            assert_eq!(download.asking, None);
+        });
+    }
+
+    #[test]
+    fn clear_and_install_clears_the_screens_then_opens_the_installer_only_once_they_are_clear() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            let click = |download: &mut NdiDownload, words: &str| {
+                super::super::testing::click(&ctx, words, &mut |ui| {
+                    ui.set_width(824.0);
+                    super::rows(ui, download, true);
+                })
+            };
+            // Install with a picture on screen: asks, and Cancel leaves everything as it was.
+            let mut download = held("clear-cancel");
+            assert!(click(&mut download, "Install"), "Install is drawn");
+            assert!(matches!(download.stage, Stage::Held(_)), "nothing opened");
+            assert_eq!(row(&mut download, true).act, Some(Act::ClearFirst));
+            assert!(click(&mut download, "Cancel"), "Cancel is drawn while it asks");
+            assert_eq!(download.asking, None);
+            assert!(!download.take_clear_asked(), "the screens are left as they are");
+            assert!(matches!(download.stage, Stage::Held(_)));
+            // Asked again, and Clear and Install: the window's Clear All is asked for, and
+            // nothing opens until the screens are clear.
+            assert!(click(&mut download, "Install"));
+            assert!(click(&mut download, "Clear and Install"));
+            assert!(download.take_clear_asked(), "the window does its Clear All");
+            assert!(!download.take_clear_asked(), "once");
+            assert!(matches!(download.stage, Stage::Held(_)), "not before the screens are clear");
+            // Cleared: in the same pass of the window's loop, told what is on screen just then,
+            // NDI's installer opens.
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
+            assert_eq!(download.after_clear(|| {}), None, "nothing to tell");
+            assert!(matches!(download.stage, Stage::Installing | Stage::Failed { .. }), "the installer was opened");
+            assert_eq!(download.after_clear(|| {}), None, "once");
+            // Something goes on screen again before that: nothing opens, and the card and the
+            // notices say so.
+            let mut download = held("clear-again");
+            assert!(click(&mut download, "Install"));
+            assert!(click(&mut download, "Clear and Install"));
+            assert!(download.take_clear_asked());
+            download.set_on_screen(picture());
+            assert_eq!(download.after_clear(|| {}), Some(still_on_screen_words()));
+            assert!(matches!(download.stage, Stage::Held(_)), "nothing opened");
+            assert_eq!(download.note, Some(Note::StillOnScreen));
+            // And the next time the screens clear, nothing opens by itself.
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
+            assert_eq!(download.after_clear(|| {}), None);
+            super::super::testing::drawn(&ctx, Vec::new(), &mut |ui| {
+                super::rows(ui, &mut download, true);
+            });
+            assert!(matches!(download.stage, Stage::Held(_)), "it waits for the operator");
+            // Its Clear All not done in time: nothing opens, and that is said too: the screens
+            // were cleared for it.
+            let mut download = held("clear-late");
+            assert!(click(&mut download, "Install"));
+            assert!(click(&mut download, "Clear and Install"));
+            download.after_clear = Instant::now().checked_sub(AFTER_CLEAR_WITHIN + Duration::from_secs(1));
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
+            assert_eq!(download.after_clear(|| {}), Some(not_opened_words()));
+            assert!(matches!(download.stage, Stage::Held(_)));
+            assert_eq!(download.note, Some(Note::NotOpened));
+        });
+    }
+
+    /// The middle of the words `words` the card's rows draw, at `time`.
+    fn place_in_rows(ctx: &egui::Context, download: &mut NdiDownload, time: f64, words: &str) -> egui::Pos2 {
+        let found = super::super::testing::drawn_at(ctx, Some(time), Vec::new(), &mut |ui| {
+            ui.set_width(824.0);
+            super::rows(ui, download, true);
+        });
+        found.iter().find(|(text, _)| text == words).map(|(_, place)| place.center()).expect("the words are drawn")
+    }
+
+    #[test]
+    fn a_double_click_on_install_never_answers_its_question() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            let mut download = held("double");
+            let at = place_in_rows(&ctx, &mut download, 0.0, "Install");
+            let click = |download: &mut NdiDownload, time: f64| {
+                super::super::testing::click_at(&ctx, at, time, &mut |ui| {
+                    ui.set_width(824.0);
+                    super::rows(ui, download, true);
+                });
+            };
+            // The first click asks; the second of a double-click lands on Clear and Install, and
+            // does nothing, nor does one a little slower, past the toolkit's double-click.
+            click(&mut download, 1.0);
+            assert!(download.asking.is_some(), "it asks");
+            click(&mut download, 1.1);
+            click(&mut download, 1.45);
+            assert!(!download.take_clear_asked(), "the screens are left as they are");
+            assert!(download.asking.is_some() && download.after_clear.is_none(), "still asking");
+            // A click of its own, later, answers.
+            click(&mut download, 3.0);
+            assert!(download.take_clear_asked(), "Clear and Install, pressed on its own");
+            // Cancel, double-clicked: the second click lands on Install again, and asks nothing.
+            let mut download = held("double-cancel");
+            let ctx = egui::Context::default();
+            place_in_rows(&ctx, &mut download, 0.0, "Install");
+            assert!(super::super::testing::click(&ctx, "Install", &mut |ui| {
+                ui.set_width(824.0);
+                super::rows(ui, &mut download, true);
+            }));
+            let time = ctx.input(|input| input.time) + 1.0;
+            let cancel = place_in_rows(&ctx, &mut download, time, "Cancel");
+            let click = |download: &mut NdiDownload, time: f64| {
+                super::super::testing::click_at(&ctx, cancel, time, &mut |ui| {
+                    ui.set_width(824.0);
+                    super::rows(ui, download, true);
+                });
+            };
+            click(&mut download, time + 1.0);
+            assert_eq!(download.asking, None, "Cancel");
+            click(&mut download, time + 1.1);
+            assert_eq!(download.asking, None, "nothing asks again");
         });
     }
 
@@ -871,15 +1180,14 @@ mod tests {
                 taken: super::super::Taken::Installer,
                 marks: Marks::default(),
             };
-            let held = "NDI\u{2019}s installer resets this computer\u{2019}s network settings. Install it when nothing is on screen.";
             let mut download = fresh("waits");
             download.as_installer = Some(true);
             download.installed = installed("6.1.1");
             download.update = true;
             download.stage = Stage::Fetching;
             // Something comes on screen while it downloads, and is gone again before it ends.
-            download.set_on_screen(true);
-            download.set_on_screen(false);
+            download.set_on_screen(picture());
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
             download.fetched(ready());
             assert!(matches!(download.stage, Stage::Held(_)), "NDI's installer is not opened");
             // Nothing on screen: Install is live, and says what it does.
@@ -890,14 +1198,14 @@ mod tests {
                 "Install opens NDI\u{2019}s installer. It resets this computer\u{2019}s network settings."
             );
             assert_eq!((now.key, now.amber, now.act), ("Install", true, Some(Act::Install)));
-            // Something on screen: greyed, with why.
-            download.set_on_screen(true);
+            // Something on screen: live, with why it asks first and what is up.
+            download.set_on_screen(picture());
             let now = row(&mut download, true);
-            assert_eq!((now.key, now.act, now.under.as_str()), ("Install", None, held));
+            assert_eq!((now.key, now.act, now.under.as_str()), ("Install", Some(Act::Install), HELD_PICTURE));
             download.install_downloaded(|| {});
-            assert!(matches!(download.stage, Stage::Held(_)), "pressed all the same, nothing opens");
+            assert!(matches!(download.stage, Stage::Held(_)), "asked all the same, nothing opens");
             // The screens clear, between two songs perhaps: nothing opens by itself, however long.
-            download.set_on_screen(false);
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
             for _ in 0..5 {
                 download.poll();
             }
@@ -915,7 +1223,7 @@ mod tests {
         download.installed = installed("6.1.1");
         download.update = true;
         download.stage = Stage::Fetching;
-        download.set_on_screen(false);
+        download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
         download.fetched(super::super::Ready {
             download: std::path::PathBuf::from("/nonexistent/NDI 6 Runtime.exe"),
             taken: super::super::Taken::Installer,
@@ -965,13 +1273,28 @@ mod tests {
                         download.stage = Stage::Failed { problem, step: Step::Download };
                         heights.push(("failed", height(&mut download, true)));
                     }
-                    // Windows, with something on screen.
+                    // Windows, with something on screen: the longest saying of it under Install,
+                    // and asking.
                     download.as_installer = Some(true);
-                    download.set_on_screen(true);
-                    heights.push(("failed, held", height(&mut download, true)));
-                    download.stage = Stage::Idle;
-                    download.update = false;
-                    heights.push(("newer, held", height(&mut download, true)));
+                    let longest = crate::on_screen::OnScreen::every_wording()
+                        .into_iter()
+                        .max_by_key(|up| up.words().chars().count())
+                        .expect("a wording");
+                    for up in [picture(), longest] {
+                        download.set_on_screen(up);
+                        download.update = true;
+                        download.stage = Stage::Failed { problem: Problem::Blocked, step: Step::Download };
+                        heights.push(("failed, held", height(&mut download, true)));
+                        download.stage = Stage::Held(Box::new(ready()));
+                        heights.push(("downloaded, held", height(&mut download, true)));
+                        press_key(&mut download, true);
+                        heights.push(("downloaded, asking", height(&mut download, true)));
+                        download.asking = None;
+                        download.stage = Stage::Idle;
+                        download.update = false;
+                        heights.push(("newer, held", height(&mut download, true)));
+                        heights.push(("not installed, held", height(&mut download, false)));
+                    }
                     let first = heights[0].1;
                     assert!(
                         heights.iter().all(|(_, tall)| (tall - first).abs() < 0.5),

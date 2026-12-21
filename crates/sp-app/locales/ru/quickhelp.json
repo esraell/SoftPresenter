@@ -113,6 +113,8 @@
   "quickhelp.ndi.install": "Установить скачанный NDI.",
   "quickhelp.ndi.page": "Открыть страницу загрузки NDI в браузере.",
   "quickhelp.ndi.stop_waiting": "Перестать ждать установщик NDI и закрыть это окно.",
+  "quickhelp.ndi.keep_screens": "Оставить экраны как есть. Ничего не установится.",
+  "quickhelp.ndi.clear_install": "Очистить экраны и установить скачанный NDI.",
   "quickhelp.new.presentation": "Выбрать файл презентации или PDF, из которого получатся слайды.",
   "quickhelp.new.pictures": "Выбрать картинки: вместе они станут одной презентацией.",
   "quickhelp.new.cancel": "Закрыть это окно, ничего не создавая.",
@@ -239,5 +241,7 @@
   "quickhelp.remote.overlays.local": "Отдавать страницы оверлеев только этому компьютеру.",
   "quickhelp.remote.overlays.pair.close": "Закрыть привязку: код перестанет действовать.",
   "quickhelp.remote.overlays.pair": "Показать код, который вводят в источнике «Браузер» на другом компьютере.",
-  "quickhelp.remote.overlays.copy": "Скопировать адрес, чтобы открыть его в браузере."
+  "quickhelp.remote.overlays.copy": "Скопировать адрес, чтобы открыть его в браузере.",
+  "quickhelp.about.clear_install": "Очистить экраны, установить новую версию и снова запустить SoftPresenter.",
+  "quickhelp.about.keep_screens": "Оставить экраны как есть. Ничего не перезапустится."
 }
