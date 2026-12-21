@@ -4043,7 +4043,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   English.
 - **The page keeps its own open item and picks**, so two computers never fight over the
   window's: it names the item each time (`next --aim ITEM`, `go --aim ITEM SLIDE`), and the
-  window's open item, picks and chosen song stay as they are.
+  window's open item, picks and chosen song stay as they are. The page's open item follows the
+  item on screen, whoever put it there (this page, another, the window, `sp`, or Next going on
+  into the next song with Continuous on), also when the page connects or connects again, so its
+  Next and Previous always move what the audience sees. An item opened on the page that isn't on
+  screen is lined up: it stays open until it goes on screen, is taken out of the playlist, or
+  another is opened (and through a break in the connection, if the show is still on the item it
+  was on). When the open item is taken out, the one on screen is open instead; with nothing of
+  the playlist on screen none is, and the page's Next is the window's own. It is the window's own
+  too while a verse of the Bible page or a song from a library is on screen and nothing is lined
+  up, so at its end Next stays there instead of starting again the song sung before it (while the
+  window isn't being drawn, minimised say, it still starts it). A Next pressed before the one
+  before it shows waits for it, and a slide tapped, a Clear or an item opened after it drops it.
 - **What it is sent**: the whole state when it connects, then only what changed, about twenty
   times a second at most (and once more for each command) and nothing while nothing changes,
   each change with a version number, so a page that reconnects is sent exactly what it missed.

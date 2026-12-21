@@ -8796,6 +8796,125 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     (page, socket, name, token.to_owned())
 }
 
+/// A page that aims each command as the served page does (its `remoteOpen`): at the item on screen,
+/// as the change after its last command said, unless an item was opened on it since.
+struct AimingPage<'p> {
+    page: &'p remote::Page,
+    socket: remote::Socket,
+    /// The parts it was sent, the newest of each.
+    parts: serde_json::Value,
+    id: u64,
+}
+
+impl AimingPage<'_> {
+    fn new<'p>(page: &'p remote::Page, token: &str) -> AimingPage<'p> {
+        let mut socket = page.socket(token);
+        page.send(&mut socket, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut socket, "snapshot");
+        AimingPage { page, socket, parts: snapshot["parts"].clone(), id: 0 }
+    }
+
+    /// The id of item `number` (from 1) of the playlist in front.
+    fn uid(&self, number: u64) -> String {
+        let items = self.parts["playlist"]["items"].as_array().expect("the playlist's items");
+        let item = items.iter().find(|item| item["item"] == number).expect("the item");
+        item["uid"].as_str().expect("the item's id").to_owned()
+    }
+
+    /// The number of the item on screen.
+    fn on_screen(&self) -> u64 {
+        self.parts["live"]["live_item"].as_u64().expect("an item on screen")
+    }
+
+    /// What is on screen, as "Alpha 1".
+    fn shown(&self) -> String {
+        let live = &self.parts["live"]["live"];
+        format!("{} {}", live["song"].as_str().unwrap_or("-"), live["slide"])
+    }
+
+    /// Sends a command and reads on until what it did has come: its reply, and the change of what is
+    /// on screen (there is none when the reply says an end was reached).
+    fn send(&mut self, args: &[&str]) -> serde_json::Value {
+        self.id += 1;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": self.id, "args": args}));
+        let (before, mut reply) = (self.shown(), None);
+        for _ in 0..500 {
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "reply" && message["id"] == self.id {
+                assert_eq!(message["reply"]["ok"], true, "{args:?}: {message}");
+                reply = Some(message["reply"].clone());
+            } else if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+            if let Some(reply) = reply.take_if(|reply| reply["data"]["at_end"] == true || self.shown() != before) {
+                return reply;
+            }
+        }
+        panic!("nothing came of {args:?}");
+    }
+}
+
+/// Continuous carries a page's Next through a whole playlist, and Previous back through it. The page
+/// used to stay aimed at the first song, so at the end of the second one Next began the first again.
+#[test]
+fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
+    let Some(run) = Run::new("next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Alpha", "Beta", "Gamma"] {
+        copy.ok(&["song", "new", title, "--words", &format!("{title} one\n\n{title} two")]);
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+
+    // Alpha's first slide is tapped, and Next pressed to the end of the playlist and past it.
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+    let mut seen = vec![phone.shown()];
+    for _ in 0..6 {
+        let reply = phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+        assert_eq!(reply["data"]["at_end"] == true, seen.len() == 6, "{seen:?}: {reply}");
+        if reply["data"]["at_end"] != true {
+            seen.push(phone.shown());
+        }
+    }
+    assert_eq!(seen, ["Alpha 1", "Alpha 2", "Beta 1", "Beta 2", "Gamma 1", "Gamma 2"]);
+    let live = copy.status()["live"].clone();
+    assert_eq!((&live["song"], &live["slide"]), (&"Gamma".into(), &2.into()), "the end stays on screen");
+    for back in ["Gamma 1", "Beta 2", "Beta 1", "Alpha 2", "Alpha 1"] {
+        phone.send(&["previous", "--aim", &phone.uid(phone.on_screen())]);
+        assert_eq!(phone.shown(), back);
+    }
+
+    // The computer moves the show: the page hears of it and its next Next goes on from there.
+    copy.ok(&["playlist", "go", "2", "1"]);
+    while phone.shown() != "Beta 1" {
+        let change = page.receive_type(&mut phone.socket, "change");
+        for (part, value) in change["parts"].as_object().into_iter().flatten() {
+            phone.parts[part] = value.clone();
+        }
+    }
+    phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+    assert_eq!(phone.shown(), "Beta 2");
+
+    // An item opened on the page is lined up: Next starts it, and goes on in it from then on.
+    phone.send(&["next", "--aim", &phone.uid(1)]);
+    assert_eq!(phone.shown(), "Alpha 1");
+    phone.send(&["next", "--aim", &phone.uid(phone.on_screen())]);
+    assert_eq!(phone.shown(), "Alpha 2");
+
+    // A page that connects now is told which item is on screen, so it can open that one.
+    copy.ok(&["playlist", "go", "3", "1"]);
+    let late = AimingPage::new(&page, &token);
+    assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };

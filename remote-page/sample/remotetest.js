@@ -251,6 +251,146 @@
     REMOTE.socket.close(4000); await wait(60); ok('disconnected at the computer, the line has its Connect Again key', !q('#rmAway').hidden && !q('#rmAway [data-a="remoteAgain"]').hidden);
     click('remoteAgain'); ok('which connects', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden));
   });
+  await run('Next follows what is on screen, wherever it was put there from (20 December)', async () => {
+    // The owner's rule (25 November): Next always moves what the audience sees; opening an item only lines it up; putting one
+    // of its slides on screen makes Next move it from then on. The sample has its song on screen as the playlist's first song,
+    // so a page that opened the first song whatever was up passed every check above; here another item is on screen. The app
+    // is played by hand: Next, Previous, go and Clear are answered here, and what the app would show then comes as its change.
+    const F = window.REMOTE_FIXTURE, snap0 = F.snapshot, P0 = JSON.parse(JSON.stringify(snap0.parts));
+    const items = [...P0.playlist.items, { ...P0.playlist.items[1], item: 7, uid: 'a1b2c3d4-0000-4000-8000-0000000000a7' }];      // Harbour Lights twice
+    const pl = (list, rev, live) => ({ ...P0.playlist, rev, items: list, live_item: live }), pls = rev => (P0.playlists || []).map(p => p.front ? { ...p, rev } : p);      // both parts carry the front playlist's rev
+    const uid = n => items.find(i => i.item === n).uid, kid = n => 'ru' + uid(n);
+    const liveOf = (n, slide, list) => { const i = n && list.find(x => x.item === n);
+      return { ...P0.live, continuous: true, live_item: i ? n : null, live: i ? { ...P0.live.live, id: i.id || null, song: i.title, kind: i.kind, number: i.number || null, slide, slides: 2, words: `${i.title} ${slide}` } : null }; };
+    let list = items, rev = 'f1'; const smooth = state.smooth; state.smooth = false;      // a glide still running from an item opened here would move the slides after
+    const show = (n, slide = 1) => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: liveOf(n, slide, list), playlist: pl(list, rev, n || null), playlists: pls(rev) } });
+    const take = (gone, n, slide = 1) => { list = list.filter(i => !gone.includes(i.uid)).map((i, at) => ({ ...i, item: at + 1 })); rev = rev + 'x';      // taken out at the computer: the rest renumbered
+      const at = n && list.find(i => i.uid === n); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: liveOf(at ? at.item : null, slide, list), playlist: pl(list, rev, at ? at.item : null), playlists: pls(rev) } }); };
+    const said = [], waiting = [];
+    const hold = () => { const sock = REMOTE.socket, send = sock.send.bind(sock);
+      sock.send = text => { const m = JSON.parse(text); if (m.type === 'command' && ['next', 'previous', 'go', 'clear'].includes(m.args[0])) { said.push(m.args.join(' ')); waiting.push(m.id); return; } send(text); }; };
+    const answer = () => { while (waiting.length) remoteTake({ type: 'reply', id: waiting.shift(), reply: { ok: true, text: '' } }); };
+    const press = async (dir = 1) => { const i = said.length; REMOTE.lastStep = 0; step(dir); await wait(5); return said.slice(i).join(' | '); };
+    const settle = async (n, slide) => { answer(); await wait(5); show(n, slide); await wait(5); };      // the app's reply, then its change
+    const joinWith = async n => { emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, playlist: pl(list, rev, n), playlists: pls(rev), live: liveOf(n, 1, list) } }); render(); await until(() => !REMOTE.waiting.size); };      // the page's first reads answered, or a press is refused as busy
+    hold(); answer();
+    // Morning Hills and the second Harbour Lights with slides too (the sample reads only the first song's)
+    await joinWith(null); { const two = byId(DOC.songs, playlist().items.find(i => i.uid === uid(2)).song).slides; for (const n of [3, 7]) REMOTE.slides.set(playlist().items.find(i => i.uid === uid(n)).song, { slides: clone(two) }); }
+
+    await joinWith(null);
+    ok('connecting with nothing on screen opens the first song, as before', state.openItem === kid(2));
+    await joinWith(3);
+    ok('connecting with a later item on screen opens that item, not the first song', state.openItem === kid(3));
+    ok('and its first Next is aimed at it', await press() === `next --aim ${uid(3)}`); await settle(3, 2);
+
+    show(2, 2);
+    ok('the show moved elsewhere (another page, the computer, sp): the open item follows it', state.openItem === kid(2));
+    ok('Next at the end of a song, Continuous on, is aimed at it', await press() === `next --aim ${uid(2)}`); await settle(3, 1);      // the app goes on into Morning Hills
+    ok('the song Continuous went on into is open', state.openItem === kid(3));
+    ok('so the next Next goes on in it, never back to the song before', await press() === `next --aim ${uid(3)}`); await settle(3, 2);
+    ok('Previous likewise', await press(-1) === `previous --aim ${uid(3)}`); await settle(3, 1);
+
+    show(2, 2); let s1 = await press(), s2 = await press();
+    ok('a Next pressed before the app has answered the one before waits for it', s1 === `next --aim ${uid(2)}` && s2 === '');
+    answer(); await wait(5); show(3, 1); await wait(20);
+    ok('and goes once it has, aimed at what is on screen then', said[said.length - 1] === `next --aim ${uid(3)}`); await settle(3, 2);
+    // one that waits is dropped by whatever is pressed after it: sent later, it would move past the slide tapped, or put words up after a Clear
+    { show(2, 1); await press(); await press(); let i = said.length; go(kid(3), 0); await wait(5); answer(); await wait(5); show(3, 1); await wait(20);
+      ok('a slide tapped while a Next waits is where the show stays', said.slice(i).join(' | ') === `go --aim ${uid(3)} 1`);
+      answer(); show(2, 1); await wait(20); await press(); await press(); i = said.length; clear(); await wait(5); answer(); await wait(5); show(3, 1); await wait(20);
+      ok('and after Clear nothing is put up by a Next that was waiting', said.slice(i).join(' | ') === 'clear all'); answer(); show(2, 1); await wait(20);
+      await press(); await press(); i = said.length; A.openItem([kid(4)]); answer(); await wait(5); show(2, 2); await wait(20);
+      ok('nor is an item opened meanwhile started by it: it is only lined up', said.length === i && state.openItem === kid(4)); A.openItem([kid(2)]); show(3, 2); await wait(20); }
+    // a change that says nothing of the screen (a timer running) is not the step's own
+    { show(2, 2); await press(); await press(); const i = said.length; answer(); await wait(5);
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { timers: REMOTE.parts.timers } }); await wait(20);
+      ok('a timer’s change between the answer and the slide does not let a waiting Next go early', said.length === i);
+      show(3, 1); await wait(20); ok('the slide’s own does', said.slice(i).join() === `next --aim ${uid(3)}`); await settle(3, 2); }
+
+    { show(2, 2); const i = said.length; go(kid(3), 0); await wait(5);
+      ok('a slide tapped is a go aimed at its item, and that item is open at once', said[i] === `go --aim ${uid(3)} 1` && state.openItem === kid(3));
+      ok('so a Next pressed before the app answers is aimed at it too', await press() === `next --aim ${uid(3)}`); await settle(3, 2); }
+
+    show(2, 1); A.openItem([kid(4)]);
+    ok('opening an item lines it up', state.openItem === kid(4));
+    show(2, 2); ok('it stays lined up while the show runs on elsewhere', state.openItem === kid(4));
+    ok('Next starts it', await press() === `next --aim ${uid(4)}`); await settle(4, 1);
+    show(3, 1); ok('once it has been on screen, the open item follows the show again', state.openItem === kid(3));
+
+    show(2, 1); A.openItem([kid(5)]);
+    ok('a picture lined up: Next shows it', await press() === `next --aim ${uid(5)}`); answer(); await wait(5);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: { ...(P0.media || {}), showing: { id: DOC.media[0].id } } } }); await wait(5);
+    ok('once it is up, Next moves the slide on screen again, not the picture', state.openItem === kid(2) && await press() === `next --aim ${uid(2)}`); await settle(2, 2);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } });
+
+    show(7, 1); A.openItem([kid(3)]); take([uid(3)], uid(7));
+    ok('the open item taken out at the computer: the item on screen opens in its place', state.openItem === kid(7));
+    show(null); A.openItem([kid(4)]); take([uid(4)], null);
+    ok('taken out with nothing of the playlist on screen: nothing is open, not the first song', state.openItem === null);
+    ok('and Next is the computer’s own, aimed at nothing', await press() === 'next'); answer(); await wait(5);
+    A.openItem([kid(7)]); take([uid(7)], null);
+    ok('a song the playlist has twice: its other copy is not opened for it', state.openItem === null);
+
+    list = items; rev = 'f2'; show(7, 1);
+    ok('put back: the item on screen is open', state.openItem === kid(7));
+    { const box = $('slides'), tab = state.phTab, src = JSON.stringify(state.src); if (box) box.scrollTop = 60; const top = box ? box.scrollTop : 0;
+      state.itemPick = [kid(4)]; setCue(kid(2), 1); const cue = JSON.stringify(state.cue);
+      show(2, 1); await wait(30);
+      ok('following moves no scroll (past the two pixels of the open item’s mark), tab or view, and keeps the picks and the cue', state.openItem === kid(2) && (!box || Math.abs(box.scrollTop - top) <= 2) && state.phTab === tab && JSON.stringify(state.src) === src && JSON.stringify(state.itemPick) === JSON.stringify([kid(4)]) && JSON.stringify(state.cue) === cue);
+      state.cue = null; state.itemPick = []; render(); }
+
+    { const i = said.length; key('Enter'); await wait(5);
+      ok('Enter puts the open item on from its first slide: the one on screen, followed', said[i] === `go --aim ${uid(2)} 1`); await settle(2, 1); }
+    const pad = q('.phr-next'); if (pad) { const i = said.length; REMOTE.lastStep = 0; click(pad); await wait(5);
+      ok('the phone’s Next pad is aimed at it too', said[i] === `next --aim ${uid(2)}`); await settle(2, 2); }
+
+    // the pad names no slide here (the app decides what Next does), so it can't name a wrong one; it stays a key that can be pressed
+    const padBare = async () => { await wait(20); const p = q('.phr-next'); return !p || (p.querySelector('.cap').textContent === 'Next' && !p.querySelector('.phr-words').textContent && !p.disabled); };
+    { const got = []; show(3, 2); got.push(await padBare()); A.openItem([kid(4)]); got.push(await padBare()); A.openItem([kid(3)]);      // followed; another lined up
+      take([uid(3)], null); got.push(state.openItem === null && await padBare()); list = items; rev = 'f3'; show(2, 1);      // nothing open
+      ok('the phone’s Next pad names no slide it might not show: followed, lined up, with nothing open', got.every(Boolean)); }
+
+    // something the playlist doesn't have is on screen: a song of the library, a verse of the Bible page
+    { const outside = (slide = 1) => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(null, 1, list), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide, slides: 2, words: 'For God so loved' } } } });
+      show(2, 1); outside();
+      ok('something from outside the playlist on screen: the open item keeps its place in the list', state.openItem === kid(2));
+      ok('and Next is the computer’s own, so its end never starts again the song sung before it', await press() === 'next'); answer(); await wait(5); outside(2); await wait(5);
+      ok('Previous likewise', await press(-1) === 'previous'); answer(); await wait(5); outside(1); await wait(5);
+      A.openItem([kid(3)]); ok('an item opened meanwhile is what comes after it: Next is aimed at that', await press() === `next --aim ${uid(3)}`); answer(); await wait(5); outside(2); await wait(5);
+      ok('it stays lined up while the other goes on', state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 1);
+      show(2, 1); outside(); show(2, 2); ok('back in the playlist, Next moves the item on screen again', await press() === `next --aim ${uid(2)}`); await settle(2, 2);
+      // a slide of a library's song put on screen from here
+      const lib = async () => { click('src:lib,all'); await until(() => !!REMOTE.library && !!decks()[0] && !!decks()[0].slides.length); const i = said.length; go(decks()[0].key, 0); await wait(5); return said[i]; };
+      show(2, 1); ok('a library’s slide tapped is a go for its song, and a Next at once after it is not aimed at the item before', /^go [0-9a-f-]{36} 1$/.test(await lib() || '') && await press() === 'next'); answer(); await wait(5); outside(2); await wait(5); click(`src:pl,${frontPl().id}`);
+      ok('nor does the pad at the end of something from outside the playlist', REMOTE.away === true && await padBare());
+      show(2, 1); A.openItem([kid(3)]); await lib(); const kept = state.openItem === kid(3); answer(); await wait(5); outside();
+      ok('and an item lined up before it stays lined up: Next is aimed at that', kept && state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 1); click(`src:pl,${frontPl().id}`);
+      // the find box
+      show(2, 1); A.findSong([frontPl().items.find(i => i.id === kid(3)).song]); show(2, 2); ok('a song found in the playlist is lined up as one opened', state.openItem === kid(3)); A.openItem([kid(2)]); }
+
+    show(7, 1); click('src:lib,all'); await until(() => !!REMOTE.library);
+    ok('with All Songs listed, Next is still aimed at the playlist’s open item, never at the computer’s', await press() === `next --aim ${uid(7)}`); await settle(7, 2);
+    click(`src:pl,${frontPl().id}`);
+    ok('and back to the playlist, its open item is the one it had, not its first song', state.src.type === 'pl' && state.openItem === kid(7));
+
+    A.openItem([kid(3)]); show(2, 1);
+    F.snapshot = { ...snap0, parts: { ...P0, playlist: pl(list, rev, 2), playlists: pls(rev), live: liveOf(2, 1, list) } };
+    REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); hold();
+    ok('a short reconnect keeps an item lined up here', state.openItem === kid(3));
+    // a page that resumes is sent a change with what it missed, not a snapshot
+    const back = async message => { F.snapshot = message; REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(30); hold(); };
+    await back({ type: 'change', version: REMOTE.version + 1, parts: { live: liveOf(7, 1, list), playlist: pl(list, rev, 7), playlists: pls(rev) } });
+    ok('but not when the show went to another item meanwhile: it may have been up already, and Next would start it again', state.openItem === kid(7) && await press() === `next --aim ${uid(7)}`); await settle(7, 2);
+    A.openItem([kid(3)]); await back({ type: 'change', version: REMOTE.version, parts: {} }); show(2, 1);
+    ok('with nothing missed, it is kept, also when the show goes elsewhere later', state.openItem === kid(3));
+    show(2, 1); A.openItem([kid(3)]); await back({ type: 'change', version: REMOTE.version + 1, parts: { live: liveOf(7, 1, list), playlist: pl(list, rev, 7), playlists: pls(rev) } });
+    ok('nor when it went to the same song’s other place in the playlist meanwhile', state.openItem === kid(7)); show(2, 1);
+    A.openItem([kid(2)]); F.snapshot = { ...snap0, parts: { ...P0, playlist: pl(list, rev, 7), playlists: pls(rev), live: liveOf(7, 1, list) } };
+    REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); hold();
+    ok('and one that reconnects after the show moved on opens what is on screen now', state.openItem === kid(7));
+
+    state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));

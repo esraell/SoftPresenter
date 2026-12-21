@@ -972,6 +972,33 @@ act "on the open item" are told which item:
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
 
+Which item is open is the page's to keep right: aimed at the item before, a Next starts that one
+again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
+up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`:
+
+- The open item is the one on screen (`live_item`), whoever put it there: this page, another, the
+  window, `sp`, or Next going on into the next song with Continuous on. So take it from every
+  change, and from the snapshot on connecting, never the playlist's first song while something is
+  on screen. (On connecting with nothing on screen and nothing open, the first song opens.)
+- An item opened on the page that isn't on screen is lined up: it stays the open one, whatever
+  else the show does, until it goes on screen, is taken out of the playlist, or another is
+  opened. A slide of an item put on screen from the page opens that item at once, before the
+  reply. A connection lost and made again keeps it lined up only while the show is still on the
+  item it was on: if the show has moved on, the lined-up item may have been up already.
+- When the open item is taken out, the one on screen is open instead. With nothing of this
+  playlist on screen none is, and Next is sent with no `--aim`: the computer's own Next, which
+  goes by what is open in its window.
+- While something from outside the playlist is on screen (a verse of the Bible page, a library's
+  song) and nothing is lined up, the open item keeps its place in the list but Next is sent with
+  no `--aim`. Aimed at it, a Next at the end of the verse starts again the song sung before it;
+  the computer's own stays there. (Not while its window isn't being drawn, minimised say: its
+  open item is then out of date, and its Next starts that one.) With an item lined up, Next is
+  aimed at it: the verse goes on, and that item comes after it.
+- A second Next waits for the first one's change (it comes right after the reply), so that it is
+  aimed at what is on screen by then; a press of anything else drops it.
+- Following changes what Next is aimed at, not what the page shows: it never scrolls, changes the
+  tab, or drops picks or the cue.
+
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows; from a
 page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
@@ -1161,8 +1188,9 @@ NDI receivers, DeckLink devices with the formats each can key).
 3. Replace parts whole on `snapshot` and `change`; draw from them. Speak `app.language`
    (`window.SP_LANGUAGE` until the first snapshot), switching with the change that brings a new
    one, and show `label || name` for a name with `built_in`.
-4. Keep the open item, picks and cue in the page; send `--aim ITEM --rev REV` with Next and
-   Previous, and `go --aim ITEM SLIDE` for Enter and clicks.
+4. Keep the open item, picks and cue in the page, the open item following what is on screen (see
+   "The page's own state"); send `--aim UID` with Next and Previous, and `go --aim UID SLIDE` for
+   Enter and clicks.
 5. Send every action as a command with an id; show `reply.text` (always the app's words) when
    `ok` is false.
 6. Compute times from `started_at` and `now` (never poll for them).

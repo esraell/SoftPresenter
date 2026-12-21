@@ -50,7 +50,7 @@ function remoteConnect() {
   ws.addEventListener('close', e => {
     if (REMOTE.socket !== ws) return;
     for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected.' });
-    REMOTE.waiting.clear(); REMOTE.socket = null;
+    REMOTE.waiting.clear(); REMOTE.socket = null; REMOTE.left = remoteItemUp();
     if (e.code === 4401) { REMOTE.status = 'off'; return location.replace('/login'); }      // signed out: the device was forgotten, or the password changed
     if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
     REMOTE.status = 'lost'; renderTop();
@@ -61,9 +61,9 @@ function remoteConnect() {
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') REMOTE.offset = m.now - Date.now();
-  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
+  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
-  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
+  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
@@ -89,6 +89,7 @@ function remotePicture(blob) {
 // An ok reply shows nothing, an end reached (`"at_end": true`) among them: the owner wants nothing said there.
 function remoteSend(args, quiet) {
   REMOTE.sent.push(args);
+  if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
@@ -102,7 +103,7 @@ function remoteSend(args, quiet) {
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
@@ -141,14 +142,16 @@ function remoteApply(all, changed = []) {
   if (has('playlist') || has('playlists') || has('bin') || has('library')) remotePlaylists();
   if (has('notices')) remoteNotices();
   remoteLive();
+  remoteOpen(all ? 'connected' : '');
   remoteTimes();
   fixState(); render();
+  if (REMOTE.stepped && (has('live') || has('media'))) REMOTE.stepped();
 }
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
   const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
-    const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev }; })();
+    const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
   const item = i => {
     const uid = okId(i.uid) ? i.uid : null, id = uid ? 'ru' + uid : 'ri' + (Number(i.item) | 0), base = { id, num: Number(i.item) | 0, uid };      // an item's own id, kept across moves
     if (i.kind === 'header') return { ...base, kind: 'header', name: i.title };
@@ -174,12 +177,42 @@ function remotePlaylists() {
   const f = DOC.playlists.find(p => p.front) || DOC.playlists[0];
   if (was && was.rev !== front.rev) {      // reordered, added to or taken from elsewhere: the open item is found again by what it is
     const same = it => { const so = it.song && songs.get(it.song); return it.kind === was.kind && (so ? (was.appId ? so.appId === was.appId : so.title === was.title) : (it.name || '') === was.title); };
-    const now = frontItems.find(i => i.id === state.openItem); if (!now || !same(now)) { const found = frontItems.find(same); state.openItem = found ? found.id : null; }
+    // An item with an id of its own is found by it or has gone; another copy of its song is not the one that was open.
+    const now = frontItems.find(i => i.id === state.openItem); if (!now || (!was.uid && !same(now))) { const found = !was.uid && frontItems.find(same); state.openItem = found ? found.id : null; }
     state.itemPick = []; state.cue = null;
   }
   const onAll = state.src.type === 'lib' && (state.src.id === 'all' || DOC.libraries.some(l => l.id === state.src.id));      // All Songs or a library stays open; anything else goes back to the playlist in front
   if (!onAll && (state.src.type !== 'pl' || !byId(DOC.playlists, state.src.id) || !byId(DOC.playlists, state.src.id).front)) state.src = { type: 'pl', id: f.id };
-  if (!f.items.some(i => i.id === state.openItem)) state.openItem = (f.items.find(i => i.kind === 'song') || f.items[0] || {}).id || null;
+  remoteOpen();
+}
+// What is on screen: the item's own id, or the song's
+const remoteItemUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live, it = Number.isInteger(L.live_item) && ((P.playlist || {}).items || []).find(i => i.item === L.live_item);
+  return on ? (it && it.uid) || on.id || on.song : null; };
+// The app's first word after a break: when the show has gone to another item meanwhile, the one lined up here may have been up
+// already, and Next would start it again.
+function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !== remoteItemUp()) REMOTE.lined = false; REMOTE.left = undefined; }
+// The page's open item, decided here and nowhere else (the owner, 25 November: Next always moves what the audience sees;
+// opening an item only lines it up; putting one of its slides on screen makes Next move it from then on). It follows the item
+// of the playlist in front that is on screen, whoever put it there: this page, another, the computer, `sp`, or Continuous.
+// One opened here that isn't on screen is lined up: it stays open until it goes on screen (a picture or video shown, a media
+// playlist playing), is taken out, or another is opened. With the open item gone and nothing of this playlist on screen,
+// nothing is open, and Next is a plain `next`: the computer's own, from what is open there. The same while something from
+// outside the playlist is on screen (a verse of the Bible page, a library's song) with nothing lined up (REMOTE.away): the
+// open item keeps its place in the list, but aimed at it, a Next at the end of the verse starts again the song sung before.
+// The computer's stays there (not while its window isn't drawn, minimised say: what is open there is then out of date).
+// A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
+// `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
+// 'connected' (a snapshot; with nothing on screen and nothing open, the first song opens, as before).
+function remoteOpen(why) {
+  const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
+  const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
+  const up = i => !!i && (i === live || (i.kind === 'media' && !!M.showing && i.media === M.showing.id) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
+  if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
+  if (!at(state.openItem)) state.openItem = null;
+  if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
+  if (live && !REMOTE.lined) state.openItem = live.id;
+  else if (!state.openItem && why === 'connected' && !on) state.openItem = (items.find(i => i.kind === 'song') || items[0] || {}).id || null;
+  REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
 function remoteNotices() {
   const list = REMOTE.parts.notices || [];
@@ -289,6 +322,7 @@ remoteWrapA('audio', (orig, [what, n]) => { const a = state.audio, pl = audioPl(
 // a slider is sent once it has settled, not at every step of a drag
 // (wrapped when the page starts as a remote: the sliders' own handlers are defined after this file)
 function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = true;
+  remoteWrapA('findSong', (orig, a) => { orig(a); if (state.src.type === 'pl') remoteOpen('opened'); });      // a song found in the playlist is lined up as one opened (defined after this file too)
   const later = {}, settle = (k, f) => { clearTimeout(later[k]); later[k] = setTimeout(f, 250); }, seek = TYPED.seek, vseek = TYPED.vseek, volume = TYPED.volume, cross = C.crossfade;
   TYPED.seek = v => { if (!REMOTE.on) return seek(v); state.audio.pos = +v; paintAudio(); settle('seek', () => remoteSend(['audio', 'seek', String(Math.round(+v))])); };
   TYPED.vseek = v => {
@@ -356,25 +390,38 @@ function remotePump() {
 function remoteWrap(name, fn) { const orig = window[name]; window[name] = function (...a) { return REMOTE.on ? fn(orig, ...a) : orig(...a); }; }
 function remoteWrapA(name, fn) { const orig = A[name]; if (!orig) return; A[name] = function (...a) { return REMOTE.on ? fn(orig, ...a) : orig(...a); }; }
 const frontPl = () => DOC.playlists.find(p => p.front) || DOC.playlists[0];
-const aimOf = key => { const d = deckByKey(key), p = frontPl(); if (!(d && d.item && state.src.type === 'pl' && playlist() === p)) return null;
-  return d.item.uid ? ['--aim', d.item.uid] : d.item.num ? ['--aim', d.item.num, '--rev', REMOTE.parts.playlist ? REMOTE.parts.playlist.rev : ''] : null; };
+// An item of the playlist in front, whatever the page lists: with All Songs or a library listed too, Next is aimed at the
+// page's open item, never left to be the computer's.
+const aimOf = key => { const it = ((frontPl() || {}).items || []).find(i => i.id === key); if (!it) return null;
+  return it.uid ? ['--aim', it.uid] : it.num ? ['--aim', it.num, '--rev', REMOTE.parts.playlist ? REMOTE.parts.playlist.rev : ''] : null; };
 remoteWrap('go', (orig, key, q, s) => {
   const d = deckByKey(key); if (!d || !d.slides) return;
   if (q == null) q = d.seq.indexOf(s);
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
   const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
   state.cue = null;
-  if (aim) return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]);
-  if (d.song && (d.song.appId || d.song.num)) return remoteSend(['go', d.song.appId || d.song.num, ...n]);
+  // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)
+  if (aim) { state.openItem = key; remoteOpen('opened'); return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]); }
+  if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]); }
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir) => {
   if (cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
+  // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
+  // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
+  // past a slide tapped since, or put words up after a Clear.
+  if (REMOTE.stepping) { REMOTE.stepAgain = dir; return; }
   REMOTE.lastStep = Date.now();
-  const aim = aimOf(state.openItem);
-  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]);
+  const aim = REMOTE.away ? null : aimOf(state.openItem), up = remoteUp();
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (again) { REMOTE.lastStep = 0; step(again); } };
+  REMOTE.stepping = done;
+  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]).then(r => {
+    if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
+    REMOTE.stepped = done; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply); if none does, nothing it did shows
 });
+// What the audience sees of the slides and pictures, as far as a step can change it
+const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
@@ -428,10 +475,13 @@ remoteWrapA('notesOpen', orig => { const closing = state.notesOpen; orig([]); if
 remoteWrapA('notesClear', () => remoteSend(['notices', 'clear']));
 remoteWrapA('undo', () => refuse('Undo for changes made from here comes with the next step. Use Undo at the computer.'));
 remoteWrapA('redo', () => refuse('Undo for changes made from here comes with the next step. Use Undo at the computer.'));
+// Opening an item here lines it up, unless it is the one on screen (remoteOpen); a ⌘- or Shift-click only picks it
+remoteWrapA('openItem', (orig, a, el, ev) => { orig(a, el, ev); if (!(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey))) remoteOpen('opened'); });
 // another playlist: the app runs from the one in front, so choosing one here puts it in front there too
 remoteWrapA('src', (orig, [type, id]) => { if (type === 'lib' && id === 'all') { orig([type, id]); if (!REMOTE.library) remoteFetchSongs(); return; }
   if (type === 'lib') { const l = byId(DOC.libraries, id); if (!l) return; orig([type, id]); if (!REMOTE.libs[l.name]) remoteFetchLibrary(l.name); return; }
-  const p = byId(DOC.playlists, id); if (!p || p.front) return orig([type, id]);
+  const p = byId(DOC.playlists, id); if (!p) return orig([type, id]);
+  if (p.front) { const open = state.openItem; orig([type, id]); state.openItem = open; remoteOpen(); return render(); }      // back to the playlist in front from All Songs or a library: its open item is the one it had, not its first song
   const args = Number.isSafeInteger(p.num) && okId(p.orderRev) ? [String(p.num), '--rev', p.orderRev] : [p.name];
   remoteSend(['playlist', 'open', ...args]); });
 remoteWrap('render', orig => {
