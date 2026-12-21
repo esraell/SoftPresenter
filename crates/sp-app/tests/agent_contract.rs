@@ -2664,3 +2664,353 @@ fn a_name_an_assistant_chose_cant_write_part_of_the_question() {
     assert!(asked_in_window(&copy, &question).is_some(), "the window asks the same: {question}");
     copy.quit();
 }
+
+/// What the timer, message, macro, screen and Bible commands answer, word for word, with each
+/// refusal's code before it: one after another, in a copy with nothing in it. Pinned before they
+/// moved onto plan and apply, which changes none of them, the shapes no row fits (`timer foo`,
+/// `bible books keys`) among them.
+#[test]
+fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did() {
+    let Some(run) = Run::new("the_timer_message_macro_screen_and_bible_commands_answer") else { return };
+    let copy = run.start();
+    let pinned: &[(&[&str], &str)] = &[
+        (&["timer", "new", "Countdown", "countdown", "5:00"], "Made the timer Countdown: it counts down from 5:00."),
+        (
+            &["timer", "new", "Walk", "to", "Church", "countdown", "1:15:00"],
+            "Made the timer Walk to Church: it counts down from 75:00.",
+        ),
+        (&["timer", "new", "Service", "up"], "Made the timer Service: it counts up."),
+        (&["timer", "new", "Up", "up", "to", "20:00"], "Made the timer Up: it counts up to 20:00."),
+        (&["timer", "new", "countdown", "down", "5:00"], "failed: There is a timer called countdown already."),
+        (&["timer", "new", "COUNTDOWN", "countdown", "1:00"], "failed: There is a timer called COUNTDOWN already."),
+        (
+            &["timer", "new", "Bad", "countdown", "5:99"],
+            "failed: 5:99 isn't a length of time: say 5:00 (minutes and seconds), 1:15:00, or 30 (minutes).",
+        ),
+        (&["timer", "new", "Bad", "to", "99"], "failed: 99 isn't a time of day: say 10:30, 22:30 or 10:30pm."),
+        (&["timer", "new", "Bad"], "usage: timer new NAME countdown M:SS | to HH:MM | up [to M:SS]"),
+        (&["timer", "new"], "usage: timer new NAME countdown M:SS | to HH:MM | up [to M:SS]"),
+        (&["timer", "NEW", "Elapsed", "UP"], "Made the timer Elapsed: it counts up."),
+        (&["timer", "start", "Countdown"], "Started the timer Countdown."),
+        (&["timer", "start", "1"], "Started the timer Countdown."),
+        (&["timer", "start", "nosuch"], "not_found: No timer called “nosuch”."),
+        (&["timer", "start"], "usage: Which timer?"),
+        (&["timer", "Start", "Up"], "Started the timer Up."),
+        (&["timer", "stop", "Countdown"], "Stopped the timer Countdown."),
+        (&["timer", "reset", "Countdown"], "Reset the timer Countdown."),
+        (&["timer", "reset", "Walk"], "Reset the timer Walk to Church."),
+        (&["timer", "set", "Countdown", "countdown", "10:00"], "The timer Countdown counts down from 10:00."),
+        (&["timer", "start", "Countdown"], "Started the timer Countdown."),
+        (
+            &["timer", "set", "Countdown", "countdown", "8:00"],
+            "The timer Countdown counts down from 8:00, and keeps running.",
+        ),
+        (&["timer", "set", "Countdown", "up"], "The timer Countdown counts up, stopped at its start."),
+        (&["timer", "set", "Countdown", "overrun", "on"], "The timer Countdown keeps counting past its end."),
+        (&["timer", "set", "Countdown", "overrun", "off"], "The timer Countdown stops past its end."),
+        (
+            &["timer", "set", "Countdown", "overrun", "maybe"],
+            "usage: timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW",
+        ),
+        (&["timer", "set", "Countdown", "name", "Clock"], "The timer Countdown is now called Clock."),
+        (&["timer", "set", "Clock", "name", "Service"], "failed: There is a timer called Service already."),
+        (&["timer", "set", "nosuch", "up"], "not_found: No timer called “nosuch”."),
+        (
+            &["timer", "set", "Clock"],
+            "usage: timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW",
+        ),
+        (
+            &["timer", "set"],
+            "usage: timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW",
+        ),
+        (&["timer", "rename", "Clock", "to", "Walk-in"], "Renamed the timer Clock to Walk-in."),
+        (&["timer", "rename", "Walk-in", "to", "Walk-in"], "Renamed the timer Walk-in to Walk-in."),
+        (&["timer", "rename", "Walk-in", "to", "Service"], "failed: There is a timer called Service already."),
+        (&["timer", "rename", "nosuch", "to", "X"], "not_found: No timer called “nosuch”."),
+        (&["timer", "rename", "Walk-in"], "usage: timer rename OLD to NEW"),
+        (&["timer", "rename"], "usage: timer rename OLD to NEW"),
+        (&["timer", "delete", "nosuch"], "not_found: No timer called “nosuch”."),
+        (&["timer", "delete", "Walk-in", "--yes"], "Deleted the timer Walk-in."),
+        (&["timer", "delete", "Up"], "Deleted the timer Up."),
+        (&["timer", "delete"], "usage: Which timer?"),
+        (&["timer", "foo"], "usage: timer start|stop|reset NAME"),
+        (&["timer"], "usage: timer start|stop|reset NAME"),
+        (&["message", "new", "Welcome", "Welcome, friends"], "Made the message Welcome: “Welcome, friends”."),
+        (&["message", "new", "Welcome", "again"], "failed: There is a message called Welcome already."),
+        (&["message", "new", "Parking"], "Made the message Parking: no words yet."),
+        (&["message", "new"], "usage: message new NAME [WORDS]   (put a name with spaces in quotes)"),
+        (&["message", "show", "Welcome"], "Showing the message Welcome."),
+        (&["message", "show", "2"], "Showing the message Parking."),
+        (&["message", "show", "nosuch"], "not_found: No message called “nosuch”."),
+        (&["message", "show"], "usage: Which message?"),
+        (&["message", "hide", "Parking"], "Took the message Parking off the screens."),
+        (&["message", "hide", "Welcome"], "The message Welcome isn't on the screens."),
+        (&["message", "hide", "Welcome"], "The message Welcome isn't on the screens."),
+        (&["message", "hide", "nosuch"], "not_found: No message called “nosuch”."),
+        (&["message", "hide"], "No message is on the screens."),
+        (
+            &["message", "show", "--text", "Parking lot full"],
+            "Showing “Parking lot full” (kept as the message Quick message).",
+        ),
+        (&["message", "show", "--text"], "usage: message show --text WORDS"),
+        (&["message", "show", "--text", " "], "usage: message show --text WORDS"),
+        (&["message", "show", "Welcome", "--text"], "not_found: No message called “Welcome --text”."),
+        (&["message", "show", "Welcome", "--loud"], "not_found: No message called “Welcome --loud”."),
+        (&["message", "SHOW", "Parking"], "Showing the message Parking."),
+        (&["message", "hide"], "Took the message Parking off the screens."),
+        (
+            &["message", "set", "Welcome", "text=Hello", "leaves=10"],
+            "The message Welcome: words “Hello”, leaves after 10 s.",
+        ),
+        (
+            &["message", "set", "Welcome", "look=lower_third", "leaves=soon"],
+            "failed: leaves is a number of seconds, or never, not soon.",
+        ),
+        (
+            &["message", "set", "Welcome"],
+            "usage: message set NAME text=WORDS | leaves=SECONDS|never | name=NEW | look=band|box|lower_third   (quote a setting with spaces)",
+        ),
+        (&["message", "delete", "nosuch"], "not_found: No message called “nosuch”."),
+        (&["message", "delete", "Parking", "--yes"], "Deleted the message Parking."),
+        (&["message", "delete"], "usage: Which message?"),
+        (&["message", "foo"], "usage: message show NAME, or message hide [NAME]"),
+        (&["message"], "usage: message show NAME, or message hide [NAME]"),
+        (&["macro", "new", "Start"], "Made the macro Start; give it steps with macro add Start STEP."),
+        (&["macro", "new", "start"], "failed: There is a macro called start already."),
+        (&["macro", "new"], "usage: macro new NAME"),
+        (
+            &["macro", "add", "Start", "clear", "all", "then", "show", "message", "Welcome"],
+            "Start: added Clear All; Show Message: Welcome.",
+        ),
+        (
+            &["macro", "add", "Start"],
+            "usage: macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages|audio|announcements, show|hide message NAME, show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual",
+        ),
+        (
+            &["macro", "add", "Start", "dance"],
+            "usage: macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages|audio|announcements, show|hide message NAME, show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual",
+        ),
+        (&["macro", "add", "nosuch", "clear", "all"], "not_found: No macro called “nosuch”."),
+        (
+            &["macro", "add", "Start", "clear", "dust"],
+            "failed: clear dust? Say clear all, slide, media, props, messages, audio or announcements.",
+        ),
+        (&["macro", "add", "Start", "show", "message", "nosuch"], "not_found: No message called “nosuch”."),
+        (
+            &["macro", "add", "Start", "start timer Service; audience on"],
+            "Start: added Start Timer: Service; Audience Screens On.",
+        ),
+        (&["macro", "step", "Start", "1", "clear", "slide"], "Start: step 1 is now Clear Slide (it was Clear All)."),
+        (&["macro", "step", "Start", "9", "clear", "slide"], "failed: Start has 4 steps; there is no step 9."),
+        (
+            &["macro", "step", "Start", "1", "clear", "slide", "then", "clear", "media"],
+            "usage: macro step changes one step; add more with macro add.",
+        ),
+        (
+            &["macro", "step", "Start", "clear", "slide"],
+            "usage: macro step NAME N STEP   (STEP in the words macro add takes)",
+        ),
+        (&["macro", "move", "Start", "2", "to", "1"], "Start: Show Message: Welcome is now step 1."),
+        (&["macro", "move", "Start", "1", "to", "1"], "Start: step 1 is there already."),
+        (&["macro", "move", "Start", "9", "to", "1"], "failed: Start has 4 steps; there is no step 9."),
+        (&["macro", "move", "Start", "1", "to", "9"], "failed: Start has 4 steps; there is no step 9."),
+        (&["macro", "move", "Start", "1"], "usage: macro move NAME N to M"),
+        (&["macro", "move", "Start", "one", "to", "2"], "usage: macro move NAME N to M"),
+        (&["macro", "remove", "Start", "1"], "Took step 1 out of Start."),
+        (&["macro", "remove", "Start", "9"], "failed: Start has 3 steps; there is no step 9."),
+        (&["macro", "remove", "Start", "one"], "usage: macro remove NAME N"),
+        (&["macro", "remove", "Start"], "usage: macro remove NAME N"),
+        (&["macro", "startup", "Start", "on"], "Start runs when SoftPresenter opens."),
+        (&["macro", "startup", "Start", "off"], "Start no longer runs when SoftPresenter opens."),
+        (&["macro", "startup", "Start", "maybe"], "usage: macro startup NAME on|off"),
+        (&["macro", "startup", "nosuch", "on"], "not_found: No macro called “nosuch”."),
+        (&["macro", "run", "Start"], "Ran the macro Start. Nothing is on screen."),
+        (&["macro", "run", "nosuch"], "not_found: No macro called “nosuch”."),
+        (&["macro", "run"], "usage: Which macro?"),
+        (&["macro", "delete", "nosuch"], "not_found: No macro called “nosuch”."),
+        (&["macro", "delete", "Start", "--yes"], "Deleted the macro Start."),
+        (&["macro", "delete"], "usage: Which macro?"),
+        (&["macro", "foo"], "usage: macro run NAME"),
+        (&["macro"], "usage: macro run NAME"),
+        (&["test", "bars"], "Colour bars on the audience screens."),
+        (&["test", "grid"], "A grid on the audience screens."),
+        (&["test", "white"], "White on the audience screens."),
+        (&["test", "colorbars"], "Colour bars on the audience screens."),
+        (&["test", "colourbars"], "Colour bars on the audience screens."),
+        (&["test", "off"], "The test pattern is off."),
+        (&["test", "zzz"], "usage: test bars | grid | white | off"),
+        (&["test"], "usage: test bars | grid | white | off"),
+        (&["identify", "on"], "Identifying the screens."),
+        (&["identify", "off"], "Stopped identifying the screens."),
+        (&["identify", "zzz"], "failed: Say on or off."),
+        (&["identify"], "failed: Say on or off."),
+        (&["screen", "add", "audience", "Lobby", "on", "window"], "Added the audience screen Lobby, on a window."),
+        (
+            &["screen", "add", "stage", "Band"],
+            "Added the stage screen Band. It goes nowhere yet: say where with screen set \"Band\" output=display:NAME|window|ndi:NAME|decklink:NAME|automatic.",
+        ),
+        (&["screen", "add", "stage", "Band"], "failed: There is a screen called Band already."),
+        (
+            &["screen", "add", "audience", "Nowhere", "on"],
+            "failed: display NAME | window | ndi NAME | decklink NAME|NUMBER | automatic | off",
+        ),
+        (
+            &["screen", "add", "audience", "Nowhere", "on", "moon"],
+            "failed: display NAME | window | ndi NAME | decklink NAME|NUMBER | automatic | off",
+        ),
+        (
+            &["screen", "add", "stage"],
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+        ),
+        (
+            &["screen", "add", "choir", "Loft"],
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+        ),
+        (
+            &["screen", "add"],
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+        ),
+        (&["screen", "set", "Lobby", "name=Foyer"], "The screen Lobby: called Foyer."),
+        (
+            &["screen", "set", "Foyer", "color=red", "edges=0,0,0,40"],
+            "failed: red isn't a colour: #RRGGBB, #RRGGBBAA or a colour's name.",
+        ),
+        (
+            &["screen", "set", "Foyer", "voxlive=off"],
+            "The screen Foyer: shows nothing in place of VoxLive's captions while they are on screen.",
+        ),
+        (&["screen", "Foyer", "voxlive", "on"], "The screen Foyer: shows VoxLive's captions while they are on screen."),
+        (
+            &["screen", "Band", "voxlive", "on"],
+            "failed: Band is a stage screen, which never shows VoxLive's captions; the switch is for an audience screen.",
+        ),
+        (&["screen", "nosuch", "voxlive", "on"], "not_found: No screen called “nosuch”."),
+        (&["screen", "set", "Foyer", "kind=stage"], "The screen Foyer: a stage screen."),
+        (&["screen", "set", "Foyer", "kind=audience"], "The screen Foyer: an audience screen."),
+        (&["screen", "set", "Foyer", "layers=slides,media"], "The screen Foyer: shows slides, media."),
+        (
+            &["screen", "set", "Foyer", "layers=dust"],
+            "failed: dust isn't a layer: slides, media, props, messages, announcements (or all).",
+        ),
+        (
+            &["screen", "set", "Foyer", "background=see-through", "alpha=straight"],
+            "The screen Foyer: see-through, straight alpha.",
+        ),
+        (
+            &["screen", "set", "Foyer", "background=solid", "alpha=straight"],
+            "failed: A solid screen has no alpha; alpha is for background=see-through.",
+        ),
+        (
+            &["screen", "set", "Foyer", "mode=1080p30"],
+            "failed: mode is for a screen on a DeckLink output (output=decklink:NAME), or one that fills a display (output=display:NAME).",
+        ),
+        (
+            &["screen", "set", "Foyer", "keyer=external"],
+            "failed: keyer is for a screen on a DeckLink output (output=decklink:NAME).",
+        ),
+        (
+            &["screen", "set", "Foyer", "output=moon"],
+            "failed: display NAME | window | ndi NAME | decklink NAME|NUMBER | automatic | off",
+        ),
+        (
+            &["screen", "set", "Foyer", "output=off"],
+            "The screen Foyer: switched off, keeping a window for when it is on again.",
+        ),
+        (&["screen", "set", "Foyer", "on=on"], "The screen Foyer: switched on, a window."),
+        (
+            &["screen", "set", "Band", "on=on"],
+            "failed: Band goes nowhere yet: say where first (output=display:NAME|window|ndi:NAME|decklink:NAME|automatic).",
+        ),
+        (&["screen", "set", "Foyer", "theme=nosuch"], "not_found: No theme called “nosuch”."),
+        (&["screen", "set", "Foyer", "theme=main"], "The screen Foyer: theme main."),
+        (
+            &["screen", "set", "Band", "layout=nosuch"],
+            "not_found: No stage layout called “nosuch”. The stage layouts: Words and Next, Words Only, Words and Notes, Clock and Timer.",
+        ),
+        (&["screen", "set", "Foyer", "key=Foyer"], "failed: Foyer can't be its own key."),
+        (&["screen", "set", "Foyer", "key=Band"], "failed: Band is a stage screen, which has no key."),
+        (&["screen", "set", "Foyer", "key=none"], "The screen Foyer: not a key."),
+        (&["screen", "set", "Foyer", "rate=24"], "failed: rate is 29.97, 30, 59.94, 60, 25 or 50, not 24."),
+        (
+            &["screen", "set", "Foyer", "rate=25", "sound=on"],
+            "The screen Foyer: 25 pictures a second over NDI, sound on, (sound goes out with a screen sent over NDI; this one isn't), (the rate is for a screen sent over NDI; this one isn't).",
+        ),
+        (
+            &["screen", "set", "Foyer", "dance=on"],
+            "failed: dance isn't a screen setting. screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+        ),
+        (
+            &["screen", "set", "Foyer", "name=A", "nonsense"],
+            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+        ),
+        (
+            &["screen", "set", "Foyer"],
+            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+        ),
+        (&["screen", "set", "nosuch", "name=X"], "not_found: No screen called “nosuch”."),
+        (&["screen", "delete", "Band"], "failed: This deletes the screen Band. Add --yes to do it."),
+        (&["screen", "delete", "Band", "--yes"], "Deleted the screen Band."),
+        (&["screen", "delete", "nosuch", "--yes"], "not_found: No screen called “nosuch”."),
+        (&["screen", "delete"], "usage: Which screen?"),
+        (
+            &["screen", "foo"],
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+        ),
+        (
+            &["screen"],
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+        ),
+        (&["bible", "rows", "KJV"], "The Bible page shows KJV."),
+        (&["bible", "rows", "KJV", "SYN"], "The Bible page shows KJV, then SYN."),
+        (&["bible", "rows", "KJV", "KJV"], "bad_request: KJV is named twice; a Bible shows in one row."),
+        (
+            &["bible", "rows", "KJV", "SYN", "KJV", "SYN", "KJV"],
+            "bad_request: The Bible page shows 4 translations at most, not 5.",
+        ),
+        (&["bible", "rows", "nosuch"], "not_found: No Bible called “nosuch”."),
+        (&["bible", "view", "page"], "The Bible page shows the chapter as a page."),
+        (&["bible", "view", "slides"], "The Bible page shows the slides, the passage's among its chapter's."),
+        (&["bible", "view"], "The Bible page shows the slides, the passage's among its chapter's."),
+        (&["bible", "view", "book"], "failed: The view is page or slides, not book."),
+        (&["bible", "books", "lists"], "The books are lists."),
+        (&["bible", "books", "keypad"], "The books are a keypad."),
+        (&["bible", "books", "keys"], "The books are a keypad."),
+        (&["bible", "books", "list"], "The books are lists."),
+        (&["bible", "books", "shelves"], "failed: The books are keypad or lists, not shelves."),
+        (&["bible", "books"], "The books are lists."),
+        (&["bible", "language", "en"], "The Bible page reads in English."),
+        (&["bible", "language", "english"], "The Bible page reads in English."),
+        (&["bible", "language", "de"], "failed: No Bible in use is in Deutsch: add one to the translations first."),
+        (&["bible", "language", "ru"], "The Bible page reads in Русский."),
+        (&["bible", "language", "klingon"], "failed: The language is auto, en, ru, uk, de or es, not klingon."),
+        (
+            &["bible", "options", "verses=on", "break=off"],
+            "Bible options: verse numbers on, a new slide for each verse off, the translation's name off, each slide names its verses.",
+        ),
+        (&["bible", "options", "verses=maybe"], "failed: verses is on or off, not maybe."),
+        (&["bible", "remove", "KJV", "--yes"], "failed: The King James Version comes with the app and stays."),
+        (&["bible", "remove", "KJV"], "failed: The King James Version comes with the app and stays."),
+        (&["bible", "remove", "nosuch", "--yes"], "not_found: No Bible called “nosuch”."),
+        (&["bible", "remove"], "usage: Which Bible?"),
+        (
+            &["bible", "install", "nosuch"],
+            "not_found: No Bible offered called “nosuch”. Those offered: Bible kralická (1613) (BKR), Bibelen (GT 1871, NT 1907) (DA1871), Luther 1912 (LUT1912), Elberfelder 1905 (ELB1905), Albrecht, Neues Testament und Psalmen (1926) (ALBRECHT), Tafelbibel (1911, ohne die Hagiographen) (TAFEL), Textbibel (1906) (TEXTBIBEL), American Standard Version (ASV), Young's Literal Translation (YLT), Darby Translation (DBY), Geneva Bible 1599 (GNV), Literal Standard Version (LSV), Majority Standard Bible (MSB), World English Bible British Edition (WEBBE), Free Bible Version (FBV), Unlocked Literal Bible (ULB), Revised Version (1885) (RV), Noah Webster Bible (1833) (WBT), JPS Tanakh (1917) (JPS), Isaac Leeser Tanakh (1853) (LEESER), Noyes Translation (1869, New Testament and Job to Malachi) (NOYES), Open English Bible (New Testament and 17 Old Testament books) (OEB), Tyndale New Testament (1534) (TYNDALE), World Messianic Bible (WMB), King James Version, Pure Cambridge Edition (PCE), Updated King James Version (UKJV), New Heart English Bible (NHEB), A Conservative Version (ACV), Rotherham's Emphasised Bible (1902) (EBR), Weymouth New Testament (1912) (WNT), Montgomery New Testament (1924) (MONT), Twentieth Century New Testament (1904) (TCNT), Godbey New Testament (1902) (GODBEY), The Living Oracles (1826) (LO), Etheridge Peshitta New Testament (1849) (ETH), Reina-Valera 1909 (RV1909), Versión Biblia Libre (VBL), Nuevo Testamento Reina-Valera (1858) (RV1858), Londona Biblio (1926) (LB), Testamentu Berria (Leiçarraga, 1571) (LEIZ), Louis Segond 1910 (LSG), Bible Darby (FRDBY), Bible annotée (1900) (BA), Bible David Martin (1744) (MAR), Bible Perret-Gentil et Rilliet (PGR), Diodati (1649) (DIO), Riveduta (1927) (RIV), Károli Biblia (1908) (KAR), Baiboly Malagasy (1865) (MG1865), Statenvertaling (SV), Studentmållagsbibelen (1921) (SMB), Biblia Gdańska (1881) (BG), Bíblia Livre (BLIVRE), Sveto pismo (Daničić-Karadžić) (DK), Свето писмо (Даничић-Караџић) (ДК), Biblia (1776) (FI1776), Bibeln (1917) (SV1917), Karl XII:s bibel (1873) (KXII), Ang Dating Biblia (1905) (ADB), Klingon Language Version (KLV), SBL Greek New Testament (SBLGNT), Byzantine Text, Robinson-Pierpont (RP), Αγία Γραφή (Βάμβας, 1850) (VAMVAS), Textus Receptus (TR), Tischendorf 8th Edition (TISCH), Russian Open Bible (ROB), Переклад Куліша та Пулюя (UKR1905), Новий переклад українською (Новий Завіт і Псалми) (НПУ), Новий Завіт, переклад П. Куліша (1871) (КУЛІШ1871), Նոր Կտակարան (1853) (ARMW), Westminster Leningrad Codex (WLC), כתבי הקודש עם הברית החדשה של דליטש (DELITZSCH), الكتاب المقدس، ترجمة فاندايك (AVD), ترجمه قدیم (OPV), 和合本（繁體） (CUVT), 和合本（简体） (CUVS), 개역한글 (1961) (개역한글).",
+        ),
+        (
+            &["bible", "install"],
+            "usage: bible install NAME | FILE [--name NAME --short SHORT --language CODE]   (bibles lists those offered)",
+        ),
+        (&["bible", "install", "ASV", "--name"], "failed: --name needs a value after it."),
+    ];
+    let mut moved = Vec::new();
+    for (at, (words, answer)) in pinned.iter().enumerate() {
+        let reply = copy.raw(&json!({"v": 3, "args": words}));
+        let code = reply["code"].as_str().map(|code| format!("{code}: ")).unwrap_or_default();
+        let said = format!("{code}{}", reply["text"].as_str().unwrap_or_default());
+        if said != *answer {
+            moved.push(format!("{at}\t{}\t{}", json!(words), json!(said)));
+        }
+    }
+    assert!(moved.is_empty(), "answers that aren't as pinned:\n{}{}", moved.join("\n"), run.context());
+    copy.quit();
+}
