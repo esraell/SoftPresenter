@@ -7247,6 +7247,33 @@ fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so
+/// first; the slide on screen, another song's, stays. Another song deleted leaves the layer on.
+#[test]
+fn a_song_deleted_comes_off_the_announcements_layer() {
+    let Some(run) = Run::new("a_song_deleted_comes_off_the_announcements_layer") else { return };
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Notices", "Spare"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    copy.ok(&["go", "Alpha"]);
+    copy.ok(&["announce", "Notices"]);
+    let up = || {
+        let status = copy.status();
+        (status["live"]["song"].clone(), status["announcements"].clone())
+    };
+    let both = (Value::from("Alpha"), Value::from("Notices, slide 1"));
+    assert_eq!(up(), both);
+    copy.ok(&["song", "delete", "Spare", "--yes"]);
+    assert_eq!(up(), both, "another song's delete leaves both up");
+    copy.refused(&["song", "delete", "Notices"], "playing on the Announcements layer; that stops.");
+    copy.refused(&["song", "delete", "Alpha"], "on the screens now; it comes off.");
+    assert_eq!(up(), both, "asking changes nothing");
+    copy.ok(&["song", "delete", "Notices", "--yes"]);
+    assert_eq!(up(), (Value::from("Alpha"), Value::Null));
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song() {
     let Some(run) = Run::new("undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song") else {

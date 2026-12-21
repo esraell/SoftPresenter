@@ -15634,9 +15634,7 @@ impl App {
                 });
             }
         }
-        if self.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
-            self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
-        }
+        self.take_off_screens(&gone);
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
         for &index in &gone {
@@ -15645,6 +15643,19 @@ impl App {
         running.home_window.request_redraw();
         if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
             self.apply(vec![opens]);
+        }
+    }
+
+    /// Takes songs about to go from the song list (`gone`) off the screens: the slide, when it is
+    /// one of theirs, and the Announcements layer, when it plays one. Done before they are let go
+    /// of ([`home::HomeState::take_songs_away`]), so Next has none of their slides to go on from.
+    fn take_off_screens(&mut self, gone: &[usize]) {
+        let slide = self.show.live().is_some_and(|live| gone.contains(&live.presentation));
+        let announced = self.announcing.as_ref().and_then(|on| on.song()).is_some_and(|song| gone.contains(&song));
+        let off = [(slide, sp_engine::Layer::Slides), (announced, sp_engine::Layer::Announcements)];
+        let off: Vec<Command> = off.into_iter().filter(|(on, _)| *on).map(|(_, layer)| Command::Clear(layer)).collect();
+        if !off.is_empty() {
+            self.apply(off);
         }
     }
 

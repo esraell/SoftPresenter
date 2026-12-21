@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use sp_engine::Show;
 use sp_model::{ThemeTemplate, ThemeVersion, Uuid};
 
+use crate::announcements::Announce;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::service::{Item, Service, Services};
@@ -186,6 +187,29 @@ pub fn out_of_playlists(show: &Show, state: &HomeState, songs: &[usize]) -> Opti
             &[],
         ),
     })
+}
+
+/// What the question asked before songs are deleted says of the screens, as the songs come off
+/// them: the slide on screen, and the song on the Announcements layer. `None` when none is up.
+pub fn off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
+    let one = songs.len() == 1;
+    let slide = show.live().is_some_and(|live| songs.contains(&live.presentation)).then(|| {
+        if one {
+            t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.")
+        } else {
+            t("dialogs.delete_songs.live", "One of them is on the screens now; it comes off.")
+        }
+    });
+    let announces = |what: &Announce| matches!(what, Announce::Song(song) if songs.contains(song));
+    let announced = state.announcement_live.as_ref().is_some_and(|(what, _)| announces(what)).then(|| {
+        if one {
+            t("dialogs.delete_song.announced", "It\u{2019}s playing on the Announcements layer; that stops.")
+        } else {
+            t("dialogs.delete_songs.announced", "One of them is playing on the Announcements layer; that stops.")
+        }
+    });
+    let said: Vec<&str> = [slide, announced].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Something deleted, as it was, with its place in its list.

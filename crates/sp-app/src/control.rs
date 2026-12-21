@@ -4867,11 +4867,12 @@ impl crate::App {
                         &[("title", &title)],
                     );
                     // As the window's question says it.
-                    let playlists = self.running.as_ref().and_then(|running| {
-                        crate::removed::out_of_playlists(&self.show, &running.home_state, &[at])
-                    });
-                    if let Some(playlists) = playlists {
-                        refusal = format!("{refusal} {playlists}");
+                    if let Some(state) = self.running.as_ref().map(|running| &running.home_state) {
+                        let on_screen = crate::removed::off_the_screens(&self.show, state, &[at]);
+                        let playlists = crate::removed::out_of_playlists(&self.show, state, &[at]);
+                        for said in on_screen.into_iter().chain(playlists) {
+                            refusal = format!("{refusal} {said}");
+                        }
                     }
                     return Err(refusal);
                 }

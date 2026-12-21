@@ -128,12 +128,13 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
                 .zip(at)
                 .and_then(|((app, state), at)| crate::removed::out_of_playlists(&app.show, state, &[at]));
             let note = playlists.map_or_else(|| note.to_owned(), |playlists| format!("{playlists} {note}"));
-            let live = app.and_then(|app| app.show.live()).is_some_and(|live| Some(live.presentation) == at);
-            let note = if live {
-                let on_screen = t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.");
-                format!("{on_screen} {note}")
-            } else {
-                note
+            let on_screen = app
+                .zip(state)
+                .zip(at)
+                .and_then(|((app, state), at)| crate::removed::off_the_screens(&app.show, state, &[at]));
+            let note = match on_screen {
+                Some(on_screen) => format!("{on_screen} {note}"),
+                None => note,
             };
             (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
         }

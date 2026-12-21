@@ -7,6 +7,8 @@
   "dialogs.delete_songs.note": "In SoftPresenter erstellte Präsentationen kommen in den Papierkorb. Von woanders geöffnete bleiben, wo sie auf deinem Mac liegen.",
   "dialogs.delete_song.live": "Das Lied ist gerade live und wird ausgeblendet.",
   "dialogs.delete_songs.live": "Eins davon ist gerade live und wird ausgeblendet.",
+  "dialogs.delete_song.announced": "Das Lied läuft gerade auf der Ankündigungsebene und wird dort gestoppt.",
+  "dialogs.delete_songs.announced": "Eins davon läuft gerade auf der Ankündigungsebene und wird dort gestoppt.",
   "dialogs.delete_song.playlist": "Das Lied wird auch aus dem Ablauf {playlist} entfernt.",
   "dialogs.delete_song.playlists": ["Das Lied wird auch aus {n} Ablauf entfernt.", "Das Lied wird auch aus {n} Abläufen entfernt."],
   "dialogs.delete_songs.playlist": "Die Lieder werden auch aus dem Ablauf {playlist} entfernt.",

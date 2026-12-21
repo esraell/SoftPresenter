@@ -9201,12 +9201,7 @@ fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         note = format!("{playlists} {note}");
     }
     // A song on the screens comes off them when it is deleted: say so first.
-    if show.live().is_some_and(|live| songs.contains(&live.presentation)) {
-        let on_screen = if songs.len() == 1 {
-            t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.")
-        } else {
-            t("dialogs.delete_songs.live", "One of them is on the screens now; it comes off.")
-        };
+    if let Some(on_screen) = crate::removed::off_the_screens(show, state, &songs) {
         note = format!("{on_screen} {note}");
     }
     if let Some(delete) = confirm_delete(ui, &question, &note) {
@@ -25565,6 +25560,32 @@ mod tests {
         assert!(note(&show, vec![1]).starts_with("It\u{2019}s on the screens now; it comes off. "));
         assert!(note(&show, vec![0, 1]).starts_with("One of them is on the screens now; it comes off. "));
         assert!(!note(&show, vec![0, 2]).contains("screens"), "another song on screen: nothing said");
+    }
+
+    #[test]
+    fn deleting_a_song_on_the_announcements_layer_says_it_stops() {
+        use crate::announcements::Announce;
+        let ctx = egui::Context::default();
+        let mut show = three_songs();
+        let note = |show: &Show, songs: Vec<usize>| {
+            let mut state = HomeState {
+                confirm_delete_songs: songs,
+                announcement_live: Some((Announce::Song(1), "Two".to_owned())),
+                ..HomeState::default()
+            };
+            frame_texts(&ctx, show, &mut state, vec![], 0.0);
+            let texts = frame_texts(&ctx, show, &mut state, vec![], 0.1);
+            let words = texts.into_iter().map(|(text, _)| text).find(|text| text.contains("Trash"));
+            words.expect("the question shows").replace('\n', " ")
+        };
+        let one = "It\u{2019}s playing on the Announcements layer; that stops. ";
+        assert!(note(&show, vec![1]).starts_with(one));
+        let many = "One of them is playing on the Announcements layer; that stops. ";
+        assert!(note(&show, vec![0, 1]).starts_with(many));
+        assert!(!note(&show, vec![0, 2]).contains("Announcements"), "another song plays there: nothing said");
+        // On the screens as a slide too: both are said.
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        assert!(note(&show, vec![1]).starts_with(&format!("It\u{2019}s on the screens now; it comes off. {one}")));
     }
 
     /// Deleting a song takes it out of the playlists for good, so the question says so first: the
