@@ -4475,21 +4475,7 @@ impl crate::App {
                 let text = if lines.is_empty() { "No notices.".to_owned() } else { lines.join("\n") };
                 Ok(Reply::with(text, serde_json::to_value(&entries).unwrap_or_default()))
             }
-            Some("seen") => {
-                // A remote page leaves the notices about security unseen: the operator sees them.
-                let page = self.outside_call();
-                self.with_state(
-                    |state| if page { state.notices.mark_seen_for_page() } else { state.notices.mark_seen() },
-                );
-                Ok(Reply::done("Every notice is marked seen."))
-            }
-            Some("clear") => {
-                let page = self.outside_call();
-                self.with_state(
-                    |state| if page { state.notices.clear_all_for_page() } else { state.notices.clear_all() },
-                );
-                Ok(Reply::done("Cleared the notices (questions stay until they are answered)."))
-            }
+            Some("seen" | "clear") => crate::commands::settings::services::now(self, args),
             Some("answer") => {
                 let (Some(id), Some(answer), None) =
                     (args.get(2).and_then(|n| n.parse::<u64>().ok()), args.get(3), args.get(4))
@@ -4882,22 +4868,7 @@ impl crate::App {
                 }
                 return Ok(Reply::with(lines.join("\n"), serde_json::json!(lines)));
             }
-            Some("divider") => {
-                let number: u32 = args.get(2).and_then(|n| n.parse().ok()).ok_or("canva divider N (a page number)")?;
-                let id = self
-                    .canva
-                    .pages
-                    .iter()
-                    .find(|page| page.number == number)
-                    .and_then(|page| page.id.clone())
-                    .ok_or_else(|| format!("There is no page {number} read: sp canva pages lists them."))?;
-                self.with_state(|state| state.canva.request = Some(crate::canva::Request::Divider(id)));
-                self.tick_canva();
-                return Ok(Reply::done(format!(
-                    "Page {number} is the divider: pages 1 to {} go in the video.",
-                    number.saturating_sub(1)
-                )));
-            }
+            Some("divider") => return crate::commands::settings::services::now(self, args),
             Some("disconnect") => {
                 if !args.iter().any(|w| w == "--yes") {
                     return Err("This forgets Canva Sync's sign-in on this computer. Add --yes to do it.".to_owned());
@@ -4973,19 +4944,6 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), data))
     }
 
-    /// Why `sp voxlive` has no key to use: none was given (how to give one), or the key kept on
-    /// this computer couldn't be read (where to read it again: never from here, as reading it
-    /// may have the computer ask the operator).
-    fn voxlive_not_connected(&self) -> String {
-        if self.voxlive.status == crate::voxlive::Status::Unread {
-            "VoxLive isn't connected: the key kept on this computer couldn't be read. Try Again in Settings › \
-             Integrations › VoxLive."
-                .to_owned()
-        } else {
-            "VoxLive isn't connected: echo \"$KEY\" | sp voxlive connect".to_owned()
-        }
-    }
-
     /// `voxlive [screens | connect KEY | refresh | disconnect --yes]`: the connection to the
     /// church's VoxLive account. The key comes from `sp voxlive connect`'s standard input, and
     /// no reply ever has more of it than its first characters, VoxLive's own handle for it.
@@ -5030,7 +4988,7 @@ impl crate::App {
             }
             Some("screens") => {
                 if !self.voxlive.has_key() {
-                    return Err(self.voxlive_not_connected());
+                    return Err(voxlive_not_connected(&self.voxlive));
                 }
                 let lines: Vec<String> = self
                     .voxlive
@@ -5100,13 +5058,7 @@ impl crate::App {
             // to VoxLive (checked against VoxLive's own description of each setting first).
             Some("look") => self.voxlive_look(args.get(2..).unwrap_or_default()),
             Some("retry") if args.len() == 2 => self.voxlive_retry(),
-            Some("refresh") => {
-                if !self.voxlive.has_key() {
-                    return Err(self.voxlive_not_connected());
-                }
-                self.voxlive.refresh();
-                Ok(Reply::done("Finding the VoxLive screens again."))
-            }
+            Some("refresh") => crate::commands::settings::services::now(self, args),
             Some("disconnect") => {
                 if !args.iter().any(|word| word == "--yes") {
                     return Err("This forgets the VoxLive key on this computer. Add --yes to do it.".to_owned());
@@ -5119,11 +5071,10 @@ impl crate::App {
     }
 
     fn voxlive_look(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "voxlive look N|NAME [setting=value …]   (sp voxlive look N lists the settings)";
         let split = words.iter().position(|word| word.contains('=')).unwrap_or(words.len());
         let (name, settings) = words.split_at(split);
         if name.is_empty() {
-            return Err(usage.to_owned());
+            return Err(VOXLIVE_LOOK_USAGE.to_owned());
         }
         let screens = self.voxlive.screens.clone();
         let names: Vec<String> = screens.iter().map(crate::voxlive::Screen::label).collect();
@@ -5155,19 +5106,7 @@ impl crate::App {
             };
             return Ok(Reply::with(format!("{}\n{}", screen.label(), lines.join("\n")), serde_json::json!(style)));
         }
-        let mut changes = serde_json::Map::new();
-        for setting in settings {
-            let (key, typed) = setting.split_once('=').ok_or(usage)?;
-            let field = self.voxlive.schema.iter().find(|(name, _)| name == key).map(|(_, field)| field.clone());
-            let Some(field) = field else {
-                let known: Vec<&str> = self.voxlive.schema.iter().map(|(name, _)| name.as_str()).collect();
-                return Err(format!("VoxLive has no setting {key}: {}.", known.join(", ")));
-            };
-            changes.insert(key.to_owned(), setting_value(&field, key, typed)?);
-        }
-        let version = (!screen.version.is_empty()).then(|| screen.version.clone());
-        self.voxlive.save_look(&screen.id, version, changes)?;
-        Ok(Reply::done(format!("Saving the look of {} to VoxLive; sp voxlive says how it went.", screen.label())))
+        crate::commands::settings::services::now(self, &[&["voxlive".to_owned(), "look".to_owned()], words].concat())
     }
 
     fn media_names(&self) -> Vec<String> {
@@ -6392,9 +6331,26 @@ impl crate::App {
     }
 }
 
+/// Why `sp voxlive` has no key to use: none was given (how to give one), or the key kept on
+/// this computer couldn't be read (where to read it again: never from here, as reading it
+/// may have the computer ask the operator).
+pub(crate) fn voxlive_not_connected(voxlive: &crate::voxlive::Client) -> String {
+    if voxlive.status == crate::voxlive::Status::Unread {
+        "VoxLive isn't connected: the key kept on this computer couldn't be read. Try Again in Settings › \
+         Integrations › VoxLive."
+            .to_owned()
+    } else {
+        "VoxLive isn't connected: echo \"$KEY\" | sp voxlive connect".to_owned()
+    }
+}
+
+/// What `voxlive look` takes.
+pub(crate) const VOXLIVE_LOOK_USAGE: &str =
+    "voxlive look N|NAME [setting=value …]   (sp voxlive look N lists the settings)";
+
 /// A look setting's value as typed, checked against VoxLive's description of the setting: one of
 /// its values, a colour (#RGB to #RRGGBBAA), on or off, or a number in its range.
-fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<serde_json::Value, String> {
     let typed = typed.trim();
     match field.get("type").and_then(serde_json::Value::as_str).unwrap_or("") {
         "enum" => {

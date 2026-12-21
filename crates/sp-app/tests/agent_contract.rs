@@ -1485,13 +1485,17 @@ fn a_settings_changes_dry_run_names_what_the_real_call_then_names() {
     let kept = || SETTINGS_READ.map(|words| copy.ok(words).reply);
     let mut tried = std::collections::BTreeSet::new();
     let mut themes = 0;
-    for words in SETTINGS_TRIED {
+    for (row, words) in SETTINGS_TRIED {
         let before = kept();
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
         let dry = copy.sp(&dry);
         assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}{}", dry.reply, run.context());
         assert_eq!(kept(), before, "{words:?}: a dry run changes nothing");
-        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+        // A refusal doesn't say its row.
+        if dry.ok() {
+            assert_eq!(dry.data()["id"], *row, "{words:?}: {}", dry.reply);
+        }
+        tried.insert((*row).to_owned());
         let real = copy.sp(words);
         assert_eq!(dry.ok(), real.ok(), "§4.5: {words:?}: the dry run {} / the real call {}", dry.reply, real.reply);
         if real.ok() {
@@ -1532,60 +1536,85 @@ const SETTINGS_READ: [&[&str]; 6] =
     [&["settings"], &["keys"], &["mixer", "ceiling"], &["mixer", "follow"], &["mixer", "link"], &["atem"]];
 
 /// How the settings rows' ids start.
-const SETTINGS_ROWS: &[&str] = &["settings.", "keys.", "mixer.", "atem."];
+const SETTINGS_ROWS: &[&str] = &[
+    "settings.",
+    "keys.",
+    "mixer.",
+    "atem.",
+    "notices.",
+    "mirror.",
+    "voxlive.",
+    "canva.",
+    "timelychurch.",
+    "reports.",
+];
 
-/// Each settings row on plan and apply, tried in turn on a copy just made.
-const SETTINGS_TRIED: &[&[&str]] = &[
-    &["settings", "set", "continuous=on", "transition=push:0.6:from-left", "copyright=first"],
-    &["settings", "set", "end_look_mark=bullet", "end_look_size=120"],
+/// Each settings row on plan and apply, with words of it, tried in turn on a copy just made.
+const SETTINGS_TRIED: &[(&str, &[&str])] = &[
+    ("settings.set", &["settings", "set", "continuous=on", "transition=push:0.6:from-left", "copyright=first"]),
+    ("settings.set", &["settings", "set", "end_look_mark=bullet", "end_look_size=120"]),
     // The look it has already: the theme isn't named.
-    &["settings", "set", "end_look_mark=bullet"],
-    &["settings", "set", "live_edit=on"],
-    &["settings", "set", "church_languages=ru,en"],
-    &["settings", "set", "language=de"],
-    &["settings", "set", "language=en"],
-    &["settings", "set", "columns=9"],
-    &["settings", "set", "continuous"],
-    &["keys", "set", "esc", "clear_slide"],
-    &["keys", "add", "b"],
-    &["keys", "remove", "b"],
-    &["keys", "remove", "b"],
-    &["keys", "layout", "alternative"],
-    &["keys", "click", "double"],
-    &["keys", "reset"],
+    ("settings.set", &["settings", "set", "end_look_mark=bullet"]),
+    ("settings.set", &["settings", "set", "live_edit=on"]),
+    ("settings.set", &["settings", "set", "church_languages=ru,en"]),
+    ("settings.set-language", &["settings", "set", "language=de"]),
+    ("settings.set-language", &["settings", "set", "language=en"]),
+    ("settings.set", &["settings", "set", "columns=9"]),
+    ("settings.set", &["settings", "set", "continuous"]),
+    ("keys.set", &["keys", "set", "esc", "clear_slide"]),
+    ("keys.add", &["keys", "add", "b"]),
+    ("keys.remove", &["keys", "remove", "b"]),
+    ("keys.remove", &["keys", "remove", "b"]),
+    ("keys.layout", &["keys", "layout", "alternative"]),
+    ("keys.click", &["keys", "click", "double"]),
+    ("keys.reset", &["keys", "reset"]),
     // The mixer's setup, with no mixer: each is kept, and nothing is there to connect to.
-    &["mixer", "connect"],
-    &["mixer", "allow", "mutes", "on"],
-    &["mixer", "ceiling", "-6"],
-    &["mixer", "automation", "off"],
-    &["mixer", "follow", "1", "unmute", "1", "2", "mute", "3"],
-    &["mixer", "follow", "1", "off"],
-    &["mixer", "follow", "clear"],
-    &["mixer", "name", "1", "Pastor"],
-    &["mixer", "link", "7"],
-    &["mixer", "disconnect", "--yes"],
+    ("mixer.connect", &["mixer", "connect"]),
+    ("mixer.allow", &["mixer", "allow", "mutes", "on"]),
+    ("mixer.ceiling-set", &["mixer", "ceiling", "-6"]),
+    ("mixer.automation", &["mixer", "automation", "off"]),
+    ("mixer.follow-set", &["mixer", "follow", "1", "unmute", "1", "2", "mute", "3"]),
+    ("mixer.follow-off", &["mixer", "follow", "1", "off"]),
+    ("mixer.follow-clear", &["mixer", "follow", "clear"]),
+    ("mixer.name", &["mixer", "name", "1", "Pastor"]),
+    ("mixer.link-set", &["mixer", "link", "7"]),
+    ("mixer.disconnect", &["mixer", "disconnect", "--yes"]),
     // The switcher with none there: only what is kept is changed; the rest is refused.
-    &["atem", "connect", "nowhere"],
-    &["atem", "on"],
-    &["atem", "allow", "cut"],
-    &["atem", "forbid", "all"],
-    &["atem", "keyer", "2", "fill", "7", "key", "8"],
-    &["atem", "cut"],
-    &["atem", "auto"],
-    &["atem", "program", "2"],
-    &["atem", "preview", "3"],
-    &["atem", "dsk", "on"],
-    &["atem", "dsk", "tie", "on"],
-    &["atem", "dsk", "fill", "7"],
-    &["atem", "dsk", "premultiplied", "on"],
-    &["atem", "usk", "on"],
-    &["atem", "macro", "run", "3"],
-    &["atem", "macro", "stop"],
-    &["atem", "label", "1", "Pulpit"],
-    &["atem", "stream", "start"],
-    &["atem", "record", "start"],
-    &["atem", "audio", "7", "on"],
-    &["atem", "disconnect"],
+    ("atem.connect", &["atem", "connect", "nowhere"]),
+    ("atem.switch", &["atem", "on"]),
+    ("atem.allow", &["atem", "allow", "cut"]),
+    ("atem.forbid", &["atem", "forbid", "all"]),
+    ("atem.keyer", &["atem", "keyer", "2", "fill", "7", "key", "8"]),
+    ("atem.cut", &["atem", "cut"]),
+    ("atem.auto", &["atem", "auto"]),
+    ("atem.program", &["atem", "program", "2"]),
+    ("atem.preview", &["atem", "preview", "3"]),
+    ("atem.dsk", &["atem", "dsk", "on"]),
+    ("atem.dsk-tie", &["atem", "dsk", "tie", "on"]),
+    ("atem.dsk-sources", &["atem", "dsk", "fill", "7"]),
+    ("atem.dsk-premultiplied", &["atem", "dsk", "premultiplied", "on"]),
+    ("atem.usk", &["atem", "usk", "on"]),
+    ("atem.macro-run", &["atem", "macro", "run", "3"]),
+    ("atem.macro-stop", &["atem", "macro", "stop"]),
+    ("atem.label", &["atem", "label", "1", "Pulpit"]),
+    ("atem.stream", &["atem", "stream", "start"]),
+    ("atem.record", &["atem", "record", "start"]),
+    ("atem.audio-set", &["atem", "audio", "7", "on"]),
+    ("atem.disconnect", &["atem", "disconnect"]),
+    ("notices.seen", &["notices", "seen"]),
+    ("notices.clear", &["notices", "clear"]),
+    // The services with none connected: what needs one is refused.
+    ("mirror.name", &["mirror", "name", "Front"]),
+    ("mirror.ask", &["mirror", "ask", "off"]),
+    ("mirror.stop", &["mirror", "stop"]),
+    ("voxlive.refresh", &["voxlive", "refresh"]),
+    ("voxlive.look-set", &["voxlive", "look", "1", "size=4"]),
+    ("canva.stop", &["canva", "stop"]),
+    ("canva.divider", &["canva", "divider", "4"]),
+    ("timelychurch.check", &["timelychurch", "check"]),
+    ("timelychurch.keep-mine", &["timelychurch", "keep-mine", "Nowhere"]),
+    ("timelychurch.disconnect", &["timelychurch", "disconnect", "--yes"]),
+    ("reports.reset-id", &["reports", "reset-id"]),
 ];
 
 /// A song change refused for what the app has of the song, whose file changed outside the app:

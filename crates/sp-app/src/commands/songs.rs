@@ -683,6 +683,18 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             }
             return Ok((shelf.song(&typed)?, Edit::KeepMine, false));
         }
+        "timelychurch.keep-mine" => {
+            let typed = words.join(" ");
+            if typed.trim().is_empty() {
+                return Err("timelychurch keep-mine SONG".to_owned());
+            }
+            let at = shelf.song(&typed)?;
+            let song = shelf.show().presentations().get(at).ok_or("That song is gone.")?;
+            if song.catalog.as_ref().is_none_or(|mark| mark.source != crate::timelychurch::SOURCE) {
+                return Err(format!("{} isn't from TimelyChurch.", song.title));
+            }
+            return Ok((at, Edit::KeepMine, false));
+        }
         other => return Err(format!("{other} isn't a song command.")),
     };
     Ok((edit.0, edit.1, true))
@@ -1180,7 +1192,7 @@ fn shelving(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<Shelving, 
 }
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
-    // Each row's first word is its id's: song, library or catalog.
+    // Each row's first word is its id's: song, library, catalog or timelychurch.
     let command = plan.id.split('.').next().unwrap_or("song");
     let Step::Song(planned) = plan.step else {
         return Err(Refusal::of(format!("{} isn't a song or library command.", plan.id), command));
@@ -1824,6 +1836,9 @@ mod tests {
             (&["song", "rename", "River", "to", "Rivers", "--library"], "--library NAME, or --library none"),
             (&["catalog", "keep-mine"], "catalog keep-mine SONG"),
             (&["catalog", "keep-mine", "River"], "River has no newer version waiting."),
+            (&["timelychurch", "keep-mine"], "timelychurch keep-mine SONG"),
+            (&["timelychurch", "keep-mine", "River"], "River isn't from TimelyChurch."),
+            (&["timelychurch", "keep-mine", "Morning"], "Morning isn't from TimelyChurch."),
             (&["library", "new", "hymns"], "There is a library called hymns already."),
             (&["library", "new"], "library new NAME"),
             (&["library", "rename", "Youth", "to", "Hymns"], "There is a library called Hymns already"),
@@ -1985,6 +2000,24 @@ mod tests {
             assert!(decide(who, &words).is_err(), "{who:?}");
         }
         assert!(crate::mcp::policy::decide_full(&words).is_err(), "nor under Full control");
+    }
+
+    /// TimelyChurch's Keep Mine is the catalog's, for a song that came from TimelyChurch.
+    #[test]
+    fn a_timelychurch_song_is_kept_as_it_is() {
+        let mut bench = a_bench();
+        let mut morning = Presentation::clone(song(&bench, MORNING));
+        if let Some(mark) = morning.catalog.as_mut() {
+            mark.source = crate::timelychurch::SOURCE.to_owned();
+        }
+        bench.show.replace_presentation(MORNING, Arc::new(morning));
+        let words = parsed(&["timelychurch", "keep-mine", "Morning"]);
+        let planned = plan_on(&bench, &words).expect("planned");
+        assert!(song(&bench, MORNING).catalog.as_ref().is_some_and(|mark| mark.newer.is_some()), "only planned");
+        let answer = apply_on(&mut bench, planned, command(&words)).expect("carried out");
+        assert_eq!(answer.text, "Morning stays as it is; the newer version won't be offered again.");
+        assert!(song(&bench, MORNING).catalog.as_ref().is_some_and(|mark| mark.newer.is_none()));
+        assert!(bench.read_again.is_empty(), "found as the app has it");
     }
 
     /// A song found by its name whose file changed outside the app is read again before it is

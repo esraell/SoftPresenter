@@ -41,10 +41,7 @@ impl crate::App {
                 crate::applog::event("timelychurch", "a pairing code was given; connecting");
                 Ok(Reply::done("Connecting to TimelyChurch; sp timelychurch says how it went."))
             }
-            Some("check") => {
-                self.timelychurch.check_now()?;
-                Ok(Reply::done("Checking TimelyChurch for changes."))
-            }
+            Some("check" | "disconnect") => crate::commands::settings::services::now(self, args),
             Some("services") => Ok(self.timelychurch_services()),
             Some("newer") => Ok(self.timelychurch_newer()),
             Some("use-newer") => {
@@ -61,27 +58,7 @@ impl crate::App {
                     }
                 }
             }
-            Some("keep-mine") => {
-                let typed = rest.join(" ");
-                if typed.trim().is_empty() {
-                    return Err("timelychurch keep-mine SONG".to_owned());
-                }
-                let at = self.find_song_as_is(&typed)?;
-                self.timelychurch_keep_mine(at).map(Reply::done)
-            }
-            Some("disconnect") => {
-                if !args.iter().any(|word| word == "--yes") {
-                    return Err(
-                        "This forgets the TimelyChurch connection on this computer (the songs and playlists made stay). Add --yes to do it."
-                            .to_owned(),
-                    );
-                }
-                self.timelychurch.disconnect();
-                crate::applog::event("timelychurch", "the token was forgotten on this computer");
-                Ok(Reply::done(
-                    "Forgot the TimelyChurch connection on this computer. The songs and playlists it made stay.",
-                ))
-            }
+            // `keep-mine` is carried out by plan and apply (`commands::songs`).
             _ => Err(USAGE.to_owned()),
         }
     }

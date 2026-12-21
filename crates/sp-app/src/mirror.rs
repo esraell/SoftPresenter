@@ -448,6 +448,22 @@ impl Mirror {
                 saved
             })
             .unwrap_or_default();
+        Mirror::with(saved, quiet)
+    }
+
+    /// One with nothing kept, for a test.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Mirror {
+        Mirror::with(Saved::default(), true)
+    }
+
+    /// One that keeps this name and asks or not, for a test.
+    #[cfg(test)]
+    pub(crate) fn for_test_with(name: &str, ask: bool) -> Mirror {
+        Mirror::with(Saved { name: name.to_owned(), ask, ..Saved::default() }, true)
+    }
+
+    fn with(saved: Saved, quiet: bool) -> Mirror {
         Mirror {
             saved,
             quiet,
@@ -635,6 +651,26 @@ impl Mirror {
         view.local_only = self.listening.is_some_and(|(_, _, announced)| !announced);
         view.problem = self.problem.clone();
         *view != before
+    }
+
+    /// The name typed for devices to see; none when they see this computer's.
+    pub(crate) fn kept_name(&self) -> Option<&str> {
+        Some(self.saved.name.as_str()).filter(|name| !name.is_empty())
+    }
+
+    /// Whether it asks before each device is let in.
+    pub(crate) fn asks(&self) -> bool {
+        self.saved.ask
+    }
+
+    /// Ends the screen shown now.
+    pub(crate) fn end_screen(&mut self) {
+        self.say(&serde_json::json!({ "stop": true }));
+    }
+
+    /// A reply that says this, with the state for a program.
+    pub(crate) fn said(&self, text: impl Into<String>) -> Reply {
+        Reply::with(text.into(), self.status().data)
     }
 
     /// The state as `sp mirror` says it.
@@ -1139,7 +1175,7 @@ impl crate::App {
         }
     }
 
-    fn mirror_name(&mut self, name: &str) {
+    pub(crate) fn mirror_name(&mut self, name: &str) {
         let name = clean_name(name);
         self.mirror.saved.name = if name == default_name() { String::new() } else { name };
         self.mirror.save();
@@ -1150,7 +1186,7 @@ impl crate::App {
         self.mirror_restart();
     }
 
-    fn mirror_ask(&mut self, ask: bool) {
+    pub(crate) fn mirror_ask(&mut self, ask: bool) {
         self.mirror.saved.ask = ask;
         self.mirror.save();
         crate::applog::event("mirror", if ask { "Asks each time." } else { "Lets devices in without asking." });
@@ -1176,31 +1212,13 @@ impl crate::App {
 
     /// `sp mirror`: the state, the switch, the name, the answer to a device that asks, and Stop.
     pub(crate) fn ctl_mirror(&mut self, args: &[String]) -> Result<Reply, String> {
+        use crate::commands::settings::services;
         const USAGE: &str = "mirror [status] | on | off | name NAME | ask on|off | allow [ID] | deny [ID] | stop";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
-        let said = match word.as_str() {
-            "" | "status" if args.len() <= 2 => None,
-            "on" | "off" if args.len() == 2 => {
-                self.mirror_switch(word == "on")?;
-                None
-            }
-            "name" => {
-                let name = clean_name(&args.get(2..).unwrap_or_default().join(" "));
-                if name.is_empty() {
-                    return Err("mirror name NAME".to_owned());
-                }
-                self.mirror_name(&name);
-                Some(format!("Devices now see \"{}\".", self.mirror.name()))
-            }
-            "ask" => {
-                let ask = match args.get(2).map(|w| w.to_lowercase()).as_deref() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    _ => return Err("mirror ask on|off".to_owned()),
-                };
-                self.mirror_ask(ask);
-                Some(if ask { "Asks each time." } else { "Lets devices in without asking." }.to_owned())
-            }
+        match word.as_str() {
+            "" | "status" if args.len() <= 2 => {}
+            "on" | "off" if args.len() == 2 => self.mirror_switch(word == "on")?,
+            "name" | "ask" => return services::now(self, args),
             "allow" | "deny" => {
                 let id = match args.get(2) {
                     Some(id) => id.parse::<u64>().map_err(|_| USAGE.to_owned())?,
@@ -1217,22 +1235,12 @@ impl crate::App {
                 let said = crate::i18n::with_language(crate::i18n::Language::English, || {
                     self.mirror_answer(id, word == "allow")
                 })?;
-                return Ok(Reply::with(said, self.mirror.status().data));
+                return Ok(self.mirror.said(said));
             }
-            "stop" if args.len() == 2 => {
-                let Some(name) = self.mirror.connected().map(str::to_owned) else {
-                    return Err("Nobody is showing a screen.".to_owned());
-                };
-                self.mirror.say(&serde_json::json!({ "stop": true }));
-                Some(format!("Stopping {name}."))
-            }
+            "stop" if args.len() == 2 => return services::now(self, args),
             _ => return Err(USAGE.to_owned()),
-        };
-        let status = self.mirror.status();
-        Ok(match said {
-            Some(said) => Reply::with(said, status.data),
-            None => status,
-        })
+        }
+        Ok(self.mirror.status())
     }
 }
 

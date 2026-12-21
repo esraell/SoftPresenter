@@ -208,6 +208,13 @@ mod tests {
         "stage",
         "view",
         "announce.stop",
+        "voxlive.look-set",
+        "voxlive.refresh",
+        "canva.stop",
+        "canva.divider",
+        "timelychurch.check",
+        "timelychurch.keep-mine",
+        "timelychurch.disconnect",
         "mixer.connect",
         "mixer.disconnect",
         "mixer.allow",
@@ -307,6 +314,12 @@ mod tests {
         "keys.layout",
         "keys.click",
         "view.words",
+        "notices.seen",
+        "notices.clear",
+        "reports.reset-id",
+        "mirror.name",
+        "mirror.ask",
+        "mirror.stop",
     ];
 
     /// The rows that change something and aren't on plan and apply yet, by area. A row added
@@ -360,7 +373,7 @@ mod tests {
         // tried (`canva sync`, `import` and `presentation`, `mirror on|off`, `allow` and `deny`,
         // `reports on|off`). `timelychurch use-newer`, `catalog` and `songbook`: made from what
         // is read from disk or fetched. `deck`: its layout is read as it is first wanted.
-        (Area::Settings, 62),
+        (Area::Settings, 49),
         (Area::Stage, 10),
         (Area::Values, 25),
         (Area::Bible, 10),

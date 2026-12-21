@@ -397,6 +397,12 @@ pub fn new_install_id() {
     }
 }
 
+/// The same, as `sp reports reset-id` says it: never the id itself.
+pub(crate) fn new_id_asked() -> crate::control::Reply {
+    new_install_id();
+    crate::control::Reply::done("The anonymous id is a new random number. What waited under the old one was deleted.")
+}
+
 /// See what's sent: asks the reporter's thread for the next report as it stands now.
 pub fn ask_preview() {
     if let Some(shared) = SHARED.get() {
@@ -469,10 +475,7 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             set_enabled(word == "on");
             Ok(said(&Standing { enabled: word == "on", seen: true, ..standing()? }))
         }
-        Some("reset-id") if args.len() == 2 => {
-            new_install_id();
-            Ok(Reply::done("The anonymous id is a new random number. What waited under the old one was deleted."))
-        }
+        Some("reset-id") if args.len() == 2 => Ok(new_id_asked()),
         _ => Err(format!("Usage: {usage}")),
     }
 }

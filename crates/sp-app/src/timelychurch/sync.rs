@@ -546,6 +546,17 @@ impl Connection {
         self.check_now_with_access(crate::secrets::Access::Silent)
     }
 
+    /// Whether the services may be asked for now, or why not; nothing is asked.
+    pub(crate) fn may_check(&self) -> Result<(), String> {
+        match self.status {
+            Status::Connected | Status::Refused | Status::Reading => Ok(()),
+            _ => {
+                Err(crate::i18n::t("integrations.timelychurch.not_connected", "TimelyChurch isn't connected.")
+                    .to_owned())
+            }
+        }
+    }
+
     pub(super) fn check_now_with_access(&mut self, access: crate::secrets::Access) -> Result<(), String> {
         match self.status {
             Status::Connected | Status::Refused if self.checking => {
@@ -563,10 +574,7 @@ impl Connection {
                 }
                 Ok(())
             }
-            _ => {
-                Err(crate::i18n::t("integrations.timelychurch.not_connected", "TimelyChurch isn't connected.")
-                    .to_owned())
-            }
+            _ => self.may_check(),
         }
     }
 

@@ -669,17 +669,6 @@ impl crate::App {
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }
 
-    /// "Keep mine": the church keeps its song, and the same newer version is not offered again.
-    pub(crate) fn timelychurch_keep_mine(&mut self, at: usize) -> Result<String, String> {
-        let old = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        if old.catalog.as_ref().is_none_or(|mark| mark.source != super::SOURCE) {
-            return Err(format!("{} isn't from TimelyChurch.", old.title));
-        }
-        let song = catalog::kept(&old).ok_or_else(|| format!("{} has no newer version waiting.", old.title))?;
-        self.change_song(at, song);
-        Ok(format!("{} stays as it is; the newer version won't be offered again.", old.title))
-    }
-
     /// Puts TimelyChurch's version of a playlist the church changed in its place. The error is
     /// a sentence.
     pub(crate) fn timelychurch_use_newer_playlist(&mut self, at: usize) -> Result<String, String> {

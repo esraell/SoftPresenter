@@ -1942,12 +1942,14 @@ pub const CATALOG: &[Spec] = &[
         .says("A VoxLive screen's look.")
         .ex(&["voxlive look 1"]),
     row("voxlive.look-set", Settings, &["voxlive", "look"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .params(&[VOXLIVE_SCREEN, ANY_SETTINGS])
         .finishes(Connection)
         .says("Save settings of a VoxLive screen's look to VoxLive.")
         .ex(&["voxlive look 1 size=48"]),
     // Asks VoxLive again for the screens and their looks, which replace a look changed here.
     row("voxlive.refresh", Settings, &["voxlive", "refresh"], Live, Everyone)
+        .runs(&SETTINGS_ROWS)
         .room()
         .finishes(Connection)
         .says("Find the VoxLive screens again.")
@@ -1976,6 +1978,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Fetch a fresh announcements video from Canva now.")
         .ex(&["canva sync"]),
     row("canva.stop", Settings, &["canva", "stop"], Live, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .since(UNRELEASED)
         .says("Stop the sign-in or sync under way; the video in the media bin stays as it was.")
         .ex(&["canva stop"]),
@@ -2000,6 +2003,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The presentation's pages.")
         .ex(&["canva pages"]),
     row("canva.divider", Settings, &["canva", "divider"], Configure, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .params(&[Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .says("The divider page: the pages above it go in the video.")
         .ex(&["canva divider 4"]),
@@ -2025,6 +2029,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Connect TimelyChurch with a pairing code read from the standard input.")
         .ex(&["timelychurch connect"]),
     row("timelychurch.check", Settings, &["timelychurch", "check"], Prepare, Admin)
+        .runs(&SETTINGS_ROWS)
         .finishes(Connection)
         .says("Check TimelyChurch for changes now.")
         .ex(&["timelychurch check"]),
@@ -2041,10 +2046,12 @@ pub const CATALOG: &[Spec] = &[
         .says("Take TimelyChurch's newer version of a song or playlist.")
         .ex(&["timelychurch use-newer \"Amazing Grace\""]),
     row("timelychurch.keep-mine", Settings, &["timelychurch", "keep-mine"], Edit, Admin)
+        .runs(&SONG_ROWS)
         .params(&[SONG])
         .says("Keep your version of a song, not TimelyChurch's newer one.")
         .ex(&["timelychurch keep-mine \"Amazing Grace\""]),
     row("timelychurch.disconnect", Settings, &["timelychurch", "disconnect"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[YES])
         .undo(Irreversible)
         .says("Forget the TimelyChurch connection on this computer.")
@@ -3809,10 +3816,12 @@ pub const CATALOG: &[Spec] = &[
         .says("Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does.")
         .ex(&["notices answer 1 agent:allow", "notices answer 1 agent:deny"]),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .room()
         .says("Mark every notice seen, as closing the list does.")
         .ex(&["notices seen"]),
     row("notices.clear", Settings, &["notices", "clear"], Live, NotButtons)
+        .runs(&SETTINGS_ROWS)
         .room()
         .says("Clear the notices; a question stays until it is answered.")
         .ex(&["notices clear"]),
@@ -3830,6 +3839,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Switch anonymous reports on or off; off deletes what was waiting.")
         .ex(&["reports on", "reports off"]),
     row("reports.reset-id", Settings, &["reports", "reset-id"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .undo(Irreversible)
         .says("A new random anonymous id.")
         .ex(&["reports reset-id"]),
@@ -3968,10 +3978,12 @@ pub const CATALOG: &[Spec] = &[
         .says("Start receiving screens, or stop.")
         .ex(&["mirror on", "mirror off"]),
     row("mirror.name", Settings, &["mirror", "name"], Configure, Admin)
+        .runs(&SETTINGS_ROWS)
         .params(&[TITLE])
         .says("The name devices see.")
         .ex(&["mirror name Sanctuary"]),
     row("mirror.ask", Settings, &["mirror", "ask"], Configure, Computer)
+        .runs(&SETTINGS_ROWS)
         .params(&[ON_OFF])
         .says("Ask before each device is let in, or not.")
         .ex(&["mirror ask on"]),
@@ -3984,6 +3996,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Turn a device that is waiting away.")
         .ex(&["mirror deny"]),
     row("mirror.stop", Settings, &["mirror", "stop"], Live, Admin)
+        .runs(&SETTINGS_ROWS)
         .says("End the screen being shown now.")
         .ex(&["mirror stop"]),
     // AI assistants: answered by `sp` itself, without the app.

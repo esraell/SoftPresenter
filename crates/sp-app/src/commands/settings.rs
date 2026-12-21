@@ -1,7 +1,8 @@
 //! The settings rows on plan and apply (`commands::perform`), a file for each group: the choices
 //! kept between runs, `settings set key=value…` ([`choices`]); the keys that run the show,
-//! `keys set|add|remove|reset|layout|click` ([`keys`]); and the studio's sound desk and video
-//! switcher, `mixer …` and `atem …` ([`studio`]).
+//! `keys set|add|remove|reset|layout|click` ([`keys`]); the studio's sound desk and video
+//! switcher, `mixer …` and `atem …` ([`studio`]); and the connected services' own small commands
+//! ([`services`]).
 //!
 //! Each group reads its words in one place, which finds the change, or refuses it as the command
 //! always did, and changes nothing; and makes a change found in one other. The two halves here
@@ -21,6 +22,7 @@ use crate::i18n::tf;
 
 pub(crate) mod choices;
 pub(crate) mod keys;
+pub(crate) mod services;
 pub(crate) mod studio;
 
 /// The settings rows' two halves.
@@ -33,6 +35,7 @@ pub enum Planned {
     Keys(keys::Planned),
     Mixer(studio::Desk),
     Atem(studio::Switcher),
+    Service(services::Planned),
 }
 
 impl Planned {
@@ -43,6 +46,7 @@ impl Planned {
             Planned::Keys(planned) => planned.words(),
             Planned::Mixer(planned) => planned.words(),
             Planned::Atem(planned) => planned.words(),
+            Planned::Service(planned) => planned.words(),
         }
     }
 
@@ -53,6 +57,7 @@ impl Planned {
             Planned::Keys(planned) => planned.data(),
             Planned::Mixer(planned) => planned.data(),
             Planned::Atem(planned) => planned.data(),
+            Planned::Service(planned) => planned.data(),
         }
     }
 
@@ -61,7 +66,7 @@ impl Planned {
     pub(crate) fn changed(&self) -> Vec<Value> {
         match self {
             Planned::Choices(planned) => planned.changed(),
-            Planned::Keys(_) | Planned::Mixer(_) | Planned::Atem(_) => Vec::new(),
+            Planned::Keys(_) | Planned::Mixer(_) | Planned::Atem(_) | Planned::Service(_) => Vec::new(),
         }
     }
 }
@@ -72,6 +77,12 @@ fn command_of(id: &str) -> &'static str {
         Some("keys") => "keys",
         Some("mixer") => "mixer",
         Some("atem") => "atem",
+        Some("notices") => "notices",
+        Some("mirror") => "mirror",
+        Some("voxlive") => "voxlive",
+        Some("canva") => "canva",
+        Some("timelychurch") => "timelychurch",
+        Some("reports") => "reports",
         _ => "settings",
     }
 }
@@ -84,7 +95,8 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
         "keys" => state.ok_or_else(not_ready).and_then(|state| keys::plan_on(state, &parsed.words)).map(Planned::Keys),
         "mixer" => studio::plan_desk(&app.gear.mixer, &parsed.words).map(Planned::Mixer),
         "atem" => studio::plan_switcher(&app.gear.atem, &parsed.words).map(Planned::Atem),
-        _ => choices::plan_on(app, parsed.rest()).map(Planned::Choices),
+        "settings" => choices::plan_on(app, parsed.rest()).map(Planned::Choices),
+        _ => services::plan_on(app, &parsed.words).map(Planned::Service),
     };
     planned
         .map(|planned| Plan { id: parsed.spec.id, step: Step::Settings(planned) })
@@ -106,6 +118,7 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         }
         Planned::Mixer(planned) => studio::apply_desk(&mut app.gear.mixer, planned),
         Planned::Atem(planned) => studio::apply_switcher(&mut app.gear.atem, planned),
+        Planned::Service(planned) => services::apply_on(app, planned, command),
     }
 }
 

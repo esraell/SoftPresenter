@@ -221,6 +221,12 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     alone). `data.plan` has what would be `set` and what it is `now`, or what would be done on
     the ATEM (`do`), which is refused, as when it is sent, while the ATEM isn't connected or the
     action's switch is off. A dry run connects to nothing and sends nothing.
+
+    `notices seen` and `clear`, `mirror name`, `ask` and `stop`, `voxlive refresh` and `look`
+    with settings, `canva stop` and `divider`, `timelychurch check`, `keep-mine` and
+    `disconnect`, and `reports reset-id` are planned as well. A plan never says a key, a sign-in
+    or the anonymous id. The commands that hold a secret (`connect`), read the computer's
+    keychain, or act for the operator's safety (`agents …`) are `"policy"`.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.
