@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
 use sp_video::Lend;
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::output::{Announcement, OutputMsg};
 
 fn announcement_end_action(item: &MediaItem) -> VideoEnd {
@@ -346,9 +346,7 @@ impl crate::App {
                 true
             }
             Err(said) => {
-                if let Some(said) = said
-                    && let Some(running) = self.running.as_mut()
-                {
+                if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.refuse(said);
                     running.home_window.request_redraw();
                 }
@@ -358,8 +356,8 @@ impl crate::App {
     }
 
     /// What the layer would show first of `what`: a song's slide, or a place in the media bin.
-    /// Else why it can't play, in words when there is something to say (nothing for a video input).
-    fn first_to_announce(&self, what: Announce) -> Result<usize, Option<String>> {
+    /// Else why it can't play, in words.
+    fn first_to_announce(&self, what: Announce) -> Result<usize, String> {
         let said = match what {
             Announce::Song(song) => match self.next_announcement_slide(song, None) {
                 Some(first) => return Ok(first),
@@ -373,7 +371,11 @@ impl crate::App {
                         self.running.as_ref().and_then(|running| running.home_state.media_unavailable.get(&id));
                     match unavailable {
                         Some(why) => why.refusal(&item.name),
-                        None if item.ndi.is_some() => return Err(None),
+                        None if item.ndi.is_some() => tf(
+                            "tools.announce.input",
+                            "{name} is a video input; it can\u{2019}t play on the Announcements layer.",
+                            &[("name", &item.name)],
+                        ),
                         None => return Ok(index),
                     }
                 }
@@ -386,7 +388,7 @@ impl crate::App {
                 None => t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.").to_owned(),
             },
         };
-        Err(Some(said))
+        Err(said)
     }
 
     /// The slide that follows `after` on the Announcements layer: the next one that is on, round

@@ -4219,6 +4219,39 @@ fn an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video input can't play on the Announcements layer: asked for by `sp` or a macro's step, the
+/// refusal names it and says so (`[refused]` in the log is the cue in the window), and what plays
+/// there goes on.
+#[test]
+fn a_video_input_refused_on_the_announcements_layer_is_said_to_be() {
+    let Some(run) = Run::new("a_video_input_refused_on_the_announcements_layer_is_said_to_be") else { return };
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up device's folder");
+    std::fs::write(devices.join("Quiet Camera.no-signal"), "").expect("the camera sends no pictures");
+    let source = sp_model::capture_source("usb", "Quiet Camera", "pretend:Quiet Camera");
+    let saved = serde_json::json!({
+        "entries": [],
+        "ndi": [{"id": sp_model::Uuid::new_v4(), "position": 0, "source": source}]
+    });
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_CAPTURE", "Quiet Camera")]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    copy.ok(&["announce", "Notices"]);
+    copy.ok(&["macro", "new", "Camera"]);
+    copy.ok(&["macro", "add", "Camera", "announce", "media", "Quiet Camera"]);
+    copy.ok(&["macro", "run", "Camera"]);
+    let why = "Quiet Camera is a video input; it can\u{2019}t play on the Announcements layer.";
+    let said = || run.log().matches(&format!("[refused] {why}")).count();
+    // The step is carried out as the window's loop comes round.
+    wait_until(&run, "the macro's refusal said", Duration::from_secs(10), || {
+        copy.status();
+        said() == 1
+    });
+    copy.refused(&["announce", "media", "Quiet Camera"], why);
+    assert_eq!(copy.status()["announcements"], "Notices, slide 1");
+    copy.quit().assert_clean(&run);
+}
+
 /// Something that can't play on the Announcements layer is refused and changes nothing there: what
 /// plays goes on, `sp status` says it, and each clear takes it off the screens (`cleared` in the
 /// log is the screens being told). The same asked for by `sp` and by a macro's step.

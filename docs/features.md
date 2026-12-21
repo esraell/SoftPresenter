@@ -831,7 +831,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   it says why it can't be shown. It never goes on screen meanwhile: a click, a slide's media,
   `sp media show` (refused, saying why), the phone, a macro or an assistant leave the screens as
   they are, with a cue saying why, and a media playlist plays past it. The Announcements layer
-  refuses it the same way (`sp announce media` says why), and one put there before its file was
+  refuses it the same way (`sp announce media` says why; a video input, which can't play there, too),
+  and one put there before its file was
   found missing (a macro at the start) leaves the layer. One notice says how many
   items can't be shown, and is changed or taken back as that changes. A missing file is looked
   for every five seconds, on a thread of its own, and the item comes back by itself once the
