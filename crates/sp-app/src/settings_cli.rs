@@ -11,7 +11,6 @@
 
 use sp_model::{EndLook, EndMark, EndPlace, EndUnder, Rgba};
 
-use crate::control::Reply;
 use crate::end_look::COLOURS;
 
 /// A mark's word on the command line, in the order the look window offers them.
@@ -156,36 +155,6 @@ impl crate::App {
     pub(crate) fn keep_church_languages(&mut self, languages: Vec<String>) {
         crate::songbooks::set_church_languages(&languages);
         self.with_state(|state| state.church_languages = languages);
-    }
-
-    /// `song loop SONG on|off`: Loop to First Slide (Next on the last slide goes back to the
-    /// first), as the song menu's switch, undone with `undo`.
-    pub(crate) fn song_loop(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "song loop SONG on|off";
-        let [song, on] = words else { return Err(usage.to_owned()) };
-        let on = match on.to_lowercase().as_str() {
-            "on" | "yes" => true,
-            "off" | "no" => false,
-            _ => return Err(usage.to_owned()),
-        };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        if presentation.loops != on {
-            self.with_state(|state| state.song_loop_request = Some(at));
-            self.handle_song_loop();
-        }
-        let loops = self.show.presentations().get(at).is_some_and(|song| song.loops);
-        if loops != on {
-            return Err(format!("{}'s Loop to First Slide could not be changed.", presentation.title));
-        }
-        Ok(Reply::with(
-            if on {
-                format!("{} loops: Next on its last slide goes back to the first.", presentation.title)
-            } else {
-                format!("{} doesn't loop: Next on its last slide goes on.", presentation.title)
-            },
-            serde_json::json!({ "loops": loops }),
-        ))
     }
 
     /// The transition a slide's new one takes its direction from, unless one is typed: its own,

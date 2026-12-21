@@ -389,8 +389,8 @@ pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
 /// `run_command`'s dry run: the command sent marked as a dry run, and as a check too, so an app
 /// that doesn't know dry runs only checks it and carries nothing out either. Never asked about,
 /// never carried out by the tool that asks about it; the app's answer, with the row it is, and
-/// which kind of dry run it was (`plan` for a playlist change, else `policy`, or `check` from an
-/// app that only checked).
+/// which kind of dry run it was (`plan` for a playlist, song or library change, else `policy`, or
+/// `check` from an app that only checked).
 pub fn dry_run(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
     if let Err(problem) = as_the_tools_check(words) {
         let answer = Answer::failed(problem);

@@ -1203,8 +1203,168 @@ fn a_playlist_changes_dry_run_names_what_the_real_call_then_names() {
         .flatten()
         .filter(|row| row["dry_run"] == "plan")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| id.starts_with("playlist."))
         .collect();
-    assert_eq!(tried, planned, "each row a dry run plans is compared here");
+    assert_eq!(tried, planned, "each playlist row a dry run plans is compared here");
+    copy.quit();
+}
+
+/// §4.5, the plan kind, for a song: a dry run of `song rename` is planned as the real call is,
+/// and says what it would do, in words and as data (the song as found, the title it would have,
+/// and in `data.changed` the song and the playlist its new title goes into); nothing changes.
+/// The real call then names what the plan named.
+#[test]
+fn a_song_renames_dry_run_says_its_plan_and_changes_nothing() {
+    let Some(run) = Run::new("a_song_renames_dry_run_says_its_plan_and_changes_nothing") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nRiver words"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let items = |copy: &Copy<'_>| copy.ok(&["playlist", "Sunday"]).data().clone();
+    let river = song_entry(&copy, "River");
+    let before = (song_titles(&copy), items(&copy), river.clone());
+
+    let tried = copy.sp(&["--dry-run", "song", "rename", "River", "to", "Rivers"]);
+    assert!(tried.ok() && tried.exit == Some(0), "{tried:?}{}", run.context());
+    assert_eq!(tried.data()["dry_run"], "plan", "§4.5: it says it was planned: {}", tried.reply);
+    assert_eq!(tried.data()["id"], "song.rename", "{}", tried.reply);
+    let plan = &tried.data()["plan"];
+    assert_eq!(plan["words"], "Rename River to Rivers.", "{}", tried.reply);
+    assert!(tried.text().starts_with("Rename River to Rivers. Nothing was done"), "{}", tried.text());
+    assert_eq!(
+        (&plan["song"]["id"], &plan["song"]["rev"], &plan["to"]),
+        (&river["id"], &river["rev"], &json!("Rivers")),
+        "the song as it was found, and its new title: {}",
+        tried.reply
+    );
+    let named: Vec<(Value, Value)> = tried.data()["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|thing| {
+            let name = if thing["kind"] == "song" { &thing["title"] } else { &thing["name"] };
+            (thing["kind"].clone(), name.clone())
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(json!("song"), json!("Rivers")), (json!("playlist"), json!("Sunday"))],
+        "§4.5: the song and the playlist it would change: {}",
+        tried.reply
+    );
+    assert_eq!((song_titles(&copy), items(&copy), song_entry(&copy, "River")), before, "§4.5: nothing changed");
+
+    let done = copy.ok(&["song", "rename", "River", "to", "Rivers"]);
+    assert_eq!(done.text(), "Renamed River to Rivers.");
+    assert_eq!(done.data()["changed"], tried.data()["changed"], "the real call changed what the plan named");
+    assert!(song_titles(&copy).iter().any(|title| title == "Rivers"));
+    copy.quit();
+}
+
+/// §4.5, the plan kind: for each song and library row on plan and apply, a dry run's
+/// `data.changed` is what the real call's reply then names, entry for entry and in order: the
+/// song with the rev it would have, or removed, then each playlist its new title changes. A
+/// library change names nothing, nor does a change that leaves the song as it is; both leave
+/// `changed` out. A row the songs here can't carry out is refused alike by both.
+#[test]
+fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_song_or_library_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let file = run.root.join("words.txt");
+    std::fs::write(&file, "[Verse 1]\nFrom a file\n\n[Chorus]\nAnd its chorus").expect("the words file");
+    let file = file.to_string_lossy().into_owned();
+    let copy = run.start();
+    for title in ["Amazing Grace", "How Great"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} words")]);
+    }
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne\n\n[Chorus]\nTwo"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Amazing Grace", "River"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    // An arrangement gets an id of its own when it is made: these are made here, so the dry
+    // runs below and their real calls change the same ones.
+    copy.ok(&["song", "arrangement", "River", "set", "Short", "Verse 1"]);
+    copy.ok(&["song", "arrangement", "River", "chorus-after"]);
+
+    let mut tried = std::collections::BTreeSet::new();
+    for words in [
+        &["library", "new", "Youth"][..],
+        &["library", "rename", "Youth", "to", "Kids"],
+        &["library", "add", "River", "How Great", "to", "Kids"],
+        &["library", "remove", "How Great", "from", "Kids"],
+        &["library", "open", "Kids"],
+        &["library", "open", "all"],
+        &["library", "move", "Kids", "1"],
+        &["library", "delete", "Kids"],
+        &["song", "rename", "River", "to", "Rivers"],
+        &["song", "theme", "Rivers", "Evening"],
+        // Already so: the song is as it was, and nothing is named.
+        &["song", "theme", "Rivers", "Evening"],
+        &["song", "transition", "Rivers", "cut"],
+        &["song", "info", "Rivers", "artist=Ann", "year=1999"],
+        &["song", "loop", "Rivers", "on"],
+        &["song", "arrangement", "Rivers", "set", "Short", "Chorus"],
+        &["song", "arrangement", "Rivers", "use", "Short"],
+        &["song", "arrangement", "Rivers", "chorus-after"],
+        &["song", "arrangement", "Rivers", "delete", "Short"],
+        &["song", "words", "Rivers", "[Verse 1]\nNew words\n\n[Chorus]\nNew chorus"],
+        &["song", "text", "Rivers", file.as_str()],
+        // A song in Sunday: compared with the real call's own delete.
+        &["song", "delete", "Amazing Grace", "--yes"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        let real = copy.ok(words);
+        assert_eq!(
+            dry.data()["changed"],
+            real.data()["changed"],
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        // A song a playlist uses: the plan counts it, and Sunday keeps its item as it was (the
+        // real call names no playlist either), so only the song is named, removed.
+        if words[..2] == ["song", "delete"] {
+            let named = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+            assert_eq!(dry.data()["plan"]["playlists"], 1, "{}", dry.reply);
+            assert!(
+                named.len() == 1 && named[0]["kind"] == "song" && named[0]["removed"] == true,
+                "the song is named, removed: {}",
+                dry.reply
+            );
+        }
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    // Nothing waits on a choice here, and no song has a newer catalog version: both refused,
+    // by the dry run as by the real call.
+    for (id, words) in
+        [("song.keep", &["song", "keep", "Rivers"][..]), ("catalog.keep-mine", &["catalog", "keep-mine", "Rivers"])]
+    {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        let real = copy.sp(words);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+        tried.insert(id.to_owned());
+    }
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| ["song.", "library.", "catalog."].iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each song and library row a dry run plans is compared here");
     copy.quit();
 }
 
