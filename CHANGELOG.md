@@ -5,7 +5,7 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Deleting a song leaves your playlist open, and Update and Restart says what is on the screens and offers to clear them. On a Mac, a sleeping TV or display no longer freezes the window when a video or a track starts, and on older Windows PCs SoftPresenter no longer closes at the start.
+Next on a phone always goes on from what is on screen. Deleting a song leaves your playlist open, and Update and Restart says what is on the screens and offers to clear them. On a Mac, a sleeping TV or display no longer freezes the window when a video or a track starts, and on older Windows PCs SoftPresenter no longer closes at the start.
 
 ### Better
 
@@ -13,6 +13,7 @@ Deleting a song leaves your playlist open, and Update and Restart says what is o
 
 ### Fixed
 
+- **Next from a phone, tablet or laptop goes on from what is on screen.** In a playlist, Remote Control's Next and Previous now move the song the audience sees, whoever put it there: with Continuous on, after connecting or reconnecting, after tapping a slide, and after the open song was taken out at the computer. Before, Next could go back to an earlier song or to the first one. A song you open on the page but haven't shown yet still comes next.
 - **Deleting a song.** When you delete a song from the library while a playlist is open, the playlist stays open. It used to jump to a library. If no slide has been shown yet, the next song in the playlist opens. Once a slide has been shown, even if you cleared it, no other song opens, and Next goes on from that slide. If that slide was in the song you deleted, Next shows nothing until you open a song. The song also comes out of every playlist it was in, where its row used to stay behind. The question before deleting names that playlist, or says how many there are, and so does `sp song delete`.
 - **New and imported songs.** Import Folder, `sp song new`, `sp song duplicate` and `sp song import` leave the open playlist open. They used to jump to a library, and could change what Next puts on the screens. With `--library`, a song that goes into a library other than the one listed no longer opens.
 - **Videos with sound on a Mac.** A video with sound no longer freezes the window when the sound goes to a display or TV that is asleep. The video waits, and starts in step once the sound output answers. `sp video status` says when a video is waiting (`waiting_for_sound_output` in its data).
