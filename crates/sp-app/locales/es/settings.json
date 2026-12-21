@@ -501,6 +501,7 @@
   "settings.updates.ready_ask_notice": "Actualización lista: SoftPresenter {version}. Se instala cuando tú lo digas, en Ajustes › Acerca de.",
   "settings.updates.went_in": "SoftPresenter se actualizó a la versión {version}.",
   "settings.updates.not_in": "La actualización a {version} no se instaló. No se cambió nada.",
+  "settings.updates.install_asked": "Se ha pedido actualizar y reiniciar. SoftPresenter se reiniciará en un momento si las pantallas siguen vacías y la descarga supera las comprobaciones. Si no, no cambiará nada.",
   "settings.updates.waits": "Hay algo en pantalla",
   "settings.updates.clear_first": "Primero despeja las pantallas y luego pulsa otra vez Actualizar y reiniciar.",
   "settings.updates.not_started": "No se pudo iniciar la actualización. No se cambió nada.",

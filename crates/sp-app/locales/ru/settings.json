@@ -489,6 +489,7 @@
   "settings.updates.ready_ask_notice": "Обновление готово: SoftPresenter {version}. Оно установится, когда вы скажете, в «Настройки › О программе».",
   "settings.updates.went_in": "SoftPresenter обновлён до версии {version}.",
   "settings.updates.not_in": "Обновление до {version} не установилось. Ничего не изменено.",
+  "settings.updates.install_asked": "Запрошены обновление и перезапуск. SoftPresenter скоро перезапустится, если экраны всё ещё пусты и загруженный файл пройдёт проверку. Если нет, ничего не изменится.",
   "settings.updates.waits": "Что-то идёт на экране",
   "settings.updates.clear_first": "Сначала очистите экраны, затем снова нажмите «Обновить и перезапустить».",
   "settings.updates.not_started": "Не удалось начать обновление. Ничего не изменено.",

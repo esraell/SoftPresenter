@@ -92,6 +92,17 @@ fn may_install(shown: &View, up: OnScreen) -> Result<(), String> {
     }
 }
 
+/// What `update install` answers. It is only asked for: the window's loop puts the version in at
+/// its next pass, and doesn't when something went on screen meanwhile or the download isn't as it
+/// should be. So nothing more is promised.
+fn install_asked(shown: &View) -> String {
+    let asked = t(
+        "settings.updates.install_asked",
+        "Update and Restart was asked for. SoftPresenter restarts in a moment, if the screens are still clear and the download passes its checks. If not, nothing is changed.",
+    );
+    format!("{} {asked}", shown.sentence)
+}
+
 impl crate::App {
     /// The row's words now, as the window would draw them for `build`.
     fn update_row(&self, build: Build) -> View {
@@ -155,7 +166,7 @@ impl crate::App {
         running.home_state.restart_asked = Some(Restart::Pressed);
         running.home_window.request_redraw();
         crate::applog::event("update", "Update and Restart asked from the command line");
-        Ok(Reply::done(format!("{} SoftPresenter puts it in and starts again.", shown.sentence)))
+        Ok(Reply::done(install_asked(&shown)))
     }
 }
 
@@ -181,6 +192,8 @@ mod tests {
         let ready = row(Fetch::Ready { version: version() }, keys);
         assert_eq!(acts(&ready), [(Act::Install, true), (Act::Check, true)]);
         assert_eq!(may_install(&ready, OnScreen::NOTHING), Ok(()));
+        let asked = install_asked(&ready);
+        assert!(asked.starts_with(&ready.sentence) && asked.contains(" if the screens are still clear "), "{asked}");
         // Something on screen: the key is never greyed, and pressing it asks; the command is
         // refused, and so it is while the row asks.
         let up = OnScreen::NOTHING.with(crate::on_screen::Up::Song);

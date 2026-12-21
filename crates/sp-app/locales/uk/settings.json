@@ -489,6 +489,7 @@
   "settings.updates.ready_ask_notice": "Оновлення готове: SoftPresenter {version}. Воно встановиться, коли ви скажете, у «Налаштування › Про програму».",
   "settings.updates.went_in": "SoftPresenter оновлено до версії {version}.",
   "settings.updates.not_in": "Оновлення до {version} не встановилося. Нічого не змінено.",
+  "settings.updates.install_asked": "Запитано оновлення й перезапуск. SoftPresenter невдовзі перезапуститься, якщо екрани досі порожні й завантажений файл пройде перевірку. Якщо ні, нічого не зміниться.",
   "settings.updates.waits": "Щось іде на екрані",
   "settings.updates.clear_first": "Спершу очистьте екрани, потім знову натисніть «Оновити й перезапустити».",
   "settings.updates.not_started": "Не вдалося почати оновлення. Нічого не змінено.",
