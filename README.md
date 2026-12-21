@@ -10,7 +10,7 @@ Website: [softpresenter.com](https://softpresenter.com)
 
 ![The Service view: the Sunday Morning playlist open on Showers of Blessing, its slides in English with the Russian under each, the verse on screen over a background picture, two timers and the media bin](docs/images/home.png)
 
-> **Early version.** Things change until 1.0, and it isn't ready to be a church's only presentation app yet. Bug reports and ideas are welcome in [Issues](https://github.com/esraell/SoftPresenter/issues).
+> **Version 1.** Churches run their Sunday services with SoftPresenter on Mac and Windows; the Linux version is newer and has had less use. Bug reports and ideas are welcome in [Issues](https://github.com/esraell/SoftPresenter/issues).
 
 ## Why churches use it
 
@@ -164,7 +164,7 @@ under Settings › About › What's new. In short:
 
 ## Get started
 
-Pre-releases for the Mac, Windows and Linux are on the
+Downloads for the Mac, Windows and Linux are on the
 [releases page](https://github.com/esraell/SoftPresenter/releases). Churches run their Sunday
 services with the Mac and Windows versions; the Linux one is newer, with less use so far. The
 Mac one runs on any Mac with macOS 11 (Big Sur) or later, Apple silicon or
@@ -340,8 +340,7 @@ complete enough for a large Sunday service, simple enough for a volunteer, light
 old laptop, and open to scripts and AI. First on the list: bringing playlists and media across
 from a church's existing software, and fixing a slide's words from the Service view. After that
 come the whole app in a browser (Remote Control's API is in place; its fuller page is still
-being designed) with a phone remote. Windows already runs Sunday services beside the Mac, and Linux is
-newer; a first release that isn't a pre-release, on all three, is the other big step.
+being designed) with a phone remote.
 
 The full plan, about 170 features with their size and how much each matters on a Sunday, is in
 [docs/roadmap.md](docs/roadmap.md). Nothing in it is promised by a date.
