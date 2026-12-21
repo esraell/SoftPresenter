@@ -114,9 +114,10 @@ what it expects to happen.
    time.
 6. **Nothing needs sideways scrolling,** at any phone width and in any of the five languages. Russian
    and German words are longer than English ones.
-7. **The look is the maintainer's to decide.** Before you build a change to it,
-   [open an issue](https://github.com/esraell/SoftPresenter/issues/new/choose) with screenshots or a
-   sketch and agree on it there.
+7. **The look is the maintainer's to decide.** Show a change to it before it is merged: open your
+   pull request as a draft, with screenshots at phone size from before and after, or
+   [open an issue](https://github.com/esraell/SoftPresenter/issues/new/choose) with a sketch first.
+   Nothing that changes the look is merged until the maintainer has said yes to it there.
 8. **Never try a change on a church's running SoftPresenter.** One tap can change what the
    congregation sees. Use `run.py`.
 
@@ -128,7 +129,10 @@ what it expects to happen.
 3. For a change in behaviour, add a check to `sample/remotetest.js`.
 4. Run `bundle.py`, then `checks.py --all`, and commit `src/` and the packed files together.
 5. Send the pull request as [CONTRIBUTING.md](../CONTRIBUTING.md#sending-a-change) says, with a
-   screenshot from before and one from after.
+   screenshot from before and one from after. Open it as a draft if the look still needs a yes.
+6. Every commit carries your own sign-off, `git commit -s`, with the same name and email as the
+   commit's author; the automatic checks refuse a commit without it. Read what your AI agent wrote,
+   then sign it off yourself: the agent never adds it for you.
 
 If the packed files conflict when you bring your branch up to date, settle the conflict in `src/`, run
 `bundle.py`, and add what it wrote. The fonts aren't packed. They are kept only in
