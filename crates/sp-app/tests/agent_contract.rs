@@ -1368,6 +1368,112 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
     copy.quit();
 }
 
+/// §4.5, the plan kind: for each slide row on plan and apply, and Edit Words opened, a dry run's
+/// `data.changed` is what the real call's reply then names, entry for entry and in order (each
+/// slide deleted, copied or moved, then the song with the rev it would have), but for what only
+/// the real call makes: a copied slide's id, and the rev of a song given a slide, group or object
+/// with an id of its own, which the plan leaves out. Edit Words opened names nothing. A row the
+/// song can't carry out is refused alike by both.
+#[test]
+fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_slide_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let picture = run.root.join("Sunrise.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([200, 120, 60])).save(&picture).expect("the picture");
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne\n\n[Chorus]\nTwo\n\n[Verse 2]\nThree"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["macro", "new", "Start"]);
+    copy.ok(&["timer", "new", "Countdown", "countdown", "5:00"]);
+
+    let mut tried = std::collections::BTreeSet::new();
+    let mut made = 0;
+    for words in [
+        &["slide", "text", "River", "2", "New words"][..],
+        &["slide", "style", "River", "all", "size=90"],
+        &["slide", "frame", "River", "1", "1", "x=100", "y=100", "w=800", "h=400"],
+        &["slide", "add", "River", "after", "1", "Added"],
+        &["slide", "add", "River", "--blank"],
+        &["slide", "add", "River", "--media", "Sunrise.png"],
+        &["slide", "delete", "River", "6"],
+        &["slide", "delete", "River", "4,5"],
+        &["slide", "duplicate", "River", "1"],
+        &["slide", "duplicate", "River", "1-2"],
+        &["slide", "move", "River", "3", "to", "1"],
+        &["slide", "move", "River", "2,3", "to", "1"],
+        // Every slide moved to where they are: nothing is put, and nothing named.
+        &["slide", "move", "River", "1-6", "to", "1"],
+        &["slide", "group", "River", "2", "Bridge"],
+        &["slide", "label", "River", "2", "Ending"],
+        &["slide", "notes", "River", "2", "Slow down"],
+        &["slide", "disable", "River", "2"],
+        &["slide", "enable", "River", "2"],
+        &["slide", "checked", "River", "2"],
+        &["slide", "hotkey", "River", "2", "A"],
+        &["slide", "transition", "River", "2", "dissolve", "1"],
+        &["slide", "go-next", "River", "2", "8"],
+        &["slide", "template", "River", "2", "auto"],
+        &["slide", "media", "River", "2", "Sunrise.png"],
+        &["slide", "macro", "River", "2", "Start"],
+        &["slide", "timer", "River", "2", "Countdown"],
+        &["slide", "web", "River", "2", "example.org"],
+        &["slide", "web", "River", "2", "off"],
+        &["view", "words", "River"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        let real = copy.ok(words);
+        let planned = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+        let mut named = real.data()["changed"].clone();
+        for (k, thing) in named.as_array_mut().into_iter().flatten().enumerate() {
+            let Some(fields) = thing.as_object_mut() else { continue };
+            let plan = planned.get(k).and_then(Value::as_object);
+            // Made as the real call puts it: its id, and so its song's rev, are only known then.
+            if fields.get("made") == Some(&json!(true)) {
+                assert!(fields.remove("id").is_some_and(|id| id.is_string()), "{words:?}: {}", real.reply);
+            }
+            if fields.get("kind") == Some(&json!("song")) && plan.is_some_and(|plan| !plan.contains_key("rev")) {
+                assert!(fields.remove("rev").is_some_and(|rev| rev.is_string()), "{words:?}: {}", real.reply);
+                made += 1;
+            }
+        }
+        assert_eq!(
+            dry.data()["changed"],
+            named,
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    assert!(made >= 4, "the slides and copies made leave their song's rev out, and no others: {made}");
+    // Refused alike: a slide the song hasn't, and a media item the bin hasn't.
+    for words in [&["slide", "delete", "River", "99"][..], &["slide", "add", "River", "--media", "Nowhere.png"]] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        let real = copy.sp(words);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+    }
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| ["slide.", "view."].iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each slide row a dry run plans is compared here");
+    copy.quit();
+}
+
 /// A song change refused for what the app has of the song, whose file changed outside the app:
 /// the real call reads the song again, as its command always read it first, and plans it once
 /// more, so an arrangement added in the file is found then, and on each call after. A dry run

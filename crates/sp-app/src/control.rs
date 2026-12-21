@@ -3270,12 +3270,6 @@ impl crate::App {
                 self.with_state(|state| state.identify = on);
                 Reply::done(if on { "Identifying the screens." } else { "Stopped identifying the screens." })
             }),
-            // `view reflow` is the old word for it, kept for scripts.
-            "view"
-                if args.get(1).is_some_and(|w| w.eq_ignore_ascii_case("words") || w.eq_ignore_ascii_case("reflow")) =>
-            {
-                self.view_words(&rest(args, 2))
-            }
             "view" => self.ctl_view(args.get(1).map(String::as_str).unwrap_or("")),
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
@@ -7366,7 +7360,8 @@ mod tests {
             ("playlist", Some("fn ctl_playlist_change"), &["list"][..]),
             // Every library change is carried out by plan and apply: no handler has an arm for one.
             ("library", None, &["open", "tidy", "list"]),
-            ("slide", Some("fn ctl_slide_change"), &["text", "style", "frame", "link", "item"]),
+            // Every slide change but `slide link` is carried out by plan and apply.
+            ("slide", None, &["text", "style", "frame", "link", "item"]),
         ] {
             let mut taken = start.map(|start| arms(service, start, "            _ => return None")).unwrap_or_default();
             taken.extend(planned_words(command));

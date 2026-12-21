@@ -4993,6 +4993,37 @@ fn a_live_moves_dry_run_shows_nothing_and_the_real_call_shows_what_it_said() {
     copy.quit().assert_clean(&run);
 }
 
+/// A slide's words changed by a dry run first (`commands::slides`), then for real: the dry run
+/// changes nothing (the slide, and its song's revision, are as they were) and says what it
+/// would do; the real call changes the words, and names in `data.changed` what the dry run
+/// named, the song with the revision it then has.
+#[test]
+fn a_slide_text_dry_run_changes_nothing_and_names_what_the_real_call_changes() {
+    let Some(run) = Run::new("a_slide_text_dry_run_changes_nothing_and_names_what_the_real_call_changes") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    let words = song_text(&[("Verse 1", "Alpha one"), ("Chorus", "Alpha chorus")]);
+    copy.ok(&["song", "new", "Alpha Hymn", "--words", &words]);
+    let read = |copy: &Copy<'_>| copy.ok(&["slide", "Alpha Hymn", "2"]).data;
+    let before = read(&copy);
+    let change = ["slide", "text", "Alpha Hymn", "2", "A new chorus"];
+    let dry = copy.sp(&[&["--dry-run"][..], &change[..]].concat());
+    assert!(dry.ok, "{}{}", dry.text, run.context());
+    assert_eq!(dry.data["dry_run"], "plan", "{}", dry.text);
+    assert!(dry.text.starts_with("Set the words of "), "{}", dry.text);
+    assert_eq!(dry.data["plan"]["song"]["rev"], before["rev"], "the song as it was found: {}", dry.data);
+    assert_eq!(read(&copy), before, "the dry run changed nothing");
+    let real = copy.ok(&change);
+    assert!(real.text.ends_with("now says \"A new chorus\"."), "{}", real.text);
+    assert_eq!(dry.data["changed"], real.data["changed"], "the real call changed what the dry run named");
+    let after = read(&copy);
+    assert_ne!(after["rev"], before["rev"], "{after}");
+    assert_eq!(real.data["changed"][0]["rev"], after["rev"], "{}", real.data);
+    assert!(after.to_string().contains("A new chorus"), "{after}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A dry run of a move that starts an item of the playlist (`commands::show`), then the real
 /// call: the dry run shows nothing, and the real call does what its plan said. Its plan and
 /// `status` after the real call; the slide the plan names after it (`live`, when it names one)

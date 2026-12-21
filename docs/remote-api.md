@@ -839,7 +839,7 @@ in `data.param`; `args` and `cmd` together, `bad_request`. A param that is a fil
 never a page's: refused `refused_here` before it is put in any words. An option is put in the
 words only when given (`"--yes": true`): `--yes` left out is asked for, as typed words without
 it are. With `"dry_run": true` (when the snapshot's `takes` lists it) the command is only checked, and nothing is done: the role's policy as for any command, then its
-`if_rev`, and then, for a playlist, song or library change, its plan, made as when it is sent, or for any other
+`if_rev`, and then, for a playlist, song, library or slide change, its plan, made as when it is sent, or for any other
 command that the things it acts on are there. Its reply says which command it is, what it
 changes and whether undo takes it back; such a change also says what it would do, in words
 (`data.plan`, with the playlist, song or library) and in `data.changed`, as the real call's reply would name it

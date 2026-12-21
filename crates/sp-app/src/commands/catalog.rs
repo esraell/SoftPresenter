@@ -381,6 +381,8 @@ const PLAYLISTS: super::perform::Run = super::playlists::RUN;
 const SHOW: super::perform::Run = super::show::RUN;
 /// The song and library rows on plan and apply.
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
+/// A song's slide rows, and Edit Words opened, on plan and apply.
+const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -3195,12 +3197,14 @@ pub const CATALOG: &[Spec] = &[
         .says("The same for a slide of a playlist's item.")
         .ex(&["slide item 2 1", "slide item 2 1 in Sunday"]),
     row("slide.text", Slides, &["slide", "text"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, OPT_OBJECT, TEXT])
         .undo(Undoable)
         .says("An object's words.")
         .ex(&["slide text \"Amazing Grace\" 2 \"New words\""]),
     row("slide.style", Slides, &["slide", "style"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES, OPT_OBJECT, STYLE])
         .undo(Undoable)
@@ -3213,12 +3217,14 @@ pub const CATALOG: &[Spec] = &[
         .says("The settings slide style takes.")
         .ex(&["slide style keys"]),
     row("slide.frame", Slides, &["slide", "frame"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES, OBJECT, FRAME])
         .undo(Undoable)
         .says("Where an object sits, in the slide's pixels.")
         .ex(&["slide frame \"Amazing Grace\" 2 1 x=100 y=100 w=800 h=400"]),
     row("slide.add", Slides, &["slide", "add"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[
             SONG,
@@ -3232,6 +3238,7 @@ pub const CATALOG: &[Spec] = &[
     // A slide with no words: empty, laid out like the one before it (Add Slide), or showing a
     // media bin item (Add to … as a Slide).
     row("slide.add-blank", Slides, &["slide", "add"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .params(&[
             SONG,
             Param::Optional(&Param::Number { key: "after", min: 1.0, max: f64::MAX, unit: Unit::Place }),
@@ -3243,6 +3250,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A new empty slide, laid out like the one before it.")
         .ex(&["slide add \"Amazing Grace\" after 2 --blank"]),
     row("slide.add-media", Slides, &["slide", "add"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .params(&[
             SONG,
             Param::Optional(&Param::Number { key: "after", min: 1.0, max: f64::MAX, unit: Unit::Place }),
@@ -3254,96 +3262,112 @@ pub const CATALOG: &[Spec] = &[
         .says("A new slide that shows a picture or video from the media bin.")
         .ex(&["slide add Announcements --media \"Welcome.png\""]),
     row("slide.delete", Slides, &["slide", "delete"], Remove, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES])
         .undo(Undoable)
         .says("Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step.")
         .ex(&["slide delete \"Amazing Grace\" 2", "slide delete \"Amazing Grace\" 2,4"]),
     row("slide.duplicate", Slides, &["slide", "duplicate"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES])
         .undo(Undoable)
         .says("Make a copy of slides: one, or several, the copies after the last of them.")
         .ex(&["slide duplicate \"Amazing Grace\" 2", "slide duplicate \"Amazing Grace\" 2-3"]),
     row("slide.move", Slides, &["slide", "move"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES, PLACE])
         .undo(Undoable)
         .says("Move slides to another place: one, or several together in their order.")
         .ex(&["slide move \"Amazing Grace\" 2 to 1", "slide move \"Amazing Grace\" 3,5 to 1"]),
     row("slide.group", Slides, &["slide", "group"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, TITLE])
         .undo(Undoable)
         .says("A slide starts a group of that name, or renames its group.")
         .ex(&["slide group \"Amazing Grace\" 2 Chorus"]),
     row("slide.label", Slides, &["slide", "label"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, Param::Words { key: "label", most: 1 }])
         .undo(Undoable)
         .says("A slide's label, or none.")
         .ex(&["slide label \"Amazing Grace\" 2 Ending"]),
     row("slide.notes", Slides, &["slide", "notes"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, TEXT])
         .undo(Undoable)
         .says("A slide's notes, or none.")
         .ex(&["slide notes \"Amazing Grace\" 2 \"Slow down\""]),
     row("slide.enable", Slides, &["slide", "enable"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE])
         .undo(Undoable)
         .says("Switch a slide on again.")
         .ex(&["slide enable \"Amazing Grace\" 2"]),
     row("slide.disable", Slides, &["slide", "disable"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE])
         .undo(Undoable)
         .says("Switch a slide off: it is passed over.")
         .ex(&["slide disable \"Amazing Grace\" 2"]),
     row("slide.checked", Slides, &["slide", "checked"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE])
         .undo(Undoable)
         .says("Take the tag off a slide that came in from a presentation needing a look.")
         .ex(&["slide checked \"Amazing Grace\" 2"]),
     row("slide.hotkey", Slides, &["slide", "hotkey"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, Param::Words { key: "key", most: 1 }])
         .undo(Undoable)
         .says("A slide's hot key, or none.")
         .ex(&["slide hotkey \"Amazing Grace\" 2 A"]),
     row("slide.transition", Slides, &["slide", "transition"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, TRANSITION])
         .undo(Undoable)
         .says("How a slide comes on, or none.")
         .ex(&["slide transition \"Amazing Grace\" 2 fade 1"]),
     row("slide.go-next", Slides, &["slide", "go-next"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, Param::Words { key: "seconds", most: 1 }])
         .undo(Undoable)
         .says("On to the next slide by itself after so long, or not.")
         .ex(&["slide go-next \"Amazing Grace\" 2 8"]),
     row("slide.template", Slides, &["slide", "template"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, TEMPLATE])
         .undo(Undoable)
         .says("The template a slide uses, or the automatic one.")
         .ex(&["slide template \"Amazing Grace\" 2 Lyrics"]),
     row("slide.media", Slides, &["slide", "media"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, MEDIA])
         .undo(Undoable)
         .says("A picture or video behind a slide, or none.")
         .ex(&["slide media \"Amazing Grace\" 2 Sunrise"]),
     row("slide.macro", Slides, &["slide", "macro"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, MACRO])
         .undo(Undoable)
         .says("A macro a slide runs when it goes on screen, or none.")
         .ex(&["slide macro \"Amazing Grace\" 2 Start"]),
     row("slide.timer", Slides, &["slide", "timer"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, TIMER])
         .undo(Undoable)
@@ -3351,11 +3375,13 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["slide timer \"Amazing Grace\" 2 Countdown"]),
     // A web page runs its own scripts on the screens: put up at the computer only.
     row("slide.web", Slides, &["slide", "web"], Edit, Computer)
+        .runs(&SLIDE_ROWS)
         .params(&[SONG, SLIDE, Param::Words { key: "url", most: 1 }])
         .undo(Undoable)
         .says("A live web page on a slide.")
         .ex(&["slide web \"Amazing Grace\" 2 example.org"]),
     row("slide.web-off", Slides, &["slide", "web"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDE, Param::Flag { word: "off" }])
         .undo(Undoable)
@@ -3639,6 +3665,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["ndi status"]),
     // Opened again, it puts the song's words in place of what the operator has typed there.
     row("view.words", Slides, &["view", "words"], Live, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[Param::Optional(&SONG)])
         .says("Edit Words: a song's words as text to change.")

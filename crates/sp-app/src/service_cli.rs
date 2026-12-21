@@ -2,7 +2,7 @@
 //! searching the library. Each does what the window's own control does, through the same
 //! requests (so a song change can be undone and is saved), and says what changed.
 
-use sp_model::{ObjectKind, Presentation, ShowAction, Transition, TransitionKind};
+use sp_model::{ObjectKind, Presentation, Transition, TransitionKind};
 
 use crate::commands::codes::Code;
 use crate::commands::ids::find as find_by_id;
@@ -45,11 +45,11 @@ pub(crate) fn item_in(playlist: &crate::service::Service, typed: &str) -> Result
 
 /// A song changed by a command on several of its slides (`None`: nothing to change), what to
 /// say of it, and each slide changed for `data.changed`.
-type SlidesChanged = (Option<Presentation>, String, Vec<serde_json::Value>);
+pub(crate) type SlidesChanged = (Option<Presentation>, String, Vec<serde_json::Value>);
 
 /// `SONG 1,3,5`, `SONG 2-4`, `SONG #ID #ID`: the song and the slides, when the words after the
 /// song name several; `None` for one slide, which is found as it always was.
-fn several_slides(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>)> {
+pub(crate) fn several_slides(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>)> {
     let [song, rest @ ..] = words else { return None };
     let rest: Vec<String> = rest.iter().filter(|word| *word != "--yes").cloned().collect();
     let picks = crate::commands::ids::picks(&rest).filter(|picks| crate::commands::ids::names_several(picks))?;
@@ -58,7 +58,7 @@ fn several_slides(words: &[String]) -> Option<(String, Vec<crate::commands::ids:
 
 /// `slide move SONG 1,3,5 to M`: the song, the slides and the place (`None` when what follows
 /// "to" is no number), when several slides are named; `None` for one.
-fn slides_moving(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>, Option<usize>)> {
+pub(crate) fn slides_moving(words: &[String]) -> Option<(String, Vec<crate::commands::ids::Pick>, Option<usize>)> {
     let to = words.iter().rposition(|word| word.eq_ignore_ascii_case("to"))?;
     let (song, picks) = several_slides(&words[..to])?;
     let target = match &words[to + 1..] {
@@ -78,7 +78,7 @@ fn slide_numbers(places: &[usize]) -> String {
 }
 
 /// The song without the slides at `places`; a group left empty goes, as with one.
-fn slides_deleted(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
+pub(crate) fn slides_deleted(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
     let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
     let mut changed = song.clone();
     for place in places.iter().rev() {
@@ -93,7 +93,7 @@ fn slides_deleted(song: &Presentation, places: &[usize]) -> Result<SlidesChanged
 
 /// The song with a copy of each slide at `places`, in their order, after the last of them (as
 /// the window's Duplicate puts copies of several), each a slide of its own.
-fn slides_copied(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
+pub(crate) fn slides_copied(song: &Presentation, places: &[usize]) -> Result<SlidesChanged, String> {
     let slides: Vec<sp_model::Slide> =
         places.iter().filter_map(|place| song.slide(*place).map(|(_, slide)| slide.clone())).collect();
     let last = *places.last().ok_or("Which slides?")?;
@@ -114,7 +114,7 @@ fn slides_copied(song: &Presentation, places: &[usize]) -> Result<SlidesChanged,
 /// The song with the slides at `places` moved together, in their order, so the first is at
 /// `target` (1-based) and the rest follow it. Each takes the group of the place it lands in,
 /// as one slide moved does.
-fn slides_moved(song: &Presentation, places: &[usize], target: usize) -> Result<SlidesChanged, String> {
+pub(crate) fn slides_moved(song: &Presentation, places: &[usize], target: usize) -> Result<SlidesChanged, String> {
     let count = song.slide_count();
     let most = count + 1 - places.len();
     if !(1..=most).contains(&target) {
@@ -614,497 +614,6 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), data))
     }
 
-    /// `slide add|delete|move|duplicate|group|label|enable|disable|notes|hotkey|go-next|
-    /// transition|template|media …`; `None` for a word that isn't one of them.
-    pub(crate) fn ctl_slide_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "add" => self.slide_add(words),
-            // Several slides (`1,3,5`, `2-4`, `#ID`s) at once: one undo step.
-            "delete" | "duplicate" if several_slides(words).is_some() => {
-                let (song, picks) = several_slides(words)?;
-                self.slides_edit(&song, &picks, |song, places| match word.as_str() {
-                    "delete" => slides_deleted(song, places),
-                    _ => slides_copied(song, places),
-                })
-            }
-            "move" if slides_moving(words).is_some() => {
-                let (song, picks, target) = slides_moving(words)?;
-                match target {
-                    Some(target) => self.slides_edit(&song, &picks, |song, places| slides_moved(song, places, target)),
-                    None => Err("slide move SONG N to M   (N: one slide, or several: 1,3,5, 2-4, #ID…)".to_owned()),
-                }
-            }
-            "delete" => self.slide_edit(words, |song, index, _| {
-                song.without_slide(index).map(|song| (song, format!("deleted slide {}", index + 1)))
-            }),
-            "duplicate" => self.slide_edit(words, |song, index, _| {
-                let (_, slide) = song.slide(index)?;
-                let copy = slide.clone();
-                song.with_slides_after(index, &[copy])
-                    .map(|song| (song, format!("copied slide {} after it", index + 1)))
-            }),
-            "move" => match words {
-                [song, number, to, place] if to.eq_ignore_ascii_case("to") => {
-                    let count = self.find_song_as_is(song).map(|at| self.show.presentations()[at].slide_count());
-                    match (count, place.parse::<usize>()) {
-                        (Ok(count), Ok(target)) if !(1..=count).contains(&target) => {
-                            Err(format!("{song} has {count} slides; there is no place {target}."))
-                        }
-                        (_, Err(_)) => Err("slide move SONG N to M".to_owned()),
-                        (_, Ok(target)) => {
-                            self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-                                let to = target - 1;
-                                if to == index {
-                                    return Some((song.clone(), format!("slide {} is there already", index + 1)));
-                                }
-                                let (moved, _) = song.with_slides_moved(&[index], to, to > index)?;
-                                // It takes the group of the place it lands in.
-                                let group = moved.slide(to).map(|(group, _)| group.name.clone()).unwrap_or_default();
-                                let joined =
-                                    if group.is_empty() { String::new() } else { format!("; it is now in {group}") };
-                                Some((moved, format!("moved slide {} to {}{joined}", index + 1, to + 1)))
-                            })
-                        }
-                    }
-                }
-                _ => Err("slide move SONG N to M".to_owned()),
-            },
-            "group" => self.slide_set(words, "slide group SONG N NAME", |song, index, value| {
-                song.with_group_starting(index, value)
-                    .map(|song| (song, format!("slide {} starts the group {value}", index + 1)))
-            }),
-            "label" => self.slide_change_one(words, "slide label SONG N LABEL|none", |slide, value| {
-                slide.label = (!value.eq_ignore_ascii_case("none")).then(|| value.to_owned());
-                Ok(format!("label {}", slide.label.as_deref().unwrap_or("none")))
-            }),
-            "notes" => self.slide_change_one(words, "slide notes SONG N TEXT|none", |slide, value| {
-                slide.notes = (!value.eq_ignore_ascii_case("none")).then(|| value.replace("\\n", "\n"));
-                Ok(if slide.notes.is_some() { "notes set".to_owned() } else { "no notes".to_owned() })
-            }),
-            "enable" | "disable" => {
-                let on = word == "enable";
-                self.slide_edit(words, move |song, index, _| {
-                    let (_, slide) = song.slide(index)?;
-                    let mut changed = slide.clone();
-                    changed.enabled = on;
-                    song.with_slide(index, changed).map(|song| {
-                        (song, format!("slide {} {}", index + 1, if on { "on (shown)" } else { "off (passed over)" }))
-                    })
-                })
-            }
-            "checked" => self.slide_edit(words, |song, index, _| {
-                let (_, slide) = song.slide(index)?;
-                let said = match slide.check {
-                    Some(_) => format!("slide {} marked as checked", index + 1),
-                    None => format!("slide {} had nothing to check", index + 1),
-                };
-                let changed = sp_model::Slide { check: None, ..slide.clone() };
-                song.with_slide(index, changed).map(|song| (song, said))
-            }),
-            "hotkey" => self.slide_change_one(words, "slide hotkey SONG N KEY|none", |slide, value| {
-                slide.hot_key = match value {
-                    none if none.eq_ignore_ascii_case("none") => None,
-                    key if key.chars().count() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric()) => {
-                        key.chars().next().map(|c| c.to_ascii_uppercase())
-                    }
-                    other => return Err(format!("A hot key is one letter or digit, not {other}.")),
-                };
-                Ok(format!("hot key {}", slide.hot_key.map_or("none".to_owned(), |c| c.to_string())))
-            }),
-            // As the slide's menu has it: on to the next slide by itself after so long (and, on
-            // the Announcements layer, how long the slide is shown).
-            "go-next" => self.slide_change_one(words, "slide go-next SONG N SECONDS|none", |slide, value| {
-                slide.advance = match value.parse::<f32>() {
-                    _ if value.eq_ignore_ascii_case("none") => None,
-                    Ok(seconds) if (1.0..=3600.0).contains(&seconds) => Some(seconds),
-                    _ => {
-                        return Err(format!(
-                            "Go to Next takes a number of seconds from 1 to 3600, or none, not {value}."
-                        ));
-                    }
-                };
-                Ok(match slide.advance {
-                    Some(seconds) => format!("goes to the next after {seconds} seconds"),
-                    None => "doesn't go to the next by itself".to_owned(),
-                })
-            }),
-            "transition" => match words {
-                [song, number, kind @ ..] if !kind.is_empty() => {
-                    match parse_transition(kind, self.slide_transition_was(song, number)) {
-                        Ok(transition) => self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-                            let (_, slide) = song.slide(index)?;
-                            let mut changed = slide.clone();
-                            changed.transition = transition;
-                            song.with_slide(index, changed).map(|song| {
-                                (
-                                    song,
-                                    format!(
-                                        "slide {}'s transition: {}",
-                                        index + 1,
-                                        transition_words(transition.as_ref())
-                                    ),
-                                )
-                            })
-                        }),
-                        Err(problem) => Err(problem),
-                    }
-                }
-                _ => Err("slide transition SONG N KIND [SECONDS] | none".to_owned()),
-            },
-            "template" => self.slide_template(words),
-            "media" => self.slide_media(words),
-            "macro" => self.slide_runs(words, true),
-            "timer" => self.slide_runs(words, false),
-            "web" => self.slide_web(words),
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    /// Several slides of a song (`picks`), each found before anything changes (one that isn't
-    /// there refuses them all, naming it), changed together by `change` (given the song and the
-    /// slides' places, in order) and put in place as one undo step. `change` may find nothing to
-    /// do (`None`), and then nothing is put.
-    fn slides_edit(
-        &mut self,
-        song: &str,
-        picks: &[crate::commands::ids::Pick],
-        change: impl FnOnce(&Presentation, &[usize]) -> Result<SlidesChanged, String>,
-    ) -> Result<Reply, String> {
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) =
-            presentation.slides().map(|(group, slide)| (group.name.clone(), slide.id)).unzip();
-        let places = crate::commands::ids::resolve("slide", &names, &ids, picks).map_err(|problem| {
-            format!("{problem} {} has {} slides; nothing was changed.", presentation.title, ids.len())
-        })?;
-        let (changed, said, things) = change(&presentation, &places)?;
-        if let Some(changed) = changed {
-            self.change_song(at, changed);
-        }
-        let mut reply = Reply::done(format!("{}: {said}.", presentation.title));
-        for mut thing in things {
-            thing["song"] = serde_json::json!(presentation.title);
-            thing["song_id"] = serde_json::json!(presentation.id);
-            reply.changed(thing);
-        }
-        Ok(reply)
-    }
-
-    /// Finds the song and slide named by `words[0]` and `words[1]`, makes a changed copy of the
-    /// song with `change` (given the song, the slide's index and the rest of the words), and puts
-    /// it in place, undoably (so nothing needs --yes; an old one is let by).
-    fn slide_edit(
-        &mut self,
-        words: &[String],
-        change: impl FnOnce(&Presentation, usize, &str) -> Option<(Presentation, String)>,
-    ) -> Result<Reply, String> {
-        let words: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
-        let [song, number, rest @ ..] = words.as_slice() else {
-            return Err("Which song and slide? (SONG N)".to_owned());
-        };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let count = presentation.slide_count();
-        let index = match crate::slide_cli::slide_by_id(&presentation, number)? {
-            Some(index) => index,
-            None => {
-                number
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|n| (1..=count).contains(n))
-                    .ok_or_else(|| crate::control::no_such_slide(&presentation.title, count, number))?
-                    - 1
-            }
-        };
-        let (song, said) = change(&presentation, index, &rest.join(" ")).ok_or("That can't be done to that slide.")?;
-        self.change_song(at, song);
-        Ok(Reply::done(format!("{}: {said}.", presentation.title)))
-    }
-
-    /// The same, for a change that needs the rest of the words.
-    fn slide_set(
-        &mut self,
-        words: &[String],
-        usage: &str,
-        change: impl FnOnce(&Presentation, usize, &str) -> Option<(Presentation, String)>,
-    ) -> Result<Reply, String> {
-        if words.len() < 3 {
-            return Err(usage.to_owned());
-        }
-        self.slide_edit(words, change)
-    }
-
-    /// The same, for a change made to the slide itself, which may refuse the value.
-    fn slide_change_one(
-        &mut self,
-        words: &[String],
-        usage: &str,
-        change: impl FnOnce(&mut sp_model::Slide, &str) -> Result<String, String>,
-    ) -> Result<Reply, String> {
-        if words.len() < 3 {
-            return Err(usage.to_owned());
-        }
-        let mut refused = None;
-        let reply = self.slide_edit(words, |song, index, value| {
-            let (_, slide) = song.slide(index)?;
-            let mut changed = slide.clone();
-            match change(&mut changed, value) {
-                Ok(said) => song.with_slide(index, changed).map(|song| (song, format!("slide {}: {said}", index + 1))),
-                Err(problem) => {
-                    refused = Some(problem);
-                    None
-                }
-            }
-        });
-        match refused {
-            Some(problem) => Err(problem),
-            None => reply,
-        }
-    }
-
-    /// `slide add SONG [after N] [group NAME] WORDS`.
-    fn slide_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "slide add SONG [after N] [group NAME] WORDS | --blank | --media ITEM   (\\n starts a new line)";
-        let [song, rest @ ..] = words else { return Err(usage.to_owned()) };
-        let mut rest: Vec<String> = rest.to_vec();
-        let mut after = None;
-        let mut group = None;
-        // `--blank`: an empty slide laid out like the one before it, as Add Slide makes one;
-        // `--media ITEM`: a slide that shows the media bin's item, as Add to … as a Slide does.
-        let (mut blank, mut media) = (false, None);
-        loop {
-            match rest.first().map(|w| w.to_lowercase()).as_deref() {
-                Some("after") if rest.len() > 1 => {
-                    after = Some(rest[1].parse::<usize>().map_err(|_| usage.to_owned())?);
-                    rest.drain(..2);
-                }
-                Some("group") if rest.len() > 1 => {
-                    group = Some(rest[1].clone());
-                    rest.drain(..2);
-                }
-                Some("--blank") if !blank => {
-                    blank = true;
-                    rest.drain(..1);
-                }
-                Some("--media") if rest.len() > 1 && media.is_none() => {
-                    media = Some(rest[1].clone());
-                    rest.drain(..2);
-                }
-                _ => break,
-            }
-        }
-        let text = rest.join(" ").replace("\\n", "\n");
-        let wordless = blank || media.is_some();
-        if (blank && media.is_some()) || wordless == !text.trim().is_empty() {
-            return Err(usage.to_owned());
-        }
-        let media = match media {
-            Some(typed) => {
-                let item = &self.show.media()[crate::control::find_media(self.show.media(), &typed)?];
-                Some((crate::home::linked_media_slide(item), item.name.clone()))
-            }
-            None => None,
-        };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let count = presentation.slide_count();
-        if let Some(after) = after
-            && !(1..=count).contains(&after)
-        {
-            return Err(crate::control::no_such_slide(&presentation.title, count, &after.to_string()));
-        }
-        // A new slide at the end, laid out like the one before it, with the words in it; then
-        // moved after the slide named, and starting a group if one was named.
-        let (mut song, new) = presentation.with_slide_added();
-        song = match &media {
-            Some((slide, _)) => song.with_slide(new, slide.clone()),
-            None if blank => Some(song),
-            None => song.with_slide_text(new, &text, ""),
-        }
-        .ok_or("The slide could not be made.")?;
-        let mut place = new;
-        if let Some(after) = after
-            && after < count
-        {
-            let (moved, _) = song.with_slides_moved(&[new], after - 1, true).ok_or("The slide could not be moved.")?;
-            song = moved;
-            place = after;
-        }
-        if let Some(group) = &group {
-            // Only the new slide goes into the group: a slide after it that was in the same group
-            // stays in that group (which then goes on after the new one).
-            let was = song.slide(place).map(|(g, _)| g.name.clone()).unwrap_or_default();
-            let next_was_same = song.slide(place + 1).is_some_and(|(g, _)| g.name == was)
-                && song
-                    .slide(place)
-                    .is_some_and(|(g, _)| g.slides.first().map(|s| s.id) != song.slide(place + 1).map(|(_, s)| s.id));
-            song = song.with_group_starting(place, group).ok_or("The group could not be made.")?;
-            if next_was_same && !was.is_empty() {
-                song = song.with_group_starting(place + 1, &was).ok_or("The group could not be made.")?;
-            }
-        }
-        self.change_song(at, song);
-        let shows = media.map_or_else(String::new, |(_, name)| format!(", which shows {name}"));
-        Ok(Reply::done(format!("{}: added slide {}{shows}.", presentation.title, place + 1)))
-    }
-
-    /// `slide template SONG N NAME|auto`: the song theme's template the slide is drawn with.
-    fn slide_template(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "slide template SONG N TEMPLATE|auto";
-        let [song, number, name @ ..] = words else { return Err(usage.to_owned()) };
-        if name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.find_song(song)?;
-        let theme = self.theme_of(at).clone();
-        let wanted = name.join(" ");
-        let template = if wanted.eq_ignore_ascii_case("auto") {
-            None
-        } else {
-            let names: Vec<String> = theme.templates.iter().map(|t| t.name.clone()).collect();
-            let ids: Vec<sp_model::Uuid> = theme.templates.iter().map(|t| t.id).collect();
-            let at = find_by_id("template", &names, &ids, &wanted)
-                .map_err(|problem| format!("{problem} The theme {} has: {}, or auto.", theme.name, names.join(", ")))?;
-            Some(theme.templates[at].clone())
-        };
-        let id = template.as_ref().map(|t| t.id);
-        let said =
-            template.map_or_else(|| "the template that suits it".to_owned(), |t| format!("the template {}", t.name));
-        self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-            let (_, slide) = song.slide(index)?;
-            let mut changed = slide.clone();
-            changed.template = id;
-            song.with_slide(index, changed).map(|song| (song, format!("slide {} uses {said}", index + 1)))
-        })
-    }
-
-    /// `slide media SONG N ITEM|none`: the picture or video from the media bin put behind the
-    /// words when the slide goes on screen.
-    fn slide_media(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "slide media SONG N MEDIA-ITEM|none";
-        let [song, number, name @ ..] = words else { return Err(usage.to_owned()) };
-        if name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let wanted = name.join(" ");
-        let item = if wanted.eq_ignore_ascii_case("none") {
-            None
-        } else {
-            let names: Vec<String> = self.show.media().iter().map(|m| m.name.clone()).collect();
-            let at = crate::control::find_media(self.show.media(), &wanted)?;
-            Some((self.show.media()[at].id, names[at].clone()))
-        };
-        self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-            let (_, slide) = song.slide(index)?;
-            let mut changed = slide.clone();
-            changed.actions.retain(|action| !matches!(action, ShowAction::Media { .. }));
-            if let Some((id, _)) = &item {
-                changed.actions.push(ShowAction::Media { id: *id });
-            }
-            let said =
-                item.as_ref().map_or_else(|| "no media".to_owned(), |(_, name)| format!("shows {name} behind it"));
-            song.with_slide(index, changed).map(|song| (song, format!("slide {} {said}", index + 1)))
-        })
-    }
-
-    /// `slide macro SONG N MACRO|none` and `slide timer SONG N TIMER|none`: a macro the slide
-    /// runs, or a timer it starts, when it goes on screen, as dropping the macro's or the timer's
-    /// card on the slide does; one it has already stays as it is. `none` takes them all off (the
-    /// macros, or the timers' Start actions), and `MACRO off` (`TIMER off`) only that one.
-    fn slide_runs(&mut self, words: &[String], a_macro: bool) -> Result<Reply, String> {
-        let usage = if a_macro {
-            "slide macro SONG N MACRO|none   (MACRO off takes one off)"
-        } else {
-            "slide timer SONG N TIMER|none   (TIMER off takes one off)"
-        };
-        let [song, number, name @ ..] = words else { return Err(usage.to_owned()) };
-        if name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let (name, off) = match name {
-            [name @ .., last] if !name.is_empty() && last.eq_ignore_ascii_case("off") => (name, true),
-            name => (name, false),
-        };
-        let wanted = name.join(" ");
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let one = if wanted.eq_ignore_ascii_case("none") {
-            None
-        } else if a_macro {
-            let names: Vec<String> = state.macros.iter().map(|made| made.name.clone()).collect();
-            let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|made| made.id).collect();
-            let at = find_by_id("macro", &names, &ids, &wanted)?;
-            Some((state.macros[at].id, names[at].clone()))
-        } else {
-            let names: Vec<String> = state.timers.iter().map(|timer| timer.name.clone()).collect();
-            let ids: Vec<sp_model::Uuid> = state.timers.iter().map(|timer| timer.id).collect();
-            let at = find_by_id("timer", &names, &ids, &wanted)?;
-            Some((state.timers[at].id, names[at].clone()))
-        };
-        self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-            let (_, slide) = song.slide(index)?;
-            let mut changed = slide.clone();
-            let start = |action: &ShowAction| matches!(action, ShowAction::Timer { act: sp_model::TimerDo::Start, .. });
-            let said = match (&one, a_macro, off) {
-                (None, true, _) => {
-                    changed.macros.clear();
-                    "runs no macro".to_owned()
-                }
-                (None, false, _) => {
-                    changed.actions.retain(|action| !start(action));
-                    "starts no timer".to_owned()
-                }
-                (Some((id, name)), true, true) => {
-                    changed.macros.retain(|have| have != id);
-                    format!("no longer runs the macro {name}")
-                }
-                (Some((id, name)), false, true) => {
-                    changed.set_starts_timer(*id, false);
-                    format!("no longer starts the timer {name}")
-                }
-                (Some((id, name)), true, false) => match changed.add_macro(*id) {
-                    true => format!("runs the macro {name} when it goes on screen"),
-                    false => format!("runs the macro {name} already"),
-                },
-                (Some((id, name)), false, false) => match changed.set_starts_timer(*id, true) {
-                    true => format!("starts the timer {name} when it goes on screen"),
-                    false => format!("starts the timer {name} already"),
-                },
-            };
-            song.with_slide(index, changed).map(|song| (song, format!("slide {} {said}", index + 1)))
-        })
-    }
-
-    /// `slide web SONG N URL|off`: the address of the slide's web page box (one filling the slide,
-    /// behind its words, is made if it has none), or the box taken off.
-    fn slide_web(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "slide web SONG N URL|off   (an https:// address)";
-        let [song, number, address] = words else { return Err(usage.to_owned()) };
-        let off = address.eq_ignore_ascii_case("off") || address.eq_ignore_ascii_case("none");
-        let address = if off { String::new() } else { slide_web_address(address) };
-        let label = crate::slide_cli::costly_web_label(&address);
-        if !off && let Some(refused) = slide_web_refused(&address) {
-            return Err(refused);
-        }
-        self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
-            let (_, slide) = song.slide(index)?;
-            let mut changed = slide.clone();
-            let said = if off {
-                changed.objects.retain(|object| !matches!(object.kind, ObjectKind::Web { .. }));
-                format!("slide {} has no web page", index + 1)
-            } else {
-                show_web_page(&mut changed, &address);
-                match label {
-                    Some(label) => format!("slide {} shows {label}", index + 1),
-                    None => format!("slide {} shows the web page {address}", index + 1),
-                }
-            };
-            song.with_slide(index, changed).map(|song| (song, said))
-        })
-    }
-
     /// `search WORDS`: songs whose title or words have them, as Command-F finds them (folded the
     /// same way: case, ё and е, accents and punctuation make no difference).
     pub(crate) fn ctl_search(&self, typed: &str) -> Result<Reply, String> {
@@ -1197,7 +706,7 @@ pub(crate) fn slide_web_refused(address: &str) -> Option<String> {
 /// `sp slide web`'s change: the slide's web page box shows `address`, or a new one, over the
 /// whole slide as `Object::web` makes it, goes just under the slide's words (as one added in
 /// the Edit view does).
-fn show_web_page(slide: &mut sp_model::Slide, address: &str) {
+pub(crate) fn show_web_page(slide: &mut sp_model::Slide, address: &str) {
     let shown = slide.objects.iter_mut().find_map(|object| match &mut object.kind {
         ObjectKind::Web { url } => Some(url),
         _ => None,

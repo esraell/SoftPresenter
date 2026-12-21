@@ -156,19 +156,6 @@ impl crate::App {
         crate::songbooks::set_church_languages(&languages);
         self.with_state(|state| state.church_languages = languages);
     }
-
-    /// The transition a slide's new one takes its direction from, unless one is typed: its own,
-    /// else its song's, else the one under the slides, as the slide menu's picker starts.
-    pub(crate) fn slide_transition_was(&self, song: &str, number: &str) -> Option<sp_model::Transition> {
-        let at = self.find_song_as_is(song).ok()?;
-        let presentation = self.show.presentations().get(at)?;
-        let own = number
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| presentation.slide(n.checked_sub(1)?))
-            .and_then(|(_, slide)| slide.transition);
-        own.or(presentation.transition).or(self.running.as_ref().map(|running| running.home_state.transition))
-    }
 }
 
 #[cfg(test)]
