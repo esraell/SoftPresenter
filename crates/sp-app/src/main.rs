@@ -7300,6 +7300,12 @@ impl App {
             return None;
         }
         let (stops, _) = self.playlist_stops();
+        // A reading a command put up ends at its last slide, though the playlist has the passage.
+        let state = &self.running.as_ref()?.home_state;
+        let holds = self.show.cursor().map_or_else(Vec::new, |at| self.items_holding(at.presentation, &stops));
+        if state.reads_on(&self.show, &holds, if state.playlist_open { state.services.chosen } else { None }) {
+            return None;
+        }
         let item = running::go_on(&stops, self.cursor_item(&stops), true)?;
         Some((item, stops))
     }

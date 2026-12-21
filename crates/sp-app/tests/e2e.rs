@@ -11032,6 +11032,10 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
     copy.assert_live("John 3:1-36", 36);
     copy.ok(&["first"]);
     copy.assert_live("John 3:1-36", 1);
+    copy.ok(&["next"]);
+    copy.assert_live("John 3:1-36", 2);
+    copy.ok(&["last"]);
+    copy.assert_live("John 3:1-36", 36);
     assert_eq!(open(&copy.status()), before, "still as it was");
     // At its last verse, Next starts the item opened, as after any reading.
     copy.ok(&["bible", "Psalm 117:1", "--show"]);
@@ -11070,6 +11074,39 @@ fn a_passage_shown_by_a_command_never_opens_its_item_of_the_playlist() {
     drawn();
     assert_eq!(copy.live().map(|(_, slide)| slide), Some(2));
     assert_eq!(copy.status()["playlist"]["item"], 1, "and after Next");
+    copy.quit().assert_clean(&run);
+}
+
+/// Continuous goes on into the next item only from the playlist: a reading put up by a command
+/// stays at its last verse, in the Edit and the Bible view, though the playlist has it too.
+#[test]
+fn continuous_never_goes_on_from_a_passage_shown_by_a_command() {
+    let Some(run) = Run::new("continuous_never_goes_on_from_a_passage_shown_by_a_command") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "3", "in", "Sunday"]);
+    copy.ok(&["continuous", "on"]);
+    for view in ["bible", "edit"] {
+        copy.ok(&["view", view]);
+        std::thread::sleep(Duration::from_millis(700));
+        copy.ok(&["bible", "Psalm 117", "--show"]);
+        for _ in 0..2 {
+            copy.ok(&["next"]);
+            assert_eq!(copy.status()["live"]["kind"], "passage", "{view}: {}", copy.status()["live"]);
+            assert_eq!(copy.live().map(|(_, slide)| slide), Some(2), "{view}");
+        }
+        assert_eq!(copy.status()["playlist"]["item"], 1, "{view}: the item open is as it was");
+    }
+    // Aimed at the playlist's own item of it, as a page that has it open sends Next, it goes on.
+    copy.ok(&["view", "service"]);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    copy.ok(&["last"]);
+    copy.ok(&["next", "--aim", "3"]);
+    copy.assert_live("Beta", 1);
+    // From the playlist, it goes on as ever.
+    copy.ok(&["playlist", "go", "3", "2"]);
+    copy.ok(&["next"]);
+    copy.assert_live("Beta", 1);
     copy.quit().assert_clean(&run);
 }
 
