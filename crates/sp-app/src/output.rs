@@ -1892,6 +1892,11 @@ impl OutputHandle {
         self.tx.send(msg).is_ok()
     }
 
+    /// Whether the Announcements layer has something on it, as the screens were last told.
+    pub fn holds_announcement(&self) -> bool {
+        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).announcement.is_some()
+    }
+
     /// The layers to clear in the window now that the screens have taken off what they could
     /// not draw (`taken_off` has gone up): those that still hold what was taken off (see
     /// [`TakenOff`]).

@@ -4381,8 +4381,8 @@ impl crate::App {
         };
         let mark = self.running.as_ref().map_or(0, |r| r.home_state.notices.mark());
         self.with_state(|state| state.announcement_request = Some(Some(what)));
-        self.handle_announcement();
-        if self.announcing.as_ref().is_none_or(|on| on.what != what) {
+        let started = self.handle_announcement();
+        if !started || self.announcing.as_ref().is_none_or(|on| on.what != what) {
             // What the window said why, if it did.
             let why = self.running.as_ref().and_then(|r| r.home_state.notices.said_since(mark).map(str::to_owned));
             return Err(why.unwrap_or_else(|| format!("{name} could not be played on the Announcements layer.")));

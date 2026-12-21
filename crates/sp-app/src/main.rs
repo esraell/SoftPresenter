@@ -4568,10 +4568,9 @@ impl App {
                 self.player.stop();
             }
             // Clear All, and Clear Announcements, take the Announcements layer off.
-            if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Announcements))
-                && self.announcing.take().is_some()
-            {
-                running.home_state.announcement_live = None;
+            let on_screens = running.output.as_ref().is_some_and(|output| output.holds_announcement());
+            let live = &mut running.home_state.announcement_live;
+            if announcements::clear_layer(&mut self.announcing, live, on_screens, &command) {
                 if let Some(output) = &running.output {
                     output.send(OutputMsg::Announcement(None));
                 }

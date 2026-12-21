@@ -250,19 +250,42 @@ fn shown_name(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Carries out a clear that takes the Announcements layer off (its own, or Clear All) on what
+/// the app knows of it: what plays there (`announcing`) and what the window calls it (`live`).
+/// Returns whether there was anything to take off: the screens may hold the layer (`on_screens`,
+/// what they were last sent) whatever the other two say, and a clear never leaves it there.
+pub(crate) fn clear_layer<A>(
+    announcing: &mut Option<A>,
+    live: &mut Option<(Announce, String)>,
+    on_screens: bool,
+    command: &sp_engine::Command,
+) -> bool {
+    use sp_engine::{Command, Layer};
+    if !matches!(command, Command::ClearAll | Command::Clear(Layer::Announcements)) {
+        return false;
+    }
+    let (playing, named) = (announcing.take().is_some(), live.take().is_some());
+    playing || named || on_screens
+}
+
 impl crate::App {
     /// Starts something on the Announcements layer, or stops it, as the window or a macro asked.
-    pub(crate) fn handle_announcement(&mut self) {
-        let Some(state) = self.running.as_mut().map(|r| &mut r.home_state) else { return };
+    /// Returns false when what was asked to play there was refused.
+    pub(crate) fn handle_announcement(&mut self) -> bool {
+        let Some(state) = self.running.as_mut().map(|r| &mut r.home_state) else { return false };
         let (asked, clicked) = (state.announcement_request.take(), state.announcement_click.take());
-        match asked {
+        let started = match asked {
             Some(Some(what)) => self.start_announcement(what),
-            Some(None) => self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]),
-            None => {}
-        }
+            Some(None) => {
+                self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
+                true
+            }
+            None => true,
+        };
         if let Some((what, from)) = clicked {
             self.announce_clicked(what, from);
         }
+        started
     }
 
     pub(crate) fn announcement_playlist_media(&self, id: Uuid, all: bool) -> Vec<usize> {
@@ -304,54 +327,67 @@ impl crate::App {
                 self.announcing = None;
                 self.show_media_announcement(what, at, index);
             }
-            None => self.start_announcement(what),
+            None => {
+                self.start_announcement(what);
+            }
         }
     }
 
-    /// Puts something on the Announcements layer in place of what was there.
-    fn start_announcement(&mut self, what: Announce) {
-        self.announcing = None;
+    /// Puts something on the Announcements layer in place of what was there. Refused (and said), it
+    /// changes nothing: what plays there goes on. Returns whether it started.
+    fn start_announcement(&mut self, what: Announce) -> bool {
+        match self.first_to_announce(what) {
+            Ok(first) => {
+                // A fresh start, so it is over the slides again.
+                self.announcing = None;
+                match what {
+                    Announce::Song(song) => self.show_announcement_slide(song, first),
+                    Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, 0, first),
+                }
+                true
+            }
+            Err(said) => {
+                if let Some(said) = said
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.notices.refuse(said);
+                    running.home_window.request_redraw();
+                }
+                false
+            }
+        }
+    }
+
+    /// What the layer would show first of `what`: a song's slide, or a place in the media bin.
+    /// Else why it can't play, in words when there is something to say (nothing for a video input).
+    fn first_to_announce(&self, what: Announce) -> Result<usize, Option<String>> {
         let said = match what {
             Announce::Song(song) => match self.next_announcement_slide(song, None) {
-                Some(first) => {
-                    self.show_announcement_slide(song, first);
-                    None
-                }
-                None => Some(t("tools.announce.no_slide", "That presentation has no slide that is on.").to_owned()),
+                Some(first) => return Ok(first),
+                None => t("tools.announce.no_slide", "That presentation has no slide that is on.").to_owned(),
             },
             Announce::Media(id) => match self.show.media().iter().position(|item| item.id == id) {
                 Some(index) => {
+                    let item = &self.show.media()[index];
                     // One missing, or that can't be read, isn't shown: said, as a click on it is.
-                    let refused = self
-                        .running
-                        .as_ref()
-                        .and_then(|running| running.home_state.media_unavailable.get(&id))
-                        .map(|why| why.refusal(&self.show.media()[index].name));
-                    if refused.is_none() {
-                        self.show_media_announcement(what, 0, index);
+                    let unavailable =
+                        self.running.as_ref().and_then(|running| running.home_state.media_unavailable.get(&id));
+                    match unavailable {
+                        Some(why) => why.refusal(&item.name),
+                        None if item.ndi.is_some() => return Err(None),
+                        None => return Ok(index),
                     }
-                    refused
                 }
-                None => Some(
-                    t("tools.announce.media_gone", "That picture or video isn't in the media bin any more.").to_owned(),
-                ),
+                None => {
+                    t("tools.announce.media_gone", "That picture or video isn't in the media bin any more.").to_owned()
+                }
             },
             Announce::MediaPlaylist(id) => match self.announcement_playlist_media(id, false).first() {
-                Some(first) => {
-                    self.show_media_announcement(what, 0, *first);
-                    None
-                }
-                None => Some(
-                    t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.").to_owned(),
-                ),
+                Some(first) => return Ok(*first),
+                None => t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.").to_owned(),
             },
         };
-        if let Some(said) = said
-            && let Some(running) = self.running.as_mut()
-        {
-            running.home_state.notices.refuse(said);
-            running.home_window.request_redraw();
-        }
+        Err(Some(said))
     }
 
     /// The slide that follows `after` on the Announcements layer: the next one that is on, round
@@ -367,7 +403,7 @@ impl crate::App {
     /// Puts one slide of a song on the Announcements layer.
     fn show_announcement_slide(&mut self, song: usize, slide: usize) {
         let Some((_, shown)) = self.show.presentations().get(song).and_then(|s| s.slide(slide)) else {
-            self.announcing = None;
+            self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
             return;
         };
         let theme = self.theme_of(song).clone();
@@ -397,7 +433,7 @@ impl crate::App {
     /// plays, looping unless a media playlist of several items goes on after it.
     pub(crate) fn show_media_announcement(&mut self, what: Announce, at: usize, index: usize) {
         let Some(item) = self.show.media().get(index).filter(|item| item.ndi.is_none()).cloned() else {
-            self.announcing = None;
+            self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
             return;
         };
         let name = shown_name(&item.path);
@@ -1044,6 +1080,26 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clear_takes_the_layer_off_whenever_the_screens_hold_it() {
+        use sp_engine::{Command, Layer};
+        let live = || Some((Announce::Song(0), "Notices".to_owned()));
+        for clear in [Command::ClearAll, Command::Clear(Layer::Announcements)] {
+            assert!(clear_layer(&mut Some(()), &mut live(), true, &clear));
+            // Held by the screens, or named in the window, with nothing known to play there.
+            assert!(clear_layer(&mut None::<()>, &mut None, true, &clear));
+            let mut named = live();
+            assert!(clear_layer(&mut None::<()>, &mut named, false, &clear));
+            assert_eq!(named, None);
+            assert!(!clear_layer(&mut None::<()>, &mut None, false, &clear), "nothing there");
+        }
+        let (mut playing, mut named) = (Some(()), live());
+        for other in [Command::Clear(Layer::Slides), Command::Clear(Layer::Media), Command::Next] {
+            assert!(!clear_layer(&mut playing, &mut named, true, &other));
+        }
+        assert!(playing.is_some() && named.is_some(), "any other command leaves it on");
+    }
 
     #[test]
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {

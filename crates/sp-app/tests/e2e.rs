@@ -4219,6 +4219,58 @@ fn an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off() {
     copy.quit().assert_clean(&run);
 }
 
+/// Something that can't play on the Announcements layer is refused and changes nothing there: what
+/// plays goes on, `sp status` says it, and each clear takes it off the screens (`cleared` in the
+/// log is the screens being told). The same asked for by `sp` and by a macro's step.
+#[test]
+fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
+    let name = "an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off";
+    let Some(run) = Run::new(name) else { return };
+    let picture = run.file("Gone.png");
+    write_png(&picture, [200, 40, 30]);
+    let copy = run.start(&[]);
+    for title in ["Notices", "Silent"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    copy.ok(&["slide", "disable", "Silent", "1"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "Silent"]);
+    copy.quit().assert_clean(&run);
+    std::fs::remove_file(&picture).expect("the picture goes");
+    let copy = run.start(&[]);
+    wait_until(&run, "the picture found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("isn't on this computer")
+    });
+    let playing = |after: &str| {
+        let status = copy.status();
+        assert_eq!(status["announcements"], "Notices, slide 1", "after {after}: {status}");
+    };
+    let clears: [&[&str]; 3] = [&["clear", "announcements"], &["clear"], &["announce", "stop"]];
+    for clear in clears {
+        copy.ok(&["announce", "Notices"]);
+        copy.refused(&["announce", "Silent"], "has no slide that is on");
+        playing("a song with every slide off");
+        copy.refused(&["announce", "media", "Gone.png"], "isn't on this computer");
+        playing("a picture that is missing");
+        copy.ok(&["macro", "run", "Opening"]);
+        // The step is carried out as the window's loop comes round.
+        std::thread::sleep(Duration::from_millis(500));
+        playing("a macro's step");
+        copy.ok(clear);
+        assert!(copy.status()["announcements"].is_null(), "{clear:?}: {}", copy.status());
+    }
+    // Refused again while it plays, itself: said, and it isn't said to play anew.
+    copy.ok(&["announce", "Notices"]);
+    copy.ok(&["slide", "disable", "Notices", "1"]);
+    copy.refused(&["announce", "Notices"], "has no slide that is on");
+    copy.ok(&["clear"]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let cleared = quitted.log.matches("[announcements] cleared").count();
+    assert_eq!(cleared, 4, "each clear reached the screens: {}", quitted.log);
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the
