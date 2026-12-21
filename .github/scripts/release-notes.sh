@@ -31,6 +31,8 @@ fi
 deb="softpresenter_$(printf '%s' "$version" | sed 's/-/./')_amd64.deb"
 mac="SoftPresenter-$version-mac.zip"
 windows="SoftPresenter-$version-windows.zip"
+dmg="SoftPresenter-$version.dmg"
+setup="SoftPresenter-$version-setup.exe"
 
 case "$version" in
 *-*)
@@ -49,14 +51,16 @@ The full list is in [CHANGELOG.md](https://github.com/esraell/SoftPresenter/blob
 
 ## Downloads
 
-- **Mac** (Apple silicon or Intel; macOS 11 or later): \`$mac\`. Unzip and drag SoftPresenter to Applications.
-- **Windows** (64-bit, Windows 10 or 11): \`$windows\`. Unzip it, keep the folder together, and run SoftPresenter.exe.
+- **Mac** (Apple silicon or Intel; macOS 11 or later): \`$dmg\`. Open it and drag SoftPresenter onto Applications.
+- **Windows** (64-bit, Windows 10 or 11): \`$setup\`. Run it; it needs no administrator password, and puts SoftPresenter in the Start menu.
 - **Linux** (Ubuntu 22.04+, Linux Mint 21+, Debian 12+): \`$deb\`. Install with \`sudo apt install ./$deb\`; it appears in the applications menu, and \`sp\` works in a terminal. DeckLink cards need Blackmagic's Desktop Video.
+
+\`$mac\` and \`$windows\` are the same programs for the app's own updates, and for anyone who would rather unzip than install. \`softpresenter-update.txt\` is what the app checks an update against.
 
 ## The first time you open it
 
 - **Mac:** SoftPresenter is signed with the project's Developer ID and notarized by Apple. macOS asks once whether to open an app downloaded from the internet; click **Open**. If you're updating an earlier copy, macOS also asks once for each saved sign-in: choose **Always Allow**.
-- **Windows:** SoftPresenter.exe is signed, so Windows names its publisher. While the certificate is new, Windows may still show "Windows protected your PC" the first time: click **More info**, then **Run anyway**. Windows may also ask whether to let SoftPresenter use the network (for NDI and the phone remote); allow it on private networks.
+- **Windows:** the installer and SoftPresenter.exe are signed, so Windows names its publisher. While the certificate is new, Windows may still show "Windows protected your PC" the first time: click **More info**, then **Run anyway**. Windows may also ask whether to let SoftPresenter use the network (for NDI and the phone remote); allow it on private networks.
 
 SoftPresenter is free and open source (GPL-3.0-or-later); this build is made from the source in this repository at the commit this release names.
 TEXT

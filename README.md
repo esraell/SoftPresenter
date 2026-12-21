@@ -209,10 +209,14 @@ the SHA-256s the app expects (`SP_FFMPEG_LOCAL=1` builds it from source instead,
 then fetches its own the first time it starts). A package built this way isn't signed, so Windows asks the first
 time ("More info", then "Run anyway"); `scripts/windows-sign.sh` signs the project's own builds.
 
-**On Windows** (10 or 11, 64-bit), download `SoftPresenter-<version>-windows.zip` from the
-releases page and unzip it. Keep the `SoftPresenter-Windows` folder together, in Documents, say:
-`SoftPresenter.exe` uses the FFmpeg, backgrounds and licences beside it, and updates go into that
-folder. Start `SoftPresenter.exe` from there, or right-click it to pin it to the taskbar. Windows
+**On a Mac,** download `SoftPresenter-<version>.dmg` from the releases page, open it and drag
+SoftPresenter onto Applications.
+
+**On Windows** (10 or 11, 64-bit), download `SoftPresenter-<version>-setup.exe` from the releases
+page and run it. It installs for you alone, with no administrator password, and puts
+SoftPresenter in the Start menu. If you would rather not install anything, unzip
+`SoftPresenter-<version>-windows.zip` instead and start `SoftPresenter.exe` from its folder. Keep
+that folder together: the program uses the files beside it, and updates go into it. Windows
 asks once whether SoftPresenter may use the network (for NDI and the phone remote); answer Allow.
 Only one SoftPresenter runs at a time on a library: starting it again while it runs brings the
 open window to the front.
