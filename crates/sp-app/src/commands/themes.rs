@@ -20,7 +20,7 @@ use sp_model::{Role, Theme, Uuid, Version};
 
 use super::ids::find;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
-use super::props::gone_stale;
+use super::props::{as_found, gone_stale};
 use super::resolve::Parsed;
 use crate::control::Reply;
 use crate::control::revs::{playlists_changed, rev_of, themes_changed};
@@ -968,7 +968,7 @@ fn moved(planned: &Planned, themes: &[Theme], main: usize, on: Option<Uuid>) -> 
         }
         Act::Keep { version, .. } => (on != Some(version.id)).then(|| gone(version)),
         act => {
-            if themes == planned.among && main == planned.main {
+            if as_found(themes, &planned.among) && main == planned.main {
                 return None;
             }
             let what = match (planned.theme.and_then(|at| planned.among.get(at)), act) {
@@ -1276,6 +1276,26 @@ mod tests {
         bench.show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
         assert_eq!(on(&bench, version), Value::Null, "a slide of another theme");
         assert_eq!(bench.planned("theme main Evening").data()["on_screen"], json!("now"), "it follows the main one");
+    }
+
+    /// A box with a place that isn't a number, got in some other way, holds up no change to the
+    /// themes, and the one that repairs it is planned; one given in words is refused.
+    #[test]
+    fn a_place_that_is_no_number_does_not_hold_up_the_themes() {
+        let mut bench = a_bench();
+        let name = bench.themes[1].templates[0].name.replace(' ', "_");
+        let place = |x: &str| format!("theme box Evening {name} 1 x={x}");
+        assert_eq!(bench.plan(&place("nan")).unwrap_err(), "x is a number, not nan.");
+        bench.themes[1].templates[0].boxes[0].rect.x = f32::NAN;
+        for line in ["theme rename Evening to Night", &place("0")] {
+            let planned = bench.planned(line);
+            assert!(moved(&planned, &bench.themes, bench.main, None).is_none(), "{line}");
+            let mut themes = bench.themes.clone();
+            themes[0].name = "Other".to_owned();
+            assert!(moved(&planned, &themes, bench.main, None).is_some(), "{line}: stale");
+        }
+        let repaired = bench.planned(&place("0")).after();
+        assert_eq!(repaired[1].templates[0].boxes[0].rect.x, 0.0);
     }
 
     /// The live moves: `version use` is refused once no theme has the version, `version keep`

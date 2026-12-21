@@ -308,9 +308,16 @@ pub(crate) fn without_a_row(app: &mut crate::App, words: &[String]) -> Result<Re
 fn moved(state: &HomeState, planned: &Planned) -> Option<Refusal> {
     let still = match planned.change {
         Change::Show(_) => state.props.iter().any(|prop| planned.id == Some(prop.id) && prop.name == planned.name),
-        _ => state.props == planned.among,
+        _ => as_found(&state.props, &planned.among),
     };
     (!still).then(|| gone_stale(&planned.name, "prop"))
+}
+
+/// Whether things are still as a plan found them. A number that isn't one (NaN) is unlike itself:
+/// with one among them, from the window or a file, `==` never holds, and every change would be
+/// refused, the one that repairs it too. Written out, they are then the same.
+pub(crate) fn as_found<T: PartialEq + std::fmt::Debug>(now: &[T], found: &[T]) -> bool {
+    now == found || format!("{now:?}") == format!("{found:?}")
 }
 
 /// A plan refused because `what`, a thing of this kind, changed since it was made.
@@ -556,6 +563,21 @@ mod tests {
             assert_eq!((refused.code.as_deref(), &refused.data["moved"]), (Some("changed"), &json!(["prop"])));
             assert!(refused.text.starts_with(&format!("{} changed since", plan.name)), "{line}: {}", refused.text);
         }
+    }
+
+    /// A prop with a place that isn't a number, got in some other way, holds up no change: not to
+    /// it, nor to another. A real change since still does.
+    #[test]
+    fn a_place_that_is_no_number_does_not_hold_up_the_props() {
+        let mut state = a_bench();
+        state.props[0].slide.objects[0].frame = Some(sp_model::SlideRect { x: f32::NAN, y: 0.0, w: 9.0, h: 9.0 });
+        for line in ["prop set Clock clears=5", "prop delete Logo"] {
+            let plan = planned(&state, line);
+            assert!(moved(&state, &plan).is_none(), "{line}");
+        }
+        let plan = planned(&state, "prop delete Logo");
+        state.props[1].auto_clear = Some(9);
+        assert!(moved(&state, &plan).is_some());
     }
 
     /// The refusals, each as the command always gave it.

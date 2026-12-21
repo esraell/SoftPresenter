@@ -16,7 +16,7 @@ use sp_model::{ObjectKind, SlideRect, ThemeTemplate, Uuid};
 
 use super::ids::find;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
-use super::props::gone_stale;
+use super::props::{as_found, gone_stale};
 use super::resolve::Parsed;
 use crate::control::Reply;
 use crate::control::revs::{layouts_changed, rev_of, screens_changed};
@@ -661,11 +661,11 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
         (Change::New { name }, _) => name.clone(),
         (_, layout) => layout.map(|(_, layout)| layout.name.clone()).unwrap_or_default(),
     };
-    if state.stage_layouts != *layouts {
+    if !as_found(&state.stage_layouts, layouts) {
         return Err(gone_stale(&what(), "layout"));
     }
     // Only a screen's picture reads the screens: their names, kinds and order.
-    if matches!(planned.change, Change::Put { what: Put::Picture { .. }, .. }) && state.screens != *screens {
+    if matches!(planned.change, Change::Put { what: Put::Picture { .. }, .. }) && !as_found(&state.screens, screens) {
         return Err(gone_stale(&what(), "screen"));
     }
     let gone = || Refusal::of("That stage layout is gone.".to_owned(), "stage");
@@ -974,6 +974,21 @@ mod tests {
         let plan = planned(&state, "stage layout Foyer Clock");
         renamed(&mut state);
         assert!(carry_out(&mut state, &plan).is_ok());
+    }
+
+    /// An object with a place that isn't a number, got in some other way, holds up no change to
+    /// the layouts, and the frame that repairs it goes through; one given in words is refused.
+    #[test]
+    fn a_place_that_is_no_number_does_not_hold_up_the_stage_layouts() {
+        let mut state = a_bench();
+        let refused = plan_on(Some(&state), &words("stage frame Lyrics 1 x=nan")).unwrap_err();
+        assert_eq!(refused, "x is a number, not nan.");
+        state.stage_layouts[0].objects[0].frame = Some(SlideRect { x: f32::NAN, ..WHOLE });
+        for line in ["stage layout rename Clock to Time", "stage frame Lyrics 1 x=0"] {
+            let plan = planned(&state, line);
+            assert!(carry_out(&mut state, &plan).is_ok(), "{line}");
+        }
+        assert_eq!(state.stage_layouts[0].objects[0].frame.map(|frame| frame.x), Some(0.0));
     }
 
     /// The refusals, each as the command always gave it.
