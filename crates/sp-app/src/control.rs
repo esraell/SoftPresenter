@@ -3274,18 +3274,7 @@ impl crate::App {
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
             "timer" => self.ctl_timer(args),
-            "value" => {
-                let reply = self.ctl_value(args);
-                // A source's values that named a value not made yet are set once it is.
-                if reply.is_ok()
-                    && args
-                        .get(1)
-                        .is_some_and(|verb| ["add", "edit"].iter().any(|word| verb.eq_ignore_ascii_case(word)))
-                {
-                    self.take_live_data();
-                }
-                reply
-            }
+            "value" => self.ctl_value(args),
             "source" | "sources" => self.ctl_source(args),
             "output" | "outputs" => self.ctl_output(args),
             "macro" => self.ctl_macro(args),
@@ -5490,105 +5479,23 @@ impl crate::App {
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
     }
 
-    /// `value list|add|edit|set|set-many|clear|next|prev|current|remove`. A part set to what it
-    /// holds already is no change, and says so in the same words: a page or a button sending the
-    /// same total again needs no other answer.
-    fn ctl_value(&mut self, args: &[String]) -> Result<Reply, String> {
-        use crate::i18n::{t, tf};
-        use crate::live_values::{self, Entry};
-        let sub = args.get(1).map(|word| word.to_ascii_lowercase()).unwrap_or_default();
-        if sub == "list" && args.len() == 2 {
+    /// `value list`, and the words of `value` that fit no row of its own (`value add|edit|set|
+    /// set-many|clear|next|prev|current|remove …` are carried out by plan and apply:
+    /// `commands::values`): refused with what is wrong.
+    fn ctl_value(&self, args: &[String]) -> Result<Reply, String> {
+        use crate::live_values;
+        if args.len() == 2 && args[1].eq_ignore_ascii_case("list") {
             return Ok(self.ctl_values());
         }
-        let usage = || {
-            t(
-                "live_values.usage",
-                "Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help.",
-            )
-            .to_owned()
-        };
-        let [_, _, name, settings @ ..] = args else { return Err(usage()) };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let store = &mut state.live_values;
-        let now = live_values::now_ms();
-        let moved = |(at, count): (usize, usize)| {
-            let said = tf(
-                "live_values.moved",
-                "Showing item {at} of {count}.",
-                &[("at", &at.to_string()), ("count", &count.to_string())],
-            );
-            Reply::with(said, serde_json::json!({ "current": at, "count": count }))
-        };
-        // What a value holds: from the computer, a page, a button or the assistant.
-        match sub.as_str() {
-            "set" if !settings.is_empty() => {
-                store.set_words(name, &settings.join(" "), now)?;
-                return Ok(Reply::done(tf("live_values.set", "Set {path}.", &[("path", name)])));
-            }
-            "set-many" => {
-                let document = args[2..].join(" ");
-                let changed = store.set_document(&document, now)?;
-                let said = tf(
-                    "live_values.set_many",
-                    "Set live values: {count} changed.",
-                    &[("count", &changed.len().to_string())],
-                );
-                return Ok(Reply::with(said, serde_json::json!({ "changed": changed })));
-            }
-            "clear" if settings.is_empty() => {
-                store.set_many(&[(name.clone(), serde_json::Value::Null)], now)?;
-                return Ok(Reply::done(tf("live_values.cleared", "Cleared {path}.", &[("path", name)])));
-            }
-            "next" if settings.is_empty() => return Ok(moved(store.step(name, 1, now)?)),
-            "prev" if settings.is_empty() => return Ok(moved(store.step(name, -1, now)?)),
-            "current" if settings.len() == 1 => {
-                let path = format!("{name}.current");
-                store.set_many(&[(path, serde_json::Value::String(settings[0].clone()))], now)?;
-                return Ok(moved(store.position(name).unwrap_or_default()));
-            }
-            _ => {}
-        }
-        let already_named =
-            |name: &str| tf("live_values.exists", "A live value already has the name {name}.", &[("name", name)]);
-        if sub == "add" {
-            let mut entry = Entry::new(name.clone());
-            live_values::options(&mut entry, settings, false)?;
-            if store.find(name).is_some() {
-                return Err(already_named(name));
-            }
-            store.entries.push(entry);
-            store.changed();
-            return Ok(Reply::done(tf("live_values.added", "Added the live value {name}.", &[("name", name)])));
-        }
-        let at = store.find(name).ok_or_else(|| live_values::missing(name))?;
-        let answer = match sub.as_str() {
-            "edit" if !settings.is_empty() => {
-                let mut edited = store.entries[at].clone();
-                live_values::options(&mut edited, settings, true)?;
-                let new_name = &edited.definition.name;
-                if store.find(new_name).is_some_and(|other| at != other) {
-                    return Err(already_named(new_name));
-                }
-                let said = tf("live_values.edited", "Updated the live value {name}.", &[("name", new_name)]);
-                if store.entries[at] != edited {
-                    store.entries[at] = edited;
-                    store.changed();
-                }
-                said
-            }
-            "remove" if settings.is_empty() => {
-                let entry = store.entries.remove(at);
-                store.changed();
-                state.removed.push(crate::removed::Removed::LiveValue { at, entry });
-                tf("live_values.removed", "Removed the live value {name}.", &[("name", name)])
-            }
-            _ => return Err(usage()),
-        };
-        Ok(Reply::done(answer))
+        let [_, _, name, ..] = args else { return Err(live_values::usage()) };
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        state.live_values.find(name).ok_or_else(|| live_values::missing(name))?;
+        Err(live_values::usage())
     }
 
-    /// `sources`, `source list|add|edit|remove|pause|resume|test …` (`sources::command`): all but
-    /// the list at the computer only, as a source reads any address or file its admin gives.
+    /// `sources`, `source list|test …` (`sources::command`): all but the list at the computer
+    /// only, as a source reads any address or file its admin gives (`source add|edit|remove|
+    /// pause|resume …` are carried out by plan and apply: `commands::values`).
     /// `test` waits for the network on a thread of its own, its reply held (`run_control`).
     fn ctl_source(&mut self, args: &[String]) -> Result<Reply, String> {
         use crate::i18n::t;

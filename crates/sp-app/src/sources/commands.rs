@@ -16,7 +16,10 @@
 //! `--paused`; for `edit` also `--url`, `--kind`, `--no-headers`, `--no-map` and
 //! `--no-subscribe`. A list of headers or mappings given to `edit` replaces the old list.
 //!
-//! `control.rs` (`ctl_source`) calls [`run`] with the words after `source`; for `test`, which
+//! `add`, `edit`, `remove`, `pause` and `resume` are carried out in two halves
+//! (`commands::values`): [`plan`], which reads the words and the sources and touches nothing
+//! else (no file, no network), then [`carry_out`]. `control.rs` (`ctl_source`) calls [`run`]
+//! with the words after `source` for the rest; for `test`, which
 //! waits up to 10 s for the network, `live_feed` calls [`test_in_background`] and the reply is
 //! held, as a track's is. `add`, `edit`, `remove`, `pause`, `resume` and `test` are for the
 //! computer only (`remote::policy`, `mcp::policy`): `test` hands back what a source sends, and
@@ -74,12 +77,6 @@ fn no_such(name: &str) -> Refused {
     Refused { code: Code::NotFound, text: tf("sources.no_such", "There is no source named {name}.", &[("name", name)]) }
 }
 
-/// What the engine refused for the source `name`: `not_found` when there is no such source,
-/// else `failed`.
-fn by_engine<'a>(sources: &'a Sources, name: &'a str) -> impl Fn(String) -> Refused + 'a {
-    move |text| Refused { code: if sources.config(name).is_none() { Code::NotFound } else { Code::Failed }, text }
-}
-
 /// Carries out one `source` command: `words` are the words after `source`. `test` waits for
 /// the network: from the window's thread, use [`test_in_background`].
 pub fn run(sources: &Sources, words: &[String]) -> Reply {
@@ -87,33 +84,9 @@ pub fn run(sources: &Sources, words: &[String]) -> Reply {
     let rest = words.get(1..).unwrap_or_default();
     let result = match verb.as_str() {
         "" | "list" => Ok(list(sources)),
-        "add" => add(sources, rest),
-        "edit" => edit(sources, rest),
-        "remove" | "delete" => one_name(rest).and_then(|name| {
-            sources.remove(name).map_err(by_engine(sources, name))?;
-            Ok(Reply::with(
-                tf("sources.removed", "Removed the source {name}.", &[("name", name)]),
-                json!({"name": name}),
-            ))
-        }),
-        "pause" => one_name(rest).and_then(|name| {
-            sources.set_paused(name, true).map_err(by_engine(sources, name))?;
-            Ok(Reply::with(
-                tf(
-                    "sources.paused",
-                    "Paused the source {name}: its values keep what they last showed.",
-                    &[("name", name)],
-                ),
-                json!({"name": name, "paused": true}),
-            ))
-        }),
-        "resume" => one_name(rest).and_then(|name| {
-            sources.set_paused(name, false).map_err(by_engine(sources, name))?;
-            Ok(Reply::with(
-                tf("sources.resumed", "The source {name} runs again.", &[("name", name)]),
-                json!({"name": name, "paused": false}),
-            ))
-        }),
+        "add" | "edit" | "remove" | "delete" | "pause" | "resume" => {
+            return plan(sources, words).map_or_else(|refused| refused, |planned| carry_out(sources, planned));
+        }
         "test" => to_test(sources, rest).map(|config| test(&config, sources.limits())),
         _ => Err(usage().into()),
     };
@@ -176,55 +149,192 @@ fn list(sources: &Sources) -> Reply {
     Reply::with(lines.join("\n"), json!({"sources": data}))
 }
 
-fn add(sources: &Sources, words: &[String]) -> Result<Reply, Refused> {
-    let config = match words {
-        [flag, text] if flag == "--json" => from_json(text)?,
-        [name, kind, url, rest @ ..] => {
-            let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
-            let mut config = SourceConfig::new(name, kind, url);
-            Options::read(rest)?.apply(&mut config);
-            config.note_link();
-            config
-        }
-        _ => return Err(usage().into()),
-    };
-    let name = config.name.clone();
-    // Settings that don't read are `usage` (checked here first, as the engine checks them
-    // again); a name taken, or too many sources, `failed`.
-    config.check()?;
-    sources.add(config).map_err(|text| Refused { code: Code::Failed, text })?;
-    Ok(Reply::with(tf("sources.added", "Added the source {name}.", &[("name", &name)]), json!({"name": name})))
+/// A change to the sources, found and not made. Its [`Debug`](std::fmt::Debug) names the source
+/// alone: its settings may hold a token.
+#[derive(Clone)]
+pub struct Planned {
+    /// The source, as the command names it.
+    name: String,
+    /// The source as it was found; `None` for one to add.
+    was: Option<SourceConfig>,
+    change: Change,
 }
 
-fn edit(sources: &Sources, words: &[String]) -> Result<Reply, Refused> {
-    let [name, rest @ ..] = words else { return Err(usage().into()) };
-    let mut config = sources.config(name).ok_or_else(|| no_such(name))?;
-    let (kind, url, follow_link) = (config.kind, config.url.clone(), config.follow_link);
-    match rest {
-        [flag, text] if flag == "--json" => {
-            let paused = config.paused;
-            let name = std::mem::take(&mut config.name);
-            config = SourceConfig { name, paused, ..from_json(text)? };
+#[derive(Clone)]
+enum Change {
+    /// The new source. Its path is looked at as it is added ([`SourceConfig::note_link`]): a plan
+    /// touches no file.
+    Add {
+        config: Box<SourceConfig>,
+    },
+    /// Its settings as they would be; `look` when they give its path again, which is then looked
+    /// at as they are kept.
+    Edit {
+        config: Box<SourceConfig>,
+        look: bool,
+    },
+    Remove,
+    Pause(bool),
+}
+
+impl std::fmt::Debug for Planned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Planned").field("name", &self.name).finish_non_exhaustive()
+    }
+}
+
+impl Planned {
+    /// What it would do, for a person: the source's name, never where it reads from.
+    pub fn words(&self) -> String {
+        let name: &[(&str, &str)] = &[("name", &self.name)];
+        match &self.change {
+            Change::Add { config } if config.paused => {
+                tf("control.plan.source.add_paused", "Add the source {name}, paused.", name)
+            }
+            Change::Add { .. } => {
+                tf("control.plan.source.add", "Add the source {name}, and read it from then on.", name)
+            }
+            Change::Edit { .. } => tf("control.plan.source.edit", "Change the settings of the source {name}.", name),
+            Change::Remove => tf(
+                "control.plan.source.remove",
+                "Remove the source {name}: its values keep what they last showed.",
+                name,
+            ),
+            Change::Pause(true) => {
+                tf("control.plan.source.pause", "Pause the source {name}: its values keep what they last showed.", name)
+            }
+            Change::Pause(false) => tf("control.plan.source.resume", "Run the source {name} again.", name),
         }
-        _ => Options::read(rest)?.apply(&mut config),
     }
-    // A path given again is looked at again; one left as it was keeps what was noted of it
-    // (settings given as JSON had it looked at: a link put there since isn't chosen so).
-    if config.kind != kind || config.url != url {
-        config.note_link();
-    } else {
-        config.follow_link = follow_link;
+
+    /// The same for a program: the source's name, and whether it would be paused.
+    pub fn data(&self) -> serde_json::Value {
+        let mut data = json!({"source": self.name});
+        match &self.change {
+            Change::Add { config } | Change::Edit { config, .. } => data["paused"] = json!(config.paused),
+            Change::Pause(paused) => data["paused"] = json!(paused),
+            Change::Remove => {}
+        }
+        data
     }
-    let name = config.name.clone();
-    config.check()?;
-    sources.replace(config).map_err(by_engine(sources, &name))?;
-    Ok(Reply::with(tf("sources.edited", "Changed the source {name}.", &[("name", &name)]), json!({"name": name})))
+}
+
+/// What `source add|edit|remove|pause|resume …` would change (`words`: those after `source`), or
+/// its refusal. Only the words and the sources as they are kept are read: the address isn't
+/// asked and a file isn't looked for, so whether either is there is said by the source itself
+/// once it runs, as ever.
+pub fn plan(sources: &Sources, words: &[String]) -> Result<Planned, Reply> {
+    planned(sources, words).map_err(Refused::reply)
+}
+
+fn planned(sources: &Sources, words: &[String]) -> Result<Planned, Refused> {
+    let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+    let rest = words.get(1..).unwrap_or_default();
+    match verb.as_str() {
+        "add" => {
+            let config = match rest {
+                [flag, text] if flag == "--json" => from_json(text)?,
+                [name, kind, url, rest @ ..] => {
+                    let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
+                    let mut config = SourceConfig::new(name, kind, url);
+                    Options::read(rest)?.apply(&mut config);
+                    config
+                }
+                _ => return Err(usage().into()),
+            };
+            // Settings that don't read are `usage` (checked here first, as the engine checks them
+            // again); a name taken, or too many sources, `failed`.
+            config.check()?;
+            sources.has_room_for(&config.name).map_err(|text| Refused { code: Code::Failed, text })?;
+            Ok(Planned { name: config.name.clone(), was: None, change: Change::Add { config: Box::new(config) } })
+        }
+        "edit" => {
+            let [name, rest @ ..] = rest else { return Err(usage().into()) };
+            let was = sources.config(name).ok_or_else(|| no_such(name))?;
+            let mut config = was.clone();
+            match rest {
+                [flag, text] if flag == "--json" => {
+                    let name = std::mem::take(&mut config.name);
+                    config = SourceConfig { name, paused: was.paused, ..from_json(text)? };
+                }
+                _ => Options::read(rest)?.apply(&mut config),
+            }
+            // A path given again is looked at again; one left as it was keeps what was noted of it
+            // (a link put there since isn't chosen so).
+            let look = config.kind != was.kind || config.url != was.url;
+            if !look {
+                config.follow_link = was.follow_link;
+            }
+            config.check()?;
+            let name = config.name.clone();
+            Ok(Planned { name, was: Some(was), change: Change::Edit { config: Box::new(config), look } })
+        }
+        "remove" | "delete" | "pause" | "resume" => {
+            let name = one_name(rest)?;
+            let was = sources.config(name).ok_or_else(|| no_such(name))?;
+            let change = match verb.as_str() {
+                "pause" => Change::Pause(true),
+                "resume" => Change::Pause(false),
+                _ => Change::Remove,
+            };
+            Ok(Planned { name: name.to_owned(), was: Some(was), change })
+        }
+        _ => Err(usage().into()),
+    }
+}
+
+/// Makes the change planned; refused (`changed`), and nothing done, when the source isn't as it
+/// was found.
+pub fn carry_out(sources: &Sources, planned: Planned) -> Reply {
+    let Planned { name, was, change } = planned;
+    if sources.config(&name) != was {
+        return crate::commands::values::moved(&name, "source");
+    }
+    let done = match change {
+        Change::Add { mut config } => {
+            config.note_link();
+            sources
+                .add(*config)
+                .map(|()| (tf("sources.added", "Added the source {name}.", &[("name", &name)]), json!({"name": name})))
+        }
+        Change::Edit { mut config, look } => {
+            if look {
+                config.note_link();
+            }
+            sources.replace(*config).map(|()| {
+                (tf("sources.edited", "Changed the source {name}.", &[("name", &name)]), json!({"name": name}))
+            })
+        }
+        Change::Remove => sources
+            .remove(&name)
+            .map(|()| (tf("sources.removed", "Removed the source {name}.", &[("name", &name)]), json!({"name": name}))),
+        Change::Pause(paused) => sources.set_paused(&name, paused).map(|()| {
+            let said = if paused {
+                tf(
+                    "sources.paused",
+                    "Paused the source {name}: its values keep what they last showed.",
+                    &[("name", &name)],
+                )
+            } else {
+                tf("sources.resumed", "The source {name} runs again.", &[("name", &name)])
+            };
+            (said, json!({"name": name, "paused": paused}))
+        }),
+    };
+    match done {
+        Ok((said, data)) => Reply::with(said, data),
+        Err(text) => Reply::refused(Code::Failed, text),
+    }
 }
 
 /// The source `source test` tries: a saved one, or one given as for `add` (not saved).
 fn to_test(sources: &Sources, words: &[String]) -> Result<SourceConfig, Refused> {
     let config = match words {
-        [flag, text] if flag == "--json" => from_json(text)?,
+        [flag, text] if flag == "--json" => {
+            let mut config = from_json(text)?;
+            config.note_link();
+            config
+        }
         [name] => sources.config(name).ok_or_else(|| no_such(name))?,
         [name, kind, url, rest @ ..] => {
             let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
@@ -282,18 +392,16 @@ fn shown(value: &serde_json::Value) -> String {
     format!("{}…", text.chars().take(LONGEST_SHOWN).collect::<String>())
 }
 
-/// A source given whole as JSON, its path looked at as it is given ([`SourceConfig::note_link`]).
-/// Its error says only where, never what it read (which may be a key).
+/// A source given whole as JSON, its path still to be looked at ([`SourceConfig::note_link`]). Its
+/// error says only where, never what it read (which may be a key).
 fn from_json(text: &str) -> Result<SourceConfig, String> {
-    let mut config: SourceConfig = serde_json::from_str(text).map_err(|e| {
+    serde_json::from_str(text).map_err(|e| {
         tf(
             "sources.json",
             "The settings given couldn't be read (line {line}, column {column}).",
             &[("line", &e.line().to_string()), ("column", &e.column().to_string())],
         )
-    })?;
-    config.note_link();
-    Ok(config)
+    })
 }
 
 fn kind_problem() -> String {
@@ -457,5 +565,75 @@ mod tests {
             from_json(r#"{"name": "x", "kind": "fetch", "url": 5, "headers": [{"name": "A", "value": "SECRET"}]}"#)
                 .expect_err("refused");
         assert!(!problem.contains("SECRET") && problem.contains("line 1"), "{problem}");
+    }
+
+    /// Values and states nobody reads.
+    struct Nowhere;
+
+    impl super::super::ValueSink for Nowhere {
+        fn set_many(&self, _: &str, _: Vec<(String, serde_json::Value)>) {}
+        fn source_state(&self, _: &str, _: super::super::SourceState) {}
+    }
+
+    /// Each change: planned, it changes nothing and says neither where the source reads nor a
+    /// header; carried out twice, it is refused the second time, as the source has changed.
+    #[test]
+    fn a_change_is_planned_then_made_and_a_stale_one_is_refused() {
+        let folder = std::env::temp_dir().join(format!("sp-sources-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let sources = Sources::start(folder.clone(), Arc::new(Nowhere));
+        let listed = || sources.list().into_iter().map(|(config, _)| config).collect::<Vec<_>>();
+        for line in [
+            "add feed fetch https://example.org/k3y --paused --secret-header X-Key:k3y",
+            "edit feed --url https://example.org/k3y/2",
+            "pause feed",
+            "resume feed",
+            "remove feed",
+        ] {
+            // Never started: the source that would be asked is paused again before each change.
+            if line == "resume feed" {
+                assert!(plan(&sources, &words(&["resume", "feed"])).is_ok(), "planned only");
+                continue;
+            }
+            let line: Vec<&str> = line.split(' ').collect();
+            let before = listed();
+            let planned = plan(&sources, &words(&line)).unwrap_or_else(|reply| panic!("{line:?}: {}", reply.text));
+            assert_eq!(listed(), before, "{line:?}: planning it changed the sources");
+            let said = format!("{} {} {planned:?}", planned.words(), planned.data());
+            assert!(said.contains("feed") && !said.contains("k3y") && !said.contains("example"), "{said}");
+            let done = carry_out(&sources, planned.clone());
+            assert!(done.ok, "{line:?}: {}", done.text);
+            if line[0] == "pause" {
+                continue;
+            }
+            let after = listed();
+            let again = carry_out(&sources, planned);
+            assert_eq!(
+                (again.code.as_deref(), &again.data["moved"]),
+                (Some("changed"), &json!(["source"])),
+                "{line:?}"
+            );
+            assert_eq!(listed(), after, "{line:?}: nothing done");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Whether a file is there, or is a link, is said by no plan: one for a file that is there
+    /// and one for a file that isn't are the same but for their names.
+    #[test]
+    fn a_plan_says_nothing_of_a_file() {
+        let folder = std::env::temp_dir().join(format!("sp-sources-plan-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(folder.join("there.json"), "{}").expect("a file");
+        let sources = Sources::start(folder.clone(), Arc::new(Nowhere));
+        let said = |file: &str| {
+            let path = folder.join(file).to_string_lossy().into_owned();
+            let planned = plan(&sources, &words(&["add", "feed", "file", &path])).expect("planned");
+            (planned.words(), planned.data())
+        };
+        assert_eq!(said("there.json"), said("gone.json"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

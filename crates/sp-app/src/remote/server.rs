@@ -907,7 +907,7 @@ impl Shared {
     /// the code has run out. A wrong one is counted against the address by the guard, as a
     /// wrong password is; the one that closes the pairing lets it go, so the next is told none is
     /// open. With none open, `RunOut`.
-    fn try_pairing(&self, typed: &str, ip: IpAddr, now: Instant) -> auth::PairTry {
+    pub(super) fn try_pairing(&self, typed: &str, ip: IpAddr, now: Instant) -> auth::PairTry {
         let tried = {
             let Ok(mut pairing) = self.pairing.lock() else { return auth::PairTry::RunOut };
             let Some(open) = pairing.as_mut() else { return auth::PairTry::RunOut };

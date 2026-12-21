@@ -14,6 +14,9 @@
 //! so the policy that reads the same words decides by them. Here, behind it: an assistant, a
 //! device paired and a Stream Deck's key only list; a page (signed in with the password) never
 //! adds or touches a files output; only the computer's list says where an output sends.
+//!
+//! What changes an output is carried out in two halves (`commands::values`): [`plan`], which
+//! reads the words and the outputs and sends, opens and keeps nothing, then [`carry_out`].
 
 use serde_json::{Value, json};
 
@@ -76,32 +79,12 @@ impl From<String> for Refused {
 pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
     let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
     let rest = words.get(1..).unwrap_or_default();
-    if asked == Asked::Assistant && !matches!(verb.as_str(), "" | "list") {
-        return Err(Refused::new(Code::RefusedAssistant, NOT_FOR_ASSISTANTS));
-    }
-    if asked == Asked::Device && !matches!(verb.as_str(), "" | "list") {
-        return Err(Refused::new(
-            Code::RefusedRole,
-            t("outputs.admin_only", "Outputs are set up at the computer, or from a page signed in with the password."),
-        ));
-    }
+    refuse_others(&verb, asked)?;
     match verb.as_str() {
         "" | "list" if rest.is_empty() => Ok(list(outputs, asked)),
-        "add" => add(outputs, rest, asked),
-        "set" => set(outputs, rest, asked),
-        "remove" | "delete" => {
-            let at = one_output(outputs, rest, asked)?;
-            let removed = outputs.configs.remove(at);
-            if removed.kind == Kind::Webhook
-                && let Err(problem) = outputs.secrets.delete(SECRET_SERVICE, &removed.id)
-            {
-                crate::applog::event(
-                    "outputs",
-                    &format!("{}: its secret couldn't be forgotten: {problem}", removed.id),
-                );
-            }
-            outputs.changed();
-            Ok(Reply::with(tf("outputs.removed", "Removed {id}.", &[("id", &removed.id)]), json!({"id": removed.id})))
+        "add" | "set" | "remove" | "delete" | "pause" | "resume" => {
+            let planned = plan(outputs, words, asked)?;
+            carry_out(outputs, planned)
         }
         "test" => {
             // Its reply waits for the network: held by the app until `Outputs::hold_test` is done.
@@ -109,12 +92,162 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
             outputs.test_due = Some((outputs.configs[at].id.clone(), asked));
             Ok(Reply::done(String::new()))
         }
-        "pause" | "resume" => {
-            let at = one_output(outputs, rest, asked)?;
-            let paused = verb == "pause";
+        _ => Err(usage().into()),
+    }
+}
+
+/// Only the computer and a page signed in with the password do more than list the outputs.
+fn refuse_others(verb: &str, asked: Asked) -> Result<(), Refused> {
+    if asked == Asked::Assistant && !matches!(verb, "" | "list") {
+        return Err(Refused::new(Code::RefusedAssistant, NOT_FOR_ASSISTANTS));
+    }
+    if asked == Asked::Device && !matches!(verb, "" | "list") {
+        return Err(Refused::new(
+            Code::RefusedRole,
+            t("outputs.admin_only", "Outputs are set up at the computer, or from a page signed in with the password."),
+        ));
+    }
+    Ok(())
+}
+
+/// A change to the outputs, found and not made. Its [`Debug`](std::fmt::Debug) names the output
+/// alone: a webhook's address can hold a key.
+#[derive(Clone)]
+pub struct Planned {
+    /// The output's id: for one to add, the id it gets.
+    id: String,
+    kind: Kind,
+    /// The output as it was found; `None` for one to add.
+    was: Option<OutputConfig>,
+    change: Change,
+}
+
+#[derive(Clone)]
+enum Change {
+    /// The new output; a webhook's secret is made as it is added, and only its reply gives it.
+    Add(Box<OutputConfig>),
+    /// Its settings as they would be, and whether it gets a new secret, made then too.
+    Set {
+        config: Box<OutputConfig>,
+        new_secret: bool,
+    },
+    Remove,
+    Pause(bool),
+}
+
+impl std::fmt::Debug for Planned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Planned").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl Planned {
+    /// What it would do, for a person: the output's id and kind, never where it sends. A webhook's
+    /// secret isn't made yet: the words say that the real call makes it.
+    pub fn words(&self) -> String {
+        let id: &[(&str, &str)] = &[("id", &self.id)];
+        match &self.change {
+            Change::Add(config) => {
+                let named: &[(&str, &str)] = &[("id", &self.id), ("kind", self.kind.name())];
+                let mut words = if config.paused {
+                    tf("control.plan.output.add_paused", "Add the output {id} ({kind}), paused.", named)
+                } else {
+                    tf(
+                        "control.plan.output.add",
+                        "Add the output {id} ({kind}), and send through it from then on.",
+                        named,
+                    )
+                };
+                if self.kind == Kind::Webhook {
+                    words.push(' ');
+                    words.push_str(t("control.plan.output.secret", "Its secret is made then, and shown once."));
+                }
+                words
+            }
+            Change::Set { new_secret, .. } => {
+                let mut words = tf("control.plan.output.set", "Change the settings of the output {id}.", id);
+                if *new_secret {
+                    words.push(' ');
+                    words.push_str(t("control.plan.output.new_secret", "Its new secret is made then, and shown once."));
+                }
+                words
+            }
+            Change::Remove => tf("control.plan.output.remove", "Remove the output {id}.", id),
+            Change::Pause(true) => {
+                tf("control.plan.output.pause", "Pause the output {id}: it sends nothing until it is resumed.", id)
+            }
+            Change::Pause(false) => tf("control.plan.output.resume", "Send through the output {id} again.", id),
+        }
+    }
+
+    /// The same for a program: the output's id and kind, whether it would be paused, and whether a
+    /// secret would be made.
+    pub fn data(&self) -> Value {
+        let mut data = json!({"output": self.id, "kind": self.kind.word()});
+        match &self.change {
+            Change::Add(config) => {
+                data["paused"] = json!(config.paused);
+                data["new_secret"] = json!(self.kind == Kind::Webhook);
+            }
+            Change::Set { new_secret, .. } => data["new_secret"] = json!(new_secret),
+            Change::Pause(paused) => data["paused"] = json!(paused),
+            Change::Remove => {}
+        }
+        data
+    }
+}
+
+/// What `output add|set|remove|pause|resume …` would change, asked by `asked` (`words`: those
+/// after `output`), or its refusal. Only the words and the outputs as they are kept are read: a
+/// folder isn't looked for and a host's name isn't looked up here, no secret is made, and the
+/// system's store isn't asked, so what fails there is refused as it is carried out.
+pub(super) fn plan(outputs: &Outputs, words: &[String], asked: Asked) -> Result<Planned, Refused> {
+    let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+    let rest = words.get(1..).unwrap_or_default();
+    refuse_others(&verb, asked)?;
+    match verb.as_str() {
+        "add" => to_add(outputs, rest, asked),
+        "set" => to_set(outputs, rest, asked),
+        "remove" | "delete" | "pause" | "resume" => {
+            let was = &outputs.configs[one_output(outputs, rest, asked)?];
+            let change = match verb.as_str() {
+                "pause" => Change::Pause(true),
+                "resume" => Change::Pause(false),
+                _ => Change::Remove,
+            };
+            Ok(Planned { id: was.id.clone(), kind: was.kind, was: Some(was.clone()), change })
+        }
+        _ => Err(usage().into()),
+    }
+}
+
+/// Makes the change planned; refused (`changed`), and nothing done, when the output isn't as it
+/// was found.
+pub(super) fn carry_out(outputs: &mut Outputs, planned: Planned) -> Result<Reply, Refused> {
+    let Planned { id, kind, was, change } = planned;
+    let at = outputs.configs.iter().position(|output| output.id == id);
+    if at.map(|at| &outputs.configs[at]) != was.as_ref() {
+        return Ok(crate::commands::values::moved(&id, "output"));
+    }
+    match (change, at) {
+        (Change::Add(output), None) => {
+            room_for_one(outputs)?;
+            added(outputs, *output)
+        }
+        (Change::Set { config, new_secret }, Some(at)) => changed(outputs, at, *config, new_secret),
+        (Change::Remove, Some(at)) => {
+            outputs.configs.remove(at);
+            if kind == Kind::Webhook
+                && let Err(problem) = outputs.secrets.delete(SECRET_SERVICE, &id)
+            {
+                crate::applog::event("outputs", &format!("{id}: its secret couldn't be forgotten: {problem}"));
+            }
+            outputs.changed();
+            Ok(Reply::with(tf("outputs.removed", "Removed {id}.", &[("id", &id)]), json!({"id": id})))
+        }
+        (Change::Pause(paused), Some(at)) => {
             outputs.configs[at].paused = paused;
             outputs.changed();
-            let id = outputs.configs[at].id.clone();
             let text = if paused {
                 tf("outputs.paused", "Paused {id}: it sends nothing until it is resumed.", &[("id", &id)])
             } else {
@@ -122,7 +255,7 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
             };
             Ok(Reply::with(text, json!({"id": id, "paused": paused})))
         }
-        _ => Err(usage().into()),
+        _ => Ok(crate::commands::values::moved(&id, "output")),
     }
 }
 
@@ -230,10 +363,8 @@ fn take_options(output: &mut OutputConfig, words: &[String]) -> Result<(), Strin
     Ok(())
 }
 
-fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
-    let [kind, target, options @ ..] = words else { return Err(usage().into()) };
-    let kind = Kind::from_word(kind).ok_or_else(usage)?;
-    refuse_files_to_page(kind, asked)?;
+/// Refused when there are as many outputs as there can be.
+fn room_for_one(outputs: &Outputs) -> Result<(), Refused> {
     if outputs.configs.len() >= config::MOST_OUTPUTS {
         let most = config::MOST_OUTPUTS.to_string();
         return Err(Refused::new(
@@ -241,12 +372,27 @@ fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, R
             tf("outputs.too_many", "There can be at most {most} outputs.", &[("most", &most)]),
         ));
     }
+    Ok(())
+}
+
+/// `add KIND TARGET …`: the output as it would be.
+fn to_add(outputs: &Outputs, words: &[String], asked: Asked) -> Result<Planned, Refused> {
+    let [kind, target, options @ ..] = words else { return Err(usage().into()) };
+    let kind = Kind::from_word(kind).ok_or_else(usage)?;
+    refuse_files_to_page(kind, asked)?;
+    room_for_one(outputs)?;
     let target = normal_target(kind, target, asked)?;
     let mut output = OutputConfig::new(config::free_id(kind, &outputs.configs), kind, target);
     // Where a page sends never turns out to be this computer (`reach::judge_from_page`).
     output.from_page = asked == Asked::Page;
     take_options(&mut output, options)?;
     output.check()?;
+    Ok(Planned { id: output.id.clone(), kind, was: None, change: Change::Add(Box::new(output)) })
+}
+
+/// The output added, a webhook with its new secret, which this reply gives once.
+fn added(outputs: &mut Outputs, output: OutputConfig) -> Result<Reply, Refused> {
+    let kind = output.kind;
     let secret = if kind == Kind::Webhook { Some(keep_new_secret(outputs, &output.id)?) } else { None };
     let id = output.id.clone();
     let shown = output.shown_target();
@@ -401,14 +547,14 @@ fn keep_new_secret(outputs: &Outputs, id: &str) -> Result<String, Refused> {
     Ok(secret)
 }
 
-/// `set ID key=value…`: the settings of the output's kind, all of them or none.
-fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, Refused> {
+/// `set ID key=value…`: the settings of the output's kind as they would be, all of them or none.
+fn to_set(outputs: &Outputs, words: &[String], asked: Asked) -> Result<Planned, Refused> {
     let [word, settings @ ..] = words else { return Err(usage().into()) };
     if settings.is_empty() {
         return Err(usage().into());
     }
-    let at = one_output(outputs, std::slice::from_ref(word), asked)?;
-    let mut output = outputs.configs[at].clone();
+    let was = &outputs.configs[one_output(outputs, std::slice::from_ref(word), asked)?];
+    let mut output = was.clone();
     let mut new_secret = false;
     for setting in settings {
         let (key, value) = setting.split_once('=').ok_or_else(|| settings_problem(&output))?;
@@ -426,6 +572,13 @@ fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, R
         }
     }
     output.check()?;
+    let change = Change::Set { config: Box::new(output), new_secret };
+    Ok(Planned { id: was.id.clone(), kind: was.kind, was: Some(was.clone()), change })
+}
+
+/// The output at `at` given its settings as planned, with a new secret when one was asked for,
+/// which this reply gives once.
+fn changed(outputs: &mut Outputs, at: usize, output: OutputConfig, new_secret: bool) -> Result<Reply, Refused> {
     let secret = if new_secret { Some(keep_new_secret(outputs, &output.id)?) } else { None };
     let id = output.id.clone();
     outputs.configs[at] = output;
@@ -699,6 +852,68 @@ mod tests {
             assert!(!shown.contains("hooks.example.org") && !shown.contains("192.168.1.30"), "{shown}");
             assert!(listed.data[0].get("target").is_none());
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Each change: planned, it changes nothing, makes no secret and says nothing of where the
+    /// output sends; carried out twice, it is refused the second time, as the output has changed.
+    #[test]
+    fn a_change_is_planned_then_made_and_a_stale_one_is_refused() {
+        let (mut outputs, folder) = outputs("plan");
+        for (line, id) in [
+            ("add osc 192.168.250.20:9000 --paused", "osc-1"),
+            ("add webhook https://hooks.example.org/x/k3y0123456789abcdef --paused", "webhook-1"),
+            ("set osc-1 rate=7", "osc-1"),
+            ("set webhook-1 url=https://hooks.example.org/y/k3y0123456789abcdef", "webhook-1"),
+            ("remove webhook-1", "webhook-1"),
+            ("remove osc-1", "osc-1"),
+        ] {
+            let (before, secret) = (outputs.configs.clone(), outputs.secrets.get(SECRET_SERVICE, id).ok());
+            let planned =
+                outputs.plan(&words(line), Asked::Computer).unwrap_or_else(|no| panic!("{line}: {}", no.text));
+            assert!(outputs.configs == before, "{line}: planning it changed the outputs");
+            assert_eq!(outputs.secrets.get(SECRET_SERVICE, id).ok(), secret, "{line}: a secret made or lost");
+            let said = format!("{} {} {planned:?}", planned.words(), planned.data());
+            assert!(said.contains(id) && !["k3y", "example", "192."].iter().any(|word| said.contains(word)), "{said}");
+            let done = outputs.carry_out(planned.clone());
+            assert!(done.ok, "{line}: {}", done.text);
+            let after = outputs.configs.clone();
+            let again = outputs.carry_out(planned);
+            assert_eq!((again.code.as_deref(), &again.data["moved"]), (Some("changed"), &json!(["output"])), "{line}");
+            assert!(outputs.configs == after, "{line}: nothing done");
+        }
+        outputs.stop();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A plan is refused for each caller as the change itself is, with the same words and code,
+    /// whether the output is there or not.
+    #[test]
+    fn a_plan_is_refused_for_its_caller_as_the_change_is() {
+        let (mut outputs, folder) = outputs("plan-callers");
+        assert!(run_line(&mut outputs, "add osc 192.168.250.20:9000 --paused", Asked::Computer).ok);
+        assert!(run_line(&mut outputs, &format!("add files {} --paused", files_folder()), Asked::Computer).ok);
+        for asked in [Asked::Computer, Asked::Page, Asked::Device, Asked::Assistant] {
+            for line in [
+                "add osc localhost:9000".to_owned(),
+                format!("add files {}", files_folder()),
+                "set osc-1 rate=99".to_owned(),
+                "set osc-9 rate=5".to_owned(),
+                "set files-1 zzz=1".to_owned(),
+                "pause files-9".to_owned(),
+                "remove osc-9".to_owned(),
+            ] {
+                let planned = outputs.plan(&words(&line), asked);
+                let real = run_line(&mut outputs, &line, asked);
+                match planned {
+                    Err(refused) => {
+                        assert_eq!((refused.code, refused.text), (real.code, real.text), "{asked:?}: {line}");
+                    }
+                    Ok(_) => assert!(real.ok, "{asked:?}: {line}: {}", real.text),
+                }
+            }
+        }
+        outputs.stop();
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

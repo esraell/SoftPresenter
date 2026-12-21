@@ -383,6 +383,13 @@ const SHOW: super::perform::Run = super::show::RUN;
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The live values, their sources and outputs, and the links on a prop and a theme, on plan and
+/// apply.
+const VALUE_ROWS: super::perform::Run = super::values::RUN;
+/// The updater's keys on plan and apply.
+const UPDATE_ROWS: super::perform::Run = super::updates::RUN;
+/// Remote Control's password, devices and pairings, and a room let go, on plan and apply.
+const REMOTE_ROWS: super::perform::Run = super::remote::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -1382,18 +1389,21 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["value list"]),
     // Made, changed and removed by no page today (`AtComputer::LiveValues`).
     row("value.add", Values, &["value", "add"], Prepare, Admin)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE, Param::Settings { keys: VALUE_KEYS }])
         .touches(&[])
         .since(UNRELEASED)
         .says("A new live value: text, a number, a picture, a record or a list.")
         .ex(&["value add Offering kind=number prefix=$", "value add needs kind=list"]),
     row("value.edit", Values, &["value", "edit"], Edit, Admin)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE, Param::Settings { keys: VALUE_KEYS }])
         .touches(&[])
         .since(UNRELEASED)
         .says("A live value's settings, or its name.")
         .ex(&["value edit Offering decimals=2", "value edit Offering name=Giving"]),
     row("value.set", Values, &["value", "set"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(&[VALUE_PATH, TEXT])
         .touches(&[])
@@ -1401,6 +1411,7 @@ pub const CATALOG: &[Spec] = &[
         .says("What a live value, or a part of one, holds.")
         .ex(&["value set fundraiser.raised 15200", "value set Offering 20"]),
     row("value.set-many", Values, &["value", "set-many"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .logs_only(0)
         .params(&[Param::Words { key: "json", most: 1 }])
         .touches(&[])
@@ -1408,30 +1419,35 @@ pub const CATALOG: &[Spec] = &[
         .says("Several live values at once, from one JSON object: all of them or none.")
         .ex(&[r#"value set-many '{"fundraiser.raised":15200,"needs.current":2}'"#]),
     row("value.clear", Values, &["value", "clear"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE_PATH])
         .touches(&[])
         .since(UNRELEASED)
         .says("Empty a live value, or a part of one.")
         .ex(&["value clear Offering"]),
     row("value.next", Values, &["value", "next"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE])
         .touches(&[])
         .since(UNRELEASED)
         .says("Show a list's next item.")
         .ex(&["value next needs"]),
     row("value.prev", Values, &["value", "prev"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE])
         .touches(&[])
         .since(UNRELEASED)
         .says("Show a list's item before.")
         .ex(&["value prev needs"]),
     row("value.current", Values, &["value", "current"], Live, Everyone)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE, Param::Number { key: "item", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .touches(&[])
         .since(UNRELEASED)
         .says("Show a list's item by its number.")
         .ex(&["value current needs 3"]),
     row("value.remove", Values, &["value", "remove"], Remove, Admin)
+        .runs(&VALUE_ROWS)
         .params(&[VALUE])
         .undo(Undoable)
         .touches(&[])
@@ -1456,6 +1472,7 @@ pub const CATALOG: &[Spec] = &[
     // A new outside connection, an address or a file, and headers that may hold a token: the
     // computer's alone. `shown_args` keeps only its verb and name in the log.
     row("source.add", Values, &["source", "add"], Prepare, Computer)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(SOURCE_NEW)
         .touches(&[])
@@ -1467,6 +1484,7 @@ pub const CATALOG: &[Spec] = &[
             r#"source add --json '{"name":"feed","kind":"fetch","address":"https://example.org/total.json"}'"#,
         ]),
     row("source.edit", Values, &["source", "edit"], Edit, Computer)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(SOURCE_CHANGE)
         .touches(&[])
@@ -1474,6 +1492,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A source's settings.")
         .ex(&["source edit feed --every 60"]),
     row("source.remove", Values, &["source", "remove"], Remove, Admin)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(&[SOURCE])
         .undo(Irreversible)
@@ -1482,6 +1501,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Remove a source; its values keep what they last showed.")
         .ex(&["source remove feed"]),
     row("source.pause", Values, &["source", "pause"], Configure, Admin)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(&[SOURCE])
         .touches(&[])
@@ -1489,6 +1509,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Pause a source; its values keep what they last showed.")
         .ex(&["source pause feed"]),
     row("source.resume", Values, &["source", "resume"], Configure, Admin)
+        .runs(&VALUE_ROWS)
         .logs_only(1)
         .params(&[SOURCE])
         .touches(&[])
@@ -1533,6 +1554,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The same.")
         .ex(&["output list"]),
     row("output.add-osc", Values, &["output", "add", "osc"], Prepare, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(0)
         .params(OUTPUT_OSC)
@@ -1541,6 +1563,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A new output sending what is on screen over OSC.")
         .ex(&["output add osc 192.168.1.20:8000 --keys song,slide --rate 10"]),
     row("output.add-files", Values, &["output", "add", "files"], Prepare, Computer)
+        .runs(&VALUE_ROWS)
         .logs_only(0)
         .params(&[Param::File { key: "folder", exists: true }, PAUSED])
         .touches(&[])
@@ -1548,6 +1571,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A new output writing what is on screen to text files in a folder.")
         .ex(&["output add files /Volumes/Graphics/now"]),
     row("output.add-webhook", Values, &["output", "add", "webhook"], Prepare, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(0)
         .params(OUTPUT_WEBHOOK)
@@ -1556,6 +1580,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A new output posting events to a web address; its secret is shown once.")
         .ex(&["output add webhook https://hooks.example.org/now --events slide.changed"]),
     row("output.set", Values, &["output", "set"], Edit, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(1)
         .params(&[OUTPUT, Param::Words { key: "settings", most: usize::MAX }])
@@ -1564,6 +1589,7 @@ pub const CATALOG: &[Spec] = &[
         .says("An output's settings.")
         .ex(&["output set osc-1 rate=5"]),
     row("output.remove", Values, &["output", "remove"], Remove, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(1)
         .params(&[OUTPUT])
@@ -1573,6 +1599,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Remove an output.")
         .ex(&["output remove webhook-1"]),
     row("output.pause", Values, &["output", "pause"], Configure, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(1)
         .params(&[OUTPUT])
@@ -1581,6 +1608,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Pause an output; it sends nothing until it is resumed.")
         .ex(&["output pause osc-1"]),
     row("output.resume", Values, &["output", "resume"], Configure, NotButtons)
+        .runs(&VALUE_ROWS)
         .password()
         .logs_only(1)
         .params(&[OUTPUT])
@@ -1669,6 +1697,7 @@ pub const CATALOG: &[Spec] = &[
     // screen shows it at once). Not a room phone's, as the values aren't: what the prop then shows
     // goes on air as they change, and the room's code is on its screen for anyone to scan.
     row("prop.link", Values, &["prop", "link"], Edit, NotButtons)
+        .runs(&VALUE_ROWS)
         .params(&[PROP, OBJECT, Param::Words { key: "link", most: usize::MAX }])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -3062,6 +3091,7 @@ pub const CATALOG: &[Spec] = &[
     // text, not the boxes for a slide's words), in `slide link`'s words, saved as `theme box`'s
     // changes are. Not a room phone's, for the reason `prop.link` isn't.
     row("theme.link", Values, &["theme", "link"], Edit, NotButtons)
+        .runs(&VALUE_ROWS)
         .params(&[THEME, TEMPLATE, OBJECT, Param::Words { key: "link", most: usize::MAX }])
         .since(UNRELEASED)
         .says("What live values change on one of a template's own objects.")
@@ -3390,6 +3420,7 @@ pub const CATALOG: &[Spec] = &[
     // What live values change on an object: its `{value.part}` fields, its picture, how much of a
     // shape is drawn (a progress bar), whether it shows.
     row("slide.link", Values, &["slide", "link"], Edit, NotButtons)
+        .runs(&SLIDE_ROWS)
         .room()
         .params(&[SONG, SLIDES, OBJECT, Param::Words { key: "link", most: usize::MAX }])
         .undo(Undoable)
@@ -3711,15 +3742,18 @@ pub const CATALOG: &[Spec] = &[
         )
         .ex(&["update install"]),
     row("update.agree", Updates, &["update", "agree"], Machine, Computer)
+        .runs(&UPDATE_ROWS)
         .params(&[Param::Optional(&ON_OFF)])
         .since(UNRELEASED)
         .says("Say yes to the version ready, so it goes in at quit (Update When I Quit), or take it back.")
         .ex(&["update agree", "update agree off"]),
     row("update.cancel", Updates, &["update", "cancel"], Machine, Computer)
+        .runs(&UPDATE_ROWS)
         .since(UNRELEASED)
         .says("Stop the download under way and delete what came down.")
         .ex(&["update cancel"]),
     row("update.daily", Updates, &["update", "daily"], Configure, Computer)
+        .runs(&UPDATE_ROWS)
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Check for a newer version once a day by itself, or only when asked.")
@@ -3803,6 +3837,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Listen for remote pages, or stop.")
         .ex(&["remote on", "remote off"]),
     row("remote.password", Remote, &["remote", "password"], Secret, Computer)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Secret { key: "password" }])
         .undo(Irreversible)
         .says("Set the password, read from the standard input; every device remembered is forgotten.")
@@ -3816,11 +3851,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Listen on this computer only, or on every network it is on.")
         .ex(&["remote listen this-computer", "remote listen network"]),
     row("remote.forget", Remote, &["remote", "forget"], Remove, Computer)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Name { key: "device", of: Kind::Device }])
         .undo(Irreversible)
         .says("Forget a device, or all of them: it signs in again.")
         .ex(&["remote forget all"]),
     row("remote.disconnect", Remote, &["remote", "disconnect"], Configure, Admin)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .says("Close a page's connection; its device stays remembered.")
         .ex(&["remote disconnect 1"]),
@@ -3831,22 +3868,26 @@ pub const CATALOG: &[Spec] = &[
         .says("Make a new certificate with a new key: devices see a new fingerprint and the browser's warning again.")
         .ex(&["remote certificate new"]),
     row("remote.pair", Remote, &["remote", "pair"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Optional(&Param::Flag { word: "--editing" })])
         .says("A one-time code, for two minutes, a program types in to run the show.")
         .ex(&["remote pair", "remote pair --editing"]),
     // A program that only reads: an overlay, a dashboard (`Role::Read`).
     row("remote.pair-read", Remote, &["remote", "pair"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Flag { word: "--read" }])
         .since(UNRELEASED)
         .says("A one-time code, for two minutes, for a program that only reads.")
         .ex(&["remote pair --read"]),
     // At a SoftPresenter Room box: who may drive its screens.
     row("remote.pair-main", Remote, &["remote", "pair"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Flag { word: "--main" }])
         .since(UNRELEASED)
         .says("At a SoftPresenter Room box: a one-time code and key check for a main computer to attach with.")
         .ex(&["remote pair --main"]),
     row("remote.pair-off", Remote, &["remote", "pair", "off"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .says("Close the pairing open.")
         .ex(&["remote pair off"]),
     // The overlay pages for a streaming program's browser source: their own listener on this
@@ -3869,10 +3910,12 @@ pub const CATALOG: &[Spec] = &[
         .says("The port the overlay pages' listener uses on this computer.")
         .ex(&["remote overlays port 4317"]),
     row("remote.overlays-pair", Remote, &["remote", "overlays", "pair"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .since(UNRELEASED)
         .says("A one-time code, for two minutes, for a browser source on another computer; it only reads.")
         .ex(&["remote overlays pair"]),
     row("remote.overlays-pair-off", Remote, &["remote", "overlays", "pair", "off"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .since(UNRELEASED)
         .says("Close the pairing opened for an overlay.")
         .ex(&["remote overlays pair off"]),
@@ -3882,6 +3925,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The picture the corner mark shows: a PNG, JPEG or WebP of 2 MB at most, copied in.")
         .ex(&["remote overlays logo /Users/Shared/logo.png"]),
     row("remote.overlays-logo-off", Remote, &["remote", "overlays", "logo", "off"], Configure, Computer)
+        .runs(&REMOTE_ROWS)
         .undo(Irreversible)
         .since(UNRELEASED)
         .says("Take the corner mark's picture away.")
@@ -3912,6 +3956,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on.")
         .ex(&["room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA"]),
     row("room.detach", Remote, &["room", "detach"], Configure, Admin)
+        .runs(&REMOTE_ROWS)
         .params(&[Param::Name { key: "room", of: Kind::Room }])
         .since(UNRELEASED)
         .says("Let a room go; the box forgets this computer if it is connected.")

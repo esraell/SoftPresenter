@@ -89,19 +89,16 @@ impl Sources {
             .collect()
     }
 
+    /// Whether a source named `name` could be added, saying why not: the name is taken, or there
+    /// are as many as there can be.
+    pub fn has_room_for(&self, name: &str) -> Result<(), String> {
+        has_room_for(&self.lock(), name)
+    }
+
     pub fn add(&self, config: SourceConfig) -> Result<(), String> {
         config.check()?;
         let mut inner = self.lock();
-        if inner.configs.iter().any(|other| other.name.eq_ignore_ascii_case(&config.name)) {
-            return Err(tf("sources.name_taken", "There is already a source named {name}.", &[("name", &config.name)]));
-        }
-        if inner.configs.len() >= MOST_SOURCES {
-            return Err(tf(
-                "sources.too_many",
-                "There can be at most {n} sources: remove one first.",
-                &[("n", &MOST_SOURCES.to_string())],
-            ));
-        }
+        has_room_for(&inner, &config.name)?;
         self.launch(&mut inner, &config);
         inner.configs.push(config);
         self.save(&inner);
@@ -185,6 +182,20 @@ impl Drop for Sources {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn has_room_for(inner: &Inner, name: &str) -> Result<(), String> {
+    if inner.configs.iter().any(|other| other.name.eq_ignore_ascii_case(name)) {
+        return Err(tf("sources.name_taken", "There is already a source named {name}.", &[("name", name)]));
+    }
+    if inner.configs.len() >= MOST_SOURCES {
+        return Err(tf(
+            "sources.too_many",
+            "There can be at most {n} sources: remove one first.",
+            &[("n", &MOST_SOURCES.to_string())],
+        ));
+    }
+    Ok(())
 }
 
 fn find(inner: &Inner, name: &str) -> Result<usize, String> {

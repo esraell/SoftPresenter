@@ -37,7 +37,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::control::Reply;
-pub use commands::{page_targets, refuse_page_target_here_within};
+pub use commands::{Planned, page_targets, refuse_page_target_here_within};
 use config::OutputConfig;
 pub use config::{Kind, kind_of_id};
 use run::{Counts, Ctx, Inbox, Status};
@@ -418,6 +418,17 @@ impl Outputs {
         commands::run(self, words, asked).unwrap_or_else(commands::Refused::reply)
     }
 
+    /// What an `output` command that changes the outputs would change, or its refusal
+    /// (`commands::plan`): nothing is sent, opened, made or kept.
+    pub fn plan(&self, words: &[String], asked: Asked) -> Result<Planned, Reply> {
+        commands::plan(self, words, asked).map_err(commands::Refused::reply)
+    }
+
+    /// Makes the change planned (`commands::carry_out`).
+    pub fn carry_out(&mut self, planned: Planned) -> Reply {
+        commands::carry_out(self, planned).unwrap_or_else(commands::Refused::reply)
+    }
+
     /// The notices the outputs' threads gave since the last look.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.hub.told.lock().unwrap_or_else(PoisonError::into_inner).notices)
@@ -531,9 +542,10 @@ impl Drop for Outputs {
 }
 
 impl crate::App {
-    /// `outputs`, `output list|add|set|remove|pause|resume …` (`outputs::commands`). A files
-    /// output is the computer's alone, and the outputs refuse it again here for a page, whatever
-    /// the policy let by; an assistant only lists them.
+    /// `outputs`, `output list|test …` (`outputs::commands`; `output add|set|remove|pause|
+    /// resume …` are carried out by plan and apply: `commands::values`). A files output is the
+    /// computer's alone, and the outputs refuse it again here for a page, whatever the policy let
+    /// by; an assistant only lists them.
     pub(crate) fn ctl_output(&mut self, args: &[String]) -> Result<Reply, String> {
         let words = args.get(1..).unwrap_or_default();
         if args[0].eq_ignore_ascii_case("outputs") && !words.is_empty() {
@@ -543,7 +555,18 @@ impl crate::App {
             )
             .to_owned());
         }
-        let asked = if self.mcp_call {
+        let asked = self.asked_by();
+        let outputs = self.outputs.as_mut().ok_or("The app isn't ready.")?;
+        let reply = outputs.command(words, asked);
+        self.output_test_due = outputs.take_test_due();
+        // An output started or stopped: fed from now, or no longer.
+        self.sync_outputs_feed();
+        Ok(reply)
+    }
+
+    /// Who sent the command being carried out, as the outputs take it.
+    pub(crate) fn asked_by(&self) -> Asked {
+        if self.mcp_call {
             Asked::Assistant
         } else if self.remote_call && self.remote_admin {
             Asked::Page
@@ -551,13 +574,7 @@ impl crate::App {
             Asked::Device
         } else {
             Asked::Computer
-        };
-        let outputs = self.outputs.as_mut().ok_or("The app isn't ready.")?;
-        let reply = outputs.command(words, asked);
-        self.output_test_due = outputs.take_test_due();
-        // An output started or stopped: fed from now, or no longer.
-        self.sync_outputs_feed();
-        Ok(reply)
+        }
     }
 
     /// The outputs are fed the show's state while any of them runs, and only then: the engine

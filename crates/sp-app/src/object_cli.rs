@@ -488,6 +488,19 @@ impl App {
         changes.slides
     }
 
+    /// The template of a theme that `theme` and `template` name (their places), and its objects as
+    /// its editor stacks them, the boxes for words among them.
+    pub(crate) fn template_draft(&self, theme: &str, template: &str) -> Result<(usize, usize, EditDraft), String> {
+        let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
+        let at = crate::commands::ids::find("theme", &names, &ids, theme)?;
+        let index = self.template_of(at, template)?;
+        let found = &self.themes[at].templates[index];
+        let mut draft = EditDraft::of_template(found, index);
+        steady_box_ids(found, &mut draft.slide);
+        Ok((at, index, draft))
+    }
+
     /// A target's objects, as a draft its editor would make.
     pub(crate) fn open_objects(&mut self, target: Target) -> Result<Opened, String> {
         let (place, draft, theme, title) = match &target {
@@ -509,14 +522,9 @@ impl App {
                 (Place::Prop { at }, draft, self.theme.clone(), format!("the prop {}", names[at]))
             }
             Target::Template { theme, template } => {
-                let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
-                let at = crate::commands::ids::find("theme", &names, &ids, theme)?;
-                let index = self.template_of(at, template)?;
-                let found = &self.themes[at].templates[index];
-                let mut draft = EditDraft::of_template(found, index);
-                steady_box_ids(found, &mut draft.slide);
-                let title = format!("{}, {}", names[at], found.name);
+                let (at, index, draft) = self.template_draft(theme, template)?;
+                let (theme_name, found) = (&self.themes[at].name, &self.themes[at].templates[index]);
+                let title = format!("{theme_name}, {}", found.name);
                 let theme = self.theme_arcs.get(at).cloned().unwrap_or_else(|| Arc::new(self.themes[at].clone()));
                 (Place::Template { theme: at, template: index }, draft, theme, title)
             }

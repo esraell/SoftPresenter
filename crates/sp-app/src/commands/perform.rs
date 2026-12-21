@@ -10,10 +10,11 @@
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
 //! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
-//! song, library and slide rows have no other arm. The show's handlers keep theirs for the words none
-//! of its rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used,
-//! as ever) and for its rows not on plan yet (`go --aim`, `words show`, `announce SONG`…); a
-//! move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
+//! song, library and slide rows have no other arm. The show's handlers, and those of the live
+//! values, the outputs, Remote Control and the updater, keep theirs for the words none of their
+//! rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used, as ever)
+//! and for the rows not on plan yet (`go --aim`, `words show`, `announce SONG`, `output test`,
+//! `remote on`…); a move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
 //! `App::show_slide`…), so there is one way of making it. A dry run of a row on plan answers
 //! from its plan (`control::dry`), with the refusals the real call gives.
 //!
@@ -62,6 +63,9 @@ pub enum Step {
     Show(super::show::Planned),
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
+    Values(super::values::Planned),
+    Updates(super::updates::Planned),
+    Remote(super::remote::Planned),
 }
 
 impl Plan {
@@ -74,6 +78,9 @@ impl Plan {
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
+            Step::Values(planned) => planned.words(),
+            Step::Updates(planned) => planned.words(),
+            Step::Remote(planned) => planned.words(),
         }
     }
 
@@ -84,6 +91,9 @@ impl Plan {
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
+            Step::Values(planned) => planned.data(),
+            Step::Updates(planned) => planned.data(),
+            Step::Remote(planned) => planned.data(),
         }
     }
 
@@ -99,7 +109,16 @@ impl Plan {
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
+            Step::Values(planned) => planned.changed(app),
+            // The updater, Remote Control's devices and a room's box aren't things with a
+            // revision: their replies name none.
+            Step::Updates(_) | Step::Remote(_) => Vec::new(),
         }
+    }
+
+    /// Whether the reply names what changed even when nothing does (`value set-many`: `[]`).
+    pub fn always_names_changes(&self) -> bool {
+        self.id == "value.set-many"
     }
 }
 
@@ -132,8 +151,8 @@ static FIRST_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 /// playlist order sent last (`--rev REV`, `control::playlist_order_words`), which `control()`
 /// checks before it carries anything out, is taken off. `typed` keeps the words as sent.
 ///
-/// `control()` asks this of every command, so words whose first is no such row's (`value set`,
-/// which a key or a program may send many times a second) go no further than that word.
+/// `control()` asks this of every command, so words whose first is no such row's go no further
+/// than that word.
 pub(crate) fn planned(sent: &[String]) -> Option<Parsed> {
     let first = sent.first()?.to_lowercase();
     if !FIRST_WORDS.iter().any(|word| begins(&first, word)) {
@@ -203,6 +222,28 @@ mod tests {
         "audience",
         "stage",
         "view",
+        "value.add",
+        "value.edit",
+        "value.set",
+        "value.set-many",
+        "value.clear",
+        "value.next",
+        "value.prev",
+        "value.current",
+        "value.remove",
+        "source.add",
+        "source.edit",
+        "source.remove",
+        "source.pause",
+        "source.resume",
+        "output.add-osc",
+        "output.add-files",
+        "output.add-webhook",
+        "output.set",
+        "output.remove",
+        "output.pause",
+        "output.resume",
+        "prop.link",
         "announce.stop",
         "library.open",
         "song.delete",
@@ -236,6 +277,7 @@ mod tests {
         "song.arrangement.delete",
         "song.arrangement.chorus-after",
         "catalog.keep-mine",
+        "theme.link",
         "playlist.item-show-with",
         "song.text-file",
         "song.keep",
@@ -263,7 +305,22 @@ mod tests {
         "slide.timer",
         "slide.web",
         "slide.web-off",
+        "slide.link",
         "view.words",
+        "update.agree",
+        "update.cancel",
+        "update.daily",
+        "remote.password",
+        "remote.forget",
+        "remote.disconnect",
+        "remote.pair",
+        "remote.pair-read",
+        "remote.pair-main",
+        "remote.pair-off",
+        "remote.overlays-pair",
+        "remote.overlays-pair-off",
+        "remote.overlays-logo-off",
+        "room.detach",
     ];
 
     /// The rows that change something and aren't on plan and apply yet, by area. A row added
@@ -307,7 +364,8 @@ mod tests {
         (Area::Macros, 8),
         (Area::Settings, 101),
         (Area::Stage, 10),
-        (Area::Values, 25),
+        // `output test`: it sends to where the output sends, and says what came of it.
+        (Area::Values, 1),
         (Area::Bible, 10),
         // The song files: `song import` (all four shapes) and `songs find --import` read and
         // parse the files, packs and presentations, on threads of their own; `song export`
@@ -315,8 +373,15 @@ mod tests {
         // when it is read, after the library's writer has written what it holds (`&mut`).
         // (`song keep` is on plan and apply.)
         (Area::Import, 8),
-        (Area::Updates, 5),
-        (Area::Remote, 20),
+        // `update check` and `update install`: what a check finds, and whether the version ready
+        // can go in, are known only once they are tried.
+        (Area::Updates, 2),
+        // `remote on|off`, `port`, `listen` and `certificate new`, `overlays on|off` and `overlays
+        // port`: whether the port opens is known only once it is tried, and `certificate new`
+        // makes a key. `overlays logo` and `overlays custom example` read and write files, and
+        // `room attach` asks the box at the address it is given: a plan, which looks at no file
+        // and asks nothing, can't say whether they would do it, or that anything is there.
+        (Area::Remote, 9),
     ];
 
     /// Which rows are on plan and apply and which aren't yet, area by area (`--nocapture`
@@ -372,7 +437,7 @@ mod tests {
         let on: std::collections::BTreeSet<&str> = ON_PLAN.iter().copied().collect();
         assert_eq!(found, on, "every row on plan and apply has an example");
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<String>>();
-        for line in ["value set Offering 1200", "go --aim 2", "playlist go 2", "playlist Sunday --rev 0"] {
+        for line in ["output test Hall", "go --aim 2", "playlist go 2", "playlist Sunday --rev 0"] {
             assert!(super::planned(&words(line)).is_none(), "{line}");
         }
         assert!(super::planned(&words("PLAYLIST NEW Easter --rev 0")).is_some(), "the first word in capitals");

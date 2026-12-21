@@ -42,6 +42,9 @@ pub mod fetch;
 pub mod install;
 pub mod manifest;
 
+/// What a key says while a testing aid shows its state: nothing is done.
+pub(crate) use cli::STAGED as SHOWN_ONLY;
+
 /// A development build's own version ("0.9.0-dev.15"), set when it is built (an empty one counts
 /// as none).
 pub const DEV_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_DEV_VERSION") {
@@ -1739,12 +1742,9 @@ impl crate::App {
     }
 
     /// `update [status]`: what the last check found and when; `update check`: checks now (or
-    /// joins the check running), and the command line waits for the answer.
+    /// joins the check running), and the command line waits for the answer; `update install`
+    /// (`cli`). The row's other keys are carried out by plan and apply (`commands::updates`).
     pub(crate) fn ctl_update(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
-        const USAGE: &str = "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off";
-        if let Some(done) = self.ctl_update_keys(args) {
-            return done;
-        }
         match args.get(1).map(|word| word.to_lowercase()).as_deref() {
             None | Some("status") if args.len() <= 2 => {
                 let now = status();
@@ -1783,10 +1783,19 @@ impl crate::App {
                     serde_json::json!({ "wait": true }),
                 ))
             }
+            // Words no such key takes (`update daily maybe`): how it is used.
+            Some("agree" | "cancel" | "daily") => {
+                Err(self.update_key_plan(&args[1..]).err().unwrap_or_else(|| USAGE.to_owned()))
+            }
+            Some("install") if args.len() == 2 => self.update_install(),
             _ => Err(USAGE.to_owned()),
         }
     }
 }
+
+/// How `update` is used.
+const USAGE: &str =
+    "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off";
 
 #[cfg(test)]
 mod tests {

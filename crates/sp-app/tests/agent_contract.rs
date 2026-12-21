@@ -1417,6 +1417,9 @@ fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
         &["slide", "timer", "River", "2", "Countdown"],
         &["slide", "web", "River", "2", "example.org"],
         &["slide", "web", "River", "2", "off"],
+        &["slide", "link", "River", "2", "1", "fields"],
+        &["slide", "link", "River", "all", "1", "show-when", "speaker"],
+        &["slide", "link", "River", "all", "1", "off"],
         &["view", "words", "River"],
     ] {
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
@@ -2182,23 +2185,87 @@ fn in_folder(run: &Run, words: &[&str]) -> Vec<String> {
     words.iter().map(|word| word.replace("FOLDER", &run.root.to_string_lossy())).collect()
 }
 
-/// Sends each step in turn, and holds its reply to the one pinned.
-fn answer_as_pinned(run: &Run, copy: &Copy<'_>, steps: &[(&[&str], &str)]) {
+/// What the steps give away of where a source reads and an output sends, of a header and of a
+/// password, which no dry run may say back.
+const KEPT_BACK: &[&str] = &["hidden-1234", "k3y0123456789abcdef", "example.org", "feed.json", "192.168.250.20"];
+
+/// Sends each step in turn, and holds its reply to the one pinned. Each is sent as a dry run
+/// first, so every reply after it is also held to nothing having been changed by one. For a row
+/// on plan and apply, what the dry run answers is what the real call then does: refused alike,
+/// or done, and naming in `data.changed` what it names. The rows so compared.
+fn answer_as_pinned(run: &Run, copy: &Copy<'_>, steps: &[(&[&str], &str)]) -> std::collections::BTreeSet<String> {
     let mut wrong = Vec::new();
+    let mut tried = std::collections::BTreeSet::new();
     for (words, expected) in steps {
-        let said = steady(run, &copy.raw(&json!({"v": 4, "args": in_folder(run, words)})));
+        let args = in_folder(run, words);
+        let dry = copy.raw(&json!({"v": 4, "args": args, "dry_run": true}));
+        let real = copy.raw(&json!({"v": 4, "args": args}));
+        if dry["data"]["dry_run"] == "plan" {
+            assert_eq!(dry["ok"], real["ok"], "{words:?}: the dry run {dry} / the real call {real}{}", run.context());
+            if real["ok"] == true {
+                assert_eq!(dry["data"]["changed"], real["data"]["changed"], "{words:?}: {dry} / {real}");
+                tried.insert(dry["data"]["id"].as_str().unwrap_or_default().to_owned());
+                let said = dry.to_string();
+                assert!(!KEPT_BACK.iter().any(|kept| said.contains(kept)), "{words:?}: {said}");
+                // What the plan says was typed by its caller, or is in the real call's reply to
+                // it: nothing a caller in a narrower role would first learn from a dry run.
+                let known = format!("{} {}", args.join(" "), real).to_lowercase();
+                for (key, value) in dry["data"]["plan"].as_object().into_iter().flatten() {
+                    let told = |value: &Value| match value {
+                        Value::String(text) => known.contains(&text.to_lowercase()),
+                        Value::Number(number) => known.contains(&number.to_string()),
+                        _ => true,
+                    };
+                    let all = value.as_array().map_or_else(|| told(value), |values| values.iter().all(told));
+                    let own = ["words", "kind", "on_screen", "devices", "song", "slides"].contains(&key.as_str());
+                    assert!(own || all, "{words:?}: a dry run alone says {key} {value}: {dry} / {real}");
+                }
+            } else {
+                assert_eq!((&dry["code"], &dry["text"]), (&real["code"], &real["text"]), "{words:?}: refused alike");
+            }
+        }
+        let said = steady(run, &real);
         if said != *expected {
             wrong.push(format!("    (&{words:?}, r##\"{said}\"##),"));
         }
     }
     assert!(wrong.is_empty(), "replies not as pinned:\n{}{}", wrong.join("\n"), run.context());
+    tried
+}
+
+/// The rows on plan and apply whose id begins with one of these.
+fn rows_planned(copy: &Copy<'_>, starts: &[&str]) -> std::collections::BTreeSet<String> {
+    let help = copy.ok(&["help"]);
+    help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| starts.iter().any(|start| id.starts_with(start)))
+        .collect()
 }
 
 #[test]
 fn remote_devices_pairings_rooms_and_the_updates_keys_answer_as_they_did() {
     let Some(run) = Run::new("remote_devices_pairings_rooms_and_the_updates_keys_answer_as_they_did") else { return };
     let copy = run.start();
-    answer_as_pinned(&run, &copy, REMOTE_STEPS);
+    let tried = answer_as_pinned(&run, &copy, REMOTE_STEPS);
+    // Done only with a page connected, a room attached, Remote Control on or a version waiting:
+    // refused alike here, and planned in tests of their own.
+    let elsewhere = [
+        "remote.disconnect",
+        "remote.overlays-pair",
+        "remote.pair",
+        "remote.pair-main",
+        "remote.pair-read",
+        "room.detach",
+        "update.agree",
+        "update.cancel",
+    ];
+    let mut planned = rows_planned(&copy, &["remote.", "room.", "update."]);
+    planned.retain(|id| !elsewhere.contains(&id.as_str()));
+    assert_eq!(tried, planned, "each row a dry run plans is compared here");
     copy.quit();
 }
 
@@ -2207,7 +2274,30 @@ fn live_values_sources_outputs_and_links_answer_as_they_did() {
     let Some(run) = Run::new("live_values_sources_outputs_and_links_answer_as_they_did") else { return };
     let copy = run.start();
     value_things(&run, &copy);
-    answer_as_pinned(&run, &copy, VALUE_STEPS);
+    let mut tried = answer_as_pinned(&run, &copy, VALUE_STEPS);
+    // An output running, one that sends nowhere but to a folder of the test's own.
+    let folder = run.root.join("running").to_string_lossy().into_owned();
+    copy.ok(&["output", "add", "files", &folder, "--paused"]);
+    let listed = || copy.ok(&["outputs"]).data()[0]["paused"].clone();
+    let dry = copy.ok(&["--dry-run", "output", "resume", "files-1"]);
+    assert_eq!((dry.data()["changed"].is_null(), listed()), (true, json!(true)), "{}", dry.reply);
+    assert!(copy.ok(&["output", "resume", "files-1"]).data()["changed"].is_null());
+    assert_eq!(listed(), json!(false));
+    copy.ok(&["output", "remove", "files-1"]);
+    tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    // As a person types it: the words of what it would do, and then it done.
+    copy.ok(&["value", "add", "offering", "kind=number"]);
+    let dry = copy.ok(&["--dry-run", "value", "set", "offering", "1200"]);
+    assert_eq!(dry.text(), "Set offering. Nothing was done: this was a dry run.");
+    assert_eq!(dry.data()["plan"], json!({"value": "offering", "words": "Set offering."}));
+    let held = || copy.ok(&["values"]).data().to_string();
+    let before = held();
+    assert!(!before.contains("1200"), "{before}");
+    assert_eq!(copy.ok(&["value", "set", "offering", "1200"]).text(), "Set offering.");
+    assert!(held().contains("1200"), "{}", held());
+    let rows = ["value.", "source.", "output.", "slide.link", "prop.link", "theme.link"];
+    let planned = rows_planned(&copy, &rows);
+    assert_eq!(tried, planned, "each row a dry run plans is compared here");
     copy.quit();
 }
 

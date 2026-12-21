@@ -138,7 +138,7 @@ pub(crate) struct Before {
 }
 
 /// What `data.changed` says of one thing: changed or made (with its new revision), or removed.
-fn entry(kind: Kind, id: &str, name: &str, rev: Option<String>) -> Value {
+pub(crate) fn entry(kind: Kind, id: &str, name: &str, rev: Option<String>) -> Value {
     let label = if kind == Kind::Song { "title" } else { "name" };
     match rev {
         Some(rev) => json!({"kind": kind.word(), "id": id, label: name, "rev": rev}),

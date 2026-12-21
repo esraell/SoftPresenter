@@ -6,7 +6,7 @@
 //! carried out, kept by a key, asked about or shown in the window.
 //!
 //! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist, song,
-//!   library and slide rows):
+//!   library, slide, live value, updater and Remote Control rows):
 //!   its plan is made, as when it is sent, and said: what it would change, in words
 //!   (`data.plan`) and in `data.changed` as the real call's reply names it, or the very refusal
 //!   the command would get, with its code. Only the real call knows a new item's id, the id a
@@ -27,7 +27,7 @@ use crate::commands::perform::{Refusal, planned};
 use crate::commands::render;
 use crate::commands::resolve::Parsed;
 use crate::commands::resolve::resolve;
-use crate::commands::structured::params_of;
+use crate::commands::structured::{key_of, params_of};
 use crate::i18n::tf;
 
 /// What a dry run's reply says in `data.dry_run`, refused or not: the policy kind.
@@ -49,7 +49,10 @@ impl crate::App {
     /// refusal the command would get.
     pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool, reader: Reader) -> Reply {
         match planned(args) {
-            Some(parsed) => marked(self.dry_run_planned(&parsed, if_rev, asks_first, reader), PLAN),
+            Some(mut parsed) => {
+                parsed.dry_for = Some(reader);
+                marked(self.dry_run_planned(&parsed, if_rev, asks_first, reader), PLAN)
+            }
             None => marked(self.dry_run_of(args, if_rev, asks_first, reader), KIND),
         }
     }
@@ -97,7 +100,7 @@ impl crate::App {
         // the details of the change in `data.plan`.
         let mut data = row_data(spec, &parsed.words, &checked, asks_first);
         let changed = plan.changed(self);
-        if !changed.is_empty() {
+        if !changed.is_empty() || plan.always_names_changes() {
             data["changed"] = json!(changed);
         }
         let mut said = plan.data();
@@ -188,9 +191,14 @@ fn row_data(spec: &Spec, args: &[String], checked: &[&str], asks_first: bool) ->
 }
 
 /// The params as the structured form gives them, when the words read as the row's; a secret's
-/// never said back.
+/// never said back, nor what the log leaves out of a source's, an output's or a room's words
+/// (`Spec::logs`): an address or a header can hold a key, and a room's code lets a computer in.
 fn params(spec: &Spec, args: &[String]) -> Option<serde_json::Map<String, Value>> {
     params_of(spec, args).ok().map(|mut params| {
+        if let (Some(kept), "source" | "output" | "room") = (spec.logs, spec.words[0]) {
+            let said: Vec<&str> = spec.params.iter().take(kept).map(key_of).collect();
+            params.retain(|key, _| said.contains(&key.as_str()));
+        }
         for param in spec.params {
             if let &Param::Secret { key } = bare(param) {
                 params.remove(key);

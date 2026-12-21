@@ -20,6 +20,10 @@ pub struct Parsed {
     pub words: Vec<String>,
     /// The words as they were sent, before anything was carried out.
     pub typed: Vec<String>,
+    /// Who a dry run of them is for: a plan that depends on who sent it asks this first, as
+    /// nothing else marks a dry run as a page's or an assistant's. `None` when they are carried
+    /// out, where the app's own marks say (`App::asked`).
+    pub(crate) dry_for: Option<crate::control::revs::Reader>,
 }
 
 impl Parsed {
@@ -80,10 +84,15 @@ pub fn resolve(args: &[String]) -> Option<Parsed> {
     // The short way to switch a screen's captions is its own row, weighed as the `screen set` it
     // is carried out as.
     if crate::screen_cli::short_form(args).is_some() {
-        return by_id("screen.voxlive").map(|spec| Parsed { spec, words: carried_out(args), typed: args.to_vec() });
+        return by_id("screen.voxlive").map(|spec| Parsed {
+            spec,
+            words: carried_out(args),
+            typed: args.to_vec(),
+            dry_for: None,
+        });
     }
     let words = carried_out(args);
-    row_of(&words).map(|spec| Parsed { spec, words, typed: args.to_vec() })
+    row_of(&words).map(|spec| Parsed { spec, words, typed: args.to_vec(), dry_for: None })
 }
 
 /// The row of this id.
