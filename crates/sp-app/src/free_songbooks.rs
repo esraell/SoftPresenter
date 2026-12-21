@@ -637,7 +637,9 @@ pub struct View {
     /// What went wrong last, for the window to show until the next Install.
     pub problem: Option<String>,
     /// The songbook whose Remove is asking first.
-    removing: Option<&'static str>,
+    pub removing: Option<&'static str>,
+    /// What that question says of the screens, when a song that goes is on them.
+    pub comes_off: Option<String>,
 }
 
 impl View {
@@ -779,9 +781,13 @@ pub fn window(ctx: &egui::Context, view: &mut View) {
             "freesongbooks.remove_note",
             "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
         );
+        let note = match &view.comes_off {
+            Some(comes_off) => format!("{note} {comes_off}"),
+            None => note.to_owned(),
+        };
         let remove = t("freesongbooks.remove", "Remove");
         if let Some(answer) =
-            crate::studio::alert(ctx, "remove free songbook", crate::icons::Icon::Close, &title, note, remove)
+            crate::studio::alert(ctx, "remove free songbook", crate::icons::Icon::Close, &title, &note, remove)
         {
             view.removing = None;
             if answer {
@@ -1008,6 +1014,25 @@ mod tests {
         let mut view = View::default();
         setup_closed(&skipped, &mut view);
         assert!(view.asks.is_empty());
+    }
+
+    #[test]
+    fn the_question_before_removing_says_a_song_comes_off_the_screens() {
+        let comes_off = "One of them is on the screens now; it comes off.";
+        let asked = |view: &mut View| {
+            let ctx = egui::Context::default();
+            let mut draw = |ui: &mut egui::Ui| window(ui.ctx(), view);
+            // An area is measured on the first frame and drawn on the next.
+            crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw);
+            crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw)
+        };
+        let mut view = View { open: true, removing: Some("laudate"), ..View::default() };
+        let words = asked(&mut view);
+        assert!(words.iter().any(|(text, _)| text.contains("Remove Laudate?")), "{words:?}");
+        assert!(!words.iter().any(|(text, _)| text.contains(comes_off)), "nothing of it is up");
+        view.comes_off = Some(comes_off.to_owned());
+        let words = asked(&mut view);
+        assert!(words.iter().any(|(text, _)| text.contains(comes_off)), "{words:?}");
     }
 
     #[test]

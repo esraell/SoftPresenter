@@ -33,7 +33,6 @@
   "freesongbooks.downloading_notice": "Descargando {name} en segundo plano; sus canciones pasan a tu biblioteca cuando termine.",
   "freesongbooks.installed": "{name} instalado: {songs}, en la biblioteca {name}.",
   "freesongbooks.installed_some_here": ["{name} instalado: {songs}, en la biblioteca {name}; {n} ya estaba en tu biblioteca.", "{name} instalado: {songs}, en la biblioteca {name}; {n} ya estaban en tu biblioteca."],
-  "freesongbooks.remove_live": "Hay algo en pantalla: quita el cancionero cuando las pantallas estén libres.",
   "freesongbooks.remove_busy": "{name} se está descargando; espera a que termine.",
   "freesongbooks.not_installed": "{name} no está instalado.",
   "freesongbooks.trash_folder": "{name} (cancionero quitado)",

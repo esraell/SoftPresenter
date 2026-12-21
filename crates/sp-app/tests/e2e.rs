@@ -7290,6 +7290,86 @@ fn undo_of_an_import_takes_its_songs_off_the_screens() {
     copy.quit().assert_clean(&run);
 }
 
+/// A free songbook removed takes its songs off the screens, slide and Announcements layer alike,
+/// `sp` having said so first, and Next doesn't bring them back. A song of it that stays (a
+/// playlist has it) stays up.
+#[test]
+fn a_free_songbook_removed_comes_off_the_screens() {
+    use sha2::{Digest, Sha256};
+    use sp_model::Uuid;
+    let Some(run) = Run::new("a_free_songbook_removed_comes_off_the_screens") else { return };
+    // Songs as a songbook brings them, untouched: each one's mark holds the fingerprint of the
+    // song with its ids numbered in order (`catalog::fingerprint`).
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    for (key, title) in [("kancionaly-cb/1", "One"), ("kancionaly-cb/2", "Two"), ("laudate/1", "Three")] {
+        let mut song = sp_model::parse_song_text(title, &format!("[Verse 1]\nWords of {title}"));
+        song.id = Uuid::nil();
+        let mut next = 0;
+        let mut fresh = || {
+            next += 1;
+            Uuid::from_u128(next)
+        };
+        for group in &mut song.groups {
+            group.id = fresh();
+            for slide in &mut group.slides {
+                slide.id = fresh();
+                slide.objects.iter_mut().for_each(|object| object.id = fresh());
+            }
+        }
+        let made: String =
+            Sha256::digest(sp_model::to_json(&song).as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+        song.id = Uuid::new_v4();
+        let origin = serde_json::json!({
+            "source": "free-songbooks", "key": key, "language": "cs", "text_hash": "",
+            "made_hash": made, "added": "2026-12-01"
+        });
+        song.catalog = Some(serde_json::from_value(origin).expect("the songbook's mark"));
+        std::fs::write(songs.join(format!("{}.sppres", song.id)), sp_model::to_json(&song)).unwrap();
+    }
+
+    let copy = run.start(&[]);
+    let titles = || -> Vec<String> {
+        let songs = copy.ok(&["songs"]).data;
+        let songs = songs.as_array().expect("the songs").clone();
+        songs.iter().map(|song| song["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let has = |title: &str| titles().iter().any(|have| have == title);
+    let up = || {
+        let status = copy.status();
+        (status["live"]["song"].clone(), status["announcements"].clone())
+    };
+
+    // Both of the songbook's songs that go are up, a slide and an announcement.
+    copy.ok(&["go", "Three"]);
+    copy.ok(&["announce", "Three"]);
+    let both = (Value::from("Three"), Value::from("Three, slide 1"));
+    copy.refused(
+        &["songbook", "remove", "laudate"],
+        "One of them is on the screens now; it comes off. One of them is playing on the Announcements layer; that stops.",
+    );
+    assert_eq!(up(), both, "asking changes nothing");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert_eq!(up(), (Value::Null, Value::Null));
+    assert!(!has("Three"), "it left the library");
+    copy.sp(&["next"]);
+    assert_ne!(up().0, "Three", "Next doesn't bring it back");
+
+    // Two is in a playlist, so it stays the church's own, and on the screens.
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Two"]);
+    copy.ok(&["go", "Two"]);
+    copy.ok(&["announce", "One"]);
+    copy.refused(
+        &["songbook", "remove", "kancionaly-cb"],
+        "library uses. One of them is playing on the Announcements layer; that stops. Add --yes",
+    );
+    copy.ok(&["songbook", "remove", "kancionaly-cb", "--yes"]);
+    assert_eq!(up(), (Value::from("Two"), Value::Null));
+    assert!(has("Two") && !has("One"));
+    copy.quit().assert_clean(&run);
+}
+
 /// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so
 /// first; the slide on screen, another song's, stays. Another song deleted leaves the layer on.
 #[test]
@@ -7312,6 +7392,11 @@ fn a_song_deleted_comes_off_the_announcements_layer() {
     copy.refused(&["song", "delete", "Notices"], "playing on the Announcements layer; that stops.");
     copy.refused(&["song", "delete", "Alpha"], "on the screens now; it comes off.");
     assert_eq!(up(), both, "asking changes nothing");
+    // Nor does something refused there hide what plays from the delete.
+    copy.ok(&["song", "new", "Silent", "--words", "Some words"]);
+    copy.ok(&["slide", "disable", "Silent", "1"]);
+    copy.refused(&["announce", "Silent"], "has no slide that is on");
+    assert_eq!(up(), both, "refused, it changes nothing");
     copy.ok(&["song", "delete", "Notices", "--yes"]);
     assert_eq!(up(), (Value::from("Alpha"), Value::Null));
     copy.quit().assert_clean(&run);

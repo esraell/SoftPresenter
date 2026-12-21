@@ -192,7 +192,15 @@ pub fn out_of_playlists(show: &Show, state: &HomeState, songs: &[usize]) -> Opti
 /// What the question asked before songs are deleted says of the screens, as the songs come off
 /// them: the slide on screen, and the song on the Announcements layer. `None` when none is up.
 pub fn off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
-    let one = songs.len() == 1;
+    off_the_screens_said(show, state, songs, songs.len() == 1)
+}
+
+/// The same where `songs` are some of the many that go (a songbook's).
+pub fn some_off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
+    off_the_screens_said(show, state, songs, false)
+}
+
+fn off_the_screens_said(show: &Show, state: &HomeState, songs: &[usize], one: bool) -> Option<String> {
     let slide = show.live().is_some_and(|live| songs.contains(&live.presentation)).then(|| {
         if one {
             t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.")

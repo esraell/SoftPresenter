@@ -658,7 +658,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   notice says how many. Each song is marked with the songbook it came from, so an installed
   songbook isn't downloaded again (it says how to remove it first), and Remove takes back out, to
   the Trash, the songs nobody has changed and no playlist or other library uses (the rest stay as
-  the church's own), and the songbook's library once empty. `sp songbooks`, `sp songbook install
+  the church's own), and the songbook's library once empty; one of those songs on a slide or the
+  Announcements layer comes off the screens, and the question says so first. `sp songbooks`, `sp songbook install
   NAME` and `sp songbook remove NAME --yes`; installing and removing are done at the computer, not
   from the remote page or by an AI assistant. See [cli.md](cli.md#free-songbooks) and
   [licences/free-songbooks.md](licences/free-songbooks.md).

@@ -33,7 +33,6 @@
   "freesongbooks.downloading_notice": "Сборник {name} скачивается в фоне; его песни появятся в вашей библиотеке, когда он скачается.",
   "freesongbooks.installed": "Сборник {name} установлен: {songs}, в библиотеке {name}.",
   "freesongbooks.installed_some_here": ["Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже была в вашей библиотеке.", "Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже были в вашей библиотеке.", "Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже были в вашей библиотеке."],
-  "freesongbooks.remove_live": "На экранах что-то показано: удалите сборник, когда экраны будут чистыми.",
   "freesongbooks.remove_busy": "Сборник {name} скачивается; дождитесь окончания.",
   "freesongbooks.not_installed": "Сборник {name} не установлен.",
   "freesongbooks.trash_folder": "{name} (удалённый сборник)",

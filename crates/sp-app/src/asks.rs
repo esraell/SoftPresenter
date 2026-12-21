@@ -225,13 +225,14 @@ fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
             let book = crate::free_songbooks::find(&typed);
             target = book.map(|book| book.id.to_owned());
             let name = book.map_or(typed.as_str(), |book| book.name);
+            let comes_off = app.zip(book).and_then(|(app, book)| app.songbook_off_the_screens(book));
+            let note = t(
+                "freesongbooks.remove_note",
+                "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
+            );
             (
                 tf("freesongbooks.remove_title", "Remove {name}?", &[("name", name)]),
-                t(
-                    "freesongbooks.remove_note",
-                    "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
-                )
-                .to_owned(),
+                comes_off.map_or_else(|| note.to_owned(), |comes_off| format!("{note} {comes_off}")),
                 t("freesongbooks.remove", "Remove"),
             )
         }
