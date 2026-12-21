@@ -7247,6 +7247,49 @@ fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// An import undone while its songs are up takes them off, as deleting them does: the slide, and
+/// the song on the Announcements layer. No show key brings one back. What isn't the import's
+/// stays on screen.
+#[test]
+fn undo_of_an_import_takes_its_songs_off_the_screens() {
+    let Some(run) = Run::new("undo_of_an_import_takes_its_songs_off_the_screens") else { return };
+    let files = ["Harbour", "Notices"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["announce", "Notices"]);
+    let status = copy.status();
+    assert_eq!(status["live"]["song"], "Harbour", "{status}");
+    assert_eq!(status["announcements"], "Notices, slide 1", "{status}");
+    copy.ok(&["undo"]);
+    let status = copy.status();
+    assert!(status["live"].is_null(), "its slide came off: {status}");
+    assert!(status["announcements"].is_null(), "and so did its announcement: {status}");
+    copy.ok(&["clear"]);
+    for key in ["next", "previous", "first", "last"] {
+        run.sp(&[key]);
+        let status = copy.status();
+        assert!(status["live"].is_null(), "{key} brought nothing back: {status}");
+    }
+    // Another song on both layers is no business of the import's.
+    copy.ok(&["redo"]);
+    copy.ok(&["go", "Alpha"]);
+    copy.ok(&["announce", "Alpha"]);
+    copy.ok(&["undo"]);
+    let status = copy.status();
+    assert_eq!(status["live"]["song"], "Alpha", "{status}");
+    assert_eq!(status["announcements"], "Alpha, slide 1", "{status}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so
 /// first; the slide on screen, another song's, stays. Another song deleted leaves the layer on.
 #[test]

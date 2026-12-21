@@ -668,6 +668,10 @@ impl App {
     }
 
     fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
+        // Undone, its songs come off the screens first, as songs deleted do.
+        if !redo {
+            self.take_off_screens(songs);
+        }
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
         // What Undo took away: a Redo writes only these again. A song Undo was refused for kept
