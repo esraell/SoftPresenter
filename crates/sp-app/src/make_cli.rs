@@ -7,12 +7,11 @@ use std::path::PathBuf;
 use sp_model::{ClearWhat, ShowAction, TimerDo};
 
 use crate::clock::TimeForm;
-use crate::commands::codes::Code;
 use crate::commands::ids::find as find_by_id;
 use crate::control::Reply;
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD.
-fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
+pub(crate) fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
     match words.iter().rposition(|w| w.eq_ignore_ascii_case(keyword)) {
         Some(at) if at + 1 < words.len() => (&words[..at], Some(words[at + 1..].join(" "))),
         _ => (words, None),
@@ -61,7 +60,7 @@ fn parse_time_of_day(typed: &str, form: &TimeForm) -> Result<(u8, u8, u8), Strin
 }
 
 /// A timer's kind from `countdown 5:00`, `to 10:30`, or `up [to 20:00]`.
-fn parse_kind(words: &[String], form: &TimeForm) -> Result<crate::timers::Kind, String> {
+pub(crate) fn parse_kind(words: &[String], form: &TimeForm) -> Result<crate::timers::Kind, String> {
     use crate::timers::Kind;
     let usage = "countdown M:SS | to HH:MM | up [to M:SS]";
     match words.first().map(|w| w.to_lowercase()).as_deref() {
@@ -97,7 +96,7 @@ pub(crate) fn kind_words(kind: &crate::timers::Kind, form: &TimeForm) -> String 
     }
 }
 
-fn wants_yes(words: &[String]) -> (bool, Vec<String>) {
+pub(crate) fn wants_yes(words: &[String]) -> (bool, Vec<String>) {
     (words.iter().any(|w| w == "--yes"), words.iter().filter(|w| *w != "--yes").cloned().collect())
 }
 
@@ -110,7 +109,7 @@ const STEP_WORDS: [&str; 12] =
 /// least one word, and may hold a step word or a number itself ("Start service", "Macro 1"): a
 /// place where the words before it are a macro's name (among `names`) is taken first, then the
 /// first place that fits.
-fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usize> {
+pub(crate) fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usize> {
     let before = usize::from(numbered);
     let first_word = |at: usize| words[at].split_whitespace().next().unwrap_or_default().to_lowercase();
     let fits = |at: &usize| {
@@ -127,7 +126,7 @@ fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usi
 
 /// The steps in the words after a macro's name, each as its words: they are parted by ";" or by
 /// the word "then" (which needs no quoting in a terminal).
-fn step_texts(words: &[String]) -> Vec<String> {
+pub(crate) fn step_texts(words: &[String]) -> Vec<String> {
     let joined = words
         .iter()
         .map(|w| if w.eq_ignore_ascii_case("then") { ";" } else { w.as_str() })
@@ -138,7 +137,7 @@ fn step_texts(words: &[String]) -> Vec<String> {
 
 /// `macro move NAME N to M`: the macro's name, the step's number now and the number it is to
 /// have.
-fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
+pub(crate) fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
     match words {
         [name @ .., from, to, place] if !name.is_empty() && to.eq_ignore_ascii_case("to") => {
             Some((name.join(" "), from.parse().ok()?, place.parse().ok()?))
@@ -149,7 +148,7 @@ fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
 
 /// The place (counting from 0) of step `number` (counting from 1) in a macro of `count` steps,
 /// or what to say when it has no such step.
-fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> {
+pub(crate) fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> {
     if (1..=count).contains(&number) {
         return Ok(number - 1);
     }
@@ -158,54 +157,6 @@ fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> 
 }
 
 impl crate::App {
-    /// `timer new|set|delete …`; `None` for another word.
-    pub(crate) fn ctl_timer_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            // `timer new NAME countdown 5:00 | to 10:30 | up [to M:SS]`
-            "new" => {
-                let form = self.running.as_ref().map(|r| r.home_state.clock.known()).cloned().unwrap_or_default();
-                // The name is the words before the first place the rest reads as a kind, so a
-                // timer may have "to" or "up" in its name ("Walk to Church countdown 5:00").
-                let usage = "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]";
-                match (1..words.len()).find_map(|at| parse_kind(&words[at..], &form).ok().map(|kind| (at, kind))) {
-                    Some((at, kind)) => self.timer_new(&words[..at].join(" "), kind),
-                    None => {
-                        // Say what was wrong with the last kind typed, if there was one.
-                        let keywords = ["countdown", "down", "to", "until", "up", "elapsed"];
-                        let last = words
-                            .iter()
-                            .rposition(|w| keywords.contains(&w.to_lowercase().as_str()))
-                            .filter(|at| *at > 0);
-                        Err(last
-                            .and_then(|at| parse_kind(&words[at..], &form).err())
-                            .unwrap_or_else(|| usage.to_owned()))
-                    }
-                }
-            }
-            // `timer set NAME countdown 5:00 | to 10:30 | up | overrun on|off | name NEW`
-            "set" => self.timer_set(words),
-            // `timer rename OLD to NEW`: the messages that show it are changed with it.
-            "rename" => match split_at_word(words, "to") {
-                (old, Some(new)) if !old.is_empty() => self.timer_rename(&old.join(" "), &new),
-                _ => Err("timer rename OLD to NEW".to_owned()),
-            },
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("timer", &name.join(" "), |state| state.timers.iter().map(|t| t.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let gone = state.delete_timer(at).ok_or("That timer is gone.")?;
-                        Ok(Reply::done(format!("Deleted the timer {}.", gone.name)))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
     /// Which of the window's list (named by `kind`) a name stands for.
     fn with_named(
         &self,
@@ -216,133 +167,16 @@ impl crate::App {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         // Each kind's ids, in the order of its names, so `#ID` names one too.
         let ids: Vec<sp_model::Uuid> = match kind {
-            "timer" => state.timers.iter().map(|timer| timer.id).collect(),
             "message" => state.messages.iter().map(|message| message.id).collect(),
             "prop" => state.props.iter().map(|prop| prop.id).collect(),
-            "macro" => state.macros.iter().map(|made| made.id).collect(),
             "media playlist" => state.media_playlists.iter().map(|playlist| playlist.id).collect(),
             _ => Vec::new(),
         };
         find_by_id(kind, &names(state), &ids, typed)
     }
 
-    fn timer_new(&mut self, name: &str, kind: crate::timers::Kind) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.timers.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a timer called {name} already."));
-        }
-        let mut timer = crate::timers::Timer::new(name.to_owned());
-        timer.kind = kind;
-        timer.reset(crate::timers::seconds_into_day());
-        state.timers.push(timer);
-        state.timers_changed = true;
-        Ok(Reply::done(format!("Made the timer {name}: it {}.", kind_words(&kind, state.clock.known()))))
-    }
-
-    fn timer_rename(&mut self, old: &str, new: &str) -> Result<Reply, String> {
-        let index = self.with_named("timer", old, |state| state.timers.iter().map(|t| t.name.clone()).collect())?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.rename_timer(index, new)?;
-        Ok(Reply::done(format!("Renamed the timer {was} to {}.", new.trim())))
-    }
-
-    fn timer_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW";
-        let form = self.running.as_ref().map(|r| r.home_state.clock.known()).cloned().unwrap_or_default();
-        // As for timer new: the first place the rest reads as a setting.
-        let reads = |rest: &[String]| match rest.first().map(|w| w.to_lowercase()).as_deref() {
-            Some("overrun") => matches!(rest.get(1).map(|w| w.to_lowercase()).as_deref(), Some("on" | "off")),
-            Some("name") => rest.len() > 1,
-            _ => parse_kind(rest, &form).is_ok(),
-        };
-        let at = (1..words.len()).find(|at| reads(&words[*at..])).ok_or(usage)?;
-        let index = self.with_named("timer", &words[..at].join(" "), |state| {
-            state.timers.iter().map(|t| t.name.clone()).collect()
-        })?;
-        let rest = &words[at..];
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.timers[index].name.clone();
-        let said = match rest[0].to_lowercase().as_str() {
-            "overrun" => {
-                let on = match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    _ => return Err(usage.to_owned()),
-                };
-                state.timers[index].allow_overrun = on;
-                format!("{} past its end", if on { "keeps counting" } else { "stops" })
-            }
-            // Renamed with the messages that show it, as in the window.
-            "name" => {
-                let new = rest[1..].join(" ");
-                if new.trim().is_empty() {
-                    return Err(usage.to_owned());
-                }
-                state.rename_timer(index, &new)?;
-                format!("is now called {}", new.trim())
-            }
-            // As the timer's settings in the window: a new length keeps it running.
-            _ => {
-                let kind = parse_kind(rest, &form)?;
-                let timer = &mut state.timers[index];
-                let was_running = timer.running();
-                let again = timer.set_kind(kind, crate::timers::seconds_into_day());
-                let said = kind_words(&kind, state.clock.known());
-                match (was_running, again) {
-                    (true, false) => format!("{said}, and keeps running"),
-                    (true, true) => format!("{said}, stopped at its start"),
-                    (false, _) => said,
-                }
-            }
-        };
-        state.timers_changed = true;
-        Ok(Reply::done(format!("The timer {was} {said}.")))
-    }
-
-    /// `message new|set|delete …` and `message show --text WORDS`; `None` for another word.
-    pub(crate) fn ctl_message_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => match words {
-                [name, text @ ..] => self.message_new(name, &text.join(" ")),
-                [] => Err("message new NAME [WORDS]   (put a name with spaces in quotes)".to_owned()),
-            },
-            "set" => self.message_set(words),
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("message", &name.join(" "), |state| {
-                    state.messages.iter().map(|m| m.name.clone()).collect()
-                })
-                .and_then(|at| {
-                    let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                    let gone = state.delete_message(at).ok_or("That message is gone.")?;
-                    Ok(Reply::done(format!("Deleted the message {}.", gone.name)))
-                })
-            }
-            // `message show --text WORDS`: words shown once, kept as the message "Quick message".
-            "show" if words.first().is_some_and(|w| w == "--text") => self.message_quick(&words[1..].join(" ")),
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    fn message_new(&mut self, name: &str, text: &str) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.messages.iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a message called {name} already."));
-        }
-        let mut message = crate::messages::Message::new(name.to_owned());
-        message.text = text.replace("\\n", "\n");
-        state.messages.push(message);
-        state.messages_changed = true;
-        let words =
-            if text.trim().is_empty() { "no words yet".to_owned() } else { format!("\u{201c}{}\u{201d}", text.trim()) };
-        Ok(Reply::done(format!("Made the message {name}: {words}.")))
-    }
-
-    fn message_set(&mut self, words: &[String]) -> Result<Reply, String> {
+    /// `message set NAME key=value…`: a message's words, how long it stays, its name, its look.
+    pub(crate) fn message_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let usage = "message set NAME text=WORDS | leaves=SECONDS|never | name=NEW | look=band|box|lower_third   (quote a setting with spaces)";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let index = self.with_named("message", &words[..at].join(" "), |state| {
@@ -398,19 +232,6 @@ impl crate::App {
             text.push_str(" It is on screen: it shows the new look when it is next shown.");
         }
         Ok(Reply::done(text))
-    }
-
-    fn message_quick(&mut self, text: &str) -> Result<Reply, String> {
-        if text.trim().is_empty() {
-            return Err("message show --text WORDS".to_owned());
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        // As the Messages tab's field shows them: in the band, staying until taken off.
-        let at = crate::messages::typed_message(&mut state.messages, &text.replace("\\n", "\n"));
-        state.messages_changed = true;
-        let (id, name) = (state.messages[at].id, state.messages[at].name.clone());
-        self.run_action(ShowAction::Message { id, show: true });
-        Ok(Reply::done(format!("Showing \u{201c}{}\u{201d} (kept as the message {name}).", text.trim())))
     }
 
     /// `prop new NAME [PICTURE]`, `prop delete NAME`, `prop rename|duplicate|move|set …`, `prop
@@ -679,191 +500,8 @@ impl crate::App {
         Ok(Reply::done(format!("{name}: {said}")))
     }
 
-    /// `macro new|add|step|move|startup|remove|delete …`; `None` for another word.
-    pub(crate) fn ctl_macro_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => {
-                let name = words.join(" ");
-                let name = name.trim();
-                match self.running.as_mut().map(|r| &mut r.home_state) {
-                    _ if name.is_empty() => Err("macro new NAME".to_owned()),
-                    Some(state) if state.macros.iter().any(|m| m.name.eq_ignore_ascii_case(name)) => {
-                        Err(format!("There is a macro called {name} already."))
-                    }
-                    Some(state) => {
-                        state.macros.push(crate::macros::Macro::new(name.to_owned()));
-                        state.macros_changed = true;
-                        Ok(Reply::done(format!("Made the macro {name}; give it steps with macro add {name} STEP.")))
-                    }
-                    None => Err("The app isn't ready.".to_owned()),
-                }
-            }
-            // `macro add NAME STEP [; STEP…]`
-            "add" => self.macro_add(words),
-            // `macro step NAME N STEP`: step N does this instead, at the same point.
-            "step" => self.macro_step(words),
-            // `macro move NAME N to M`: step N becomes step M.
-            "move" => match parse_move(words) {
-                Some((name, from, to)) => self.macro_move(&name, from, to),
-                None => Err("macro move NAME N to M".to_owned()),
-            },
-            // `macro startup NAME on|off`: run it when SoftPresenter opens, or not.
-            "startup" => match words {
-                [name @ .., on]
-                    if !name.is_empty() && (on.eq_ignore_ascii_case("on") || on.eq_ignore_ascii_case("off")) =>
-                {
-                    let on = on.eq_ignore_ascii_case("on");
-                    self.with_named("macro", &name.join(" "), |state| {
-                        state.macros.iter().map(|m| m.name.clone()).collect()
-                    })
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        state.macros[at].on_startup = on;
-                        state.macros_changed = true;
-                        let name = &state.macros[at].name;
-                        Ok(Reply::done(if on {
-                            format!("{name} runs when SoftPresenter opens.")
-                        } else {
-                            format!("{name} no longer runs when SoftPresenter opens.")
-                        }))
-                    })
-                }
-                _ => Err("macro startup NAME on|off".to_owned()),
-            },
-            // `macro remove NAME N`
-            "remove" => match words {
-                [name @ .., number] if !name.is_empty() => {
-                    let number = number.parse::<usize>().map_err(|_| "macro remove NAME N".to_owned());
-                    number.and_then(|number| {
-                        let at = self.with_named("macro", &name.join(" "), |state| {
-                            state.macros.iter().map(|m| m.name.clone()).collect()
-                        })?;
-                        if let Some(kept) = self.startup_macro_kept(at) {
-                            return Ok(kept);
-                        }
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let place = step_place(&state.macros[at].name, state.macros[at].actions.len(), number)?;
-                        state.macros[at].actions.remove(place);
-                        state.macros_changed = true;
-                        Ok(Reply::done(format!("Took step {number} out of {}.", state.macros[at].name)))
-                    })
-                }
-                _ => Err("macro remove NAME N".to_owned()),
-            },
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("macro", &name.join(" "), |state| state.macros.iter().map(|m| m.name.clone()).collect())
-                    .and_then(|at| {
-                        if let Some(kept) = self.startup_macro_kept(at) {
-                            return Ok(kept);
-                        }
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let gone = state.delete_macro(at).ok_or("That macro is gone.")?;
-                        Ok(Reply::done(format!("Deleted the macro {}.", gone.name)))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    /// An AI assistant's change to a macro that runs when SoftPresenter opens, refused: its steps,
-    /// or deleting it, would change what happens at the next start, after the assistant's grant
-    /// has ended (and Undo with it), with no Hold or rate to stop it (as `macro startup` is on
-    /// agents' never-list, `mcp::grant`). The person sets it at the computer; an assistant may
-    /// change a macro that doesn't run then.
-    fn startup_macro_kept(&self, at: usize) -> Option<Reply> {
-        let made = self.running.as_ref()?.home_state.macros.get(at)?;
-        (self.mcp_call && made.on_startup).then(|| {
-            Reply::refused(
-                Code::RefusedHere,
-                format!(
-                    "{} runs when SoftPresenter opens, so its steps are set at the computer, not by an AI assistant: they would run after its full control has ended.",
-                    made.name
-                ),
-            )
-        })
-    }
-
-    /// The macros' names, in order.
-    fn macro_names(&self) -> Vec<String> {
-        self.running.as_ref().map(|r| r.home_state.macros.iter().map(|m| m.name.clone()).collect()).unwrap_or_default()
-    }
-
-    fn macro_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages|audio|announcements, show|hide message NAME, \
-                     show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, \
-                     announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual";
-        let names = self.macro_names();
-        let at = steps_start(words, &names, false).ok_or(usage)?;
-        let index = self.with_named("macro", &words[..at].join(" "), |_| names.clone())?;
-        if let Some(kept) = self.startup_macro_kept(index) {
-            return Ok(kept);
-        }
-        let actions =
-            step_texts(&words[at..]).iter().map(|step| self.parse_step(step)).collect::<Result<Vec<_>, _>>()?;
-        if actions.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let said: Vec<String> = actions.iter().map(|action| self.action_words(action)).collect();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        state.macros[index].actions.extend(actions);
-        state.macros_changed = true;
-        Ok(Reply::done(format!("{}: added {}.", state.macros[index].name, said.join("; "))))
-    }
-
-    /// `macro step NAME N STEP`: step N of the macro does STEP instead (in the words `macro add`
-    /// takes), at the same point among its steps.
-    fn macro_step(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro step NAME N STEP   (STEP in the words macro add takes)";
-        let names = self.macro_names();
-        let at = steps_start(words, &names, true).ok_or(usage)?;
-        let number = words[at - 1].parse::<usize>().map_err(|_| usage.to_owned())?;
-        let index = self.with_named("macro", &words[..at - 1].join(" "), |_| names.clone())?;
-        if let Some(kept) = self.startup_macro_kept(index) {
-            return Ok(kept);
-        }
-        let place = {
-            let made = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.macros[index];
-            step_place(&made.name, made.actions.len(), number)?
-        };
-        let step = match step_texts(&words[at..]).as_slice() {
-            [step] => self.parse_step(step)?,
-            [] => return Err(usage.to_owned()),
-            _ => return Err("macro step changes one step; add more with macro add.".to_owned()),
-        };
-        let now = self.action_words(&step);
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.macros[index].replace_step(place, step).ok_or(usage)?;
-        state.macros_changed = true;
-        let name = state.macros[index].name.clone();
-        let was = self.action_words(&was);
-        Ok(Reply::done(format!("{name}: step {number} is now {now} (it was {was}).")))
-    }
-
-    /// `macro move NAME N to M`: step N of the macro becomes step M, the steps between closing up.
-    fn macro_move(&mut self, name: &str, from: usize, to: usize) -> Result<Reply, String> {
-        let index = self.with_named("macro", name, |_| self.macro_names())?;
-        if let Some(kept) = self.startup_macro_kept(index) {
-            return Ok(kept);
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let made = &mut state.macros[index];
-        let (count, name) = (made.actions.len(), made.name.clone());
-        let (place, target) = (step_place(&name, count, from)?, step_place(&name, count, to)?);
-        if !made.move_step(place, target) {
-            return Ok(Reply::done(format!("{name}: step {from} is there already.")));
-        }
-        state.macros_changed = true;
-        let step = state.macros[index].actions[target].clone();
-        Ok(Reply::done(format!("{name}: {} is now step {to}.", self.action_words(&step))))
-    }
-
     /// One step of a macro, as words: the slide-action vocabulary.
-    fn parse_step(&self, step: &str) -> Result<ShowAction, String> {
+    pub(crate) fn parse_step(&self, step: &str) -> Result<ShowAction, String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         let rest = |from: usize| words.get(from..).map(|w| w.join(" ")).unwrap_or_default();
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;

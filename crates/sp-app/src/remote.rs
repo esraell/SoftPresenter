@@ -2055,7 +2055,11 @@ impl crate::App {
                     None if dry_run => {
                         let asks_first = caller.role == Role::Control && asks::window_asks(self, &args).is_some();
                         let reader = Reader::Page { role: caller.role, via: caller.via };
+                        // A page's, while it is planned as while it is carried out: what is only
+                        // for the computer is refused in its plan.
+                        self.remote_call = true;
                         let answer = self.dry_run(&args, if_rev.as_ref(), asks_first, reader);
+                        self.remote_call = false;
                         let _ = reply.send(reply_for_page(answer));
                     }
                     None => {

@@ -1966,8 +1966,7 @@ mod tests {
 
     /// `song text SONG FILE` reads its file at the computer when it is planned, a dry run's plan
     /// too. It is the computer's alone, so every page and assistant is refused it before any
-    /// plan is made, dry run or not: the guard behind the policy (`App::only_at_the_computer`)
-    /// is set only while a page's or an assistant's real call runs.
+    /// plan is made, dry run or not.
     #[test]
     fn a_words_file_is_read_for_the_computer_alone() {
         use crate::commands::policy::{Principal, decide};

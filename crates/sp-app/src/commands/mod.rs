@@ -10,24 +10,31 @@
 //!
 //! A row may be carried out in two halves, a plan that changes nothing and that plan carried out
 //! ([`perform`]): the playlist rows are ([`playlists`]), the show's live moves ([`show`]), the
-//! song and library rows ([`songs`]), and a song's slides changed ([`slides`]).
+//! song and library rows ([`songs`]), a song's slides changed ([`slides`]), the timers
+//! ([`timers`]), messages ([`messages`]) and macros ([`macros`]), the screens ([`screens`]), and
+//! the Bible page's settings ([`bible`]).
 
 // Read by the catalog's own tests and `sp help --json` only, until the help, the parser and the
 // policies are made from it; most of its fields have no reader before then.
 #![allow(dead_code)]
 
+pub mod bible;
 pub mod catalog;
 pub mod codes;
 pub mod ids;
+pub mod macros;
+pub mod messages;
 pub mod objects;
 pub mod perform;
 pub mod playlists;
 pub mod policy;
 pub mod render;
 pub mod resolve;
+pub mod screens;
 pub mod show;
 pub mod slides;
 pub mod songs;
 pub mod structured;
+pub mod timers;
 #[cfg(test)]
 mod window_map;

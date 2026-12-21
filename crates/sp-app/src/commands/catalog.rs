@@ -383,6 +383,16 @@ const SHOW: super::perform::Run = super::show::RUN;
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The timer rows on plan and apply.
+const TIMER_ROWS: super::perform::Run = super::timers::RUN;
+/// The message rows on plan and apply.
+const MESSAGE_ROWS: super::perform::Run = super::messages::RUN;
+/// The macro rows but `macro run` on plan and apply.
+const MACRO_ROWS: super::perform::Run = super::macros::RUN;
+/// The screen rows, the test pattern and `identify` on plan and apply.
+const SCREEN_ROWS: super::perform::Run = super::screens::RUN;
+/// The Bible page's settings, and the Bibles installed and removed, on plan and apply.
+const BIBLE_ROWS: super::perform::Run = super::bible::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -1160,6 +1170,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Move a stage layout up or down the list, or to a place in it.")
         .ex(&["stage layout move Band up", "stage layout move Band 1"]),
     row("test", Screens, &["test"], Live, Everyone)
+        .runs(&SCREEN_ROWS)
         .room()
         .params(&[Param::Choice {
             key: "pattern",
@@ -1212,6 +1223,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Switch the stage screens on or off.")
         .ex(&["stage on"]),
     row("identify", Screens, &["identify"], Live, Everyone)
+        .runs(&SCREEN_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("Show each screen's name on it, or stop.")
@@ -1312,11 +1324,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Stop the media playlist playing.")
         .ex(&["media-playlist stop"]),
     row("message.show", Messages, &["message", "show"], Live, Everyone)
+        .runs(&MESSAGE_ROWS)
         .room()
         .params(&[MESSAGE])
         .says("Show a message.")
         .ex(&["message show Welcome"]),
     row("message.hide", Messages, &["message", "hide"], Live, Everyone)
+        .runs(&MESSAGE_ROWS)
         .room()
         .params(&[Param::Optional(&MESSAGE)])
         .says("Take the message that is up off, or that message only.")
@@ -1332,36 +1346,43 @@ pub const CATALOG: &[Spec] = &[
         .says("Take a prop off.")
         .ex(&["prop hide Logo"]),
     row("timer.start", Timers, &["timer", "start"], Live, Everyone)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
         .says("Start a timer.")
         .ex(&["timer start Countdown"]),
     row("timer.stop", Timers, &["timer", "stop"], Live, Everyone)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
         .says("Stop a timer.")
         .ex(&["timer stop Countdown"]),
     row("timer.reset", Timers, &["timer", "reset"], Live, Everyone)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
         .says("Set a timer back to its start.")
         .ex(&["timer reset Countdown"]),
     row("timer.new", Timers, &["timer", "new"], Prepare, NotButtons)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER, Param::Words { key: "counts", most: 3 }])
         .says("A new timer: a countdown, to a time of day, or counting up.")
         .ex(&["timer new Countdown countdown 5:00", "timer new Service to 10:30", "timer new Elapsed up"]),
     row("timer.set", Timers, &["timer", "set"], Edit, NotButtons)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER, Param::Words { key: "settings", most: 3 }])
         .says("A timer's kind and time, whether it runs over, or its name.")
         .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on"]),
     row("timer.rename", Timers, &["timer", "rename"], Edit, NotButtons)
+        .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER, NEW_NAME])
         .says("Rename a timer.")
         .ex(&["timer rename Countdown to Walk-in"]),
     row("timer.delete", Timers, &["timer", "delete"], Remove, NotButtons)
+        .runs(&TIMER_ROWS)
         .params(&[TIMER])
         .undo(Undoable)
         .says("Delete a timer.")
@@ -1599,6 +1620,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Send one sample through an output now and say what happened.")
         .ex(&["output test webhook-1"]),
     row("message.new", Messages, &["message", "new"], Prepare, NotButtons)
+        .runs(&MESSAGE_ROWS)
         .room()
         .params(&[MESSAGE, Param::Optional(&TEXT)])
         .says("A new message.")
@@ -1609,12 +1631,14 @@ pub const CATALOG: &[Spec] = &[
         .says("A message's words, how long it stays, its name, or its look.")
         .ex(&["message set Welcome text=Hello leaves=10", "message set Welcome look=lower_third"]),
     row("message.delete", Messages, &["message", "delete"], Remove, NotButtons)
+        .runs(&MESSAGE_ROWS)
         .params(&[MESSAGE])
         .undo(Undoable)
         .says("Delete a message.")
         .ex(&["message delete Welcome"]),
     // Keeps the words, as the message Quick message.
     row("message.show-text", Messages, &["message", "show"], Live, NotButtons)
+        .runs(&MESSAGE_ROWS)
         .room()
         .params(&[Param::Flag { word: "--text" }, TEXT])
         .says("Show words once, as Quick message.")
@@ -1680,26 +1704,31 @@ pub const CATALOG: &[Spec] = &[
             "prop link Fundraiser Bar off",
         ]),
     row("macro.new", Macros, &["macro", "new"], Prepare, NotButtons)
+        .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO])
         .says("A new macro.")
         .ex(&["macro new Start"]),
     row("macro.add", Macros, &["macro", "add"], Edit, NotButtons)
+        .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO, STEP])
         .says("Add steps to a macro.")
         .ex(&["macro add Start clear all then show message Welcome"]),
     row("macro.remove", Macros, &["macro", "remove"], Edit, NotButtons)
+        .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .says("Take a step out of a macro.")
         .ex(&["macro remove Start 2"]),
     row("macro.delete", Macros, &["macro", "delete"], Remove, NotButtons)
+        .runs(&MACRO_ROWS)
         .params(&[MACRO])
         .undo(Undoable)
         .says("Delete a macro.")
         .ex(&["macro delete Start"]),
     row("macro.step", Macros, &["macro", "step"], Edit, NotButtons)
+        .runs(&MACRO_ROWS)
         .room()
         .params(&[
             MACRO,
@@ -1709,11 +1738,13 @@ pub const CATALOG: &[Spec] = &[
         .says("A macro's step does something else, at the same point.")
         .ex(&["macro step Start 1 clear slide"]),
     row("macro.move", Macros, &["macro", "move"], Edit, NotButtons)
+        .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }, PLACE])
         .says("Move a macro's step to another place.")
         .ex(&["macro move Start 2 to 1"]),
     row("macro.startup", Macros, &["macro", "startup"], Configure, NotButtons)
+        .runs(&MACRO_ROWS)
         .params(&[MACRO, ON_OFF])
         .says("Run a macro when SoftPresenter opens, or not.")
         .ex(&["macro startup Start on"]),
@@ -2437,6 +2468,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The translations the Bible page shows, first to last.")
         .ex(&["bible rows"]),
     row("bible.rows-set", Bible, &["bible", "rows"], Configure, NotButtons)
+        .runs(&BIBLE_ROWS)
         .room()
         .params(&[Param::Words { key: "bibles", most: usize::MAX }])
         .says("The translations the Bible page shows.")
@@ -2465,6 +2497,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Whether the Bible page shows the chapter as a page or the slides.")
         .ex(&["bible view"]),
     row("bible.view-set", Bible, &["bible", "view"], Configure, NotButtons)
+        .runs(&BIBLE_ROWS)
         .room()
         .params(&[Param::Choice { key: "view", values: &["page", "slides"] }])
         .says("Show the chapter as a page to read, or the passage's slides.")
@@ -2476,6 +2509,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Whether the Bible page offers the books as a keypad or as lists.")
         .ex(&["bible books"]),
     row("bible.books-set", Bible, &["bible", "books"], Configure, NotButtons)
+        .runs(&BIBLE_ROWS)
         .room()
         .params(&[Param::Choice { key: "books", values: &["keypad", "lists"] }])
         .says("Offer the books as a keypad, or as lists.")
@@ -2486,6 +2520,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The language the operator reads the Bible page in.")
         .ex(&["bible language"]),
     row("bible.language-set", Bible, &["bible", "language"], Configure, NotButtons)
+        .runs(&BIBLE_ROWS)
         .params(&[Param::Choice { key: "language", values: &["auto", "en", "ru", "uk", "de", "es"] }])
         .says("The language the operator reads the Bible page in (never the slides).")
         .ex(&["bible language en"]),
@@ -2495,6 +2530,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The Bibles installed, and those offered to download.")
         .ex(&["bibles"]),
     row("bible.install", Bible, &["bible", "install"], Prepare, NotButtons)
+        .runs(&BIBLE_ROWS)
         .room()
         .params(&[BIBLE])
         .finishes(Job)
@@ -2505,6 +2541,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Install a Bible from a file.")
         .ex(&["bible install web.spb"]),
     row("bible.remove", Bible, &["bible", "remove"], Remove, NotButtons)
+        .runs(&BIBLE_ROWS)
         .params(&[BIBLE, YES])
         .undo(Irreversible)
         .says("Remove a Bible.")
@@ -3548,6 +3585,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The DeckLink outputs, their formats and keying.")
         .ex(&["decklink"]),
     row("screen.add", Screens, &["screen", "add"], Setup, NotButtons)
+        .runs(&SCREEN_ROWS)
         .params(&[
             Param::Choice { key: "kind", values: &["audience", "stage"] },
             TITLE,
@@ -3558,6 +3596,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["screen add audience Main", "screen add stage Stage on window"]),
     // NDI sends a screen to anyone on the network who asks, with no password.
     row("screen.add-ndi", Screens, &["screen", "add"], Setup, Computer)
+        .runs(&SCREEN_ROWS)
         .params(&[
             Param::Choice { key: "kind", values: &["audience", "stage"] },
             TITLE,
@@ -3567,20 +3606,24 @@ pub const CATALOG: &[Spec] = &[
         .says("A new screen sent over NDI.")
         .ex(&["screen add audience Stream on ndi Stream"]),
     row("screen.set", Screens, &["screen", "set"], Setup, NotButtons)
+        .runs(&SCREEN_ROWS)
         .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])
         .finishes(Output)
         .says("A screen's settings: its name, output, format, keyer, layers, theme and more.")
         .ex(&["screen set Main name=Front", "screen set Main output=window"]),
     row("screen.set-ndi", Screens, &["screen", "set"], Setup, Computer)
+        .runs(&SCREEN_ROWS)
         .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])
         .finishes(Output)
         .says("Send a screen over NDI, or rename its NDI output.")
         .ex(&["screen set Main output=ndi:Stream"]),
     row("screen.voxlive", Screens, &["screen"], Setup, NotButtons)
+        .runs(&SCREEN_ROWS)
         .params(&[SCREEN, Param::Flag { word: "voxlive" }, ON_OFF])
         .says("Whether a screen shows VoxLive's captions in their place, the short way.")
         .ex(&["screen Main voxlive off"]),
     row("screen.delete", Screens, &["screen", "delete"], Remove, NotButtons)
+        .runs(&SCREEN_ROWS)
         .params(&[SCREEN, YES])
         .undo(Irreversible)
         .says("Delete a screen.")

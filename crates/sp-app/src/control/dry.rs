@@ -5,8 +5,7 @@
 //! (by the caller, before [`App::dry_run`]; a refusal there is marked `policy`), and nothing is
 //! carried out, kept by a key, asked about or shown in the window.
 //!
-//! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist, song,
-//!   library and slide rows):
+//! - `plan`, for a row carried out by plan and apply (`commands::perform`):
 //!   its plan is made, as when it is sent, and said: what it would change, in words
 //!   (`data.plan`) and in `data.changed` as the real call's reply names it, or the very refusal
 //!   the command would get, with its code. Only the real call knows a new item's id, the id a
@@ -50,8 +49,20 @@ impl crate::App {
     pub(crate) fn dry_run(&self, args: &[String], if_rev: Option<&Value>, asks_first: bool, reader: Reader) -> Reply {
         match planned(args) {
             Some(parsed) => marked(self.dry_run_planned(&parsed, if_rev, asks_first, reader), PLAN),
-            None => marked(self.dry_run_of(args, if_rev, asks_first, reader), KIND),
+            None => self.dry_run_unplanned(args, if_rev, asks_first, reader),
         }
+    }
+
+    /// A dry run of the policy kind, whatever the row: for a command its sender's own rules carry
+    /// out in place of its row's plan (an assistant's `screen set`, `App::mcp_screen_setup`).
+    pub(crate) fn dry_run_unplanned(
+        &self,
+        args: &[String],
+        if_rev: Option<&Value>,
+        asks_first: bool,
+        reader: Reader,
+    ) -> Reply {
+        marked(self.dry_run_of(args, if_rev, asks_first, reader), KIND)
     }
 
     /// A dry run of a row carried out by plan and apply: what `control()` checks first (`if_rev`,
@@ -220,9 +231,9 @@ pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
 
 /// A row that is the computer's alone, planned for a page or an assistant: refused as the
 /// decision refuses it, here too. The decision refuses it first; this holds even if it didn't,
-/// for a plan may read at the computer (`song text SONG FILE` reads its file), and nothing marks
-/// a dry run as a page's or an assistant's while its plan is made (`App::only_at_the_computer`
-/// guards their real calls).
+/// for a plan may read at the computer (`song text SONG FILE` reads its file). (While its plan is
+/// made, a dry run is marked as a page's or an assistant's as their real calls are, so the guards
+/// behind the policy, `App::only_at_the_computer`, hold for it too.)
 fn computers_alone(parsed: &Parsed, reader: Reader) -> Option<Reply> {
     use crate::commands::policy::{Principal, Refusal as Refused, Why, allowed};
     if parsed.spec.reach != Reach::Computer {

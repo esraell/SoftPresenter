@@ -62,6 +62,11 @@ pub enum Step {
     Show(super::show::Planned),
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
+    Timer(super::timers::Planned),
+    Message(super::messages::Planned),
+    Macro(super::macros::Planned),
+    Screen(super::screens::Planned),
+    Bible(super::bible::Planned),
 }
 
 impl Plan {
@@ -74,6 +79,11 @@ impl Plan {
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
+            Step::Timer(planned) => planned.words(),
+            Step::Message(planned) => planned.words(),
+            Step::Macro(planned) => planned.words(),
+            Step::Screen(planned) => planned.words(),
+            Step::Bible(planned) => planned.words(),
         }
     }
 
@@ -84,6 +94,11 @@ impl Plan {
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
+            Step::Timer(planned) => planned.data(),
+            Step::Message(planned) => planned.data(),
+            Step::Macro(planned) => planned.data(),
+            Step::Screen(planned) => planned.data(),
+            Step::Bible(planned) => planned.data(),
         }
     }
 
@@ -99,6 +114,9 @@ impl Plan {
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
+            Step::Screen(planned) => planned.changed(),
+            // Kept, but not among the things `data.changed` names.
+            Step::Timer(_) | Step::Message(_) | Step::Macro(_) | Step::Bible(_) => Vec::new(),
         }
     }
 }
@@ -113,6 +131,24 @@ impl Refusal {
     /// for the command's usage line, else `failed` (`control::refusal_of`).
     pub fn of(text: String, command: &str) -> Refusal {
         Refusal(crate::control::refusal_of(text, command))
+    }
+
+    /// The refusal of a plan whose thing (`what`, by name) isn't as the plan found it: `changed`,
+    /// with `data.moved` naming the `part` to look at again.
+    pub fn moved(part: &str, what: &str) -> Refusal {
+        let text = crate::i18n::tf(
+            "control.plan.moved",
+            "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
+            &[("what", what)],
+        );
+        Refusal::moved_as(part, text)
+    }
+
+    /// As [`Refusal::moved`], in words of its own.
+    pub fn moved_as(part: &str, text: String) -> Refusal {
+        let mut reply = Reply::refused(super::codes::Code::Changed, text);
+        reply.put("moved", serde_json::json!([part]));
+        Refusal(reply)
     }
 }
 
@@ -182,6 +218,27 @@ impl crate::App {
     }
 }
 
+/// What the areas' own tests share.
+#[cfg(test)]
+pub(crate) mod tests_of {
+    use crate::commands::resolve::{Parsed, resolve};
+
+    /// The row these words are.
+    pub fn resolved(words: &[&str]) -> Parsed {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        resolve(&words).unwrap_or_else(|| panic!("{words:?} is a row"))
+    }
+
+    /// The rows on plan and apply whose ids start so.
+    pub fn area_on_plan(start: &str) -> std::collections::BTreeSet<&'static str> {
+        crate::commands::catalog::CATALOG
+            .iter()
+            .filter(|spec| spec.run.is_some() && spec.id.starts_with(start))
+            .map(|spec| spec.id)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::catalog::{Access, Area, CATALOG};
@@ -197,13 +254,40 @@ mod tests {
         "words.hide",
         "hotkey",
         "continuous",
+        "test",
         "go",
         "select",
         "clear",
         "audience",
         "stage",
+        "identify",
         "view",
+        "message.show",
+        "message.hide",
+        "timer.start",
+        "timer.stop",
+        "timer.reset",
+        "timer.new",
+        "timer.set",
+        "timer.rename",
+        "timer.delete",
+        "message.new",
+        "message.delete",
+        "message.show-text",
+        "macro.new",
+        "macro.add",
+        "macro.remove",
+        "macro.delete",
+        "macro.step",
+        "macro.move",
+        "macro.startup",
         "announce.stop",
+        "bible.rows-set",
+        "bible.view-set",
+        "bible.books-set",
+        "bible.language-set",
+        "bible.install",
+        "bible.remove",
         "library.open",
         "song.delete",
         "playlist.open",
@@ -263,6 +347,12 @@ mod tests {
         "slide.timer",
         "slide.web",
         "slide.web-off",
+        "screen.add",
+        "screen.add-ndi",
+        "screen.set",
+        "screen.set-ndi",
+        "screen.voxlive",
+        "screen.delete",
         "view.words",
     ];
 
@@ -300,15 +390,24 @@ mod tests {
         (Area::Playlists, 1),
         (Area::Media, 58),
         (Area::Themes, 18),
-        (Area::Screens, 8),
-        (Area::Timers, 7),
-        (Area::Messages, 6),
+        (Area::Screens, 0),
+        (Area::Timers, 0),
+        // `message set`: a setting refused leaves those before it made, not saved (`text=…
+        // leaves=soon`), so a plan refused before any of them would make less than it does.
+        (Area::Messages, 1),
         (Area::Props, 10),
-        (Area::Macros, 8),
+        // `macro run`: its steps are carried out one after another, each from what the one before
+        // left (a song it goes to runs its first slide's own actions), so what it does is known
+        // only by running it.
+        (Area::Macros, 1),
         (Area::Settings, 101),
         (Area::Stage, 10),
         (Area::Values, 25),
-        (Area::Bible, 10),
+        // `bible REFERENCE` (`--add` too): the shelf loads each Bible as it is first read
+        // (`&mut`). `bible options` with settings: one refused leaves those before it made, as
+        // `message set` does. `bible install FILE`: the file is read on a thread of its own, and
+        // whether it is a Bible known only then.
+        (Area::Bible, 4),
         // The song files: `song import` (all four shapes) and `songs find --import` read and
         // parse the files, packs and presentations, on threads of their own; `song export`
         // writes a pack in the background; `song reload` (both shapes) takes what the file says

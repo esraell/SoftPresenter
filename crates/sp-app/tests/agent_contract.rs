@@ -3014,3 +3014,171 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
     assert!(moved.is_empty(), "answers that aren't as pinned:\n{}{}", moved.join("\n"), run.context());
     copy.quit();
 }
+
+/// §4.5, the plan kind, for the timers, messages, macros, screens and the Bible page: for each
+/// row on plan and apply, a dry run's `data.changed` is what the real call's reply then names
+/// (a screen added is named without the id and rev it gets as it is made). Nothing is
+/// downloaded: the Bibles' address is a port nobody listens on. Nor is anything put in the
+/// Trash: the Bible removed has lost its file.
+#[test]
+fn a_timers_messages_macros_screens_or_bibles_dry_run_names_what_the_real_call_then_names() {
+    let name = "a_timers_messages_macros_screens_or_bibles_dry_run_names_what_the_real_call_then_names";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start_with(&[("SOFTPRESENTER_BIBLE_URL", "http://127.0.0.1:9")]);
+    let bible = run.root.join("made.xml");
+    let words = "<XMLBIBLE biblename=\"Made Bible\"><INFORMATION><identifier>MADE</identifier><language>eng</language>\
+</INFORMATION><BIBLEBOOK bnumber=\"43\"><CHAPTER cnumber=\"3\"><VERS vnumber=\"16\">Words made for a test.</VERS>\
+</CHAPTER></BIBLEBOOK></XMLBIBLE>";
+    std::fs::write(&bible, words).expect("the Bible's file");
+    copy.ok(&["bible", "install", &bible.to_string_lossy(), "--wait"]);
+    for file in std::fs::read_dir(run.data.join("Bibles")).expect("the Bibles folder").flatten() {
+        std::fs::remove_file(file.path()).expect("the installed file");
+    }
+
+    let mut tried = std::collections::BTreeSet::new();
+    let mut named_screens = 0;
+    for words in [
+        &["timer", "new", "Countdown", "countdown", "5:00"][..],
+        &["timer", "start", "Countdown"],
+        &["timer", "stop", "Countdown"],
+        &["timer", "reset", "Countdown"],
+        &["timer", "set", "Countdown", "up"],
+        &["timer", "rename", "Countdown", "to", "Clock"],
+        &["timer", "delete", "Clock"],
+        &["message", "new", "Welcome", "Hello"],
+        &["message", "show", "Welcome"],
+        &["message", "hide", "Welcome"],
+        &["message", "show", "--text", "Car lights"],
+        &["message", "delete", "Welcome"],
+        &["macro", "new", "Start"],
+        &["macro", "add", "Start", "clear", "slide", "then", "clear", "all"],
+        &["macro", "step", "Start", "1", "clear", "media"],
+        &["macro", "move", "Start", "2", "to", "1"],
+        &["macro", "remove", "Start", "1"],
+        &["macro", "startup", "Start", "on"],
+        &["macro", "delete", "Start"],
+        &["test", "bars"],
+        &["test", "off"],
+        &["identify", "on"],
+        &["identify", "off"],
+        &["screen", "add", "audience", "Foyer"],
+        &["screen", "set", "Foyer", "name=Lobby", "color=#000000"],
+        // Already so: the screen is as it was, and isn't named.
+        &["screen", "set", "Lobby", "color=#000000"],
+        &["screen", "Lobby", "voxlive", "off"],
+        &["screen", "delete", "Lobby", "--yes"],
+        &["bible", "rows", "KJV"],
+        &["bible", "view", "slides"],
+        &["bible", "books", "lists"],
+        &["bible", "language", "en"],
+        &["bible", "install", "BKR"],
+        &["bible", "remove", "Made Bible", "--yes"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(dry.data()["plan"]["does"].is_string(), "{words:?}: {}", dry.reply);
+        let real = copy.ok(words);
+        let mut named = real.data()["changed"].clone();
+        for thing in named.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            named_screens += 1;
+            if words[1] == "add" {
+                assert!(thing.remove("id").is_some() && thing.remove("rev").is_some(), "{words:?}: {}", real.reply);
+            }
+        }
+        assert_eq!(dry.data()["changed"], named, "§4.5: {words:?}: {} / {}", dry.reply, real.reply);
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    assert!(named_screens >= 3, "a screen added, changed and deleted is named: {named_screens}");
+
+    // An NDI output isn't made here: what the dry run says of one is only read, and no screen is
+    // added or changed.
+    let before = copy.ok(&["screens"]).data().clone();
+    let main = before[0]["name"].as_str().expect("a screen").to_owned();
+    for words in
+        [&["screen", "add", "audience", "Web", "on", "ndi", "Web"][..], &["screen", "set", &main, "output=ndi:Web"]]
+    {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok(), "{words:?}: {}", dry.reply);
+        assert_eq!(dry.data()["changed"][0]["kind"], "screen", "{words:?}: {}", dry.reply);
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    assert_eq!(copy.ok(&["screens"]).data(), &before, "a dry run opens and changes no output");
+
+    // Refused alike.
+    copy.ok(&["message", "new", "Later"]);
+    for words in [
+        &["timer", "start", "nosuch"][..],
+        &["message", "show", "nosuch"],
+        &["message", "new", "Later"],
+        &["macro", "add", "nosuch", "clear", "all"],
+        &["screen", "set", &main, "color=nosuch"],
+        &["screen", "delete", "nosuch", "--yes"],
+        &["bible", "rows", "KJV", "KJV"],
+        &["bible", "remove", "KJV", "--yes"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let (dry, real) = (copy.sp(&dry), copy.sp(words));
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+    }
+
+    let help = copy.ok(&["help"]);
+    let own = ["timer.", "message.", "macro.", "screen.", "bible."];
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| matches!(id.as_str(), "test" | "identify") || own.iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each of these rows a dry run plans is compared here");
+    copy.quit();
+}
+
+/// An assistant's dry run is refused what its command would be: a macro that runs when
+/// SoftPresenter opens is the computer's to change. Its own `screen set` is carried out by its
+/// own rules, not by the row's plan, and its dry run is the policy's.
+#[test]
+fn an_assistants_dry_run_is_refused_a_start_up_macro_and_checks_its_screen_set() {
+    let name = "an_assistants_dry_run_is_refused_a_start_up_macro_and_checks_its_screen_set";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["macro", "new", "Start"]);
+    copy.ok(&["macro", "add", "Start", "clear", "slide"]);
+    copy.ok(&["macro", "startup", "Start", "on"]);
+    copy.ok(&["macro", "new", "Other"]);
+    copy.ok(&["screen", "add", "stage", "Band"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let dry = |words: &[&str]| {
+        copy.raw(&json!({"v": 4, "args": words, "dry_run": true,
+            "mcp": {"tool": "run_command", "check": true, "dry_run": true, "session": token}}))
+    };
+    for words in [&["macro", "add", "Start", "clear", "all"][..], &["macro", "startup", "Other", "on"]] {
+        let refused = dry(words);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_here")), "{words:?}: {refused}");
+    }
+    let added = dry(&["macro", "add", "Other", "clear", "all"]);
+    assert_eq!((&added["ok"], &added["data"]["dry_run"]), (&json!(true), &json!("plan")), "{added}");
+    let set = dry(&["screen", "set", "Band", "name=Choir"]);
+    assert_eq!((&set["ok"], &set["data"]["dry_run"]), (&json!(true), &json!("policy")), "{set}");
+    // A Bible that isn't here is refused before the person is asked, in the words it always was.
+    let removed = assistant(&copy, Some(&token), "run_command", &["bible", "remove", "nosuch", "--yes"]);
+    assert_eq!(
+        (&removed["code"], &removed["text"]),
+        (&json!("not_found"), &json!("SoftPresenter couldn't find what this names, so nothing was asked or done.")),
+        "{removed}"
+    );
+    // The mark an assistant's dry run is planned under goes with it: the computer's own is made.
+    copy.ok(&["macro", "startup", "Other", "on"]);
+    copy.quit();
+}

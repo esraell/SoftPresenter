@@ -209,8 +209,21 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     add`, `duplicate`, `web`, and `group` with a new group). Several slides moved to where they
     are already name nothing, nor does Edit Words. As for a song, one whose file changed outside
     SoftPresenter is read again by the real call first.
+
+    So are the timers (`timer start`, `stop`, `reset`, `new`, `set`, `rename` and `delete`), the
+    messages (`message show`, `hide`, `new` and `delete`), the macros (all but `macro run`), the
+    screens (`test`, `identify`, `screen add`, `set`, `delete` and `SCREEN voxlive on|off`) and
+    the Bible page (`bible rows`, `view`, `books` and `language` with what to set, `bible
+    install` of a Bible offered, and `bible remove`). `data.plan` says what is done (`does`) and
+    has the `timer`, `message`, `macro`, `screen` or `bible` with what it sets.
+    `data.changed` names only a screen: one added by its name, without its `id` and `rev`; one
+    changed with the `rev` it would have; or one `removed`. No display, output or card is opened
+    for a dry run and no Bible is downloaded, so what goes wrong only then (a file that can't go
+    to the Trash, a download that fails) is known only from the real call.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
-    may not be sent). What is looked at is whether it may be sent, `--if-rev`, and that the
+    may not be sent). `macro run` is one (its steps are carried out one after another, each from
+    what the one before left), `message set` and `bible options` with settings, a passage looked
+    up (`bible REFERENCE`), and a Bible installed from a file. What is looked at is whether it may be sent, `--if-rev`, and that the
     songs, playlists, themes, screens, messages, props, timers and macros it acts on are there.
     What exactly the change would make is known only once it is made.
 - **Files** can be given by full path or relative to the current folder.

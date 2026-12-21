@@ -146,18 +146,19 @@ fn offered_lines(offered: &[(bool, &crate::bible::Offered)], busy: impl Fn(&str)
 
 impl crate::App {
     /// `bible text|search|rows|options|history|install|remove …` and `bibles`; `None` for a
-    /// passage to look up.
+    /// passage to look up. What sets the page's rows and looks, installs a Bible offered or
+    /// removes one is carried out by plan and apply before it comes here (`commands::bible`),
+    /// but for the words only these handlers take (`bible books keys`).
     pub(crate) fn ctl_bible_more(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
             "text" => self.bible_text(&words.join(" ")),
             "search" => self.bible_search(&words.join(" ")),
-            "rows" => self.bible_rows(words),
+            "rows" => self.bible_rows(),
             "options" => self.bible_options(words),
             "history" => self.bible_history(),
             "install" => self.bible_install(words),
-            "remove" => self.bible_remove(words),
             "view" | "books" | "language" => self.bible_look(&word, words.first().map(String::as_str)),
             _ => return None,
         };
@@ -169,58 +170,11 @@ impl crate::App {
     /// language the operator reads it in, as its switches set them (kept with the preferences).
     /// Without a value, says which. None of them changes the slides on screen.
     fn bible_look(&mut self, what: &str, value: Option<&str>) -> Result<Reply, String> {
-        use crate::home::{BibleView, BookPicker};
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let page = &mut state.bible;
-        let value = value.map(str::to_lowercase);
-        match (what, value.as_deref()) {
-            ("view", Some("page")) => page.view = BibleView::Page,
-            ("view", Some("slides")) => page.view = BibleView::Slides,
-            ("books", Some("keypad" | "keys")) => page.books = BookPicker::Keypad,
-            ("books", Some("lists" | "list")) => page.books = BookPicker::Lists,
-            ("language", Some(said)) => {
-                let chosen = match said {
-                    "auto" => None,
-                    "en" | "english" => Some("en"),
-                    "ru" | "russian" | "русский" => Some("ru"),
-                    "uk" | "ukrainian" | "українська" => Some("uk"),
-                    "de" | "german" | "deutsch" => Some("de"),
-                    "es" | "spanish" | "español" | "espanol" => Some("es"),
-                    other => return Err(format!("The language is auto, en, ru, uk, de or es, not {other}.")),
-                };
-                if let Some(language) = chosen
-                    && !page.languages_in_use().iter().any(|have| have == language)
-                {
-                    let name = crate::bible::language_name(language);
-                    return Err(format!("No Bible in use is in {name}: add one to the translations first."));
-                }
-                page.set_read_in(chosen.map(str::to_owned));
-            }
-            ("view", Some(other)) => return Err(format!("The view is page or slides, not {other}.")),
-            ("books", Some(other)) => return Err(format!("The books are keypad or lists, not {other}.")),
-            _ => {}
+        let page = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state.bible;
+        if let Some(value) = value {
+            crate::commands::bible::set_look(page, what, value)?;
         }
-        let said = match what {
-            "view" => match page.view {
-                BibleView::Page => "The Bible page shows the chapter as a page.".to_owned(),
-                BibleView::Slides => "The Bible page shows the slides, the passage's among its chapter's.".to_owned(),
-            },
-            "books" => match page.books {
-                BookPicker::Keypad => "The books are a keypad.".to_owned(),
-                BookPicker::Lists => "The books are lists.".to_owned(),
-            },
-            _ => {
-                let in_use = page.languages_in_use();
-                match page.read_in.as_deref().filter(|language| in_use.iter().any(|have| have == language)) {
-                    Some(language) => format!("The Bible page reads in {}.", crate::bible::language_name(language)),
-                    None => format!(
-                        "The Bible page reads in the language typed (Auto: {} now).",
-                        crate::bible::language_name(&page.auto_language())
-                    ),
-                }
-            }
-        };
-        Ok(Reply::done(said))
+        Ok(Reply::done(crate::commands::bible::look_said(page, what)))
     }
 
     /// `bible text REFERENCE`: a passage's verses, made with the Bible page's translations and
@@ -278,53 +232,23 @@ impl crate::App {
         Ok(Reply::with(numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `bible rows BIBLE…`: the translations shown, first to last, as choosing them on the page
-    /// does ([`crate::home::BiblePage::set_bibles`]): a row that stays keeps its boxes; four at
-    /// most, each Bible once (`bad_request` otherwise, as the page has no more rows and greys a
-    /// Bible another row shows).
-    fn bible_rows(&mut self, words: &[String]) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let shelf: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.short.clone()).collect();
-        if words.is_empty() {
-            let lines: Vec<String> = state
-                .bible
-                .rows
-                .iter()
-                .map(|row| {
-                    let name = row.bible.and_then(|at| shelf.get(at)).cloned().unwrap_or_else(|| "(none)".to_owned());
-                    let into =
-                        row.verse.as_ref().map_or("not shown".to_owned(), |role| format!("words in {}", role.label()));
-                    format!("{name}: {into}")
-                })
-                .collect();
-            return Ok(Reply::with(numbered(&lines), serde_json::json!(lines)));
-        }
-        let names: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.name.clone()).collect();
-        let mut chosen = Vec::new();
-        for typed in words {
-            // By the short name (KJV) or the whole name.
-            let at = shelf
-                .iter()
-                .position(|short| short.eq_ignore_ascii_case(typed))
-                .map_or_else(|| find("Bible", &names, typed), Ok)?;
-            chosen.push(at);
-        }
-        if let Err(refused) = state.bible.set_bibles(&chosen) {
-            let said = match refused {
-                crate::home::BiblesRefused::TooMany => format!(
-                    "The Bible page shows {} translations at most, not {}.",
-                    crate::home::BiblePage::MAX_ROWS,
-                    chosen.len()
-                ),
-                crate::home::BiblesRefused::Twice(at) => {
-                    format!("{} is named twice; a Bible shows in one row.", shelf[at])
-                }
-            };
-            crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
-            return Err(said);
-        }
-        let said: Vec<&str> = chosen.iter().map(|at| shelf[*at].as_str()).collect();
-        Ok(Reply::done(format!("The Bible page shows {}.", said.join(", then "))))
+    /// `bible rows`: the translations the page shows, first to last, with where each one's words
+    /// go. (`bible rows BIBLE…`, which sets them, is `commands::bible`'s.)
+    fn bible_rows(&self) -> Result<Reply, String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let shelf = &state.bible.shelf.bibles;
+        let lines: Vec<String> = state
+            .bible
+            .rows
+            .iter()
+            .map(|row| {
+                let name = row.bible.and_then(|at| shelf.get(at)).map_or("(none)", |bible| bible.short.as_str());
+                let into =
+                    row.verse.as_ref().map_or("not shown".to_owned(), |role| format!("words in {}", role.label()));
+                format!("{name}: {into}")
+            })
+            .collect();
+        Ok(Reply::with(numbered(&lines), serde_json::json!(lines)))
     }
 
     /// `bible options key=value…`: verses=on|off, break=on|off, translation=on|off,
@@ -464,60 +388,38 @@ impl crate::App {
             let said = self.start_bible_work(work, Some(job));
             return Ok(Reply::with(said, serde_json::json!({"wait": true})));
         }
-        let ctx = self.running.as_ref().ok_or("The app isn't ready.")?.egui_ctx.clone();
-        let waker = self.waker.clone();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let offered: Vec<&crate::bible::Offered> = crate::bible::OFFERED.iter().collect();
+        self.running.as_ref().ok_or("The app isn't ready.")?;
+        let offered = crate::bible::OFFERED;
         let names: Vec<String> = offered.iter().map(|b| format!("{} ({})", b.name, b.short)).collect();
-        let at = crate::bible::offered_named(typed)
-            .and_then(|named| offered.iter().position(|b| b.id == named.id))
-            .map_or_else(|| find("Bible offered", &names, typed), Ok)
-            .map_err(|problem| format!("{problem} Those offered: {}.", names.join(", ")))?;
-        let bible = offered[at];
-        if state.bible.shelf.position(bible.id).is_some() {
-            return Err(format!("The {} is installed already.", bible.name));
-        }
-        if state.bible.downloads.is_busy(bible.id) {
-            return Ok(Reply::done(format!("The {} is downloading already.", bible.name)));
-        }
+        let bible = match crate::bible::offered_named(typed) {
+            Some(named) => named,
+            None => {
+                let at = find("Bible offered", &names, typed)
+                    .map_err(|problem| format!("{problem} Those offered: {}.", names.join(", ")))?;
+                &offered[at]
+            }
+        };
+        crate::commands::bible::install_offered(self, bible)
+    }
+
+    /// Fetches a Bible offered, in the background, and says so: a job, so `--wait` and `job N`
+    /// cover it as they cover song packs.
+    pub(crate) fn fetch_bible(&mut self, bible: &'static crate::bible::Offered) -> Reply {
+        let waker = self.waker.clone();
+        let Some(running) = self.running.as_mut() else { return Reply::failed("The app isn't ready.") };
+        let ctx = running.egui_ctx.clone();
         // Its end wakes the app's loop, as a songbook's does: the window's next drawing takes the
         // download in and the job ends then (`--wait`, `job N`). The toolkit alone wakes nothing
         // here, and a look at the job (which changes nothing shown) has the window drawn no more.
-        state.bible.downloads.start(bible.id, bible.checksum, move || {
+        running.home_state.bible.downloads.start(bible.id, bible.checksum, move || {
             ctx.request_repaint();
             if let Some(waker) = waker {
                 let _ = waker.send_event(crate::AppEvent::BibleDownloaded);
             }
         });
-        // A job number, so `--wait` and `job N` cover it as they cover song packs.
         let job = self.start_job();
         self.bible_jobs.push((job, bible.id.to_owned(), bible.name.to_owned()));
-        Ok(Reply::done(format!("Downloading the {}; bibles lists it once it is installed.", bible.name)))
-    }
-
-    fn bible_remove(&mut self, words: &[String]) -> Result<Reply, String> {
-        let yes = words.iter().any(|w| w == "--yes");
-        let typed = words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" ");
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let shelf = &state.bible.shelf;
-        let names: Vec<String> = shelf.bibles.iter().map(|b| b.name.clone()).collect();
-        let at = shelf
-            .bibles
-            .iter()
-            .position(|b| b.short.eq_ignore_ascii_case(&typed))
-            .map_or_else(|| find("Bible", &names, &typed), Ok)?;
-        if shelf.bibles[at].shipped {
-            return Err(format!("The {} comes with the app and stays.", names[at]));
-        }
-        if !yes {
-            return Err(format!("This removes the {} (its file goes to the Trash). Add --yes to do it.", names[at]));
-        }
-        state.bible.options.problem = None;
-        state.bible.remove_bible(at);
-        if let Some(problem) = state.bible.options.problem.take() {
-            return Err(problem);
-        }
-        Ok(Reply::done(format!("Removed the {}; its file is in the Trash.", names[at])))
+        Reply::done(format!("Downloading the {}; bibles lists it once it is installed.", bible.name))
     }
 
     /// `theme templates|main|duplicate|rename|delete|box|link|template …`.

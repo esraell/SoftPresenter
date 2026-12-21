@@ -52,7 +52,7 @@ impl Message {
 }
 
 /// The name a new message for words shown once is given, in the language set.
-fn quick_message_name() -> &'static str {
+pub(crate) fn quick_message_name() -> &'static str {
     crate::i18n::tg("tools.message.quick.name", "Quick message")
 }
 
