@@ -1332,7 +1332,8 @@ impl Player {
     pub fn join_start(&mut self) {
         match &mut self.engine {
             Engine::Ffmpeg(engine) => engine.join_start(),
-            #[cfg(target_os = "macos")]
+            // The system's player (and what stands in for it in tests) loops as it always does.
+            #[cfg(any(target_os = "macos", test))]
             _ => {}
         }
     }
