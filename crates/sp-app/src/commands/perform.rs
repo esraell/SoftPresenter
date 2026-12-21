@@ -10,7 +10,9 @@
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
 //! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
-//! song and library rows have no other arm. The show's handlers keep theirs for the words none
+//! song and library rows have no other arm. The media handlers carry out the same plans for the
+//! words none of their rows fits (`audio stop now`, `backdrop none`), through
+//! `App::media_now`, so both answer alike. The show's handlers keep theirs for the words none
 //! of its rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used,
 //! as ever) and for its rows not on plan yet (`go --aim`, `words show`, `announce SONG`…); a
 //! move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
@@ -61,6 +63,7 @@ pub enum Step {
     Playlist(super::playlists::Planned),
     Show(super::show::Planned),
     Song(super::songs::Planned),
+    Media(super::media::Planned),
 }
 
 impl Plan {
@@ -72,6 +75,7 @@ impl Plan {
             Step::Playlist(planned) => planned.words(),
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
+            Step::Media(planned) => planned.words(),
         }
     }
 
@@ -81,6 +85,7 @@ impl Plan {
             Step::Playlist(planned) => planned.data(),
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
+            Step::Media(planned) => planned.data(),
         }
     }
 
@@ -95,6 +100,8 @@ impl Plan {
             // A live move keeps nothing (`data.changed` names no song, playlist or screen).
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
+            // A media bin delete names what it takes out; nothing else here keeps a revision.
+            Step::Media(planned) => planned.changed(),
         }
     }
 }
@@ -193,13 +200,51 @@ mod tests {
         "words.hide",
         "hotkey",
         "continuous",
+        "video.level-set",
+        "media.next",
+        "media.previous",
+        "media.set",
         "go",
         "select",
         "clear",
         "audience",
         "stage",
         "view",
+        "media.delete",
+        "media.move",
+        "media.move-to",
+        "media.input.rename",
+        "media.input.mute",
+        "backdrop.clear",
+        "media-playlist.stop",
         "announce.stop",
+        "audio.pause",
+        "audio.pause-set",
+        "audio.stop",
+        "audio.volume",
+        "audio.mute",
+        "audio.shuffle",
+        "audio.through",
+        "audio.crossfade",
+        "audio.loop",
+        "audio.seek",
+        "audio.playlist.new",
+        "audio.playlist.delete",
+        "audio.playlist.use",
+        "audio.playlist.rename",
+        "audio.track.move",
+        "audio.track.rename",
+        "audio.track.remove",
+        "media-playlist.new",
+        "media-playlist.add",
+        "media-playlist.remove",
+        "media-playlist.off",
+        "media-playlist.on",
+        "media-playlist.seconds",
+        "media-playlist.item-seconds",
+        "media-playlist.follow",
+        "media-playlist.follow-off",
+        "media-playlist.delete",
         "library.open",
         "song.delete",
         "playlist.open",
@@ -264,7 +309,19 @@ mod tests {
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
         // read one yet.
         (Area::Playlists, 1),
-        (Area::Media, 58),
+        // `video play|pause|restart|seek|loop|mute|end|starts-at|ends-at`: not yet. Each reads the
+        // player of the video up on either layer (`layer_video`), `mute` mutes an NDI input when
+        // no video is up, and `end` answers from the state after it; `ctl_video` is still to be
+        // split into plan and carry-out halves as the other media handlers were. `audio play`,
+        // `audio next` and `audio previous`: whether the track can be played, and whether the
+        // sound output answers, are known only once it is tried (`audio_outcome`); `next` with
+        // Shuffle on picks at random as it goes. `media show`: a camera or capture input opens as
+        // it is shown, and its reply waits on it. `media-playlist play`: a followed folder is read
+        // again as it starts (`check_folders`, `&mut`), so what it starts with is known only
+        // then. `media add`, `audio add`, `backdrop set`: the files are read as they are added.
+        // `media samples`: it writes the sample pictures first. `media input add|set`: the
+        // inputs are looked for as they are named (`input_typed`, `&mut`).
+        (Area::Media, 20),
         (Area::Themes, 18),
         (Area::Screens, 8),
         (Area::Timers, 7),

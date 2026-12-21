@@ -1,0 +1,1761 @@
+//! The media rows on plan and apply (`commands::perform`): the Audio tab's player (pause, stop,
+//! volume, mute, seek), its switches, playlists and tracks; the media playlists (made, filled,
+//! switched, timed, following a folder, deleted, stopped); the media bin's steps, settings,
+//! order and deleting, and its input tiles' names and sound; taking the backdrop off; and every
+//! video's level.
+//!
+//! Each plan reads its words as their handler always did, with the same refusals, and finds just
+//! what would change: the Audio tab's library or a media playlist as it would be after, or the
+//! request the player or the bin would be given, with the reply that says it. It changes nothing,
+//! and opens no file, decoder or sound device: a live row's plan reads only the values it decides
+//! from. Carrying it out makes that change through the functions its command always used, and
+//! answers in the words it always did. The handlers carry out the same plans for words that are
+//! no row (`audio stop now`, `backdrop none`), so both answer alike. A plan carried out once what
+//! it was found against has moved (the library, the media playlists, the bin, the track playing,
+//! the volume) is refused (`changed`), never carried out on what is there now.
+//!
+//! The media rows not on plan and apply yet, and why, are in `perform`'s table.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use sp_model::{ImageFit, MediaItem, Uuid};
+
+use super::codes::Code;
+use super::ids::find as find_by_id;
+use super::perform::{Outcome, Plan, Refusal, Run, Step};
+use super::resolve::Parsed;
+use crate::audio::{Library, Playing};
+use crate::control::{Reply, find_media, find_media_many};
+use crate::home::{AudioRequest, HomeState, MediaRequest};
+use crate::i18n::{t, tf};
+
+/// The media rows' two halves.
+pub const RUN: Run = Run { plan, apply };
+
+/// A media row's plan: the change, what it was found against, and what it does, in words and
+/// for a program.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    change: Change,
+    against: Against,
+    words: String,
+    data: Value,
+}
+
+impl Planned {
+    pub fn words(&self) -> String {
+        self.words.clone()
+    }
+
+    /// What it does (`does`), and what it acts on and the values it sets.
+    pub fn data(&self) -> Value {
+        self.data.clone()
+    }
+
+    /// What the real call names in `data.changed`: the items a delete takes out of the bin, with
+    /// their places before. Nothing else the media rows change is named there.
+    pub fn changed(&self) -> Vec<Value> {
+        match &self.change {
+            Change::DeleteFromBin { places, items, yes: true } => removed_from_bin(places, items),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// What a media row does, all of it found.
+#[derive(Clone, Debug)]
+pub(crate) enum Change {
+    /// The Audio tab's playlists and switches as they would be, and the reply.
+    Library {
+        library: Box<Library>,
+        said: String,
+    },
+    NewAudioPlaylist {
+        name: String,
+    },
+    /// An audio playlist deleted, by its place (`undo` puts it back).
+    DeleteAudioPlaylist {
+        at: usize,
+        name: String,
+    },
+    /// A request to the audio player, and the reply.
+    Player {
+        request: AudioRequest,
+        said: String,
+    },
+    /// Nothing to change: the reply, with its data.
+    Same {
+        said: String,
+        data: Option<Value>,
+    },
+    NewMediaPlaylist {
+        name: String,
+    },
+    /// A media playlist as it would be, by its place; `follows` when it is to follow a folder,
+    /// which is read as it starts to.
+    MediaPlaylist {
+        at: usize,
+        playlist: Box<crate::media::Playlist>,
+        said: String,
+        follows: bool,
+    },
+    /// Deleted only with `--yes`; without it, carrying it out says so.
+    DeleteMediaPlaylist {
+        at: usize,
+        name: String,
+        yes: bool,
+    },
+    StopMediaPlaylist,
+    /// The bin's item at `to` behind the words.
+    StepBin {
+        to: usize,
+        said: String,
+    },
+    /// A bin item's look.
+    Look {
+        at: usize,
+        fit: ImageFit,
+        looping: bool,
+        said: String,
+    },
+    /// A bin item moved, to the slot the bin's move takes (`MediaRequest::Move`).
+    MoveInBin {
+        at: usize,
+        slot: usize,
+        id: Uuid,
+        name: String,
+    },
+    /// Items taken out of the bin, by their places; only with `--yes`.
+    DeleteFromBin {
+        places: Vec<usize>,
+        items: Vec<(Uuid, String)>,
+        yes: bool,
+    },
+    /// An input tile named, as typed (empty: its input's own name again).
+    RenameTile {
+        id: Uuid,
+        was: String,
+        name: String,
+    },
+    /// A request for an input tile, and the reply.
+    Tile {
+        request: MediaRequest,
+        said: String,
+        data: Value,
+    },
+    ClearBackdrop,
+    VideoLevel(u8),
+}
+
+/// What a plan was found against.
+#[derive(Clone, Debug, PartialEq)]
+enum Against {
+    /// Nothing: it does the same whatever is there.
+    Nothing,
+    /// The Audio tab's playlists and switches.
+    Library(Box<Library>),
+    /// The track the player has, and whether it is paused: the player's own state, or the
+    /// tab's copy of it (`audio_playing`), as the row reads it.
+    Player(Option<Uuid>, bool),
+    Playing(Option<Uuid>),
+    /// The volume, and the one a mute comes back to.
+    Volume(f32, Option<f32>),
+    MediaPlaylists(Vec<crate::media::Playlist>),
+    /// The media bin.
+    Bin(Vec<MediaItem>),
+    /// The bin's items by their ids, and the one behind the words.
+    Shown(Vec<Uuid>, Option<usize>),
+}
+
+impl Against {
+    /// The same thing as it is now.
+    fn now(&self, seen: &Seen) -> Against {
+        let state = seen.state;
+        match self {
+            Against::Nothing => Against::Nothing,
+            Against::Library(_) => {
+                state.map_or(Against::Nothing, |state| Against::Library(Box::new(state.audio.clone())))
+            }
+            Against::Player(..) => Against::Player(seen.playing.track, seen.playing.paused),
+            Against::Playing(_) => Against::Playing(state.and_then(|state| state.audio_playing.track)),
+            Against::Volume(..) => {
+                state.map_or(Against::Nothing, |state| Against::Volume(state.audio_volume, state.audio_muted_from))
+            }
+            Against::MediaPlaylists(_) => {
+                state.map_or(Against::Nothing, |state| Against::MediaPlaylists(state.media_playlists.clone()))
+            }
+            Against::Bin(_) => Against::Bin(seen.bin.to_vec()),
+            Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+        }
+    }
+
+    /// Its refusal when it has moved since (`changed`), naming what moved (`data.moved`).
+    fn moved(&self, seen: &Seen) -> Option<Refusal> {
+        if self.now(seen) == *self {
+            return None;
+        }
+        let (part, what) = match self {
+            Against::Nothing => return None,
+            Against::Library(_) => ("audio", t("control.plan.media.moved_audio", "The Audio tab")),
+            Against::Player(..) | Against::Playing(_) => {
+                ("track", t("control.plan.media.moved_track", "The track playing"))
+            }
+            Against::Volume(..) => ("volume", t("control.plan.media.moved_volume", "The audio's volume")),
+            Against::MediaPlaylists(_) => {
+                ("media_playlists", t("control.plan.media.moved_playlists", "The media playlists"))
+            }
+            Against::Bin(_) | Against::Shown(..) => ("media", t("control.plan.media.moved_bin", "The media bin")),
+        };
+        let text = tf(
+            "control.plan.moved",
+            "{what} changed since this was planned, so nothing was done. Look again, then try once more.",
+            &[("what", what)],
+        );
+        let mut reply = Reply::refused(Code::Changed, text);
+        reply.put("moved", json!([part]));
+        Some(Refusal(reply))
+    }
+}
+
+/// What a media plan reads: the window's state, the media bin and what it shows, the audio
+/// player's own state, and whether the command may open a folder on the computer.
+pub(crate) struct Seen<'a> {
+    state: Option<&'a HomeState>,
+    bin: &'a [MediaItem],
+    live: Option<usize>,
+    /// The player's own state (`Player::playing`), not the tab's copy, which is brought up to
+    /// date only each tick: a second `audio pause on` sent at once is told "already".
+    playing: Playing,
+    /// Refused while a remote page's or an assistant's command runs (`App::only_at_the_computer`).
+    here: Result<(), String>,
+}
+
+impl<'a> Seen<'a> {
+    fn of(app: &'a crate::App) -> Seen<'a> {
+        Seen {
+            state: app.running.as_ref().map(|running| &running.home_state),
+            bin: app.show.media(),
+            live: app.show.live_media(),
+            playing: app.player.playing(),
+            here: app.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder),
+        }
+    }
+
+    fn ready(&self) -> Result<&'a HomeState, String> {
+        self.state.ok_or_else(|| "The app isn't ready.".to_owned())
+    }
+}
+
+fn planned(change: Change, against: Against, words: String, data: Value) -> Planned {
+    Planned { change, against, words, data }
+}
+
+/// Nothing changes, as the reply says.
+fn same(said: String, data: Option<Value>, against: Against) -> Planned {
+    let mut shown = json!({ "does": "nothing" });
+    if let (Some(fields), Some(more)) = (shown.as_object_mut(), data.as_ref().and_then(Value::as_object)) {
+        fields.extend(more.clone());
+    }
+    let words = t("control.plan.media.nothing", "Change nothing: it is so already.").to_owned();
+    planned(Change::Same { said, data }, against, words, shown)
+}
+
+/// A bin item, for a plan's data.
+fn item_json(bin: &[MediaItem], at: usize) -> Value {
+    bin.get(at).map_or(Value::Null, |item| json!({ "number": at + 1, "name": item.name, "id": item.id }))
+}
+
+/// `data.changed` for items taken out of the bin, by their places before.
+fn removed_from_bin(places: &[usize], items: &[(Uuid, String)]) -> Vec<Value> {
+    places
+        .iter()
+        .zip(items)
+        .map(
+            |(place, (id, name))| json!({ "kind": "media", "id": id, "name": name, "was": place + 1, "removed": true }),
+        )
+        .collect()
+}
+
+/// `words … to MORE` split at the last `to`, both sides with words.
+fn split_at_to(words: &[String]) -> Option<(String, String)> {
+    let at = words.iter().rposition(|w| w.eq_ignore_ascii_case("to"))?;
+    let (before, after) = (words[..at].join(" "), words[at + 1..].join(" "));
+    (!before.trim().is_empty() && !after.trim().is_empty()).then_some((before, after))
+}
+
+/// The plan for a media command's words, read as their handler reads them (`args`, from the
+/// command's first word); `None` for words whose handler isn't on plan and apply.
+pub(crate) fn plan_words(seen: &Seen, args: &[String]) -> Option<Result<Planned, String>> {
+    let lower = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
+    let (first, second, third) = (lower(0), lower(1), lower(2));
+    Some(match (first.as_str(), second.as_str()) {
+        ("audio", "pause" | "stop" | "seek" | "mute" | "volume") => player_plan(seen, &second, args),
+        ("audio", "shuffle" | "through" | "loop" | "crossfade") => switch_plan(seen, &second, &args[2..]),
+        ("audio", "playlist") if matches!(third.as_str(), "new" | "delete" | "use" | "rename") => {
+            audio_playlist_plan(seen, &third, &args[3..])
+        }
+        ("audio", "track") if matches!(third.as_str(), "move" | "rename" | "remove") => {
+            track_plan(seen, &third, &args[3..])
+        }
+        (
+            "media-playlist",
+            "new" | "add" | "remove" | "off" | "on" | "seconds" | "item-seconds" | "follow" | "delete",
+        ) => media_playlist_plan(seen, &second, &args[2..]),
+        ("media-playlist", "stop") => Ok(planned(
+            Change::StopMediaPlaylist,
+            Against::Nothing,
+            t("control.plan.media.playlist_stop", "Stop the media playlist.").to_owned(),
+            json!({ "does": "stop" }),
+        )),
+        ("media", "next" | "previous" | "prev" | "back") => step_plan(seen, second == "next"),
+        ("media", "set") => look_plan(seen, &args[2..]),
+        ("media", "move") => move_plan(seen, &args[2..]),
+        ("media", "delete") => delete_plan(seen, args),
+        ("media", "input") if third == "rename" && args.len() > 3 => rename_tile_plan(seen, &args[3..]),
+        ("media", "input") if third == "mute" && args.len() >= 5 => mute_tile_plan(seen, &args[3..]),
+        // Too few words for either: their handler's usage line, as for any other `media input`.
+        ("media", "input") if matches!(third.as_str(), "rename" | "mute") => {
+            Err(crate::control::INPUT_USAGE.to_owned())
+        }
+        ("backdrop", "clear" | "remove" | "none") => Ok(planned(
+            Change::ClearBackdrop,
+            Against::Nothing,
+            t(
+                "control.plan.media.backdrop_clear",
+                "Take the backdrop off: the screens are black when nothing is showing.",
+            )
+            .to_owned(),
+            json!({ "does": "clear_backdrop", "backdrop": seen.state.is_some_and(|state| state.backdrop.is_some()) }),
+        )),
+        ("video", "level") => return level_plan(args),
+        _ => return None,
+    })
+}
+
+/// `audio pause [on|off]`, `stop`, `seek TIME`, `mute on|off` and `volume N`.
+fn player_plan(seen: &Seen, word: &str, args: &[String]) -> Result<Planned, String> {
+    let state = seen.ready()?;
+    Ok(match word {
+        // Bare, the window's play/pause button; `on` and `off` say which, as a switch flipped
+        // to what it already is changes nothing.
+        "pause" if args.len() == 2 => planned(
+            Change::Player {
+                request: AudioRequest::TogglePause,
+                said: "Paused the audio, or played it on if it was paused.".to_owned(),
+            },
+            Against::Nothing,
+            t("control.plan.media.pause_toggle", "Pause the audio, or play it on if it is paused.").to_owned(),
+            json!({ "does": "pause_toggle" }),
+        ),
+        "pause" => {
+            let pause = match args.get(2).map(|word| word.to_lowercase()).as_deref() {
+                Some("on") if args.len() == 3 => true,
+                Some("off") if args.len() == 3 => false,
+                _ => return Err("audio pause [on|off]".to_owned()),
+            };
+            let playing = seen.playing;
+            let id = playing.track.ok_or("No track is playing or paused.")?;
+            let name = state.audio.track(id).map_or_else(|| "The audio".to_owned(), |track| track.name.clone());
+            let data = json!({ "track": name, "paused": playing.paused });
+            let against = Against::Player(playing.track, playing.paused);
+            match (pause, playing.paused) {
+                (true, true) => same(format!("{name} is paused already."), Some(data), against),
+                (false, false) => same(format!("{name} is playing already."), Some(data), against),
+                (true, false) => planned(
+                    Change::Player { request: AudioRequest::TogglePause, said: format!("Paused {name}.") },
+                    against,
+                    tf("control.plan.media.pause", "Pause {track}.", &[("track", &name)]),
+                    json!({ "does": "pause", "track": name }),
+                ),
+                (false, true) => planned(
+                    Change::Player { request: AudioRequest::TogglePause, said: format!("Playing {name} on.") },
+                    against,
+                    tf("control.plan.media.play_on", "Play {track} on.", &[("track", &name)]),
+                    json!({ "does": "play_on", "track": name }),
+                ),
+            }
+        }
+        "stop" => planned(
+            Change::Player { request: AudioRequest::Stop, said: "Stopped the audio.".to_owned() },
+            Against::Nothing,
+            t("control.plan.media.stop", "Stop the audio.").to_owned(),
+            json!({ "does": "stop" }),
+        ),
+        "seek" => {
+            let playing = state.audio_playing;
+            let id = playing.track.ok_or("No track is playing or paused.")?;
+            let typed = args.get(2..).map(|words| words.join(" ")).unwrap_or_default();
+            if typed.trim().is_empty() {
+                return Err("audio seek TIME   (1:23, 83 for seconds, +15 or -15)".to_owned());
+            }
+            let to = crate::audio::seek_to(&typed, playing.position, playing.length)?;
+            let name = state.audio.track(id).map_or_else(String::new, |track| track.name.clone());
+            let of = playing.length.map_or_else(String::new, |length| format!(" of {}", crate::audio::clock(length)));
+            let at = crate::audio::clock(to);
+            planned(
+                Change::Player { request: AudioRequest::Seek(to), said: format!("{name}: at {at}{of}.") },
+                Against::Playing(playing.track),
+                tf("control.plan.media.seek", "Move {track} to {at}.", &[("track", &name), ("at", &at)]),
+                json!({ "does": "seek", "track": name, "seconds": to.as_secs_f64() }),
+            )
+        }
+        "mute" => {
+            let against = Against::Volume(state.audio_volume, state.audio_muted_from);
+            let level = |volume: f32| (volume * 100.0).round();
+            let (on, said, already) = match args.get(2).map(String::as_str) {
+                Some("on") if state.audio_volume == 0.0 => (true, "The audio is muted already.".to_owned(), true),
+                Some("on") => (true, "Muted the audio.".to_owned(), false),
+                Some("off") if state.audio_volume > 0.0 => (false, "The audio isn't muted.".to_owned(), true),
+                Some("off") => {
+                    let back = level(state.audio_muted_from.unwrap_or(1.0));
+                    (false, format!("The audio is back, at volume {back}."), false)
+                }
+                _ => return Err("audio mute on|off".to_owned()),
+            };
+            let words = match (on, already) {
+                (_, true) => t("control.plan.media.nothing", "Change nothing: it is so already.").to_owned(),
+                (true, false) => t("control.plan.media.mute", "Mute the audio.").to_owned(),
+                (false, false) => tf(
+                    "control.plan.media.unmute",
+                    "Bring the audio back, at volume {level}.",
+                    &[("level", &level(state.audio_muted_from.unwrap_or(1.0)).to_string())],
+                ),
+            };
+            // A mute asked for when it is so already is still given to the player, as always.
+            planned(
+                Change::Player { request: AudioRequest::Mute(on), said },
+                against,
+                words,
+                json!({ "does": "mute", "on": on, "already": already }),
+            )
+        }
+        _ => {
+            let level: f32 = args.get(2).and_then(|w| w.parse().ok()).ok_or("audio volume 0-100")?;
+            if !(0.0..=100.0).contains(&level) {
+                return Err(format!("The volume goes from 0 to 100, not {level}."));
+            }
+            planned(
+                Change::Player { request: AudioRequest::Volume(level / 100.0), said: format!("Volume {level}.") },
+                Against::Nothing,
+                tf("control.plan.media.volume", "Set the audio's volume to {level}.", &[("level", &level.to_string())]),
+                json!({ "does": "volume", "level": level }),
+            )
+        }
+    })
+}
+
+/// `audio shuffle|through|loop on|off` and `audio crossfade SECONDS`.
+fn switch_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
+    if word == "crossfade" {
+        let seconds = words
+            .first()
+            .and_then(|w| w.trim_end_matches('s').parse::<f32>().ok())
+            .filter(|s| (0.0..=12.0).contains(s))
+            .ok_or("audio crossfade SECONDS   (0 to 12)")?;
+        let (said, plan_words) = if seconds == 0.0 {
+            (
+                "No crossfade: each track starts as the one before ends.".to_owned(),
+                t(
+                    "control.plan.media.crossfade_off",
+                    "Fade no track into the next: each starts as the one before ends.",
+                )
+                .to_owned(),
+            )
+        } else {
+            (
+                format!("The next track fades in over the last {seconds} s of the one before."),
+                tf(
+                    "control.plan.media.crossfade",
+                    "Fade each track into the next over {seconds} s.",
+                    &[("seconds", &seconds.to_string())],
+                ),
+            )
+        };
+        let data = json!({ "does": "crossfade", "seconds": seconds });
+        // Before the app is ready, said and nothing changed, as always.
+        let Some(state) = seen.state else {
+            return Ok(planned(Change::Same { said, data: None }, Against::Nothing, plan_words, data));
+        };
+        let mut library = state.audio.clone();
+        library.crossfade = seconds;
+        let against = Against::Library(Box::new(state.audio.clone()));
+        return Ok(planned(Change::Library { library: Box::new(library), said }, against, plan_words, data));
+    }
+    let on = match words.first().map(|w| w.to_lowercase()).as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err(format!("audio {word} on|off")),
+    };
+    let state = seen.ready()?;
+    let mut library = state.audio.clone();
+    let said = match word {
+        "shuffle" => {
+            library.shuffle = on;
+            if on {
+                "Tracks play in a random order, each once before any plays again."
+            } else {
+                "Tracks play in order."
+            }
+        }
+        "loop" => {
+            library.looping = on;
+            match (on, library.through) {
+                (true, true) => "The playlist goes round: after the last track, the first plays again.",
+                (true, false) => {
+                    "The track playing plays again at its end (Play through is off, so it doesn't go on to the next)."
+                }
+                (false, true) => "The audio stops after the last track.",
+                (false, false) => "Each track stops at its end.",
+            }
+        }
+        _ => {
+            library.through = on;
+            match (on, library.looping) {
+                (true, true) => "After a track, the next one plays, and after the last, the first.",
+                (true, false) => "After a track, the next one plays, up to the last.",
+                (false, true) => "Each track plays again at its end (Loop is on).",
+                (false, false) => "Each track stops at its end.",
+            }
+        }
+    };
+    let plan_words = match (word, on) {
+        ("shuffle", true) => t("control.plan.media.shuffle_on", "Play the tracks in a random order."),
+        ("shuffle", false) => t("control.plan.media.shuffle_off", "Play the tracks in order."),
+        ("loop", true) => t("control.plan.media.loop_on", "Turn Loop on in the Audio tab."),
+        ("loop", false) => t("control.plan.media.loop_off", "Turn Loop off in the Audio tab."),
+        (_, true) => t("control.plan.media.through_on", "Turn Play through on in the Audio tab."),
+        (_, false) => t("control.plan.media.through_off", "Turn Play through off in the Audio tab."),
+    };
+    Ok(planned(
+        Change::Library { library: Box::new(library), said: said.to_owned() },
+        Against::Library(Box::new(state.audio.clone())),
+        plan_words.to_owned(),
+        json!({ "does": word, "on": on }),
+    ))
+}
+
+/// `audio playlist new NAME | delete NAME | use NAME | rename NAME to NEW`.
+fn audio_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
+    let usage = "audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW";
+    let state = seen.ready()?;
+    let names: Vec<String> = state.audio.playlists.iter().map(|playlist| playlist.name.clone()).collect();
+    let ids: Vec<Uuid> = state.audio.playlists.iter().map(|playlist| playlist.id).collect();
+    let against = Against::Library(Box::new(state.audio.clone()));
+    let named = |at: usize| json!({ "number": at + 1, "name": names[at], "id": ids[at] });
+    let mut library = state.audio.clone();
+    Ok(match word {
+        "new" => {
+            let name = words.join(" ");
+            if name.trim().is_empty() {
+                return Err(usage.to_owned());
+            }
+            let name = name.trim().to_owned();
+            if names.iter().any(|other| other.eq_ignore_ascii_case(&name)) {
+                return Err(format!("There is an audio playlist called {name} already."));
+            }
+            let plan_words =
+                tf("control.plan.media.audio_playlist_new", "Make the audio playlist {name}.", &[("name", &name)]);
+            let data = json!({ "does": "new", "name": name });
+            planned(Change::NewAudioPlaylist { name }, against, plan_words, data)
+        }
+        // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
+        "delete" => {
+            let name: Vec<String> = words.iter().filter(|word| *word != "--yes").cloned().collect();
+            let at = find_by_id("audio playlist", &names, &ids, &name.join(" "))?;
+            if names.len() <= 1 {
+                return Err(format!("{} is the only audio playlist; there is always one.", names[at]));
+            }
+            planned(
+                Change::DeleteAudioPlaylist { at, name: names[at].clone() },
+                against,
+                tf(
+                    "control.plan.media.audio_playlist_delete",
+                    "Delete the audio playlist {name}; its sound files stay.",
+                    &[("name", &names[at])],
+                ),
+                json!({ "does": "delete", "audio_playlist": named(at) }),
+            )
+        }
+        "use" => {
+            let at = find_by_id("audio playlist", &names, &ids, &words.join(" "))?;
+            library.current = at;
+            planned(
+                Change::Library {
+                    library: Box::new(library),
+                    said: format!("The Audio tab shows {}; Add puts tracks there.", names[at]),
+                },
+                against,
+                tf(
+                    "control.plan.media.audio_playlist_use",
+                    "Show the audio playlist {name} in the Audio tab, where Add puts tracks.",
+                    &[("name", &names[at])],
+                ),
+                json!({ "does": "use", "audio_playlist": named(at) }),
+            )
+        }
+        _ => {
+            let (typed, new) = split_at_to(words).ok_or("audio playlist rename NAME to NEW")?;
+            let at = find_by_id("audio playlist", &names, &ids, &typed)?;
+            let new = new.trim().to_owned();
+            if names.iter().enumerate().any(|(other, name)| other != at && name.eq_ignore_ascii_case(&new)) {
+                return Err(format!("There is an audio playlist called {new} already."));
+            }
+            library.playlists[at].name = new.clone();
+            planned(
+                Change::Library {
+                    library: Box::new(library),
+                    said: format!("Renamed the audio playlist {} to {new}.", names[at]),
+                },
+                against,
+                tf(
+                    "control.plan.media.audio_playlist_rename",
+                    "Rename the audio playlist {name} to {new}.",
+                    &[("name", &names[at]), ("new", &new)],
+                ),
+                json!({ "does": "rename", "audio_playlist": named(at), "new": new }),
+            )
+        }
+    })
+}
+
+/// `audio track move TRACK to N`, `rename TRACK to NAME` and `remove TRACK`: a track of the
+/// playlist the Audio tab shows, dragged to another place, renamed, or taken out (the sound file
+/// stays; one playing plays on), as its rows do.
+fn track_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
+    let usage = "audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK";
+    let state = seen.ready()?;
+    let shown = state.audio.shown();
+    let list = shown.name.clone();
+    let names: Vec<String> = shown.tracks.iter().map(|track| track.name.clone()).collect();
+    let ids: Vec<Uuid> = shown.tracks.iter().map(|track| track.id).collect();
+    let found = |typed: &str| {
+        find_by_id("track", &names, &ids, typed).map_err(|problem| format!("{problem} The Audio tab shows {list}."))
+    };
+    let named = |at: usize| json!({ "number": at + 1, "name": names[at], "id": ids[at] });
+    let against = Against::Library(Box::new(state.audio.clone()));
+    let mut library = state.audio.clone();
+    Ok(match word {
+        "move" => {
+            let (typed, to) = split_at_to(words).ok_or(usage)?;
+            let from = found(&typed)?;
+            let place = to.trim().parse::<usize>().ok().filter(|place| (1..=names.len()).contains(place));
+            let place = place
+                .ok_or_else(|| format!("{list} has {} tracks; a track can go at 1 to {}.", names.len(), names.len()))?;
+            let tracks = &mut library.shown_mut().tracks;
+            let moved = tracks.remove(from);
+            tracks.insert(place - 1, moved);
+            planned(
+                Change::Library {
+                    library: Box::new(library),
+                    said: format!("Moved {} to place {place} in {list}.", names[from]),
+                },
+                against,
+                tf(
+                    "control.plan.media.track_move",
+                    "Move {track} to place {place} in {list}.",
+                    &[("track", &names[from]), ("place", &place.to_string()), ("list", &list)],
+                ),
+                json!({ "does": "move", "track": named(from), "place": place, "list": list }),
+            )
+        }
+        "rename" => {
+            let (typed, new) = split_at_to(words).ok_or(usage)?;
+            let at = found(&typed)?;
+            let new = new.trim().to_owned();
+            library.shown_mut().tracks[at].name = new.clone();
+            planned(
+                Change::Library {
+                    library: Box::new(library),
+                    said: format!("Renamed {} to {new} in {list}.", names[at]),
+                },
+                against,
+                tf(
+                    "control.plan.media.track_rename",
+                    "Rename {track} to {new} in {list}.",
+                    &[("track", &names[at]), ("new", &new), ("list", &list)],
+                ),
+                json!({ "does": "rename", "track": named(at), "new": new, "list": list }),
+            )
+        }
+        _ => {
+            let at = found(&words.join(" "))?;
+            planned(
+                Change::Player {
+                    request: AudioRequest::Remove(ids[at]),
+                    said: format!("Took {} out of {list}; the sound file stays.", names[at]),
+                },
+                against,
+                tf(
+                    "control.plan.media.track_remove",
+                    "Take {track} out of {list}; its sound file stays.",
+                    &[("track", &names[at]), ("list", &list)],
+                ),
+                json!({ "does": "remove", "track": named(at), "list": list }),
+            )
+        }
+    })
+}
+
+/// A media playlist by its name or `#ID`, as `App::with_named` finds one.
+fn media_playlist_named(seen: &Seen, typed: &str) -> Result<usize, String> {
+    let state = seen.ready()?;
+    let names: Vec<String> = state.media_playlists.iter().map(|playlist| playlist.name.clone()).collect();
+    let ids: Vec<Uuid> = state.media_playlists.iter().map(|playlist| playlist.id).collect();
+    find_by_id("media playlist", &names, &ids, typed)
+}
+
+/// Bin items by their names, each with its file and name, as the media playlists name them.
+fn picked(seen: &Seen, items: &[String]) -> Result<Vec<(PathBuf, String)>, String> {
+    items
+        .iter()
+        .map(|typed| {
+            let at = find_media(seen.bin, typed)?;
+            Ok((seen.bin[at].path.clone(), seen.bin[at].name.clone()))
+        })
+        .collect()
+}
+
+/// `media-playlist new|add|remove|off|on|seconds|item-seconds|follow|delete …`.
+fn media_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
+    let split = crate::service_cli::split_at_word;
+    match word {
+        "new" => {
+            let name = words.join(" ");
+            if name.trim().is_empty() {
+                return Err("media-playlist new NAME".to_owned());
+            }
+            let state = seen.ready()?;
+            let name = name.trim().to_owned();
+            if state.media_playlists.iter().any(|playlist| playlist.name.eq_ignore_ascii_case(&name)) {
+                return Err(format!("There is a media playlist called {name} already."));
+            }
+            let plan_words =
+                tf("control.plan.media.playlist_new", "Make the media playlist {name}.", &[("name", &name)]);
+            let data = json!({ "does": "new", "name": name });
+            Ok(planned(
+                Change::NewMediaPlaylist { name },
+                Against::MediaPlaylists(state.media_playlists.clone()),
+                plan_words,
+                data,
+            ))
+        }
+        "add" | "remove" => {
+            let add = word == "add";
+            let keyword = if add { "to" } else { "from" };
+            match split(words, keyword) {
+                (items, Some(list)) if !items.is_empty() => items_plan(seen, items, &list, add),
+                _ => Err(format!(
+                    "media-playlist {word} ITEM… {keyword} PLAYLIST   (media bin items by name; quote names with spaces)"
+                )),
+            }
+        }
+        "off" | "on" => match split(words, "in") {
+            (items, Some(list)) if !items.is_empty() => switch_items_plan(seen, items, &list, word == "off"),
+            _ => Err(format!(
+                "media-playlist {word} ITEM… in PLAYLIST   (media bin items by name; quote names with spaces)"
+            )),
+        },
+        "seconds" => match words {
+            [name @ .., seconds] if !name.is_empty() => seconds_plan(seen, &name.join(" "), &[], seconds),
+            _ => Err("media-playlist seconds PLAYLIST N|usual   (how long it shows each picture)".to_owned()),
+        },
+        "item-seconds" => match words {
+            [rest @ .., seconds] => match split(rest, "in") {
+                (items, Some(list)) if !items.is_empty() => seconds_plan(seen, &list, items, seconds),
+                _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+            },
+            [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+        },
+        "follow" => match words {
+            [name @ .., folder] if !name.is_empty() => follow_plan(seen, &name.join(" "), folder),
+            _ => Err("media-playlist follow PLAYLIST FOLDER|off".to_owned()),
+        },
+        _ => {
+            let yes = words.iter().any(|word| word == "--yes");
+            let name: Vec<String> = words.iter().filter(|word| *word != "--yes").cloned().collect();
+            let at = media_playlist_named(seen, &name.join(" "))?;
+            let state = seen.ready()?;
+            let playlist = &state.media_playlists[at];
+            Ok(planned(
+                Change::DeleteMediaPlaylist { at, name: playlist.name.clone(), yes },
+                Against::MediaPlaylists(state.media_playlists.clone()),
+                tf(
+                    "control.plan.media.playlist_delete",
+                    "Delete the media playlist {name}; its pictures and videos stay in the bin.",
+                    &[("name", &playlist.name)],
+                ),
+                json!({
+                    "does": "delete",
+                    "media_playlist": { "number": at + 1, "name": playlist.name, "id": playlist.id },
+                    "yes": yes,
+                }),
+            ))
+        }
+    }
+}
+
+/// A media playlist changed, as it would be: its plan.
+fn playlist_planned(
+    state: &HomeState,
+    at: usize,
+    playlist: crate::media::Playlist,
+    said: String,
+    (plan_words, data): (String, Value),
+) -> Planned {
+    let mut data = data;
+    let was = &state.media_playlists[at];
+    data["media_playlist"] = json!({ "number": at + 1, "name": was.name, "id": was.id });
+    let follows = playlist.folder.is_some() && playlist.folder != was.folder;
+    planned(
+        Change::MediaPlaylist { at, playlist: Box::new(playlist), said, follows },
+        Against::MediaPlaylists(state.media_playlists.clone()),
+        plan_words,
+        data,
+    )
+}
+
+/// `media-playlist add|remove ITEM… to|from NAME`.
+fn items_plan(seen: &Seen, items: &[String], list: &str, add: bool) -> Result<Planned, String> {
+    let at = media_playlist_named(seen, list)?;
+    let picked = picked(seen, items)?;
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let mut done = Vec::new();
+    for (path, name) in picked {
+        if playlist.has(&path) != add {
+            playlist.toggle(&path);
+            done.push(name);
+        }
+    }
+    let list = playlist.name.clone();
+    if done.is_empty() {
+        return Err(format!(
+            "Nothing changed: {}.",
+            if add { format!("in {list} already") } else { format!("not in {list}") }
+        ));
+    }
+    let names = done.join(", ");
+    let (said, plan_words) = if add {
+        (
+            format!("Added to {list}: {names}."),
+            tf(
+                "control.plan.media.playlist_add",
+                "Add to the media playlist {list}: {items}.",
+                &[("list", &list), ("items", &names)],
+            ),
+        )
+    } else {
+        (
+            format!("Took out of {list}: {names}."),
+            tf(
+                "control.plan.media.playlist_remove",
+                "Take out of the media playlist {list}: {items}.",
+                &[("list", &list), ("items", &names)],
+            ),
+        )
+    };
+    let data = json!({ "does": if add { "add" } else { "remove" }, "items": done });
+    Ok(playlist_planned(state, at, playlist, said, (plan_words, data)))
+}
+
+/// `media-playlist off|on ITEM… in NAME`: items of it switched off (passed over when it plays,
+/// and still in it) or on again.
+fn switch_items_plan(seen: &Seen, items: &[String], list: &str, off: bool) -> Result<Planned, String> {
+    let at = media_playlist_named(seen, list)?;
+    let picked = picked(seen, items)?;
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let list = playlist.name.clone();
+    if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
+        return Err(format!("{name} isn't in the media playlist {list}."));
+    }
+    let done: Vec<String> =
+        picked.into_iter().filter(|(path, _)| playlist.set_off(path, off)).map(|(_, name)| name).collect();
+    if done.is_empty() {
+        return Err(format!("Nothing changed: {} in {list} already.", if off { "off" } else { "on" }));
+    }
+    let names = done.join(", ");
+    let (said, plan_words) = if off {
+        (
+            format!("Off in {list} (passed over when it plays): {names}."),
+            tf(
+                "control.plan.media.playlist_off",
+                "Switch off in the media playlist {list}: {items}.",
+                &[("list", &list), ("items", &names)],
+            ),
+        )
+    } else {
+        (
+            format!("On again in {list}: {names}."),
+            tf(
+                "control.plan.media.playlist_on",
+                "Switch on again in the media playlist {list}: {items}.",
+                &[("list", &list), ("items", &names)],
+            ),
+        )
+    };
+    let data = json!({ "does": if off { "off" } else { "on" }, "items": done });
+    Ok(playlist_planned(state, at, playlist, said, (plan_words, data)))
+}
+
+/// `media-playlist seconds NAME N|usual` (how long the playlist shows each picture) and
+/// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures and videos with a time of
+/// their own; `usual` gives a picture the playlist's time again and has a video play to its end).
+fn seconds_plan(seen: &Seen, list: &str, items: &[String], typed: &str) -> Result<Planned, String> {
+    let longest = crate::media::LONGEST_PICTURE;
+    let seconds = match typed.parse::<u32>() {
+        _ if typed.eq_ignore_ascii_case("usual") => None,
+        Ok(seconds) if (1..=longest).contains(&seconds) => Some(seconds),
+        _ => {
+            return Err(format!(
+                "An item's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
+            ));
+        }
+    };
+    let at = media_playlist_named(seen, list)?;
+    let picked = picked(seen, items)?;
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let list = playlist.name.clone();
+    if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
+        return Err(format!("{name} isn't in the media playlist {list}."));
+    }
+    if picked.is_empty() {
+        playlist.seconds = seconds;
+        let shown = seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+        let said = format!("{list} shows each picture for {shown} seconds.");
+        let plan_words = tf(
+            "control.plan.media.playlist_seconds",
+            "Have the media playlist {list} show each picture for {seconds} seconds.",
+            &[("list", &list), ("seconds", &shown.to_string())],
+        );
+        let data = json!({ "does": "seconds", "seconds": seconds });
+        return Ok(playlist_planned(state, at, playlist, said, (plan_words, data)));
+    }
+    let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+    let names = |video: bool| -> Vec<String> {
+        let of_kind = picked.iter().filter(|(path, _)| crate::media::is_video(path) == video);
+        of_kind.map(|(_, name)| name.clone()).collect()
+    };
+    let (pictures, videos) = (names(false), names(true));
+    for (path, _) in &picked {
+        playlist.set_own_seconds(path, seconds);
+    }
+    // Said for each kind picked: a video's time is the most it is shown.
+    let mut said = Vec::new();
+    match seconds {
+        Some(seconds) => {
+            if !pictures.is_empty() {
+                said.push(format!("In {list}, shown for {seconds} seconds: {}.", pictures.join(", ")));
+            }
+            if !videos.is_empty() {
+                let names = videos.join(", ");
+                said.push(format!(
+                    "In {list}, shown for {seconds} seconds, or to its end if that comes first: {names}."
+                ));
+            }
+        }
+        None => {
+            if !pictures.is_empty() {
+                let names = pictures.join(", ");
+                said.push(format!("In {list}, shown for the playlist's {usual} seconds again: {names}."));
+            }
+            if !videos.is_empty() {
+                said.push(format!("In {list}, played to its end again: {}.", videos.join(", ")));
+            }
+        }
+    }
+    let all: Vec<String> = picked.iter().map(|(_, name)| name.clone()).collect();
+    let plan_words = match seconds {
+        Some(seconds) => tf(
+            "control.plan.media.item_seconds",
+            "In the media playlist {list}, show for {seconds} seconds: {items}.",
+            &[("list", &list), ("seconds", &seconds.to_string()), ("items", &all.join(", "))],
+        ),
+        None => tf(
+            "control.plan.media.item_seconds_usual",
+            "In the media playlist {list}, give back their usual time: {items}.",
+            &[("list", &list), ("items", &all.join(", "))],
+        ),
+    };
+    let data = json!({ "does": "item_seconds", "seconds": seconds, "items": all });
+    Ok(playlist_planned(state, at, playlist, said.join(" "), (plan_words, data)))
+}
+
+/// `media-playlist follow NAME FOLDER|off`.
+fn follow_plan(seen: &Seen, name: &str, folder: &str) -> Result<Planned, String> {
+    let at = media_playlist_named(seen, name)?;
+    let following = if folder.eq_ignore_ascii_case("off") {
+        None
+    } else {
+        seen.here.clone()?;
+        let path = PathBuf::from(folder);
+        // Whether it is a folder; nothing in it is read until it is followed.
+        if !path.is_dir() {
+            return Err(format!("There is no folder {folder}."));
+        }
+        Some(path)
+    };
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let list = playlist.name.clone();
+    playlist.folder = following.clone();
+    let (said, plan_words) = match &following {
+        Some(path) => {
+            let folder =
+                path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+            (
+                format!("{list} follows {folder}: its pictures and videos come and go with the folder's."),
+                tf(
+                    "control.plan.media.playlist_follow",
+                    "Have the media playlist {list} follow the folder {folder}.",
+                    &[("list", &list), ("folder", &folder)],
+                ),
+            )
+        }
+        None => (
+            format!("{list} no longer follows a folder."),
+            tf(
+                "control.plan.media.playlist_follow_off",
+                "Have the media playlist {list} follow no folder.",
+                &[("list", &list)],
+            ),
+        ),
+    };
+    let data = json!({ "does": "follow", "folder": following });
+    let mut planned = playlist_planned(state, at, playlist, said, (plan_words, data));
+    // Followed again, its folder is read again at once, as always.
+    if let Change::MediaPlaylist { follows, .. } = &mut planned.change {
+        *follows = following.is_some();
+    }
+    Ok(planned)
+}
+
+/// `media next|previous`: the next or previous picture or video in the media bin behind the
+/// words.
+fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
+    let count = seen.bin.len();
+    if count == 0 {
+        return Err("The media bin is empty.".to_owned());
+    }
+    let to = match seen.live {
+        Some(at) if forward => (at + 1) % count,
+        Some(at) => (at + count - 1) % count,
+        None => 0,
+    };
+    let name = &seen.bin[to].name;
+    Ok(planned(
+        Change::StepBin { to, said: format!("Showing {name} behind the words.") },
+        Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+        tf("control.plan.media.show", "Show {item} behind the words.", &[("item", name)]),
+        json!({ "does": "show", "item": item_json(seen.bin, to) }),
+    ))
+}
+
+/// `media set ITEM scaling=fit|fill|stretch loop=on|off`: how a picture or video fills the
+/// screen.
+fn look_plan(seen: &Seen, words: &[String]) -> Result<Planned, String> {
+    let usage = "media set ITEM scaling=fit|fill|stretch loop=on|off";
+    let settings: Vec<&String> = words.iter().filter(|w| w.contains('=')).collect();
+    let name: Vec<&String> = words.iter().filter(|w| !w.contains('=')).collect();
+    if settings.is_empty() || name.is_empty() {
+        return Err(usage.to_owned());
+    }
+    let at = find_media(seen.bin, &name.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "))?;
+    let item = &seen.bin[at];
+    let (mut fit, mut looping) = (item.fit, item.looping);
+    let video = crate::media::is_video(&item.path);
+    for setting in &settings {
+        let (key, value) = setting.split_once('=').unwrap_or_default();
+        match key.to_lowercase().as_str() {
+            "scaling" | "fit" => {
+                fit = match value.to_lowercase().as_str() {
+                    "fit" => ImageFit::Fit,
+                    "fill" => ImageFit::Fill,
+                    "stretch" => ImageFit::Stretch,
+                    other => return Err(format!("scaling is fit, fill or stretch, not {other}.")),
+                }
+            }
+            "loop" if !video => return Err(format!("{} is a picture: loop is for videos.", item.name)),
+            "loop" => looping = crate::show_cli::on_off(Some(&value.to_owned()))?,
+            other => return Err(format!("{other} isn't a media setting: scaling, loop.")),
+        }
+    }
+    let (scaling, word) = match fit {
+        ImageFit::Fit => ("fitted inside the screen", "fit"),
+        ImageFit::Fill => ("filling the screen", "fill"),
+        ImageFit::Stretch => ("stretched to the screen", "stretch"),
+    };
+    let said = if video {
+        format!("{}: {scaling}, {}.", item.name, if looping { "looping" } else { "not looping" })
+    } else {
+        format!("{}: {scaling}.", item.name)
+    };
+    let mut set = vec![format!("scaling={word}")];
+    if video {
+        set.push(format!("loop={}", if looping { "on" } else { "off" }));
+    }
+    Ok(planned(
+        Change::Look { at, fit, looping, said },
+        Against::Bin(seen.bin.to_vec()),
+        tf(
+            "control.plan.media.look",
+            "Set how {item} fills the screen: {settings}.",
+            &[("item", &item.name), ("settings", &set.join(", "))],
+        ),
+        json!({ "does": "look", "item": item_json(seen.bin, at), "scaling": word, "loop": video.then_some(looping) }),
+    ))
+}
+
+/// `media move ITEM earlier|later | media move ITEM to N`: the bin's own order, which All Media
+/// shows: one place left or right, as the tile's menu moves it, or to a place by its number.
+fn move_plan(seen: &Seen, words: &[String]) -> Result<Planned, String> {
+    const USAGE: &str = "media move ITEM earlier|later | media move ITEM to N";
+    let count = seen.bin.len();
+    // The item, the slot the bin's move takes, and its place after, from 1.
+    let (at, slot, place) = match words {
+        [item @ .., to, place] if to.eq_ignore_ascii_case("to") && !item.is_empty() => {
+            let at = find_media(seen.bin, &item.join(" "))?;
+            let place: usize = place.parse().map_err(|_| USAGE.to_owned())?;
+            if !(1..=count).contains(&place) {
+                return Err(format!("The media bin has {count} items; there is no place {place}."));
+            }
+            // After the item now at that place when it is moving right.
+            (at, if place - 1 > at { place } else { place - 1 }, place)
+        }
+        [item @ .., way] if !item.is_empty() => {
+            let at = find_media(seen.bin, &item.join(" "))?;
+            let right = match way.to_lowercase().as_str() {
+                "left" | "earlier" => false,
+                "right" | "later" => true,
+                _ => return Err(USAGE.to_owned()),
+            };
+            match (right, at) {
+                (false, 0) => return Err(format!("{} is already first.", seen.bin[at].name)),
+                (true, at) if at + 1 == count => return Err(format!("{} is already last.", seen.bin[at].name)),
+                (false, at) => (at, at - 1, at),
+                (true, at) => (at, at + 2, at + 2),
+            }
+        }
+        _ => return Err(USAGE.to_owned()),
+    };
+    let item = &seen.bin[at];
+    Ok(planned(
+        Change::MoveInBin { at, slot, id: item.id, name: item.name.clone() },
+        Against::Bin(seen.bin.to_vec()),
+        tf(
+            "control.plan.media.move",
+            "Move {item} to place {place} in the media bin.",
+            &[("item", &item.name), ("place", &place.to_string())],
+        ),
+        json!({ "does": "move", "item": item_json(seen.bin, at), "place": place }),
+    ))
+}
+
+/// `media delete ITEM… [--yes]`: one, or several (`1,3,5`, `2-4`, `#ID`s), each found before
+/// anything goes.
+fn delete_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
+    let yes = args.iter().any(|w| w == "--yes");
+    let words: Vec<String> = args.get(2..).unwrap_or_default().iter().filter(|w| *w != "--yes").cloned().collect();
+    let several = super::ids::picks(&words).is_some_and(|picks| super::ids::names_several(&picks));
+    let places = find_media_many(seen.bin, &words)
+        .map_err(|problem| if several { format!("{problem} Nothing was deleted.") } else { problem })?;
+    let items: Vec<(Uuid, String)> = places.iter().map(|at| (seen.bin[*at].id, seen.bin[*at].name.clone())).collect();
+    let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
+    let plan_words = tf(
+        "control.plan.media.delete",
+        "Delete from the media bin: {items}. The files stay where they are.",
+        &[("items", &names.join(", "))],
+    );
+    let data = json!({
+        "does": "delete",
+        "items": places.iter().map(|at| item_json(seen.bin, *at)).collect::<Vec<_>>(),
+        "yes": yes,
+    });
+    Ok(planned(Change::DeleteFromBin { places, items, yes }, Against::Bin(seen.bin.to_vec()), plan_words, data))
+}
+
+/// The media bin's tile for a video input, by its name or number: refused for a picture or a
+/// video.
+pub(crate) fn input_tile(bin: &[MediaItem], typed: &str) -> Result<(Uuid, MediaItem), String> {
+    let at = find_media(bin, typed)?;
+    let item = bin[at].clone();
+    if item.ndi.is_none() {
+        return Err(format!(
+            "{} isn\u{2019}t a video input: media input works on the bin\u{2019}s input tiles.",
+            item.name
+        ));
+    }
+    Ok((item.id, item))
+}
+
+/// `media input rename ITEM [to NAME]`: the tile's name; left out, its input's own name again
+/// (as the rename field emptied).
+fn rename_tile_plan(seen: &Seen, words: &[String]) -> Result<Planned, String> {
+    let (item, name) = match words.iter().position(|word| word.eq_ignore_ascii_case("to")) {
+        Some(at) => (words[..at].join(" "), words[at + 1..].join(" ")),
+        None => (words.join(" "), String::new()),
+    };
+    let (id, item) = input_tile(seen.bin, &item)?;
+    let becomes = match name.trim() {
+        "" => item.ndi.as_ref().map(crate::media::NdiEntry::usual_name).unwrap_or_default(),
+        typed => typed.to_owned(),
+    };
+    let plan_words = if becomes == item.name {
+        t("control.plan.media.nothing", "Change nothing: it is so already.").to_owned()
+    } else {
+        tf("control.plan.media.tile_rename", "Rename {item} to {name}.", &[("item", &item.name), ("name", &becomes)])
+    };
+    let data = json!({ "does": "rename", "item": { "name": item.name, "id": id }, "name": becomes });
+    Ok(planned(Change::RenameTile { id, was: item.name, name }, Against::Bin(seen.bin.to_vec()), plan_words, data))
+}
+
+/// `media input mute ITEM on|off`: the input's sound, kept with its tile: whether it is heard
+/// when its input is up.
+fn mute_tile_plan(seen: &Seen, words: &[String]) -> Result<Planned, String> {
+    let muted = match words.last().map(|word| word.to_lowercase()).as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err(crate::control::INPUT_USAGE.to_owned()),
+    };
+    let (id, item) = input_tile(seen.bin, &words[..words.len() - 1].join(" "))?;
+    let data = json!({ "item": item.name, "id": id.to_string(), "muted": muted });
+    let said = |muted| if muted { "muted" } else { "heard" };
+    let against = Against::Bin(seen.bin.to_vec());
+    if item.ndi.as_ref().is_some_and(|ndi| ndi.muted == muted) {
+        return Ok(same(format!("{}\u{2019}s sound is {} already.", item.name, said(muted)), Some(data), against));
+    }
+    let plan_words = if muted {
+        tf("control.plan.media.tile_mute", "Mute {item}'s sound.", &[("item", &item.name)])
+    } else {
+        tf("control.plan.media.tile_unmute", "Let {item}'s sound be heard.", &[("item", &item.name)])
+    };
+    let said = format!("{}\u{2019}s sound is {} now.", item.name, said(muted));
+    let shown = json!({ "does": "mute", "item": { "name": item.name, "id": id }, "muted": muted });
+    Ok(planned(Change::Tile { request: MediaRequest::NdiMute(id, muted), said, data }, against, plan_words, shown))
+}
+
+/// `video level N`: every video's level, on either layer; `None` for `video level` alone, which
+/// reads it, and for every other `video` command.
+fn level_plan(args: &[String]) -> Option<Result<Planned, String>> {
+    let (args, layer) = match crate::show_cli::video_layer(args) {
+        Ok(found) => found,
+        Err(problem) => return Some(Err(problem)),
+    };
+    if layer.is_some() {
+        return Some(Err(
+            "The level is every video's, on either layer: video level [0-100], without --layer.".to_owned()
+        ));
+    }
+    let usage = "video level [0-100]";
+    Some(match args.as_slice() {
+        [_, _] => return None,
+        [_, _, typed] => typed
+            .trim_end_matches('%')
+            .parse::<u8>()
+            .ok()
+            .filter(|level| *level <= 100)
+            .ok_or_else(|| usage.to_owned())
+            .map(|level| {
+                planned(
+                    Change::VideoLevel(level),
+                    Against::Nothing,
+                    tf(
+                        "control.plan.media.video_level",
+                        "Set every video's level to {level}.",
+                        &[("level", &level.to_string())],
+                    ),
+                    json!({ "does": "video_level", "level": level }),
+                )
+            }),
+        _ => Err(usage.to_owned()),
+    })
+}
+
+impl crate::App {
+    /// A media plan carried out, as its handler always carried it out, and its reply.
+    pub(crate) fn media_carry_out(&mut self, change: Change) -> Result<Reply, String> {
+        match change {
+            Change::Library { library, said } => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.audio = *library;
+                state.audio_changed = true;
+                Ok(Reply::done(said))
+            }
+            Change::NewAudioPlaylist { name } => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.audio.playlists.push(crate::audio::Playlist::new(name.clone()));
+                state.audio_changed = true;
+                Ok(Reply::done(format!("Made the audio playlist {name}.")))
+            }
+            Change::DeleteAudioPlaylist { at, name } => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                if !state.delete_audio_playlist(at) {
+                    return Err(format!("{name} is the only audio playlist; there is always one."));
+                }
+                Ok(Reply::done(format!("Deleted the audio playlist {name}; the sound files stay.")))
+            }
+            Change::Player { request, said } => {
+                self.with_state(|state| state.audio_request = Some(request));
+                self.handle_audio();
+                Ok(Reply::done(said))
+            }
+            Change::Same { said, data: Some(data) } => Ok(Reply::with(said, data)),
+            Change::Same { said, data: None } => Ok(Reply::done(said)),
+            Change::NewMediaPlaylist { name } => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.media_playlists.push(crate::media::Playlist::new(name.clone()));
+                state.media_playlists_changed = true;
+                Ok(Reply::done(format!("Made the media playlist {name}.")))
+            }
+            Change::MediaPlaylist { at, playlist, said, follows } => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.media_playlists[at] = *playlist;
+                state.media_playlists_changed = true;
+                if follows {
+                    self.check_folders(true);
+                }
+                Ok(Reply::done(said))
+            }
+            Change::DeleteMediaPlaylist { at, name, yes } => {
+                if !yes {
+                    return Err(format!(
+                        "This deletes the media playlist {name} (its pictures and videos stay in the bin). Add --yes to do it."
+                    ));
+                }
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.media_playlists.remove(at);
+                state.media_playlists_changed = true;
+                Ok(Reply::done(format!("Deleted the media playlist {name}.")))
+            }
+            Change::StopMediaPlaylist => {
+                self.stop_media_playlist();
+                Ok(Reply::done("Stopped the media playlist."))
+            }
+            Change::StepBin { to, said } => {
+                self.apply(vec![sp_engine::Command::ShowMedia(to)]);
+                Ok(Reply::done(said))
+            }
+            Change::Look { at, fit, looping, said } => {
+                let changes = self.show.set_media_look(at, fit, looping);
+                if changes.media {
+                    self.refresh_output();
+                }
+                self.save_media_list();
+                Ok(Reply::done(said))
+            }
+            Change::MoveInBin { at, slot, id, name } => {
+                self.with_state(|state| state.media_request = Some(MediaRequest::Move(vec![at], slot)));
+                self.handle_media_request();
+                let names = self.media_names();
+                let place = self.show.media().iter().position(|media| media.id == id).map_or(0, |at| at + 1);
+                Ok(Reply::with(format!("{name} is now number {place} in the media bin."), json!(names)))
+            }
+            Change::DeleteFromBin { places, items, yes } => {
+                let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
+                if !yes {
+                    let name = match names.as_slice() {
+                        [one] => (*one).to_owned(),
+                        many => format!("{} items ({})", many.len(), many.join(", ")),
+                    };
+                    return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
+                }
+                self.with_state(|state| state.media_request = Some(MediaRequest::Delete(places.clone())));
+                self.handle_media_request();
+                let mut reply = Reply::done(match names.as_slice() {
+                    [one] => format!("Deleted {one} from the media bin (the file stays where it is)."),
+                    many => format!(
+                        "Deleted {} items from the media bin: {} (the files stay where they are).",
+                        many.len(),
+                        many.join(", ")
+                    ),
+                });
+                for entry in removed_from_bin(&places, &items) {
+                    reply.changed(entry);
+                }
+                Ok(reply)
+            }
+            Change::RenameTile { id, was, name } => {
+                self.with_state(|state| state.media_request = Some(MediaRequest::Rename(id, name)));
+                self.handle_media_request();
+                let name = self
+                    .show
+                    .media()
+                    .iter()
+                    .find(|kept| kept.id == id)
+                    .map(|kept| kept.name.clone())
+                    .unwrap_or_default();
+                let data = json!({ "item": name, "id": id.to_string() });
+                if name == was {
+                    return Ok(Reply::with(format!("The tile is called {name} already."), data));
+                }
+                Ok(Reply::with(format!("{was} is called {name} now."), data))
+            }
+            Change::Tile { request, said, data } => {
+                self.with_state(|state| state.media_request = Some(request));
+                self.handle_media_request();
+                Ok(Reply::with(said, data))
+            }
+            Change::ClearBackdrop => {
+                self.remove_backdrop();
+                Ok(Reply::with(crate::backdrop::removed_words().to_owned(), json!({ "backdrop": null })))
+            }
+            Change::VideoLevel(level) => {
+                self.with_state(|state| state.set_video_level(level));
+                self.handle_video_level();
+                Ok(Reply::with(format!("Every video's level is {level}."), json!({ "level": level })))
+            }
+        }
+    }
+
+    /// A media command's words carried out by plan and apply at once: for its handler, which is
+    /// sent words that are no row (`audio stop now`), so they answer as a row's do. `None` for
+    /// words whose handler isn't on plan and apply.
+    pub(crate) fn media_now(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
+        let planned = plan_words(&Seen::of(self), args)?;
+        Some(planned.and_then(|planned| self.media_carry_out(planned.change)))
+    }
+}
+
+fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
+    let word = parsed.words.first().map(|word| word.to_lowercase()).unwrap_or_default();
+    match plan_words(&Seen::of(app), &parsed.words) {
+        Some(Ok(planned)) => Ok(Plan { id: parsed.spec.id, step: Step::Media(planned) }),
+        Some(Err(text)) => Err(Refusal::of(text, &word)),
+        None => {
+            Err(Refusal(Reply::failed(format!("{} isn't one of the media rows on plan and apply.", parsed.spec.id))))
+        }
+    }
+}
+
+fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
+    let Step::Media(planned) = plan.step else {
+        return Err(Refusal(Reply::failed(format!("{} isn't one of the media rows.", plan.id))));
+    };
+    if let Some(refused) = planned.against.moved(&Seen::of(app)) {
+        return Err(refused);
+    }
+    // The command's first word, which its usage line starts with.
+    let word = plan.id.split('.').next().unwrap_or_default();
+    app.media_carry_out(planned.change).map_err(|text| Refusal::of(text, word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(typed: &[&str]) -> Vec<String> {
+        typed.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// A window's state with an audio playlist of two tracks and one more playlist, a media
+    /// playlist, and a bin of two pictures and an input tile.
+    struct Bench {
+        state: HomeState,
+        bin: Vec<MediaItem>,
+        live: Option<usize>,
+        playing: Playing,
+        here: Result<(), String>,
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            let mut state = HomeState::default();
+            let mut audio = crate::audio::Playlist::new("Audio".to_owned());
+            audio.tracks = vec![
+                crate::audio::Track::of(PathBuf::from("/sounds/Prelude.wav")),
+                crate::audio::Track::of(PathBuf::from("/sounds/Organ.wav")),
+            ];
+            state.audio.playlists = vec![audio, crate::audio::Playlist::new("Walk-in".to_owned())];
+            state.audio.current = 0;
+            state.audio_volume = 0.8;
+            let mut bin = vec![
+                MediaItem::new("Olive.png".to_owned(), PathBuf::from("/pictures/Olive.png")),
+                MediaItem::new("Sky.png".to_owned(), PathBuf::from("/pictures/Sky.png")),
+            ];
+            let mut tile = MediaItem::new("Lectern".to_owned(), PathBuf::from("ndi://lectern"));
+            tile.ndi = Some(sp_model::NdiMedia { source: Some("PC (Lectern)".to_owned()), ..Default::default() });
+            bin.push(tile);
+            let mut loop_list = crate::media::Playlist::new("Loop".to_owned());
+            loop_list.toggle(&bin[0].path);
+            state.media_playlists = vec![loop_list];
+            Bench { state, bin, live: None, playing: Playing::default(), here: Ok(()) }
+        }
+
+        fn seen(&self) -> Seen<'_> {
+            Seen {
+                state: Some(&self.state),
+                bin: &self.bin,
+                live: self.live,
+                playing: self.playing,
+                here: self.here.clone(),
+            }
+        }
+
+        fn plan(&self, typed: &[&str]) -> Result<Planned, String> {
+            plan_words(&self.seen(), &words(typed)).expect("a media row on plan and apply")
+        }
+
+        /// What a plan could change, to see it changed nothing.
+        fn kept(&self) -> String {
+            format!(
+                "{:?} {:?} {:?} {:?} {}",
+                self.state.audio, self.state.media_playlists, self.bin, self.live, self.state.audio_volume
+            )
+        }
+
+        /// A plan's change to the window's state carried out here, as `media_carry_out` makes it
+        /// for these changes: its reply's words.
+        fn carry_out(&mut self, change: Change) -> String {
+            match change {
+                Change::Library { library, said } => {
+                    self.state.audio = *library;
+                    said
+                }
+                Change::MediaPlaylist { at, playlist, said, .. } => {
+                    self.state.media_playlists[at] = *playlist;
+                    said
+                }
+                Change::Player { said, .. } | Change::Same { said, .. } | Change::StepBin { said, .. } => said,
+                other => panic!("not carried out on the bench: {other:?}"),
+            }
+        }
+    }
+
+    /// Each row's plan changes nothing and says what it would do; carried out, it changes just
+    /// that and answers in the words its handler always did.
+    #[test]
+    fn a_media_plan_changes_nothing_and_carried_out_does_what_it_said() {
+        let cases: &[(&[&str], &str, &str)] = &[
+            (
+                &["audio", "shuffle", "on"],
+                "Play the tracks in a random order.",
+                "Tracks play in a random order, each once before any plays again.",
+            ),
+            (&["audio", "through", "off"], "Turn Play through off in the Audio tab.", "Each track stops at its end."),
+            (
+                &["audio", "loop", "on"],
+                "Turn Loop on in the Audio tab.",
+                "The track playing plays again at its end (Play through is off, so it doesn't go on to the next).",
+            ),
+            (
+                &["audio", "crossfade", "2s"],
+                "Fade each track into the next over 2 s.",
+                "The next track fades in over the last 2 s of the one before.",
+            ),
+            (
+                &["audio", "playlist", "use", "Walk-in"],
+                "Show the audio playlist Walk-in in the Audio tab, where Add puts tracks.",
+                "The Audio tab shows Walk-in; Add puts tracks there.",
+            ),
+            (
+                &["audio", "playlist", "rename", "Walk-in", "to", "Gathering"],
+                "Rename the audio playlist Walk-in to Gathering.",
+                "Renamed the audio playlist Walk-in to Gathering.",
+            ),
+            (
+                &["audio", "track", "move", "Prelude", "to", "2"],
+                "Move Prelude to place 2 in Audio.",
+                "Moved Prelude to place 2 in Audio.",
+            ),
+            (
+                &["audio", "track", "rename", "Organ", "to", "Organ in G"],
+                "Rename Organ to Organ in G in Audio.",
+                "Renamed Organ to Organ in G in Audio.",
+            ),
+            (
+                &["audio", "track", "remove", "Organ"],
+                "Take Organ out of Audio; its sound file stays.",
+                "Took Organ out of Audio; the sound file stays.",
+            ),
+            (&["audio", "volume", "80"], "Set the audio's volume to 80.", "Volume 80."),
+            (&["audio", "mute", "on"], "Mute the audio.", "Muted the audio."),
+            (&["audio", "mute", "off"], "Change nothing: it is so already.", "The audio isn't muted."),
+            (&["audio", "stop"], "Stop the audio.", "Stopped the audio."),
+            (
+                &["media-playlist", "add", "Sky.png", "Olive.png", "Sky.png", "to", "Loop"],
+                "Add to the media playlist Loop: Sky.png.",
+                "Added to Loop: Sky.png.",
+            ),
+            (
+                &["media-playlist", "remove", "Olive.png", "from", "Loop"],
+                "Take out of the media playlist Loop: Olive.png.",
+                "Took out of Loop: Olive.png.",
+            ),
+            (
+                &["media-playlist", "off", "Olive.png", "in", "Loop"],
+                "Switch off in the media playlist Loop: Olive.png.",
+                "Off in Loop (passed over when it plays): Olive.png.",
+            ),
+            (
+                &["media-playlist", "seconds", "Loop", "10"],
+                "Have the media playlist Loop show each picture for 10 seconds.",
+                "Loop shows each picture for 10 seconds.",
+            ),
+            (
+                &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "5"],
+                "In the media playlist Loop, show for 5 seconds: Olive.png.",
+                "In Loop, shown for 5 seconds: Olive.png.",
+            ),
+            (
+                &["media-playlist", "follow", "Loop", "off"],
+                "Have the media playlist Loop follow no folder.",
+                "Loop no longer follows a folder.",
+            ),
+            (&["media", "next"], "Show Olive.png behind the words.", "Showing Olive.png behind the words."),
+            (&["media", "back"], "Show Olive.png behind the words.", "Showing Olive.png behind the words."),
+        ];
+        for (typed, plan_words, said) in cases {
+            let mut bench = Bench::new();
+            let before = bench.kept();
+            let planned = bench.plan(typed).unwrap_or_else(|problem| panic!("{typed:?}: {problem}"));
+            assert_eq!(bench.kept(), before, "{typed:?}: the plan changed nothing");
+            assert_eq!(planned.words(), *plan_words, "{typed:?}");
+            assert!(planned.data()["does"].is_string(), "{typed:?}: {}", planned.data());
+            assert!(planned.against.moved(&bench.seen()).is_none(), "{typed:?}: found against what is there");
+            assert_eq!(bench.carry_out(planned.change), *said, "{typed:?}");
+        }
+        // Carried out, the library and the media playlist are as the plan found them to be.
+        let mut bench = Bench::new();
+        let planned = bench.plan(&["audio", "track", "move", "Prelude", "to", "2"]).expect("planned");
+        bench.carry_out(planned.change);
+        let names: Vec<&str> = bench.state.audio.shown().tracks.iter().map(|track| track.name.as_str()).collect();
+        assert_eq!(names, ["Organ", "Prelude"]);
+        let mut bench = Bench::new();
+        let planned = bench.plan(&["media-playlist", "add", "Sky.png", "to", "Loop"]).expect("planned");
+        bench.carry_out(planned.change);
+        assert!(bench.state.media_playlists[0].has(&PathBuf::from("/pictures/Sky.png")));
+    }
+
+    /// A refused plan is its command's own refusal, word for word.
+    #[test]
+    fn a_refused_media_plan_is_the_commands_own_refusal() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["audio", "shuffle", "maybe"], "audio shuffle on|off"),
+            (&["audio", "crossfade", "13"], "audio crossfade SECONDS   (0 to 12)"),
+            (&["audio", "pause", "on", "off"], "audio pause [on|off]"),
+            (&["audio", "pause", "on"], "No track is playing or paused."),
+            (&["audio", "seek", "10"], "No track is playing or paused."),
+            (&["audio", "volume", "101"], "The volume goes from 0 to 100, not 101."),
+            (&["audio", "volume", "x"], "audio volume 0-100"),
+            (&["audio", "mute"], "audio mute on|off"),
+            (&["audio", "playlist", "new", "audio"], "There is an audio playlist called audio already."),
+            (
+                &["audio", "playlist", "rename", "Walk-in", "to", "Audio"],
+                "There is an audio playlist called Audio already.",
+            ),
+            (&["audio", "track", "move", "Prelude", "to", "3"], "Audio has 2 tracks; a track can go at 1 to 2."),
+            (
+                &["audio", "track", "move", "Prelude"],
+                "audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK",
+            ),
+            (&["media-playlist", "new", "loop"], "There is a media playlist called loop already."),
+            (&["media-playlist", "add", "Olive.png", "to", "Loop"], "Nothing changed: in Loop already."),
+            (&["media-playlist", "off", "Sky.png", "in", "Loop"], "Sky.png isn't in the media playlist Loop."),
+            (
+                &["media-playlist", "seconds", "Loop", "0"],
+                "An item's time is a whole number of seconds from 1 to 3600, or usual, not 0.",
+            ),
+            (&["media-playlist", "follow", "Loop", "/no/such/folder"], "There is no folder /no/such/folder."),
+            (&["media", "set", "Olive.png", "loop=on"], "Olive.png is a picture: loop is for videos."),
+            (&["media", "set", "Olive.png", "zoom=2"], "zoom isn't a media setting: scaling, loop."),
+            (&["media", "move", "Olive.png", "earlier"], "Olive.png is already first."),
+            (&["media", "move", "Lectern", "later"], "Lectern is already last."),
+            (&["media", "move", "Olive.png", "to", "9"], "The media bin has 3 items; there is no place 9."),
+            (
+                &["media", "input", "rename", "Olive.png", "to", "X"],
+                "Olive.png isn\u{2019}t a video input: media input works on the bin\u{2019}s input tiles.",
+            ),
+            (&["video", "level", "101"], "video level [0-100]"),
+            (
+                &["video", "level", "80", "--layer", "media"],
+                "The level is every video's, on either layer: video level [0-100], without --layer.",
+            ),
+        ];
+        for (typed, refused) in cases {
+            let bench = Bench::new();
+            match bench.plan(typed) {
+                Err(problem) => assert_eq!(problem, *refused, "{typed:?}"),
+                Ok(planned) => panic!("{typed:?} was planned: {}", planned.words()),
+            }
+        }
+        // Following a folder is refused to a page or an assistant before the folder is looked at.
+        let mut bench = Bench::new();
+        bench.here = Err("That is done at the computer, never by an AI assistant.".to_owned());
+        let refused = bench.plan(&["media-playlist", "follow", "Loop", "/no/such/folder"]).expect_err("refused");
+        assert_eq!(refused, "That is done at the computer, never by an AI assistant.");
+        assert_eq!(
+            bench.plan(&["media", "input", "mute", "Lectern"]).expect_err("refused"),
+            crate::control::INPUT_USAGE
+        );
+        assert_eq!(bench.plan(&["media", "input", "rename"]).expect_err("refused"), crate::control::INPUT_USAGE);
+        // Words whose handler isn't on plan and apply are left to it.
+        for typed in [
+            &["audio", "play", "Prelude"][..],
+            &["media", "show", "Olive.png"],
+            &["video", "level"],
+            &["video", "play"],
+        ] {
+            assert!(plan_words(&bench.seen(), &words(typed)).is_none(), "{typed:?}");
+        }
+    }
+
+    /// A delete without --yes is planned, and refused only as it is carried out, as a song's is;
+    /// with it, the plan names what the real call does in `data.changed`.
+    #[test]
+    fn a_bin_delete_names_what_it_takes_out_only_with_its_yes() {
+        let bench = Bench::new();
+        let planned = bench.plan(&["media", "delete", "Sky.png"]).expect("planned");
+        assert_eq!(planned.data()["yes"], false);
+        assert!(planned.changed().is_empty());
+        let planned = bench.plan(&["media", "delete", "2", "--yes"]).expect("planned");
+        let id = bench.bin[1].id;
+        assert_eq!(
+            planned.changed(),
+            [json!({ "kind": "media", "id": id, "name": "Sky.png", "was": 2, "removed": true })]
+        );
+        assert_eq!(planned.words(), "Delete from the media bin: Sky.png. The files stay where they are.");
+        let planned = bench.plan(&["media-playlist", "delete", "Loop"]).expect("planned");
+        assert_eq!(planned.data()["yes"], false);
+    }
+
+    /// A plan carried out once what it was found against has moved is refused (`changed`), and
+    /// says what moved.
+    #[test]
+    fn a_media_plan_found_against_what_has_moved_since_is_refused() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["audio", "shuffle", "on"], "audio"),
+            (&["audio", "track", "remove", "Organ"], "audio"),
+            (&["audio", "mute", "on"], "volume"),
+            (&["media-playlist", "off", "Olive.png", "in", "Loop"], "media_playlists"),
+            (&["media", "move", "Olive.png", "later"], "media"),
+            (&["media", "next"], "media"),
+        ];
+        for (typed, part) in cases {
+            let mut bench = Bench::new();
+            let planned = bench.plan(typed).expect("planned");
+            match *part {
+                "audio" => bench.state.audio.playlists[0].tracks.reverse(),
+                "volume" => bench.state.audio_volume = 0.5,
+                "media_playlists" => bench.state.media_playlists[0].name = "Lobby".to_owned(),
+                _ => bench.bin.swap(0, 1),
+            }
+            let refused = planned.against.moved(&bench.seen()).expect("refused");
+            assert_eq!(refused.0.code.as_deref(), Some("changed"), "{typed:?}");
+            assert_eq!(refused.0.data["moved"], json!([part]), "{typed:?}");
+            assert!(refused.0.text.contains("changed since this was planned"), "{}", refused.0.text);
+        }
+        // The track playing, paused or played on since a pause was planned.
+        let mut bench = Bench::new();
+        bench.playing = Playing { track: Some(bench.state.audio.playlists[0].tracks[0].id), ..Playing::default() };
+        let planned = bench.plan(&["audio", "pause", "on"]).expect("planned");
+        assert_eq!(planned.words(), "Pause Prelude.");
+        bench.playing.paused = true;
+        assert!(planned.against.moved(&bench.seen()).is_some());
+        // A switch flipped to what it is changes nothing, and is said so.
+        let planned = bench.plan(&["audio", "pause", "on"]).expect("planned");
+        assert_eq!(planned.words(), "Change nothing: it is so already.");
+        assert_eq!(bench.carry_out(planned.change), "Prelude is paused already.");
+    }
+}

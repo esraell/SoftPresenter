@@ -17,7 +17,7 @@ pub(crate) fn same_name(have: &str, typed: &str) -> bool {
     have.trim().to_lowercase() == typed.trim().to_lowercase()
 }
 
-fn on_off(word: Option<&String>) -> Result<bool, String> {
+pub(crate) fn on_off(word: Option<&String>) -> Result<bool, String> {
     match word.map(|w| w.to_lowercase()).as_deref() {
         Some("on" | "yes") => Ok(true),
         Some("off" | "no") => Ok(false),
@@ -27,7 +27,7 @@ fn on_off(word: Option<&String>) -> Result<bool, String> {
 
 /// A `video` command's words without `--layer media|announcements`, which comes after what the
 /// video is to do, and the layer it names (`None` when it names none: the media layer's video).
-fn video_layer(args: &[String]) -> Result<(Vec<String>, Option<RowVideo>), String> {
+pub(crate) fn video_layer(args: &[String]) -> Result<(Vec<String>, Option<RowVideo>), String> {
     let Some(at) = args.iter().position(|word| word.eq_ignore_ascii_case("--layer")) else {
         return Ok((args.to_vec(), None));
     };
@@ -281,14 +281,13 @@ impl crate::App {
             | video level [0-100]";
         // Which layer's video, as the preview block's row has the keys of either: the media
         // layer's unless `--layer announcements` says otherwise. The level is every video's.
+        // `video level N`: by plan and apply.
+        if let Some(done) = self.media_now(args) {
+            return done;
+        }
         let (args, layer) = video_layer(args)?;
         let args = &args[..];
         if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("level")) {
-            if layer.is_some() {
-                return Err(
-                    "The level is every video's, on either layer: video level [0-100], without --layer.".to_owned()
-                );
-            }
             return self.ctl_video_level(args);
         }
         let mute = args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"));
@@ -443,22 +442,16 @@ impl crate::App {
         }
     }
 
-    /// `video level [0-100]`: every video's level, on either layer, as VOLUME under the preview
-    /// and Settings › Sound set it: read, or set (`HomeState::set_video_level`) and given to every
-    /// video playing at once (a muted one stays silent), kept with the settings.
+    /// `video level`: every video's level, on either layer, as VOLUME under the preview and
+    /// Settings › Sound show it. Setting it (`video level N`) is carried out by plan and apply
+    /// (`commands::media`): given to every video playing at once (a muted one stays silent), and
+    /// kept with the settings.
     fn ctl_video_level(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "video level [0-100]";
         match args {
             [_, _] => {
                 let level = self.video_level();
                 Ok(Reply::with(format!("Every video's level: {level}."), serde_json::json!({ "level": level })))
-            }
-            [_, _, typed] => {
-                let level =
-                    typed.trim_end_matches('%').parse::<u8>().ok().filter(|level| *level <= 100).ok_or(usage)?;
-                self.with_state(|state| state.set_video_level(level));
-                self.handle_video_level();
-                Ok(Reply::with(format!("Every video's level is {level}."), serde_json::json!({ "level": level })))
             }
             _ => Err(usage.to_owned()),
         }
@@ -660,69 +653,6 @@ impl crate::App {
                 VideoEnd::Next => "At the end: next. Next goes on, and the video is taken off.".to_owned(),
             },
         }
-    }
-
-    /// `media next|previous`: the next or previous picture or video in the media bin behind the
-    /// words.
-    pub(crate) fn media_step(&mut self, forward: bool) -> Result<Reply, String> {
-        let count = self.show.media().len();
-        if count == 0 {
-            return Err("The media bin is empty.".to_owned());
-        }
-        let next = match self.show.live_media() {
-            Some(at) if forward => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-            None => 0,
-        };
-        self.apply(vec![Command::ShowMedia(next)]);
-        Ok(Reply::done(format!("Showing {} behind the words.", self.show.media()[next].name)))
-    }
-
-    /// `media set ITEM scaling=fit|fill|stretch loop=on|off`: how a picture or video fills the screen.
-    pub(crate) fn media_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "media set ITEM scaling=fit|fill|stretch loop=on|off";
-        let settings: Vec<&String> = words.iter().filter(|w| w.contains('=')).collect();
-        let name: Vec<&String> = words.iter().filter(|w| !w.contains('=')).collect();
-        if settings.is_empty() || name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = crate::control::find_media(
-            self.show.media(),
-            &name.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "),
-        )?;
-        let item = self.show.media()[at].clone();
-        let (mut fit, mut looping) = (item.fit, item.looping);
-        let video = crate::media::is_video(&item.path);
-        for setting in settings {
-            let (key, value) = setting.split_once('=').unwrap_or_default();
-            match key.to_lowercase().as_str() {
-                "scaling" | "fit" => {
-                    fit = match value.to_lowercase().as_str() {
-                        "fit" => sp_model::ImageFit::Fit,
-                        "fill" => sp_model::ImageFit::Fill,
-                        "stretch" => sp_model::ImageFit::Stretch,
-                        other => return Err(format!("scaling is fit, fill or stretch, not {other}.")),
-                    }
-                }
-                "loop" if !video => return Err(format!("{} is a picture: loop is for videos.", item.name)),
-                "loop" => looping = on_off(Some(&value.to_owned()))?,
-                other => return Err(format!("{other} isn't a media setting: scaling, loop.")),
-            }
-        }
-        let changes = self.show.set_media_look(at, fit, looping);
-        if changes.media {
-            self.refresh_output();
-        }
-        self.save_media_list();
-        let scaling = match fit {
-            sp_model::ImageFit::Fit => "fitted inside the screen",
-            sp_model::ImageFit::Fill => "filling the screen",
-            sp_model::ImageFit::Stretch => "stretched to the screen",
-        };
-        if !video {
-            return Ok(Reply::done(format!("{}: {scaling}.", item.name)));
-        }
-        Ok(Reply::done(format!("{}: {scaling}, {}.", item.name, if looping { "looping" } else { "not looping" })))
     }
 
     /// `stage message TEXT | stage message clear`, and `stage layout SCREEN LAYOUT`.

@@ -1368,6 +1368,161 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
     copy.quit();
 }
 
+/// §4.5 for the media rows on plan and apply: each one's dry run changes nothing (the bin, the
+/// audio and media playlists, the switches and what is behind the words are as they were) and
+/// names in `data.changed` just what its real call then names; a row this copy can't carry out
+/// (no track plays here) is refused by its dry run as by its real call. Every media row a dry
+/// run plans is tried here.
+#[test]
+fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_media_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let mut files = Vec::new();
+    for (name, rgb) in [("Olive.png", [90, 110, 60]), ("Sky.png", [40, 90, 200]), ("Sea.png", [20, 60, 120])] {
+        let path = run.root.join(name);
+        image::RgbImage::from_pixel(64, 36, image::Rgb(rgb)).save(&path).expect("the picture");
+        files.push(path.to_string_lossy().into_owned());
+    }
+    // Two sounds: a second of silence each (mono, 16 bits, 8000 samples a second).
+    let mut sounds = Vec::new();
+    for name in ["Prelude.wav", "Organ.wav"] {
+        let path = run.root.join(name);
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36u32 + 16000).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        for field in [16u32.to_le_bytes(), [1, 0, 1, 0], 8000u32.to_le_bytes(), 16000u32.to_le_bytes(), [2, 0, 16, 0]] {
+            wav.extend(field);
+        }
+        wav.extend(b"data");
+        wav.extend(16000u32.to_le_bytes());
+        wav.resize(44 + 16000, 0);
+        std::fs::write(&path, wav).expect("the sound");
+        sounds.push(path.to_string_lossy().into_owned());
+    }
+    let folder = run.root.join("Notices");
+    std::fs::create_dir_all(&folder).expect("a folder to follow");
+    let folder = folder.to_string_lossy().into_owned();
+    let copy = run.start_with(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)|PC (Wide)")]);
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    copy.ok(&["audio", "add", &sounds[0], &sounds[1]]);
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    // What a change could touch, read back after each dry run.
+    let seen = || {
+        let read = |words: &[&str]| copy.ok(words).reply.to_string();
+        [
+            read(&["media", "--ids"]),
+            read(&["audio"]),
+            read(&["audio", "playlists"]),
+            read(&["media-playlist", "--ids"]),
+            copy.sp(&["media-playlist", "items", "Loop"]).reply.to_string(),
+            read(&["video", "level"]),
+            read(&["backdrop"]),
+            copy.ok(&["status"]).data()["media"].to_string(),
+        ]
+    };
+
+    let mut tried = std::collections::BTreeSet::new();
+    for words in [
+        &["audio", "pause"][..],
+        &["audio", "stop"],
+        &["audio", "volume", "70"],
+        &["audio", "mute", "on"],
+        &["audio", "mute", "off"],
+        &["audio", "shuffle", "on"],
+        &["audio", "through", "on"],
+        &["audio", "loop", "on"],
+        &["audio", "crossfade", "3"],
+        &["audio", "playlist", "new", "Walk-in"],
+        &["audio", "playlist", "use", "Walk-in"],
+        &["audio", "playlist", "rename", "Walk-in", "to", "Gathering"],
+        &["audio", "playlist", "use", "Audio"],
+        &["audio", "track", "move", "Prelude", "to", "2"],
+        &["audio", "track", "rename", "Organ", "to", "Organ in G"],
+        &["audio", "track", "remove", "Prelude"],
+        &["audio", "playlist", "delete", "Gathering"],
+        &["media-playlist", "new", "Loop"],
+        &["media-playlist", "add", "Olive.png", "Sky.png", "to", "Loop"],
+        &["media-playlist", "remove", "Sky.png", "from", "Loop"],
+        &["media-playlist", "off", "Olive.png", "in", "Loop"],
+        &["media-playlist", "on", "Olive.png", "in", "Loop"],
+        &["media-playlist", "seconds", "Loop", "10"],
+        &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "5"],
+        &["media-playlist", "follow", "Loop", &folder],
+        &["media-playlist", "follow", "Loop", "off"],
+        &["media-playlist", "stop"],
+        &["media", "next"],
+        &["media", "previous"],
+        &["media", "set", "Olive.png", "scaling=fill"],
+        &["media", "move", "Olive.png", "later"],
+        &["media", "move", "Olive.png", "to", "1"],
+        &["media", "input", "rename", "Lectern", "to", "Pulpit"],
+        &["media", "input", "mute", "Pulpit", "on"],
+        &["media", "delete", "Sea.png", "--yes"],
+        &["media-playlist", "delete", "Loop", "--yes"],
+        &["backdrop", "clear"],
+        &["video", "level", "80"],
+    ] {
+        let before = seen();
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(dry.data()["plan"]["words"].is_string(), "{words:?}: {}", dry.reply);
+        assert_eq!(seen(), before, "{words:?}: the dry run changed nothing");
+        let real = copy.ok(words);
+        assert_eq!(
+            dry.data()["changed"],
+            real.data()["changed"],
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        // A bin item deleted is named, removed, with its place before: by the plan too.
+        if words[..2] == ["media", "delete"] {
+            let named = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+            assert!(
+                named.len() == 1 && named[0]["kind"] == "media" && named[0]["was"] == 3 && named[0]["removed"] == true,
+                "the item is named, removed: {}",
+                dry.reply
+            );
+        }
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    // No track plays here: pausing one, or moving in one, is refused by the dry run as by the
+    // real call.
+    for (id, words) in [("audio.pause-set", &["audio", "pause", "on"][..]), ("audio.seek", &["audio", "seek", "10"])] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        let real = copy.sp(words);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+        tried.insert(id.to_owned());
+    }
+    // A delete without its --yes is planned, naming nothing changed, and refused only when it is
+    // carried out, as a song's is.
+    let dry = copy.sp(&["--dry-run", "media", "delete", "Olive.png"]);
+    assert!(dry.ok() && dry.data()["plan"]["yes"] == false && dry.data()["changed"].is_null(), "{}", dry.reply);
+    let real = copy.sp(&["media", "delete", "Olive.png"]);
+    assert!(!real.ok() && real.text().ends_with("Add --yes to do it."), "{}", real.reply);
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| {
+            ["audio.", "media.", "media-playlist.", "video.", "backdrop."].iter().any(|start| id.starts_with(start))
+        })
+        .collect();
+    assert_eq!(tried, planned, "each media row a dry run plans is compared here");
+    copy.quit();
+}
+
 /// A song change refused for what the app has of the song, whose file changed outside the app:
 /// the real call reads the song again, as its command always read it first, and plans it once
 /// more, so an arrangement added in the file is found then, and on each call after. A dry run

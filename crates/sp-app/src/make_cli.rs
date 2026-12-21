@@ -936,7 +936,8 @@ impl crate::App {
         }
     }
 
-    /// `audio add|next|previous|shuffle|through|crossfade|playlist …`; `None` for another word.
+    /// `audio add|next|previous|playlists`, and the usage lines of `audio playlist|track`; `None`
+    /// for another word.
     pub(crate) fn ctl_audio_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
@@ -944,73 +945,13 @@ impl crate::App {
             "add" => self.audio_add(words),
             "next" => self.audio_step(true),
             "previous" | "prev" | "back" => self.audio_step(false),
-            "shuffle" | "through" | "loop" => {
-                let on = match words.first().map(|w| w.to_lowercase()).as_deref() {
-                    Some("on") => Ok(true),
-                    Some("off") => Ok(false),
-                    _ => Err(format!("audio {word} on|off")),
-                };
-                on.and_then(|on| {
-                    let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                    let said = match word.as_str() {
-                        "shuffle" => {
-                            state.audio.shuffle = on;
-                            if on {
-                                "Tracks play in a random order, each once before any plays again."
-                            } else {
-                                "Tracks play in order."
-                            }
-                        }
-                        "loop" => {
-                            state.audio.looping = on;
-                            match (on, state.audio.through) {
-                                (true, true) => "The playlist goes round: after the last track, the first plays again.",
-                                (true, false) => {
-                                    "The track playing plays again at its end (Play through is off, so it doesn't go on to the next)."
-                                }
-                                (false, true) => "The audio stops after the last track.",
-                                (false, false) => "Each track stops at its end.",
-                            }
-                        }
-                        _ => {
-                            state.audio.through = on;
-                            match (on, state.audio.looping) {
-                                (true, true) => "After a track, the next one plays, and after the last, the first.",
-                                (true, false) => "After a track, the next one plays, up to the last.",
-                                (false, true) => "Each track plays again at its end (Loop is on).",
-                                (false, false) => "Each track stops at its end.",
-                            }
-                        }
-                    };
-                    state.audio_changed = true;
-                    Ok(Reply::done(said))
-                })
-            }
-            "crossfade" => {
-                let seconds = words
-                    .first()
-                    .and_then(|w| w.trim_end_matches('s').parse::<f32>().ok())
-                    .filter(|s| (0.0..=12.0).contains(s));
-                match seconds {
-                    Some(seconds) => {
-                        self.with_state(|state| {
-                            state.audio.crossfade = seconds;
-                            state.audio_changed = true;
-                        });
-                        Ok(Reply::done(if seconds == 0.0 {
-                            "No crossfade: each track starts as the one before ends.".to_owned()
-                        } else {
-                            format!("The next track fades in over the last {seconds} s of the one before.")
-                        }))
-                    }
-                    None => Err("audio crossfade SECONDS   (0 to 12)".to_owned()),
-                }
-            }
-            "playlist" => match self.audio_playlist_more(words) {
-                Some(done) => done,
-                None => self.audio_playlist(words),
+            // What is left of `audio playlist …` and `audio track …` once their rows are carried
+            // out by plan and apply (`commands::media`): their usage lines.
+            "playlist" | "track" => match self.running {
+                None => Err("The app isn't ready.".to_owned()),
+                Some(_) if word == "playlist" => Err("audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW".to_owned()),
+                Some(_) => Err("audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK".to_owned()),
             },
-            "track" => self.audio_track(words),
             "playlists" => {
                 let state = self.running.as_ref().map(|r| &r.home_state);
                 let names: Vec<String> = state
@@ -1115,140 +1056,12 @@ impl crate::App {
         Ok(Reply::done(format!("Playing {name}.")))
     }
 
-    fn audio_playlist(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW";
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        match words.first().map(|w| w.to_lowercase()).as_deref() {
-            Some("new") => {
-                let name = words[1..].join(" ");
-                if name.trim().is_empty() {
-                    return Err(usage.to_owned());
-                }
-                if state.audio.playlists.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim())) {
-                    return Err(format!("There is an audio playlist called {} already.", name.trim()));
-                }
-                state.audio.playlists.push(crate::audio::Playlist::new(name.trim().to_owned()));
-                state.audio_changed = true;
-                Ok(Reply::done(format!("Made the audio playlist {}.", name.trim())))
-            }
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            Some("delete") => {
-                let (_, name) = wants_yes(&words[1..]);
-                let names: Vec<String> = state.audio.playlists.iter().map(|p| p.name.clone()).collect();
-                let ids: Vec<sp_model::Uuid> = state.audio.playlists.iter().map(|p| p.id).collect();
-                let at = find_by_id("audio playlist", &names, &ids, &name.join(" "))?;
-                if !state.delete_audio_playlist(at) {
-                    return Err(format!("{} is the only audio playlist; there is always one.", names[at]));
-                }
-                Ok(Reply::done(format!("Deleted the audio playlist {}; the sound files stay.", names[at])))
-            }
-            _ => Err(usage.to_owned()),
-        }
-    }
-
-    /// `media-playlist new|add|remove|items|off|on|seconds|item-seconds|follow|delete …`; `None`
-    /// for another word.
+    /// `media-playlist items NAME`; `None` for another word. The rows that change a media playlist
+    /// are carried out by plan and apply (`commands::media`).
     pub(crate) fn ctl_media_playlist_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => {
-                let name = words.join(" ");
-                match self.running.as_mut().map(|r| &mut r.home_state) {
-                    _ if name.trim().is_empty() => Err("media-playlist new NAME".to_owned()),
-                    Some(state) if state.media_playlists.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim())) => {
-                        Err(format!("There is a media playlist called {} already.", name.trim()))
-                    }
-                    Some(state) => {
-                        state.media_playlists.push(crate::media::Playlist::new(name.trim().to_owned()));
-                        state.media_playlists_changed = true;
-                        Ok(Reply::done(format!("Made the media playlist {}.", name.trim())))
-                    }
-                    None => Err("The app isn't ready.".to_owned()),
-                }
-            }
-            "add" | "remove" => {
-                let keyword = if word == "add" { "to" } else { "from" };
-                match split_at_word(words, keyword) {
-                    (items, Some(list)) if !items.is_empty() => self.media_playlist_items(items, &list, word == "add"),
-                    _ => Err(format!(
-                        "media-playlist {word} ITEM… {keyword} PLAYLIST   (media bin items by name; quote names with spaces)"
-                    )),
-                }
-            }
-            "items" if !words.is_empty() => self.media_playlist_listed(&words.join(" ")),
-            "off" | "on" => match split_at_word(words, "in") {
-                (items, Some(list)) if !items.is_empty() => self.media_playlist_switch(items, &list, word == "off"),
-                _ => Err(format!(
-                    "media-playlist {word} ITEM… in PLAYLIST   (media bin items by name; quote names with spaces)"
-                )),
-            },
-            "seconds" => match words {
-                [name @ .., seconds] if !name.is_empty() => self.media_playlist_seconds(&name.join(" "), &[], seconds),
-                _ => Err("media-playlist seconds PLAYLIST N|usual   (how long it shows each picture)".to_owned()),
-            },
-            "item-seconds" => match words {
-                [rest @ .., seconds] => match split_at_word(rest, "in") {
-                    (items, Some(list)) if !items.is_empty() => self.media_playlist_seconds(&list, items, seconds),
-                    _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
-                },
-                [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
-            },
-            "follow" => match words {
-                [name @ .., folder] if !name.is_empty() => self.media_playlist_follow(&name.join(" "), folder),
-                _ => Err("media-playlist follow PLAYLIST FOLDER|off".to_owned()),
-            },
-            "delete" => {
-                let (yes, name) = wants_yes(words);
-                self.with_named("media playlist", &name.join(" "), |state| state.media_playlists.iter().map(|p| p.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let name = state.media_playlists[at].name.clone();
-                        if !yes {
-                            return Err(format!("This deletes the media playlist {name} (its pictures and videos stay in the bin). Add --yes to do it."));
-                        }
-                        state.media_playlists.remove(at);
-                        state.media_playlists_changed = true;
-                        Ok(Reply::done(format!("Deleted the media playlist {name}.")))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    fn media_playlist_items(&mut self, items: &[String], list: &str, add: bool) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let names: Vec<String> = self.show.media().iter().map(|m| m.name.clone()).collect();
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            picked.push((self.show.media()[index].path.clone(), names[index].clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let mut done = Vec::new();
-        for (path, name) in picked {
-            if playlist.has(&path) != add {
-                playlist.toggle(&path);
-                done.push(name);
-            }
-        }
-        let list = playlist.name.clone();
-        if done.is_empty() {
-            return Err(format!(
-                "Nothing changed: {}.",
-                if add { format!("in {list} already") } else { format!("not in {list}") }
-            ));
-        }
-        state.media_playlists_changed = true;
-        Ok(Reply::done(if add {
-            format!("Added to {list}: {}.", done.join(", "))
-        } else {
-            format!("Took out of {list}: {}.", done.join(", "))
-        }))
+        let items = args.get(1)?.eq_ignore_ascii_case("items") && !words.is_empty();
+        items.then(|| self.media_playlist_listed(&words.join(" ")))
     }
 
     /// `media-playlist items NAME`: what is in it, in the order it plays, with what is switched
@@ -1281,139 +1094,6 @@ impl crate::App {
         let seconds = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
         let text = format!("{}: each picture {seconds} s\n{}", playlist.name, crate::control::numbered(&lines));
         Ok(Reply::with(text, serde_json::json!({"playlist": playlist.name, "seconds": seconds, "items": items})))
-    }
-
-    /// `media-playlist off|on ITEM… in NAME`: switches items of it off (passed over when it
-    /// plays, and still in it) or on again.
-    fn media_playlist_switch(&mut self, items: &[String], list: &str, off: bool) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            picked.push((self.show.media()[index].path.clone(), self.show.media()[index].name.clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let list = playlist.name.clone();
-        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
-            return Err(format!("{name} isn't in the media playlist {list}."));
-        }
-        let done: Vec<String> =
-            picked.into_iter().filter(|(path, _)| playlist.set_off(path, off)).map(|(_, name)| name).collect();
-        if done.is_empty() {
-            return Err(format!("Nothing changed: {} in {list} already.", if off { "off" } else { "on" }));
-        }
-        state.media_playlists_changed = true;
-        Ok(Reply::done(if off {
-            format!("Off in {list} (passed over when it plays): {}.", done.join(", "))
-        } else {
-            format!("On again in {list}: {}.", done.join(", "))
-        }))
-    }
-
-    /// `media-playlist seconds NAME N|usual` (how long the playlist shows each picture) and
-    /// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures and videos with a time of
-    /// their own; `usual` gives a picture the playlist's time again and has a video play to its
-    /// end).
-    fn media_playlist_seconds(&mut self, list: &str, items: &[String], typed: &str) -> Result<Reply, String> {
-        let longest = crate::media::LONGEST_PICTURE;
-        let seconds = match typed.parse::<u32>() {
-            _ if typed.eq_ignore_ascii_case("usual") => None,
-            Ok(seconds) if (1..=longest).contains(&seconds) => Some(seconds),
-            _ => {
-                return Err(format!(
-                    "An item's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
-                ));
-            }
-        };
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            let item = &self.show.media()[index];
-            picked.push((item.path.clone(), item.name.clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let list = playlist.name.clone();
-        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
-            return Err(format!("{name} isn't in the media playlist {list}."));
-        }
-        if picked.is_empty() {
-            playlist.seconds = seconds;
-            state.media_playlists_changed = true;
-            let seconds = seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-            return Ok(Reply::done(format!("{list} shows each picture for {seconds} seconds.")));
-        }
-        let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        let names = |video: bool| -> Vec<String> {
-            let of_kind = picked.iter().filter(|(path, _)| crate::media::is_video(path) == video);
-            of_kind.map(|(_, name)| name.clone()).collect()
-        };
-        let (pictures, videos) = (names(false), names(true));
-        for (path, _) in &picked {
-            playlist.set_own_seconds(path, seconds);
-        }
-        state.media_playlists_changed = true;
-        // Said for each kind picked: a video's time is the most it is shown.
-        let mut said = Vec::new();
-        match seconds {
-            Some(seconds) => {
-                if !pictures.is_empty() {
-                    said.push(format!("In {list}, shown for {seconds} seconds: {}.", pictures.join(", ")));
-                }
-                if !videos.is_empty() {
-                    let names = videos.join(", ");
-                    said.push(format!(
-                        "In {list}, shown for {seconds} seconds, or to its end if that comes first: {names}."
-                    ));
-                }
-            }
-            None => {
-                if !pictures.is_empty() {
-                    let names = pictures.join(", ");
-                    said.push(format!("In {list}, shown for the playlist's {usual} seconds again: {names}."));
-                }
-                if !videos.is_empty() {
-                    said.push(format!("In {list}, played to its end again: {}.", videos.join(", ")));
-                }
-            }
-        }
-        Ok(Reply::done(said.join(" ")))
-    }
-
-    fn media_playlist_follow(&mut self, name: &str, folder: &str) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", name, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let following = if folder.eq_ignore_ascii_case("off") {
-            None
-        } else {
-            self.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder)?;
-            let path = PathBuf::from(folder);
-            if !path.is_dir() {
-                return Err(format!("There is no folder {folder}."));
-            }
-            Some(path)
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let list = state.media_playlists[at].name.clone();
-        state.media_playlists[at].folder = following.clone();
-        state.media_playlists_changed = true;
-        if following.is_some() {
-            self.check_folders(true);
-        }
-        Ok(Reply::done(match following {
-            Some(path) => format!(
-                "{list} follows {}: its pictures and videos come and go with the folder's.",
-                path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
-            ),
-            None => format!("{list} no longer follows a folder."),
-        }))
     }
 }
 
