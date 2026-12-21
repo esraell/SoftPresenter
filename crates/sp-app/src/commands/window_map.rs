@@ -424,6 +424,27 @@ routes! {
     }
 }
 
+/// What the window leaves in its state for its loop to carry out, with no request of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftToDo {
+    /// Delete on the songs picked out, once its question is answered yes
+    /// (`HomeState::songs_to_delete`).
+    DeleteSongs,
+}
+
+/// What `state` has left to do.
+pub fn left_to_do(state: &crate::home::HomeState) -> Option<LeftToDo> {
+    (!state.songs_to_delete.is_empty()).then_some(LeftToDo::DeleteSongs)
+}
+
+routes! {
+    /// What the window leaves in its state to be done.
+    of_left, left_arm, LEFT_ARMS: LeftToDo {
+        // part: one song at a time.
+        LeftToDo::DeleteSongs => Songs, Command("song.delete");
+    }
+}
+
 routes! {
     /// How New Presentation starts.
     of_new_start, new_start_arm, NEW_START_ARMS: NewStart {
@@ -694,6 +715,9 @@ routes! {
         // part: the check gives the link; nothing opens it (U2).
         UpdateAct::Open(_) => Updates, Command("update.check");
         UpdateAct::Install => Updates, Command("update.install");
+        // part: a command never clears the screens for it: `clear`, then `update install`.
+        UpdateAct::ClearAndInstall => Updates, Command("update.install");
+        UpdateAct::KeepScreens => Updates, WindowOnly("answers the row's own question: nothing changes");
         UpdateAct::Cancel => Updates, Command("update.cancel");
         UpdateAct::Agree => Updates, Command("update.agree");
         UpdateAct::Disagree => Updates, Command("update.agree");
@@ -708,6 +732,8 @@ routes! {
         NdiAct::Update => Settings, Missing(NDI);
         NdiAct::Cancel => Settings, Missing(NDI);
         NdiAct::Install => Settings, Missing(NDI);
+        NdiAct::ClearFirst => Settings, Missing(NDI);
+        NdiAct::KeepScreens => Settings, WindowOnly("answers the row's own question: nothing changes");
     }
 }
 
@@ -797,6 +823,7 @@ mod tests {
             mapped("AudioRequest", audio_requests(), of_audio, audio_arm, AUDIO_ARMS),
             mapped("MediaRequest", media_requests(), of_media, media_arm, MEDIA_ARMS),
             mapped("SongRequest", [SongRequest::Duplicate { item: None }], of_song, song_arm, SONG_ARMS),
+            mapped("LeftToDo", left_to_do(&songs_deleted()), of_left, left_arm, LEFT_ARMS),
             mapped(
                 "NewStart",
                 [NewStart::Words, NewStart::Blank, NewStart::Files],
@@ -865,6 +892,11 @@ mod tests {
                 ANNOUNCE_ARMS,
             ),
         ]
+    }
+
+    /// The window's state once Delete on two songs was answered yes.
+    fn songs_deleted() -> crate::home::HomeState {
+        crate::home::HomeState { songs_to_delete: vec![0, 1], ..crate::home::HomeState::default() }
     }
 
     fn edit_requests() -> Vec<EditRequest> {
@@ -1095,12 +1127,21 @@ mod tests {
 
     fn update_acts() -> Vec<UpdateAct> {
         use UpdateAct as U;
-        vec![U::Check, U::Open("a page".to_owned()), U::Install, U::Cancel, U::Agree, U::Disagree]
+        vec![
+            U::Check,
+            U::Open("a page".to_owned()),
+            U::Install,
+            U::ClearAndInstall,
+            U::KeepScreens,
+            U::Cancel,
+            U::Agree,
+            U::Disagree,
+        ]
     }
 
     fn ndi_acts() -> Vec<NdiAct> {
         use NdiAct as N;
-        vec![N::Open, N::Check, N::Update, N::Cancel, N::Install]
+        vec![N::Open, N::Check, N::Update, N::Cancel, N::Install, N::ClearFirst, N::KeepScreens]
     }
 
     #[test]
