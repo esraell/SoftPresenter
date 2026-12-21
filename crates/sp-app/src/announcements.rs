@@ -301,11 +301,11 @@ impl crate::App {
 
     /// Plays on the layer what a click on a picture, video or media playlist that belongs to the
     /// announcements asked for (a media playlist from the item clicked, when one was), unless the
-    /// layer shows it already.
-    pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) {
+    /// layer shows it already. Returns false when it was refused.
+    pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) -> bool {
         let on = self.announcing.as_ref().map(|on| (on.what, on.item, on.on_slide_screens));
         if shows_already(on, what, from) {
-            return;
+            return true;
         }
         let start_at = match (what, from) {
             (Announce::MediaPlaylist(id), Some(item)) => {
@@ -326,10 +326,9 @@ impl crate::App {
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
                 self.show_media_announcement(what, at, index);
+                true
             }
-            None => {
-                self.start_announcement(what);
-            }
+            None => self.start_announcement(what),
         }
     }
 

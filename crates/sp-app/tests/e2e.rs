@@ -4236,6 +4236,10 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
     copy.ok(&["macro", "new", "Opening"]);
     copy.ok(&["macro", "add", "Opening", "announce", "Silent"]);
+    // A macro plays the picture there, so its item in a playlist plays there too.
+    copy.ok(&["macro", "new", "Picture"]);
+    copy.ok(&["macro", "add", "Picture", "announce", "media", "Gone.png"]);
+    copy.ok(&["playlist", "media", "Gone.png"]);
     copy.quit().assert_clean(&run);
     std::fs::remove_file(&picture).expect("the picture goes");
     let copy = run.start(&[]);
@@ -4253,6 +4257,8 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         playing("a song with every slide off");
         copy.refused(&["announce", "media", "Gone.png"], "isn't on this computer");
         playing("a picture that is missing");
+        copy.refused(&["playlist", "go", "1", "1"], "isn't on this computer");
+        playing("a missing picture's item in a playlist");
         copy.ok(&["macro", "run", "Opening"]);
         // The step is carried out as the window's loop comes round.
         std::thread::sleep(Duration::from_millis(500));

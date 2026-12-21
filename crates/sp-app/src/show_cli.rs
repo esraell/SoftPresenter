@@ -73,7 +73,14 @@ impl crate::App {
             if slide == Some(1)
                 && let Some((what, from)) = self.announced_item(at, &self.playlist_stops().0)
             {
-                self.announce_clicked(what, from);
+                let mark = self.running.as_ref().map_or(0, |r| r.home_state.notices.mark());
+                if !self.announce_clicked(what, from) {
+                    let why = self.running.as_ref().and_then(|r| r.home_state.notices.said_since(mark));
+                    return Err(why.map_or_else(
+                        || format!("{title} could not be played on the Announcements layer."),
+                        str::to_owned,
+                    ));
+                }
                 return Ok(Reply::done(format!("Playing {title} on the Announcements layer.")));
             }
             // A picture, video or media playlist has one thing to show: 1 shows it (or plays it).
