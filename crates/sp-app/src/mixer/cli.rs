@@ -323,8 +323,9 @@ fn ceiling(mixer: &Connection) -> Reply {
     Reply::with(format!("No level above {db} dB is sent to the mixer."), serde_json::json!({ "ceiling_db": db }))
 }
 
-/// A stereo-linked pair to set: `mixer link 7` (ch7+8), `mixer link out1`, `mixer link 7 off`. The desk can't be asked which strips it has linked, and it answers and
-/// takes steps only for a pair's first, so a step for ch8 is sent to ch7 once the pair is set.
+/// A stereo-linked pair to set: `mixer link 7` (ch7+8), `mixer link out1`, `mixer link 7 off`.
+/// The desk can't be asked which strips it has linked, and it answers and takes steps only for a
+/// pair's first, so a step for ch8 is sent to ch7 once the pair is set.
 fn linked(mixer: &Connection, words: &[String]) -> Result<Change, String> {
     let usage = || {
         "mixer link | mixer link STRIP | mixer link STRIP off   (a pair of inputs side by side, 7 for ch7+8, or outputs, out1 for out1+2)".to_owned()
@@ -360,8 +361,9 @@ fn links(mixer: &Connection) -> Reply {
     Reply::with(text, serde_json::json!({ "links": keys }))
 }
 
-/// The follow rule's rows for cameras to set: `mixer follow 1 unmute 1 mute 2 3`, `mixer follow 1 off`, `mixer follow clear`. Setting an input's row replaces the one
-/// it had. Only channels can be named, so a row can't touch Main LR, an output or a group.
+/// The follow rule's rows for cameras to set: `mixer follow 1 unmute 1 mute 2 3`, `mixer follow 1
+/// off`, `mixer follow clear`. Setting an input's row replaces the one it had. Only channels can
+/// be named, so a row can't touch Main LR, an output or a group.
 fn followed(mixer: &Connection, words: &[String]) -> Result<Change, String> {
     let usage = || FOLLOW_USAGE.to_owned();
     let Some((first, rest)) = words.split_first() else { return Err(usage()) };
