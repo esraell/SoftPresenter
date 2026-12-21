@@ -455,6 +455,7 @@ fn song_file_with(data: &Path, words: &str) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ending| ending == "sppres"))
         .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(words)))
 }
 
