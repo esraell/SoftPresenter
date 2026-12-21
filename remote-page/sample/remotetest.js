@@ -360,7 +360,11 @@
       change({ playlist: { ...first.playlist, name: 'Evening' }, playlists: playlists.map(p => p.front ? { ...p, name: 'Evening' } : p) }); ok('a playlist renamed at the computer keeps the item lined up', state.openItem === 'ru' + last.uid && REMOTE.lined);
       emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, ...parts('Sunday Morning', true) } }); await until(() => !REMOTE.waiting.size);
       ok('connecting while something else is on screen: Next goes on in it', await press() === 'next'); answer(); await stepped();
-      change({ live: liveOf(null) }); ok('and once that is cleared, Next starts the first song', await press() === `next --aim ${song3.uid}`); answer(); await stepped(); }
+      change({ live: liveOf(null) }); ok('and once that is cleared nothing is open: Next is the computer’s own, never the playlist’s first song', state.openItem === null && await press() === 'next'); answer(); await stepped();
+      // the app can't start a header: aimed at one, Next would go on in the old playlist's song
+      const head = items.find(i => i.kind === 'header'), pic = items.find(i => i.kind === 'media'), bare = (name, l) => { const p = parts(name); p.playlist.items = l.map((i, at) => ({ ...i, item: at + 1, uid: i.uid.slice(0, -2) + 'd' + at })); return p; };
+      change(bare('Service', [head, pic])); ok('a playlist with no songs put in front opens its first picture, not the header above it', state.openItem === 'ru' + pic.uid.slice(0, -2) + 'd1');
+      change(bare('Sunday Morning', [head])); ok('and one of headers only opens nothing', state.openItem === null); }
 
     list = items; rev = 'f2'; show(7, 1);
     ok('put back: the item on screen is open', state.openItem === kid(7));

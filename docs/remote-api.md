@@ -980,11 +980,16 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   window, `sp`, or Next going on into the next song with Continuous on. So take it from every
   change, and from the snapshot on connecting, never the playlist's first song while something is
   on screen.
-- On connecting, or when another playlist is put in front, with nothing of it on screen and
-  nothing open, its first song opens. While something else is still on screen, Next goes on in
-  that; once it is cleared, Next starts the first song. (Sent with no `--aim` it would go on in the
-  last song shown, one of the playlist before.) Notice the switch by the `name` in `playlist`:
-  `playlists` can come a second later.
+- On connecting with nothing on screen, the playlist's first song opens. With something from
+  outside the playlist on screen, nothing opens: Next is sent with no `--aim`, also once the screen
+  is cleared.
+- When another playlist is put in front, with nothing of it on screen and nothing open, its first
+  song opens. While something else is still on screen, Next goes on in that; once it is cleared,
+  Next starts the first song. (Sent with no `--aim` it would go on in the last song shown, one of
+  the playlist before.) Notice the switch by the `name` in `playlist`: `playlists` can come a
+  second later.
+- With no song in the playlist, its first picture, video or other item that can be started opens,
+  never a header or a placeholder.
 - An item opened on the page that isn't on screen is lined up: it stays the open one, whatever
   else the show does, until it goes on screen (a picture or video on the media layer or the
   Announcements layer: `media.showing`, `media.announcements.item`), is taken out of the

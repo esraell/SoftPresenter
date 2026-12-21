@@ -205,9 +205,11 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
-// 'connected' (a snapshot) and 'switched' (another playlist put in front): with nothing open, the first song opens. While
-// something else is still on screen Next goes on in that (REMOTE.away); once it is cleared, Next starts the first song. A plain
-// `next` there would go on in the last song shown, one of the playlist before.
+// 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
+// does: a page opened in mid-service must not start the service's first song after a Clear.
+// 'switched' (another playlist put in front): with nothing open, the first song opens. While something else is still on screen
+// Next goes on in that (REMOTE.away); once it is cleared, Next starts the first song. A plain `next` there would go on in the last
+// song shown, one of the playlist before. The app can't start a header or a placeholder, so neither is opened.
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
@@ -216,7 +218,7 @@ function remoteOpen(why) {
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
   if (live && !REMOTE.lined) state.openItem = live.id;
-  else if (!state.openItem && (why === 'connected' || why === 'switched')) state.openItem = (items.find(i => i.kind === 'song') || items[0] || {}).id || null;
+  else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
 function remoteNotices() {
