@@ -317,6 +317,12 @@
       ok('a slide tapped is a go aimed at its item, and that item is open at once', said[i] === `go --aim ${uid(3)} 1` && state.openItem === kid(3));
       ok('so a Next pressed before the app answers is aimed at it too', await press() === `next --aim ${uid(3)}`); await settle(3, 2); }
 
+    { const no = async () => { remoteTake({ type: 'reply', id: waiting.pop(), reply: { ok: false, text: 'SoftPresenter is busy.' } }); await wait(5); };
+      show(2, 1); go(kid(3), 0); await wait(5); await no();
+      ok('a playlist’s slide the app doesn’t put up leaves its item not lined up: Next goes on in what is on screen', state.openItem === kid(2) && !REMOTE.lined && await press() === `next --aim ${uid(2)}`); await settle(2, 1);
+      A.openItem([kid(7)]); go(kid(3), 0); await wait(5); await no(); ok('and an item lined up before it is lined up again', state.openItem === kid(7) && REMOTE.lined);
+      go(kid(3), 0); await wait(5); A.openItem([kid(4)]); await no(); ok('but one opened since the tap stays', state.openItem === kid(4) && REMOTE.lined); A.openItem([kid(2)]); }
+
     show(2, 1); A.openItem([kid(4)]);
     ok('opening an item lines it up', state.openItem === kid(4));
     show(2, 2); ok('it stays lined up while the show runs on elsewhere', state.openItem === kid(4));
@@ -342,10 +348,19 @@
     ok('a song the playlist has twice: its other copy is not opened for it', state.openItem === null);
     // another playlist put in front (at the computer, or from here): with nothing on screen its first song opens, as on connecting
     { const its = c => items.filter(i => i.kind !== 'song' || i.item !== 7).map((i, at) => ({ ...i, item: at + 1, uid: i.uid.slice(0, -2) + c + at })), list2 = its('b'), song2 = list2.find(i => i.kind === 'song');      // each playlist's items have ids of their own
-      const front = (name, on) => { const l = name === 'Service' ? list2 : its('c'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: on ? { ...liveOf(null, 1, l), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide: 1, slides: 2, words: 'For God so loved' } } : liveOf(null, 1, l),
-        playlist: { ...P0.playlist, name, number: name === 'Service' ? 1 : 2, rev: 'g' + name.length, items: l, live_item: null }, playlists: (P0.playlists || []).map(p => ({ ...p, front: p.name === name })) } }); };
+      const parts = (name, on, l = name === 'Service' ? list2 : its('c')) => ({ live: on ? { ...liveOf(null, 1, l), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide: 1, slides: 2, words: 'For God so loved' } } : liveOf(null, 1, l),
+        playlist: { ...P0.playlist, name, number: name === 'Service' ? 1 : 2, rev: 'g' + name.length, items: l, live_item: null }, playlists: (P0.playlists || []).map(p => ({ ...p, front: p.name === name })) });
+      const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts }), front = (name, on) => change(parts(name, on)), song3 = its('c').find(i => i.kind === 'song');
       front('Service'); ok('another playlist put in front with nothing on screen: its first song is open, so Next starts it', state.openItem === 'ru' + song2.uid && await press() === `next --aim ${song2.uid}`); answer(); await stepped();
-      front('Sunday Morning', true); ok('put in front while a verse is on screen: nothing is open, and Next goes on in the verse', state.openItem === null && await press() === 'next'); answer(); await stepped(); }
+      front('Sunday Morning', true); ok('put in front while a verse is on screen: its first song is open, but Next goes on in the verse', state.openItem === 'ru' + song3.uid && await press() === 'next'); answer(); await stepped();
+      change({ live: liveOf(null) }); ok('and once that is cleared, Next starts the new playlist’s first song, never the old one’s again', await press() === `next --aim ${song3.uid}`); answer(); await stepped();
+      // the app sends the new items at once, and the list of playlists up to a second later
+      const { playlists, ...first } = parts('Service'); change(first); ok('its items come before the list of playlists: its first song is open already', state.openItem === 'ru' + song2.uid && await press() === `next --aim ${song2.uid}`); answer(); await stepped();
+      const last = list2.filter(i => i.kind === 'song').pop(); A.openItem(['ru' + last.uid]); change({ playlists }); ok('and the list coming later leaves an item lined up since', state.openItem === 'ru' + last.uid && REMOTE.lined);
+      change({ playlist: { ...first.playlist, name: 'Evening' }, playlists: playlists.map(p => p.front ? { ...p, name: 'Evening' } : p) }); ok('a playlist renamed at the computer keeps the item lined up', state.openItem === 'ru' + last.uid && REMOTE.lined);
+      emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, ...parts('Sunday Morning', true) } }); await until(() => !REMOTE.waiting.size);
+      ok('connecting while something else is on screen: Next goes on in it', await press() === 'next'); answer(); await stepped();
+      change({ live: liveOf(null) }); ok('and once that is cleared, Next starts the first song', await press() === `next --aim ${song3.uid}`); answer(); await stepped(); }
 
     list = items; rev = 'f2'; show(7, 1);
     ok('put back: the item on screen is open', state.openItem === kid(7));

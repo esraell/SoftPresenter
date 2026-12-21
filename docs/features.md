@@ -4052,9 +4052,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   was on). When the open item is taken out, the one on screen is open instead; with nothing of
   the playlist on screen none is, and the page's Next is the window's own. It is the window's own
   too while a verse of the Bible page or a song from a library is on screen and nothing is lined
-  up, so at its end it does what the window's Next does, which may start the playlist's open item
-  again. A Next pressed before the one before it shows waits for it: one press waits, more are
-  dropped, and a slide tapped, a Clear or an item opened after it drops it.
+  up; at the end of a verse that starts the window's open item unless its Bible page is open, and
+  at the end of a library's song only if the window hasn't been drawn since (minimised, say). When
+  another playlist is put in front its first song opens: Next goes on in what is still on screen,
+  and starts that song once it is cleared. A Next pressed before the one before it shows waits
+  for it: one press waits, more are dropped, and a slide tapped, a Clear or an item opened after it
+  drops it.
 - **What it is sent**: the whole state when it connects, then only what changed, about twenty
   times a second at most (and once more for each command) and nothing while nothing changes,
   each change with a version number, so a page that reconnects is sent exactly what it missed.
