@@ -886,7 +886,7 @@ pub fn apply_settings(style: &mut TextStyle, settings: &[String]) -> Result<Vec<
 }
 
 /// A frame changed by settings written x=, y=, w= (or width=), h= (or height=). `nan`, `inf` and a
-/// number too large to keep are refused: a place is one a saved file can hold.
+/// number past `FARTHEST` are refused: a place is one a saved file and the renderer can take.
 pub fn set_frame(mut frame: SlideRect, settings: &[String]) -> Result<SlideRect, String> {
     for setting in settings {
         let Some((key, value)) = setting.split_once('=') else {
@@ -894,6 +894,10 @@ pub fn set_frame(mut frame: SlideRect, settings: &[String]) -> Result<SlideRect,
         };
         let number = value.trim().parse::<f32>().ok().filter(|number| number.is_finite());
         let number = number.ok_or_else(|| format!("{key} is a number, not {value}."))?;
+        let most = crate::editor::FARTHEST;
+        if number.abs() > most {
+            return Err(format!("{key} is between -{most} and {most}, not {value}."));
+        }
         match key.trim().to_lowercase().as_str() {
             "x" => frame.x = number,
             "y" => frame.y = number,
@@ -1206,6 +1210,11 @@ mod tests {
                 let refused = set_frame(frame, &[format!("{key}={value}")]).unwrap_err();
                 assert_eq!(refused, format!("{key} is a number, not {value}."));
             }
+            for value in ["100001", "-100001", "1e38", "-1e38"] {
+                let refused = set_frame(frame, &[format!("{key}={value}")]).unwrap_err();
+                assert_eq!(refused, format!("{key} is between -100000 and 100000, not {value}."));
+            }
+            assert!(set_frame(frame, &[format!("{key}=100000")]).is_ok());
         }
     }
 

@@ -10,7 +10,7 @@ use sp_model::{
 };
 use sp_render::object_frame;
 
-use crate::editor::MIN_SIDE;
+use crate::editor::{FARTHEST, MIN_SIDE};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk};
 use crate::quick_help::Hint;
@@ -2536,7 +2536,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             ),
             "X",
             &mut edited.x,
-            |d| d,
+            |d| d.range(-FARTHEST..=FARTHEST),
         );
         mini_named(
             ui,
@@ -2549,7 +2549,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             ),
             "Y",
             &mut edited.y,
-            |d| d,
+            |d| d.range(-FARTHEST..=FARTHEST),
         );
         let wide = t("edit.status.w", "W").to_uppercase();
         mini_named(
@@ -6371,6 +6371,33 @@ mod tests {
         frame_with((ctx, time), state, theme, vec![egui::Event::Text(typed.to_owned())], "");
         frame_with((ctx, time), state, theme, vec![crate::studio::tests::key(egui::Key::Enter)], "");
         frame_with((ctx, time), state, theme, vec![], "");
+    }
+
+    /// A place typed in the Box tab stays a number a saved file can hold: `inf`, `nan` and one too
+    /// large become the furthest it takes, and any other is kept as typed.
+    #[test]
+    fn a_place_typed_in_the_box_tab_is_never_more_than_a_file_can_hold() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for (typed, kept) in [
+                ("150", 150.0),
+                ("-40", -40.0),
+                ("inf", FARTHEST),
+                ("-inf", -FARTHEST),
+                ("nan", FARTHEST),
+                ("1e39", FARTHEST),
+            ] {
+                for which in [0, 1] {
+                    let mut state = editing_text(InspectorTab::Box, false, false);
+                    let field = row_keys(&mut state, &theme, "PLACE")[which];
+                    let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                    type_into(&ctx, &mut time, &mut state, &theme, field.center(), typed);
+                    let draft = state.editing.as_ref().expect("editing");
+                    let frame = draft.selected_object().and_then(|object| object.frame).expect("a place of its own");
+                    assert_eq!([frame.x, frame.y][which], kept, "{typed} in box {which}");
+                }
+            }
+        });
     }
 
     /// A shadow's angle and a gradient's take the same range, 0° to 359° (360° is 0° again);
