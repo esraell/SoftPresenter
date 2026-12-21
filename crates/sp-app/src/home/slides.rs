@@ -1206,7 +1206,12 @@ pub fn slide_scroll(
                     _ => None,
                 })
                 .rev()
-                .max_by_key(|(_, rank, _)| *rank);
+                .max_by_key(|(_, rank, _)| *rank)
+                // A reading a command put up isn't this playlist's: the view stays where it is.
+                .filter(|(at, ..)| {
+                    !matches!(&decks[*at], Deck::Slides(deck) if deck.passage.is_some())
+                        || !state.reads_on(show, &[], None)
+                });
             if let Some((at, _, slide)) = found {
                 // The item whose slide has just gone on screen is the open one: Next going on
                 // into the next song takes the open item with it.

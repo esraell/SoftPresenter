@@ -153,5 +153,6 @@
   "remote.item.media_playlist": "{title} (lista multimedia)",
   "remote.item.media_playlist_missing": "{title} (falta la lista multimedia)",
   "remote.item.placeholder": "{title} (hueco)",
+  "remote.refused.passage_editing": "En el ordenador hay una diapositiva de la Biblia abierta en la vista de edición. Inténtalo de nuevo cuando se cierre la vista de edición.",
   "remote.refused.undo_editing": "Se está editando una canción en el ordenador. Deshaz el cambio allí o cuando se cierre la vista de edición."
 }

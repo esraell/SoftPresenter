@@ -2424,11 +2424,11 @@ impl crate::App {
                 let said = match word.as_str() {
                     "next" => self.step_aimed(true, aim)?,
                     "first" => {
-                        self.apply(vec![Command::First]);
+                        self.go_to_an_end(false);
                         None
                     }
                     "last" => {
-                        self.apply(vec![Command::Last]);
+                        self.go_to_an_end(true);
                         None
                     }
                     _ => self.step_aimed(false, aim)?,
@@ -4682,11 +4682,21 @@ impl crate::App {
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
         }
+        // The operator's window stays as it is, shown on screen or not: a command never takes the
+        // view, the playlist or the editor open at the computer. A Bible slide open in the editor
+        // would have the passage put in its place, so that is refused.
+        if self.running.as_ref().is_some_and(|running| running.home_state.editing_a_passage()) {
+            const SAID: &str =
+                "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.";
+            return Err(if self.remote_call {
+                crate::i18n::t("remote.refused.passage_editing", SAID).to_owned()
+            } else {
+                SAID.to_owned()
+            });
+        }
         let (found, message, title, first) = {
             let running = self.running.as_mut().ok_or("The app isn't ready.")?;
             let state = &mut running.home_state;
-            state.bible_open = true;
-            state.editing = None;
             state.bible.lookup = reference.clone();
             state.bible.look_up_from_control(live);
             // Said back as the Bible page names it to the operator, in the language typed; the
@@ -4711,15 +4721,46 @@ impl crate::App {
             state.services.add_to(list, item.clone()).ok_or("No such playlist.")?;
             let places = state.services.places_of(list, &item);
             if show_it {
-                self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: first })]);
+                self.show_reading(SlideRef { presentation: slot, slide: first });
             }
             return Ok(Reply::done(added_words(&title, &name, &places)));
         }
         if show_it {
-            self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: first })]);
+            self.show_reading(SlideRef { presentation: slot, slide: first });
             return Ok(Reply::done(format!("{title}: {}", self.live_words())));
         }
         Ok(Reply::done(format!("Looked up {title}; it is on the Bible page.")))
+    }
+
+    /// Puts a slide of a passage a command looked up on screen. The song chosen in the window
+    /// stays the one chosen, and Next and Previous go on through the passage, whatever view the
+    /// window is in and whether or not its playlist has the same passage.
+    fn show_reading(&mut self, at: SlideRef) {
+        self.apply(vec![Command::GoTo(at)]);
+        let up = self.show.live().is_some_and(|live| live.presentation == at.presentation);
+        self.with_state(|state| {
+            state.reading = up.then_some(crate::home::Reading { slot: at.presentation, song_chosen: false });
+        });
+    }
+
+    /// `first` and `last`: the song chosen's, or, while a reading a command put up is on screen
+    /// and no song has been chosen since, the reading's.
+    fn go_to_an_end(&mut self, last: bool) {
+        let reading = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.reading)
+            .filter(|reading| !reading.song_chosen)
+            .filter(|reading| self.show.live().is_some_and(|live| live.presentation == reading.slot));
+        let end = reading.and_then(|reading| {
+            let deck = self.show.presentations().get(reading.slot)?;
+            let slide = if last { deck.slide_count().checked_sub(1)? } else { 0 };
+            Some(SlideRef { presentation: reading.slot, slide })
+        });
+        match end {
+            Some(end) => self.show_reading(end),
+            None => self.apply(vec![if last { Command::Last } else { Command::First }]),
+        }
     }
 
     fn ctl_song(&mut self, args: &[String]) -> Result<Reply, String> {

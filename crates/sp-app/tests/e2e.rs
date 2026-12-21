@@ -10929,6 +10929,165 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     copy.quit().assert_clean(&run);
 }
 
+/// A playlist in front with the song Alpha, John 3:16 and the song Beta, Alpha opened.
+fn a_reading_among_songs(run: &Run, copy: &Copy<'_>) {
+    for name in ["Alpha", "Beta"] {
+        let song = run.file(&format!("{name}.txt"));
+        let (one, two) = (format!("{name} one"), format!("{name} two"));
+        std::fs::write(&song, song_text(&[("Verse 1", &one), ("Verse 2", &two)])).expect(name);
+        copy.ok(&["song", "import", &song.to_string_lossy()]);
+    }
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Sunday"]);
+    copy.ok(&["playlist", "passage", "John 3:16", "in", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+}
+
+/// The owner's rule (2026-12-20): no command moves the operator elsewhere. A passage put on
+/// screen from a page, with a song open in the Edit view and a change made there, leaves the
+/// editor open with its change and its undo steps, and the song and playlist open as they were;
+/// Next and Previous step through the passage on the screens.
+#[test]
+fn a_passage_shown_from_a_page_leaves_the_song_being_edited_open() {
+    let Some(run) = Run::new("a_passage_shown_from_a_page_leaves_the_song_being_edited_open") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let objects = || copy.ok(&["slide", "Alpha", "1"]).data["objects"].as_array().map_or(0, Vec::len);
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let until = |what: &str, holds: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !holds() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let before = objects();
+    copy.ok(&["menu", "EditView"]);
+    until("the Edit view never opened", &editing);
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    until("the slide being edited never changed", &|| objects() > before);
+    let changed = objects();
+    let window = || {
+        let status = copy.status();
+        (status["playlist"].clone(), status["selected_song"].clone())
+    };
+    let open = window();
+
+    let shown = page.command(&mut socket, 101, &["bible", "John 3:16", "--show"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    copy.assert_live("John 3:1-36", 16);
+    assert!(editing(), "the Edit view is still open");
+    assert_eq!(objects(), changed, "with its change");
+    assert_eq!(window(), open, "the song and the playlist open are as they were");
+    for (id, step, verse) in [(102, "next", 17), (103, "next", 18), (104, "previous", 17)] {
+        let reply = page.command(&mut socket, id, &[step]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        copy.assert_live("John 3:1-36", verse);
+    }
+    assert!(editing(), "the Edit view is still open after stepping");
+    assert_eq!(window(), open);
+    // Its own undo steps are still there: the change made before the passage went up goes back.
+    copy.ok(&["undo"]);
+    until("the change could not be undone in the Edit view", &|| objects() == before);
+    copy.quit().assert_clean(&run);
+}
+
+/// The same with the Service view open on another item of the playlist, which has the same
+/// passage: Next goes on verse by verse, from `sp`, for the item lined up on a page, and at the
+/// computer, before the item opened starts; `first` and `last` are the reading's.
+#[test]
+fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_stays() {
+    let name = "a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_stays";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    let open = |status: &Value| (status["playlist"].clone(), status["selected_song"].clone());
+    let before = open(&copy.status());
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    copy.assert_live("John 3:1-36", 16);
+    assert_eq!(open(&copy.status()), before, "what the window has open");
+    let said = copy.ok(&["status"]).text;
+    assert!(said.contains("Next: John 3:17"), "{said}");
+    copy.ok(&["next"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["next", "--aim", "Beta"]);
+    copy.assert_live("John 3:1-36", 18);
+    copy.ok(&["previous", "--aim", "Beta"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("John 3:1-36", 18);
+    copy.ok(&["last"]);
+    copy.assert_live("John 3:1-36", 36);
+    copy.ok(&["first"]);
+    copy.assert_live("John 3:1-36", 1);
+    assert_eq!(open(&copy.status()), before, "still as it was");
+    // At its last verse, Next starts the item opened, as after any reading.
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.live().map(|(_, slide)| slide), Some(2));
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    // Cleared, Next starts the item opened: the Service view's Next, not the Bible view's, which
+    // would go on from the verse cleared.
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    // The passage started from the playlist is the playlist's again.
+    copy.ok(&["go", "--aim", "2", "1"]);
+    assert_eq!(copy.status()["live"]["item"], 2);
+    copy.ok(&["next", "--aim", "Beta"]);
+    copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// A reading put up by a command whose slides are the same as those of a passage of the playlist
+/// listed: the item open stays the open one, as the reading steps on.
+#[test]
+fn a_passage_shown_by_a_command_never_opens_its_item_of_the_playlist() {
+    let Some(run) = Run::new("a_passage_shown_by_a_command_never_opens_its_item_of_the_playlist") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    let drawn = || std::thread::sleep(Duration::from_millis(700));
+    drawn();
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    drawn();
+    assert_eq!(copy.status()["playlist"]["item"], 1, "Alpha is still the open item");
+    copy.ok(&["next"]);
+    drawn();
+    assert_eq!(copy.live().map(|(_, slide)| slide), Some(2));
+    assert_eq!(copy.status()["playlist"]["item"], 1, "and after Next");
+    copy.quit().assert_clean(&run);
+}
+
+/// A passage looked up, or kept in a playlist, without `--show` leaves the Edit view open too.
+#[test]
+fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
+    let Some(run) = Run::new("a_passage_looked_up_leaves_the_operators_edit_view_open") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let looked = copy.ok(&["bible", "John 3:16"]);
+    assert!(looked.text.contains("on the Bible page"), "{}", looked.text);
+    copy.ok(&["bible", "John 3:17", "--add", "to", "Sunday"]);
+    assert!(editing(), "the Edit view is still open");
+    copy.quit().assert_clean(&run);
+}
+
 /// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.
 fn media_file_once(run: &Run, what: &str, ready: impl Fn(&Value) -> bool) -> String {
     let began = Instant::now();

@@ -3577,6 +3577,7 @@ struct NextLineAt {
     playlist: usize,
     chosen: Option<usize>,
     live_item: Option<usize>,
+    reading: Option<home::Reading>,
     continuous: bool,
     keys: usize,
     media: usize,
@@ -3635,6 +3636,7 @@ impl NextLineAt {
             playlist: state.services.current,
             chosen: state.services.chosen,
             live_item: state.live_item,
+            reading: state.reading,
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
@@ -4617,6 +4619,18 @@ impl App {
             }
             if matches!(command, Command::First | Command::Last) && running.home_state.song_report_from.is_none() {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
+            }
+            // Only Next and Previous go on with a reading a command put up (`HomeState::reads_on`).
+            match command {
+                Command::GoTo(_) | Command::GoToStep { .. } | Command::First | Command::Last => {
+                    running.home_state.reading = None;
+                }
+                Command::Select(_) => {
+                    if let Some(reading) = running.home_state.reading.as_mut() {
+                        reading.song_chosen = true;
+                    }
+                }
+                _ => {}
             }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
@@ -7377,7 +7391,14 @@ impl App {
             let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
             let (mut stops, titles) = self.playlist_stops();
-            let here = self.cursor_item(&stops);
+            // A reading a command put up goes on verse by verse, as from the Bible view, though the
+            // playlist has the same passage.
+            let holds = self.show.cursor().map_or_else(Vec::new, |at| self.items_holding(at.presentation, &stops));
+            let here = if state.reads_on(&self.show, &holds, open) {
+                running::Here::Elsewhere
+            } else {
+                self.cursor_item(&stops)
+            };
             // The keys never stick on an item that would be refused. A video input that isn't
             // there may be back in a moment: it is asked for all the same, and says why.
             let refused =

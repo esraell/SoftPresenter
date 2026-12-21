@@ -153,5 +153,6 @@
   "remote.item.media_playlist": "{title} (медиасписок)",
   "remote.item.media_playlist_missing": "{title} (нет медиасписка)",
   "remote.item.placeholder": "{title} (пустое место)",
+  "remote.refused.passage_editing": "За компьютером в редакторе открыт слайд с библейским текстом. Попробуйте ещё раз после закрытия редактора.",
   "remote.refused.undo_editing": "Песня редактируется за компьютером. Отмените изменение там или после закрытия редактора."
 }

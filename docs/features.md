@@ -867,7 +867,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   row has opened another item, the next Next or Previous starts that item at its first slide:
   a song or Bible passage goes on screen, a picture or video is shown, a media playlist plays.
   The same after a reading from the Bible page, or a song from a library, has been shown and
-  cleared; while one of those is still on screen, Next and Previous go on with it, so it can be
+  cleared; while one of those is still on screen (a reading put up by `sp`, a page or an assistant
+  too, with the window in any view), Next and Previous go on with it, so it can be
   finished while the next item waits (Enter starts it), and Next at its last slide starts the
   item opened (Previous at its first slide stays). Next always moves what the audience sees;
   opening an item only lines it up.

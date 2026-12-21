@@ -504,6 +504,9 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
+    /// The reading a command put on screen (`bible REFERENCE --show`), until a slide is put on
+    /// screen any other way than by Next and Previous.
+    pub reading: Option<Reading>,
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
@@ -2228,6 +2231,15 @@ impl BiblePage {
 
 type ThemePicture = (Option<String>, Option<String>);
 
+/// A Bible passage a command put on screen, from outside the playlist whatever the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// Which of the Bible page's two places it is in.
+    pub slot: usize,
+    /// A song has been chosen since, so the first and last slide are that song's.
+    pub song_chosen: bool,
+}
+
 /// The Theme Editor's working copy of a theme.
 #[derive(Clone, Debug)]
 pub struct ThemeEdit {
@@ -2539,6 +2551,7 @@ impl Default for HomeState {
             list_kind: crate::kept::ListKind::All,
             live_row_seen: None,
             live_item: None,
+            reading: None,
             song_report_from: None,
             song_report_sheet: None,
             song_report_save: None,
@@ -2781,6 +2794,23 @@ impl HomeState {
         } else {
             self.stage_editor_open.then_some(EditKind::Stage)
         }
+    }
+
+    /// Whether what is on screen (or last was) is a reading a command put there, which Next and
+    /// Previous go on with whatever view the window is in: a playlist with the same passage
+    /// (`holds`, its items' places) isn't where it came from, unless that item is the open one.
+    pub fn reads_on(&self, show: &Show, holds: &[usize], open: Option<usize>) -> bool {
+        self.reading.is_some_and(|reading| show.cursor().is_some_and(|at| at.presentation == reading.slot))
+            && !open.is_some_and(|open| holds.contains(&open))
+    }
+
+    /// Whether the slide open in the editor is one of the Bible page's two places: another passage
+    /// put there would take the slide away from under the draft.
+    pub fn editing_a_passage(&self) -> bool {
+        let slots = self.bible.slots.unwrap_or([usize::MAX; 2]);
+        self.editing
+            .as_ref()
+            .is_some_and(|draft| draft.at.presentation != usize::MAX && slots.contains(&draft.at.presentation))
     }
 
     /// Whether Undo (or, with `redo`, Redo) has a step to take now, in the history in force: in
@@ -3263,9 +3293,8 @@ impl HomeState {
 
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
     /// another view asked for), or its draft has gone without that. Go to the Slide on Screen,
-    /// a passage asked for by `sp` or the phone, a find result opened, an import that has
-    /// finished, a new song, Reflow and a song of the song catalog all put the draft away to
-    /// show something else. From that moment the window is not in the Edit view
+    /// a find result opened, an import that has finished, a new song, Reflow and a song of the
+    /// song catalog all put the draft away to show something else. From that moment the window is not in the Edit view
     /// ([`HomeState::edit_kind`]), so the keys that run the show act at once; the app closes
     /// what is left of the editor after the next drawing, or from its idle loop when the
     /// window isn't being drawn.
@@ -19872,7 +19901,7 @@ mod tests {
         let mut state = HomeState::default();
         state.bible.slots = Some([2, 3]);
         assert_eq!(press_edit_key(&ctx, &show, &mut state), Some(0), "the song on screen");
-        // A Bible passage chosen (as `sp bible --show` leaves it) and on screen: a song, not the passage.
+        // A Bible passage chosen (as `sp playlist go` with a slide leaves it) and on screen: a song, not the passage.
         let mut show = service_with_bible_places();
         let mut state = HomeState::default();
         state.bible.slots = Some([2, 3]);
@@ -19893,6 +19922,46 @@ mod tests {
         assert_eq!(press_edit_key(&ctx, &show, &mut state), None);
         let said = state.notices.refused().unwrap_or_default().to_owned();
         assert!(said.starts_with("There is nothing to edit yet"), "{said}");
+    }
+
+    /// `bible REFERENCE` is refused while the slide in the editor is in one of the Bible page's
+    /// places, and only then.
+    #[test]
+    fn only_a_bible_slide_in_the_editor_counts_as_editing_a_passage() {
+        let mut show = service_with_bible_places();
+        let mut state = HomeState::default();
+        assert!(!state.editing_a_passage(), "no editor open");
+        state.bible.slots = Some([2, 3]);
+        state.bible.lookup = "jn 3:16".to_owned();
+        state.bible.look_up(None);
+        as_the_app_does(&mut show, &mut state, vec![]);
+        let draft = |at| EditDraft::of(&show, SlideRef { presentation: at, slide: 0 });
+        state.editing = draft(0);
+        assert!(state.editing.is_some() && !state.editing_a_passage(), "a song's slide");
+        let slot = state.bible.slots.expect("two places")[state.bible.showing];
+        state.editing = draft(slot);
+        assert!(state.editing.is_some() && state.editing_a_passage(), "a Bible slide");
+        // One of a theme's templates is no presentation's, before the page has its places too.
+        let theme = Theme::builtin();
+        state.editing = Some(EditDraft::of_template(&theme.templates[0], 0));
+        assert!(!state.editing_a_passage());
+        state.bible.slots = None;
+        assert!(!state.editing_a_passage());
+    }
+
+    /// Next goes on with a reading a command put up, unless the item opened is that passage.
+    #[test]
+    fn a_reading_put_up_by_a_command_is_read_on_unless_its_item_is_the_open_one() {
+        let mut show = service_with_bible_places();
+        let mut state = HomeState::default();
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        assert!(!state.reads_on(&show, &[1], Some(0)), "no reading");
+        state.reading = Some(Reading { slot: 0, song_chosen: false });
+        assert!(state.reads_on(&show, &[], None));
+        assert!(state.reads_on(&show, &[1], Some(0)), "the playlist has it, another item is open");
+        assert!(!state.reads_on(&show, &[1], Some(1)), "its own item is open");
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        assert!(!state.reads_on(&show, &[], None), "something else is on screen");
     }
 
     #[test]
