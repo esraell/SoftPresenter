@@ -979,7 +979,8 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 - The open item is the one on screen (`live_item`), whoever put it there: this page, another, the
   window, `sp`, or Next going on into the next song with Continuous on. So take it from every
   change, and from the snapshot on connecting, never the playlist's first song while something is
-  on screen. (On connecting with nothing on screen and nothing open, the first song opens.)
+  on screen. (On connecting, or when another playlist is put in front, with nothing on screen and
+  nothing open, the first song opens, so Next starts it.)
 - An item opened on the page that isn't on screen is lined up: it stays the open one, whatever
   else the show does, until it goes on screen, is taken out of the playlist, or another is
   opened. A slide of an item put on screen from the page opens that item at once, before the

@@ -330,6 +330,12 @@
     ok('and Next is the computer’s own, aimed at nothing', await press() === 'next'); answer(); await wait(5);
     A.openItem([kid(7)]); take([uid(7)], null);
     ok('a song the playlist has twice: its other copy is not opened for it', state.openItem === null);
+    // another playlist put in front (at the computer, or from here): with nothing on screen its first song opens, as on connecting
+    { const its = c => items.filter(i => i.kind !== 'song' || i.item !== 7).map((i, at) => ({ ...i, item: at + 1, uid: i.uid.slice(0, -2) + c + at })), list2 = its('b'), song2 = list2.find(i => i.kind === 'song');      // each playlist's items have ids of their own
+      const front = (name, on) => { const l = name === 'Service' ? list2 : its('c'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: on ? { ...liveOf(null, 1, l), live: { ...P0.live.live, id: null, song: 'John 3:16', kind: 'passage', number: null, slide: 1, slides: 2, words: 'For God so loved' } } : liveOf(null, 1, l),
+        playlist: { ...P0.playlist, name, number: name === 'Service' ? 1 : 2, rev: 'g' + name.length, items: l, live_item: null }, playlists: (P0.playlists || []).map(p => ({ ...p, front: p.name === name })) } }); };
+      front('Service'); ok('another playlist put in front with nothing on screen: its first song is open, so Next starts it', state.openItem === 'ru' + song2.uid && await press() === `next --aim ${song2.uid}`); answer(); await wait(5);
+      front('Sunday Morning', true); ok('put in front while a verse is on screen: nothing is open, and Next goes on in the verse', state.openItem === null && await press() === 'next'); answer(); await wait(5); }
 
     list = items; rev = 'f2'; show(7, 1);
     ok('put back: the item on screen is open', state.openItem === kid(7));

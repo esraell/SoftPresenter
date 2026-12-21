@@ -150,6 +150,7 @@ function remoteApply(all, changed = []) {
 // The playlists: the one in front with its items; the others by name (their items come when asked for).
 function remotePlaylists() {
   const P = REMOTE.parts, front = P.playlist || { items: [] }, songs = new Map();
+  const before = DOC.playlists.find(p => p.front);      // the playlist in front until now
   const was = (() => { const pl = DOC.playlists.find(p => p.front), it = pl && pl.items.find(i => i.id === state.openItem); if (!it) return null;
     const so = it.song && byId(DOC.songs, it.song); return { kind: it.kind, appId: so && so.appId, title: so ? so.title : it.name || '', rev: pl.rev, uid: it.uid }; })();
   const item = i => {
@@ -183,7 +184,7 @@ function remotePlaylists() {
   }
   const onAll = state.src.type === 'lib' && (state.src.id === 'all' || DOC.libraries.some(l => l.id === state.src.id));      // All Songs or a library stays open; anything else goes back to the playlist in front
   if (!onAll && (state.src.type !== 'pl' || !byId(DOC.playlists, state.src.id) || !byId(DOC.playlists, state.src.id).front)) state.src = { type: 'pl', id: f.id };
-  remoteOpen();
+  remoteOpen(before && before.id !== f.id ? 'switched' : '');
 }
 // What is on screen: the item's own id, or the song's
 const remoteItemUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live, it = Number.isInteger(L.live_item) && ((P.playlist || {}).items || []).find(i => i.item === L.live_item);
@@ -202,7 +203,8 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // The computer's stays there (not while its window isn't drawn, minimised say: what is open there is then out of date).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
-// 'connected' (a snapshot; with nothing on screen and nothing open, the first song opens, as before).
+// 'connected' (a snapshot) and 'switched' (another playlist put in front): with nothing on screen and nothing open, the first
+// song opens, as before.
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
@@ -211,7 +213,7 @@ function remoteOpen(why) {
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
   if (live && !REMOTE.lined) state.openItem = live.id;
-  else if (!state.openItem && why === 'connected' && !on) state.openItem = (items.find(i => i.kind === 'song') || items[0] || {}).id || null;
+  else if (!state.openItem && (why === 'connected' || why === 'switched') && !on) state.openItem = (items.find(i => i.kind === 'song') || items[0] || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
 function remoteNotices() {

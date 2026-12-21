@@ -293,6 +293,10 @@ fn the_pages_open_item_follows_what_is_on_screen() {
         "if (REMOTE.left !== remoteItemUp()) REMOTE.lined = false;",
         "an item opened before the connection was lost isn't started again after it",
     );
+    page(
+        "remoteOpen(before && before.id !== f.id ? 'switched' : '');",
+        "another playlist put in front with nothing on screen opens its first song, so Next isn't a dead key",
+    );
     // Nothing else may choose the first song when the open item isn't in the playlist.
     let first_song = "f.items.find(i => i.kind === 'song') || f.items[0]";
     assert!(!APP_JS.contains(first_song), "page/app.js opens the playlist's first song again (`{first_song}`)");
