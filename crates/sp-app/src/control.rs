@@ -33,6 +33,7 @@ use crate::private_folder;
 
 // The video inputs (`inputs`) and the media bin's input tiles (`media input …`).
 mod inputs;
+pub(crate) use inputs::USAGE as INPUT_USAGE;
 // The keys that run the show (Settings › Keys), from the command line.
 mod show_keys;
 // Each kept thing's revision, what a change made or changed, and `if_rev`.
@@ -5170,20 +5171,18 @@ impl crate::App {
         Ok(Reply::done(format!("Saving the look of {} to VoxLive; sp voxlive says how it went.", screen.label())))
     }
 
-    fn media_names(&self) -> Vec<String> {
+    pub(crate) fn media_names(&self) -> Vec<String> {
         self.show.media().iter().map(|item| item.name.clone()).collect()
     }
 
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            // The bin's video input tiles: made, given another input, renamed, muted.
-            Some("input") => return self.ctl_media_input(args),
-            Some("next") => return self.media_step(true),
-            Some("previous" | "prev" | "back") => return self.media_step(false),
-            Some("set") => return self.media_set(args.get(2..).unwrap_or_default()),
-            _ => {}
+        // Next, previous, set, move, delete, and an input tile renamed or muted: by plan and apply.
+        if let Some(done) = self.media_now(args) {
+            return done;
         }
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
+            // The bin's video input tiles: made, or given another input.
+            Some("input") => self.ctl_media_input(args),
             Some("show") => {
                 let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
@@ -5288,83 +5287,6 @@ impl crate::App {
                 }
                 Ok(Reply::with(text, serde_json::json!({"added": names, "playlist": playlist, "skipped": skipped})))
             }
-            Some("move") => {
-                // The bin's own order, which All Media shows: one place left or right, as the
-                // tile's menu moves it, or to a place by its number.
-                const USAGE: &str = "media move ITEM earlier|later | media move ITEM to N";
-                let names = self.media_names();
-                let (item, slot) = match &args[2..] {
-                    [item @ .., to, place] if to.eq_ignore_ascii_case("to") && !item.is_empty() => {
-                        let at = crate::control::find_media(self.show.media(), &item.join(" "))?;
-                        let place: usize = place.parse().map_err(|_| USAGE.to_owned())?;
-                        if !(1..=names.len()).contains(&place) {
-                            return Err(format!("The media bin has {} items; there is no place {place}.", names.len()));
-                        }
-                        // After the item now at that place when it is moving right.
-                        (at, if place - 1 > at { place } else { place - 1 })
-                    }
-                    [item @ .., way] if !item.is_empty() => {
-                        let at = crate::control::find_media(self.show.media(), &item.join(" "))?;
-                        let right = match way.to_lowercase().as_str() {
-                            "left" | "earlier" => false,
-                            "right" | "later" => true,
-                            _ => return Err(USAGE.to_owned()),
-                        };
-                        match (right, at) {
-                            (false, 0) => return Err(format!("{} is already first.", names[at])),
-                            (true, at) if at + 1 == names.len() => {
-                                return Err(format!("{} is already last.", names[at]));
-                            }
-                            (false, at) => (at, at - 1),
-                            (true, at) => (at, at + 2),
-                        }
-                    }
-                    _ => return Err(USAGE.to_owned()),
-                };
-                let name = names[item].clone();
-                let id = self.show.media()[item].id;
-                self.with_state(|state| state.media_request = Some(crate::home::MediaRequest::Move(vec![item], slot)));
-                self.handle_media_request();
-                let names = self.media_names();
-                let place = self.show.media().iter().position(|media| media.id == id).map_or(0, |at| at + 1);
-                Ok(Reply::with(format!("{name} is now number {place} in the media bin."), serde_json::json!(names)))
-            }
-            Some("delete") => {
-                let yes = args.iter().any(|w| w == "--yes");
-                let words: Vec<String> =
-                    args.get(2..).unwrap_or_default().iter().filter(|w| *w != "--yes").cloned().collect();
-                // One, or several (`1,3,5`, `2-4`, `#ID`s), each found before anything goes.
-                let several = crate::commands::ids::picks(&words)
-                    .is_some_and(|picks| crate::commands::ids::names_several(&picks));
-                let places = find_media_many(self.show.media(), &words)
-                    .map_err(|problem| if several { format!("{problem} Nothing was deleted.") } else { problem })?;
-                let items: Vec<(sp_model::Uuid, String)> =
-                    places.iter().map(|at| (self.show.media()[*at].id, self.show.media()[*at].name.clone())).collect();
-                let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
-                let name = match names.as_slice() {
-                    [one] => (*one).to_owned(),
-                    many => format!("{} items ({})", many.len(), many.join(", ")),
-                };
-                if !yes {
-                    return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
-                }
-                self.with_state(|state| state.media_request = Some(crate::home::MediaRequest::Delete(places.clone())));
-                self.handle_media_request();
-                let mut reply = Reply::done(match names.as_slice() {
-                    [one] => format!("Deleted {one} from the media bin (the file stays where it is)."),
-                    many => format!(
-                        "Deleted {} items from the media bin: {} (the files stay where they are).",
-                        many.len(),
-                        many.join(", ")
-                    ),
-                });
-                for (place, (id, name)) in places.iter().zip(&items) {
-                    reply.changed(serde_json::json!({
-                        "kind": "media", "id": id, "name": name, "was": place + 1, "removed": true,
-                    }));
-                }
-                Ok(reply)
-            }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
             // a video or an input; the names as they were beside.
             Some("--ids") => {
@@ -5395,6 +5317,10 @@ impl crate::App {
     }
 
     fn ctl_media_playlist(&mut self, args: &[String]) -> Result<Reply, String> {
+        // Every change to a media playlist, and stopping one: by plan and apply.
+        if let Some(done) = self.media_now(args) {
+            return done;
+        }
         if let Some(result) = self.ctl_media_playlist_make(args) {
             return result;
         }
@@ -5413,10 +5339,6 @@ impl crate::App {
                 }
                 self.play_media_playlist(lists[at].0);
                 Ok(Reply::done(format!("Playing the media playlist {}.", names[at])))
-            }
-            Some("stop") => {
-                self.stop_media_playlist();
-                Ok(Reply::done("Stopped the media playlist."))
             }
             // `media-playlist --ids`: each with its id too; the names as they were beside.
             Some("--ids") => {
@@ -5725,6 +5647,10 @@ impl crate::App {
     }
 
     fn ctl_audio(&mut self, args: &[String]) -> Result<Reply, String> {
+        // Pause, stop, seek, mute, volume, the switches, playlists and tracks: by plan and apply.
+        if let Some(done) = self.media_now(args) {
+            return done;
+        }
         if let Some(result) = self.ctl_audio_make(args) {
             return result;
         }
@@ -5741,65 +5667,6 @@ impl crate::App {
                 let (ids, names): (Vec<sp_model::Uuid>, Vec<String>) = tracks.iter().cloned().unzip();
                 let at = find_by_id("track", &names, &ids, &rest(args, 2))?;
                 (AudioRequest::Play(tracks[at].0), format!("Playing {}.", names[at]))
-            }
-            // Bare, the window's play/pause button; `on` and `off` say which, as a switch
-            // flipped to what it already is changes nothing.
-            Some("pause") if args.len() == 2 => {
-                (AudioRequest::TogglePause, "Paused the audio, or played it on if it was paused.".to_owned())
-            }
-            Some("pause") => {
-                let pause = match args.get(2).map(|word| word.to_lowercase()).as_deref() {
-                    Some("on") if args.len() == 3 => true,
-                    Some("off") if args.len() == 3 => false,
-                    _ => return Err("audio pause [on|off]".to_owned()),
-                };
-                // The player's own state, not the tab's copy of it, which is brought up to date
-                // only each tick: a second `pause on` sent at once is told "already".
-                let playing = self.player.playing();
-                let id = playing.track.ok_or("No track is playing or paused.")?;
-                let name = state.audio.track(id).map_or_else(|| "The audio".to_owned(), |track| track.name.clone());
-                let data = serde_json::json!({"track": name, "paused": playing.paused});
-                match (pause, playing.paused) {
-                    (true, true) => return Ok(Reply::with(format!("{name} is paused already."), data)),
-                    (false, false) => return Ok(Reply::with(format!("{name} is playing already."), data)),
-                    (true, false) => (AudioRequest::TogglePause, format!("Paused {name}.")),
-                    (false, true) => (AudioRequest::TogglePause, format!("Playing {name} on.")),
-                }
-            }
-            Some("stop") => (AudioRequest::Stop, "Stopped the audio.".to_owned()),
-            Some("seek") => {
-                let playing = state.audio_playing;
-                let id = playing.track.ok_or("No track is playing or paused.")?;
-                let typed = rest(args, 2);
-                if typed.trim().is_empty() {
-                    return Err("audio seek TIME   (1:23, 83 for seconds, +15 or -15)".to_owned());
-                }
-                let to = crate::audio::seek_to(&typed, playing.position, playing.length)?;
-                let name = state.audio.track(id).map_or_else(String::new, |track| track.name.clone());
-                let of =
-                    playing.length.map_or_else(String::new, |length| format!(" of {}", crate::audio::clock(length)));
-                (AudioRequest::Seek(to), format!("{name}: at {}{of}.", crate::audio::clock(to)))
-            }
-            Some("mute") => match args.get(2).map(String::as_str) {
-                Some("on") if state.audio_volume == 0.0 => {
-                    (AudioRequest::Mute(true), "The audio is muted already.".to_owned())
-                }
-                Some("on") => (AudioRequest::Mute(true), "Muted the audio.".to_owned()),
-                Some("off") if state.audio_volume > 0.0 => {
-                    (AudioRequest::Mute(false), "The audio isn't muted.".to_owned())
-                }
-                Some("off") => {
-                    let back = state.audio_muted_from.unwrap_or(1.0);
-                    (AudioRequest::Mute(false), format!("The audio is back, at volume {}.", (back * 100.0).round()))
-                }
-                _ => return Err("audio mute on|off".to_owned()),
-            },
-            Some("volume") => {
-                let level: f32 = args.get(2).and_then(|w| w.parse().ok()).ok_or("audio volume 0-100")?;
-                if !(0.0..=100.0).contains(&level) {
-                    return Err(format!("The volume goes from 0 to 100, not {level}."));
-                }
-                (AudioRequest::Volume(level / 100.0), format!("Volume {level}."))
             }
             _ => {
                 // What the player has and how tracks follow on, then every track, numbered.

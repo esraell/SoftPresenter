@@ -383,6 +383,8 @@ const SHOW: super::perform::Run = super::show::RUN;
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The media rows on plan and apply.
+const MEDIA_ROWS: super::perform::Run = super::media::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -1021,48 +1023,48 @@ pub const CATALOG: &[Spec] = &[
         .params(&[VIDEO_LAYER])
         .says("The video playing: where it is, how long it is, its sound.")
         .ex(&["video status", "video status --layer announcements"]),
-    row("video.play", Media, &["video", "play"], Live, Everyone)
+    row("video.play", Media, &["video", "play"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video.")
         .ex(&["video play", "video play --layer announcements"]),
-    row("video.pause", Media, &["video", "pause"], Live, Everyone)
+    row("video.pause", Media, &["video", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Pause the video.")
         .ex(&["video pause", "video pause --layer announcements"]),
-    row("video.restart", Media, &["video", "restart"], Live, Everyone)
+    row("video.restart", Media, &["video", "restart"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video from its start.")
         .ex(&["video restart", "video restart --layer media"]),
-    row("video.seek", Media, &["video", "seek"], Live, Everyone)
+    row("video.seek", Media, &["video", "seek"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[SECONDS, VIDEO_LAYER])
         .says("Go to a time in the video.")
         .ex(&["video seek 30", "video seek 30 --layer announcements"]),
     // Kept with the item, as `video end` is.
-    row("video.loop", Media, &["video", "loop"], Edit, NotButtons)
+    row("video.loop", Media, &["video", "loop"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF, VIDEO_LAYER])
         .says("Loop the video, or not.")
         .ex(&["video loop on"]),
-    row("video.mute", Media, &["video", "mute"], Live, Everyone)
+    row("video.mute", Media, &["video", "mute"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF, VIDEO_LAYER])
         .says("Mute the video's sound, or not.")
         .ex(&["video mute on", "video mute off --layer announcements"]),
-    row("video.end", Media, &["video", "end"], Edit, NotButtons)
+    row("video.end", Media, &["video", "end"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Choice { key: "end", values: &["stop", "clear", "loop", "next"] }, VIDEO_LAYER])
         .says("What the video does at its end.")
         .ex(&["video end next", "video end loop --layer announcements"]),
-    row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons)
+    row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video starts: here, a time, or its own start.")
         .ex(&["video starts-at 5"]),
-    row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons)
+    row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video ends: here, a time, or its own end.")
@@ -1073,20 +1075,20 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Every video's level, from 0 to 100.")
         .ex(&["video level"]),
-    row("video.level-set", Media, &["video", "level"], Live, Everyone)
+    row("video.level-set", Media, &["video", "level"], Live, Everyone).runs(&MEDIA_ROWS)
         .params(&[PERCENT])
         .since(UNRELEASED)
         .says("Every video's level, on either layer, from 0 to 100.")
         .ex(&["video level 80"]),
-    row("media.next", Media, &["media", "next"], Live, Everyone)
+    row("media.next", Media, &["media", "next"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .says("The next picture or video behind the words.")
         .ex(&["media next"]),
-    row("media.previous", Media, &["media", "previous"], Live, Everyone)
+    row("media.previous", Media, &["media", "previous"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .says("The picture or video before behind the words.")
         .ex(&["media previous"]),
-    row("media.set", Media, &["media", "set"], Edit, NotButtons)
+    row("media.set", Media, &["media", "set"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA, Param::Settings { keys: MEDIA_SET_KEYS }])
         .says("How a picture or video fills the screen, and whether it loops.")
@@ -1237,17 +1239,17 @@ pub const CATALOG: &[Spec] = &[
     row("media.samples", Media, &["media", "samples"], Prepare, Admin)
         .says("Add the sample backgrounds to the media bin.")
         .ex(&["media samples"]),
-    row("media.delete", Media, &["media", "delete"], Remove, NotButtons)
+    row("media.delete", Media, &["media", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
         .params(&[MEDIA, YES])
         .undo(Irreversible)
         .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
         .ex(&["media delete 2 --yes", "media delete 1,3 --yes"]),
-    row("media.move", Media, &["media", "move"], Edit, NotButtons)
+    row("media.move", Media, &["media", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA, Param::Choice { key: "move", values: &["earlier", "later"] }])
         .says("Move a picture or video earlier or later in the media bin.")
         .ex(&["media move 2 earlier"]),
-    row("media.move-to", Media, &["media", "move"], Edit, NotButtons)
+    row("media.move-to", Media, &["media", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA, PLACE])
         .says("Move a picture or video to a place in the media bin.")
@@ -1268,12 +1270,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA, Param::Name { key: "to", of: Kind::Input }])
         .says("Another input for an input tile; on the screens too, if it is up.")
         .ex(&["media input set \"Camera 1\" to \"STREAM-PC (Camera 2)\""]),
-    row("media.input.rename", Media, &["media", "input", "rename"], Edit, NotButtons)
+    row("media.input.rename", Media, &["media", "input", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .since(UNRELEASED)
         .params(&[MEDIA, Param::Optional(&NEW_NAME)])
         .says("An input tile's name; left out, its input's own name again.")
         .ex(&["media input rename \"Camera 1\" to Pulpit", "media input rename Pulpit"]),
-    row("media.input.mute", Media, &["media", "input", "mute"], Edit, NotButtons)
+    row("media.input.mute", Media, &["media", "input", "mute"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .since(UNRELEASED)
         .params(&[MEDIA, ON_OFF])
         .says("Whether an input tile's sound is heard when it is up.")
@@ -1290,7 +1292,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("The backdrop: a picture file or a media bin item.")
         .ex(&["backdrop set sunrise.jpg --fill"]),
-    row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin)
+    row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin).runs(&MEDIA_ROWS)
         .says("Take the backdrop off.")
         .ex(&["backdrop clear"]),
     // Alone, the media playlists' names, which the help doesn't show apart.
@@ -1307,7 +1309,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA_PLAYLIST])
         .says("Play a media playlist behind the words.")
         .ex(&["media-playlist play Loop"]),
-    row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone)
+    row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .says("Stop the media playlist playing.")
         .ex(&["media-playlist stop"]),
@@ -1749,23 +1751,23 @@ pub const CATALOG: &[Spec] = &[
         .says("Play a track.")
         .ex(&["audio play Prelude"]),
     // Bare, the play/pause button.
-    row("audio.pause", Media, &["audio", "pause"], Live, Everyone)
+    row("audio.pause", Media, &["audio", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .says("Pause the track, or play it on, as the play/pause button does.")
         .ex(&["audio pause"]),
     // `on` and `off` say which, and one already so changes nothing.
-    row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone)
+    row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Pause the track (on), or play it on (off).")
         .ex(&["audio pause on", "audio pause off"]),
-    row("audio.stop", Media, &["audio", "stop"], Live, Everyone).room().says("Stop the track.").ex(&["audio stop"]),
-    row("audio.volume", Media, &["audio", "volume"], Live, Everyone)
+    row("audio.stop", Media, &["audio", "stop"], Live, Everyone).runs(&MEDIA_ROWS).room().says("Stop the track.").ex(&["audio stop"]),
+    row("audio.volume", Media, &["audio", "volume"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[PERCENT])
         .says("The audio player's volume.")
         .ex(&["audio volume 80"]),
-    row("audio.mute", Media, &["audio", "mute"], Live, Everyone)
+    row("audio.mute", Media, &["audio", "mute"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("Mute the audio player, or not.")
@@ -1781,27 +1783,27 @@ pub const CATALOG: &[Spec] = &[
         .says("The track before.")
         .ex(&["audio previous"]),
     // How the tracks follow on is remembered, but flipped during a service as Continuous is.
-    row("audio.shuffle", Media, &["audio", "shuffle"], Live, Everyone)
+    row("audio.shuffle", Media, &["audio", "shuffle"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("Play the tracks in any order, or in order.")
         .ex(&["audio shuffle on"]),
-    row("audio.through", Media, &["audio", "through"], Live, Everyone)
+    row("audio.through", Media, &["audio", "through"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("Play on through the playlist, or stop after each track.")
         .ex(&["audio through on"]),
-    row("audio.crossfade", Media, &["audio", "crossfade"], Live, Everyone)
+    row("audio.crossfade", Media, &["audio", "crossfade"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[SECONDS])
         .says("How long one track fades into the next.")
         .ex(&["audio crossfade 3"]),
-    row("audio.loop", Media, &["audio", "loop"], Live, Everyone)
+    row("audio.loop", Media, &["audio", "loop"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("After the last track, the first again, or not.")
         .ex(&["audio loop on"]),
-    row("audio.seek", Media, &["audio", "seek"], Live, Everyone)
+    row("audio.seek", Media, &["audio", "seek"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "time", most: 1 }])
         .says("Go to a time in the track, or 15 seconds on or back.")
@@ -1816,12 +1818,12 @@ pub const CATALOG: &[Spec] = &[
         .touches(REDRAW)
         .says("The audio playlists.")
         .ex(&["audio playlists"]),
-    row("audio.playlist.new", Media, &["audio", "playlist", "new"], Prepare, NotButtons)
+    row("audio.playlist.new", Media, &["audio", "playlist", "new"], Prepare, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[AUDIO_PLAYLIST])
         .says("A new audio playlist.")
         .ex(&["audio playlist new Walk-in"]),
-    row("audio.playlist.delete", Media, &["audio", "playlist", "delete"], Remove, NotButtons)
+    row("audio.playlist.delete", Media, &["audio", "playlist", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[AUDIO_PLAYLIST])
         .undo(Undoable)
@@ -1829,42 +1831,42 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["audio playlist delete Walk-in"]),
     // The Audio tab's own controls: its Playlist choice and Rename, and a track's row (dragged,
     // renamed, taken out), always in the playlist the tab shows.
-    row("audio.playlist.use", Media, &["audio", "playlist", "use"], Prepare, NotButtons)
+    row("audio.playlist.use", Media, &["audio", "playlist", "use"], Prepare, NotButtons).runs(&MEDIA_ROWS)
         .params(&[AUDIO_PLAYLIST])
         .since(UNRELEASED)
         .says("The audio playlist the Audio tab shows, where Add puts tracks.")
         .ex(&["audio playlist use Walk-in"]),
-    row("audio.playlist.rename", Media, &["audio", "playlist", "rename"], Edit, NotButtons)
+    row("audio.playlist.rename", Media, &["audio", "playlist", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .params(&[AUDIO_PLAYLIST, Param::Words { key: "to", most: usize::MAX }])
         .since(UNRELEASED)
         .says("Rename an audio playlist.")
         .ex(&["audio playlist rename Walk-in to \"Walk-in music\""]),
-    row("audio.track.move", Media, &["audio", "track", "move"], Edit, NotButtons)
+    row("audio.track.move", Media, &["audio", "track", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .params(&[Param::Name { key: "track", of: Kind::Track }, PLACE])
         .since(UNRELEASED)
         .says("Move a track of the audio playlist shown to another place.")
         .ex(&["audio track move Prelude to 1"]),
-    row("audio.track.rename", Media, &["audio", "track", "rename"], Edit, NotButtons)
+    row("audio.track.rename", Media, &["audio", "track", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .params(&[Param::Name { key: "track", of: Kind::Track }, Param::Words { key: "to", most: usize::MAX }])
         .since(UNRELEASED)
         .says("Rename a track of the audio playlist shown.")
         .ex(&["audio track rename Prelude to \"Prelude in G\""]),
-    row("audio.track.remove", Media, &["audio", "track", "remove"], Remove, NotButtons)
+    row("audio.track.remove", Media, &["audio", "track", "remove"], Remove, NotButtons).runs(&MEDIA_ROWS)
         .params(&[Param::Name { key: "track", of: Kind::Track }])
         .since(UNRELEASED)
         .says("Take a track out of the audio playlist shown (the sound file stays).")
         .ex(&["audio track remove Prelude"]),
-    row("media-playlist.new", Media, &["media-playlist", "new"], Prepare, NotButtons)
+    row("media-playlist.new", Media, &["media-playlist", "new"], Prepare, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA_PLAYLIST])
         .says("A new media playlist.")
         .ex(&["media-playlist new Loop"]),
-    row("media-playlist.add", Media, &["media-playlist", "add"], Edit, NotButtons)
+    row("media-playlist.add", Media, &["media-playlist", "add"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ITEMS, Param::Name { key: "to", of: Kind::MediaPlaylist }])
         .says("Add pictures and videos to a media playlist.")
         .ex(&["media-playlist add 2 3 to Loop"]),
-    row("media-playlist.remove", Media, &["media-playlist", "remove"], Remove, NotButtons)
+    row("media-playlist.remove", Media, &["media-playlist", "remove"], Remove, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ITEMS, Param::Name { key: "from", of: Kind::MediaPlaylist }])
         .says("Take pictures and videos out of a media playlist.")
@@ -1876,36 +1878,36 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA_PLAYLIST])
         .says("What is in a media playlist, what is off, and how long each is shown.")
         .ex(&["media-playlist items Loop"]),
-    row("media-playlist.off", Media, &["media-playlist", "off"], Edit, NotButtons)
+    row("media-playlist.off", Media, &["media-playlist", "off"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ITEMS, IN_MEDIA_PLAYLIST])
         .says("Switch items of a media playlist off: it passes over them.")
         .ex(&["media-playlist off 2 in Loop"]),
-    row("media-playlist.on", Media, &["media-playlist", "on"], Edit, NotButtons)
+    row("media-playlist.on", Media, &["media-playlist", "on"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ITEMS, IN_MEDIA_PLAYLIST])
         .says("Switch items of a media playlist on again.")
         .ex(&["media-playlist on 2 in Loop"]),
-    row("media-playlist.seconds", Media, &["media-playlist", "seconds"], Edit, NotButtons)
+    row("media-playlist.seconds", Media, &["media-playlist", "seconds"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
         .says("How long a media playlist shows each picture.")
         .ex(&["media-playlist seconds Loop 10"]),
-    row("media-playlist.item-seconds", Media, &["media-playlist", "item-seconds"], Edit, NotButtons)
+    row("media-playlist.item-seconds", Media, &["media-playlist", "item-seconds"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ITEMS, IN_MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
         .says("A picture's or video's own time in a media playlist.")
         .ex(&["media-playlist item-seconds 2 in Loop 5"]),
-    row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer)
+    row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer).runs(&MEDIA_ROWS)
         .params(&[MEDIA_PLAYLIST, Param::File { key: "folder", exists: true }])
         .says("A media playlist follows a folder: what is put in it plays.")
         .ex(&["media-playlist follow Loop announcements"]),
-    row("media-playlist.follow-off", Media, &["media-playlist", "follow"], Configure, NotButtons)
+    row("media-playlist.follow-off", Media, &["media-playlist", "follow"], Configure, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA_PLAYLIST, Param::Flag { word: "off" }])
         .says("A media playlist stops following its folder.")
         .ex(&["media-playlist follow Loop off"]),
-    row("media-playlist.delete", Media, &["media-playlist", "delete"], Remove, NotButtons)
+    row("media-playlist.delete", Media, &["media-playlist", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA_PLAYLIST, YES])
         .undo(Irreversible)

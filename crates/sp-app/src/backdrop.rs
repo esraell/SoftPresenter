@@ -352,7 +352,7 @@ fn set_words(name: &str) -> String {
 }
 
 /// What they say once there is none.
-fn removed_words() -> &'static str {
+pub(crate) fn removed_words() -> &'static str {
     t("notices.backdrop.removed", "No backdrop: the screens are black when nothing is showing.")
 }
 
@@ -500,6 +500,10 @@ impl crate::App {
     /// `sp backdrop`, `sp backdrop set <file or media name> [--fit|--fill] [--keep|--no-keep]`
     /// and `sp backdrop clear`.
     pub(crate) fn ctl_backdrop(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
+        // `backdrop clear|remove|none`: by plan and apply.
+        if let Some(done) = self.media_now(args) {
+            return done;
+        }
         use crate::control::Reply;
         let json = |backdrop: Option<&Backdrop>, missing: bool| match backdrop {
             Some(backdrop) => serde_json::json!({
@@ -571,10 +575,6 @@ impl crate::App {
                 let said = said.unwrap_or_else(|| format!("Backdrop: {}", backdrop.bare_name()));
                 let data = serde_json::json!({ "backdrop": json(Some(&*backdrop), false) });
                 Ok(Reply::with(said, data))
-            }
-            Some("clear" | "remove" | "none") => {
-                self.remove_backdrop();
-                Ok(Reply::with(removed_words().to_owned(), serde_json::json!({ "backdrop": null })))
             }
             Some(other) => Err(format!(
                 "backdrop has no {other}. Use: backdrop | backdrop set FILE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear"
