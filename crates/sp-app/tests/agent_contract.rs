@@ -1421,9 +1421,7 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
             {
                 let status = copy.sp(&["video", "status"]);
                 let status = status.data();
-                ["end_action", "starts_at", "ends_at", "muted", "playing"]
-                    .map(|key| status[key].to_string())
-                    .join(" ")
+                ["end_action", "starts_at", "ends_at", "muted", "playing"].map(|key| status[key].to_string()).join(" ")
             },
         ]
     };
@@ -1560,7 +1558,13 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
             assert!(dry.data()["plan"]["words"].is_string(), "{words:?}: {}", dry.reply);
             assert_eq!(seen(), before, "{words:?}: the dry run changed nothing");
             let real = copy.ok(words);
-            assert_eq!(dry.data()["changed"], real.data()["changed"], "§4.5: {words:?}: {} / {}", dry.reply, real.reply);
+            assert_eq!(
+                dry.data()["changed"],
+                real.data()["changed"],
+                "§4.5: {words:?}: {} / {}",
+                dry.reply,
+                real.reply
+            );
             tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
         }
     } else {

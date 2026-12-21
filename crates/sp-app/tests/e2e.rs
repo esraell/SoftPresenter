@@ -4711,7 +4711,8 @@ fn the_video_commands_answer_as_they_always_have() {
         if let Some(playing) = playing {
             settled(*playing);
         }
-        if words == &["video", "mute", "on"] && said.iter().any(|line: &String| line.starts_with("media show Lectern")) {
+        if words == &["video", "mute", "on"] && said.iter().any(|line: &String| line.starts_with("media show Lectern"))
+        {
             copy.wait_for("the NDI item on screen", Duration::from_secs(15), |status| {
                 status["media_ndi_source"] == "PC (Lectern)"
             });
@@ -4732,12 +4733,63 @@ fn the_video_commands_answer_as_they_always_have() {
         }
         // What is kept: the video's end and points, and its sound.
         let status = copy.sp(&["video", "status"]).data;
-        let kept: Vec<String> =
-            ["end_action", "starts_at", "ends_at", "muted"].iter().map(|key| format!("{key}={}", status[*key])).collect();
+        let kept: Vec<String> = ["end_action", "starts_at", "ends_at", "muted"]
+            .iter()
+            .map(|key| format!("{key}={}", status[*key]))
+            .collect();
         line.push_str(&format!(" | {}", kept.join(" ")));
         said.push(ids_as_id(&line));
     }
-    let expected: &[&str] = &[];
+    let expected: &[&str] = &[
+        "video status --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute on --layer announcements => failed: No video is playing on the Announcements layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video --layer media play => failed: --layer comes after what the video is to do: video play --layer announcements | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer stage => failed: Which layer's video: --layer media or --layer announcements? | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play --layer media --layer media => failed: Name one layer. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video play => ok: The video is playing already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video PLAY --layer media => ok: The video is playing already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video pause => ok: Paused the video. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video pause => ok: The video is paused already. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek x => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek -3 => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 99 => failed: The video is 24 seconds long. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 10 => ok: The video is at 10 seconds. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video seek 12.34 --layer media => ok: The video is at 12.3 seconds. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop => failed: Say on or off. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop maybe => failed: Say on or off. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop on => ok: At the end: loop. The video starts again. | end_action=\"loop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video loop off => ok: At the end: stop. The video stays on its last picture. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end zzz => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end next => ok: At the end: next. Next goes on, and the video is taken off. | end_action=\"next\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end clear => ok: At the end: clear. The video is taken off. | end_action=\"clear\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video end stop => ok: At the end: stop. The video stays on its last picture. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute => failed: Say on or off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video mute on => ok: The video's sound is off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=true",
+        "video mute on => ok: The video's sound is off. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=true",
+        "video mute off => ok: The video's sound is on. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at x => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at 30 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video starts-at 5 => ok: Starts at: 5.00 s. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 3 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 25 => failed: The point must be inside the video and leave time between its start and end. | end_action=\"stop\" starts_at=5.0 ends_at=24.0 muted=false",
+        "video ends-at 20 => ok: Ends at: 20.00 s. | end_action=\"stop\" starts_at=5.0 ends_at=20.0 muted=false",
+        "video starts-at reset => ok: Starts at: reset. | end_action=\"stop\" starts_at=0.0 ends_at=20.0 muted=false",
+        "video ends-at reset => ok: Ends at: reset. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video restart => ok: The video starts again. | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video zzz => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video => usage: video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] | video level [0-100] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "video level 90 => ok: Every video's level is 90. [data {\"level\":90}] | end_action=\"stop\" starts_at=0.0 ends_at=24.0 muted=false",
+        "media show Lectern => ok: Showing Lectern. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute on => ok: The NDI item's sound is off. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute off => ok: The NDI item's sound is on. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute => failed: Say on or off. | end_action=null starts_at=null ends_at=null muted=null",
+        "video play => failed: No video is playing behind the words. | end_action=null starts_at=null ends_at=null muted=null",
+        "video mute on --layer media => ok: The NDI item's sound is off. | end_action=null starts_at=null ends_at=null muted=null",
+    ];
     if said != expected {
         panic!("the video commands answered otherwise:\n{said:#?}{}", run.context());
     }
@@ -4774,7 +4826,10 @@ fn a_media_dry_run_changes_nothing_and_the_real_call_names_what_it_named() {
         let changed = real.data["changed"].as_array().cloned().unwrap_or_default();
         assert_eq!(changed.len(), named, "{words:?}: {:?}", real.data);
         if named == 1 {
-            assert_eq!((&changed[0]["kind"], &changed[0]["was"], &changed[0]["removed"]), (&"media".into(), &1.into(), &true.into()));
+            assert_eq!(
+                (&changed[0]["kind"], &changed[0]["was"], &changed[0]["removed"]),
+                (&"media".into(), &1.into(), &true.into())
+            );
         }
         assert_ne!(seen().0, before.0, "{words:?}: the real call changed the bin");
     }

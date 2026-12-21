@@ -255,6 +255,9 @@ pub(crate) struct Seen<'a> {
     videos: Videos<'a>,
 }
 
+/// Whether a video is playing, where it is and how long it is, in seconds.
+type PlayerSeen = (bool, f64, Option<f64>);
+
 /// A layer's video as `sp video` reads it (`App::layer_video`): what the window shows of it, and
 /// its player's state, read from the player at once.
 #[derive(Clone, Copy, Default)]
@@ -262,8 +265,8 @@ pub(crate) struct LayerVideo<'a> {
     /// Its bin item (on the Announcements layer, the item announced), while it has a player.
     id: Option<Uuid>,
     live: Option<&'a VideoLive>,
-    /// Whether it is playing, where it is and how long it is, in seconds; `None` with no player.
-    player: Option<(bool, f64, Option<f64>)>,
+    /// `None` with no player.
+    player: Option<PlayerSeen>,
 }
 
 /// The video on each layer, the layer whose video the row's SOUND key mutes, and the input tile
@@ -287,7 +290,11 @@ impl<'a> Videos<'a> {
         Videos {
             media: layer(RowVideo::Media, app.video.as_ref().map(|(id, _)| *id)),
             announced: layer(RowVideo::Announcement, app.announcing.as_ref().and_then(|on| on.item)),
-            row: app.running.as_ref().and_then(|running| crate::studio::row_video(&running.home_state)).map(|(of, _)| of),
+            row: app
+                .running
+                .as_ref()
+                .and_then(|running| crate::studio::row_video(&running.home_state))
+                .map(|(of, _)| of),
             ndi: app.live_ndi_item().map(|item| item.id),
         }
     }
@@ -1392,9 +1399,8 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
         }
         data
     };
-    let end_words = |end: VideoEnd| {
-        tf("control.plan.media.video_end", "At the video's end: {end}.", &[("end", end.code())])
-    };
+    let end_words =
+        |end: VideoEnd| tf("control.plan.media.video_end", "At the video's end: {end}.", &[("end", end.code())]);
     let (request, said, words, data, playing) = match word.as_str() {
         "end" => {
             let end = match args.get(2).map(String::as_str) {
@@ -1424,21 +1430,22 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
                     at > start && live.duration.is_some_and(|duration| at <= duration)
                 };
                 if !valid {
-                    return Err("The point must be inside the video and leave time between its start and end.".to_owned());
+                    return Err(
+                        "The point must be inside the video and leave time between its start and end.".to_owned()
+                    );
                 }
             }
-            let (request, label) = if starts {
-                (VideoRequest::StartsAt(at), "Starts at")
-            } else {
-                (VideoRequest::EndsAt(at), "Ends at")
-            };
+            let (request, label) =
+                if starts { (VideoRequest::StartsAt(at), "Starts at") } else { (VideoRequest::EndsAt(at), "Ends at") };
             let said = at.map_or_else(|| format!("{label}: reset."), |at| format!("{label}: {at:.2} s."));
             let seconds = at.map(|at| format!("{at:.2}"));
             let words = match (starts, &seconds) {
                 (true, Some(seconds)) => {
                     tf("control.plan.media.video_starts_at", "Start the video at {seconds} s.", &[("seconds", seconds)])
                 }
-                (true, None) => t("control.plan.media.video_starts_reset", "Start the video at its own start.").to_owned(),
+                (true, None) => {
+                    t("control.plan.media.video_starts_reset", "Start the video at its own start.").to_owned()
+                }
                 (false, Some(seconds)) => {
                     tf("control.plan.media.video_ends_at", "End the video at {seconds} s.", &[("seconds", seconds)])
                 }
@@ -1476,7 +1483,8 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
             let to = live.map_or(to, |live| live.clamp(to));
             let shown = format!("{to:.1}");
             let shown = shown.trim_end_matches(".0");
-            let words = tf("control.plan.media.video_seek", "Move the video to {seconds} seconds.", &[("seconds", shown)]);
+            let words =
+                tf("control.plan.media.video_seek", "Move the video to {seconds} seconds.", &[("seconds", shown)]);
             let said = format!("The video is at {shown} seconds.");
             (VideoRequest::Seek(to), said, words, data("seek", json!({ "to": to })), None)
         }
@@ -1707,7 +1715,7 @@ mod tests {
         playing: Playing,
         here: Result<(), String>,
         /// The media layer's video, and its player: playing, where it is, how long it is.
-        video: Option<(VideoLive, (bool, f64, Option<f64>))>,
+        video: Option<(VideoLive, PlayerSeen)>,
         ndi: Option<Uuid>,
     }
 
@@ -1984,7 +1992,7 @@ mod tests {
             &["audio", "play", "Prelude"][..],
             &["media", "show", "Olive.png"],
             &["video", "level"],
-            &["video", "play"],
+            &["video", "status"],
         ] {
             assert!(plan_words(&bench.seen(), &words(typed)).is_none(), "{typed:?}");
         }
@@ -2086,7 +2094,10 @@ mod tests {
             (&["video", "end", "clear"], "EndAction(Clear): "),
             (&["video", "end", "zzz"], crate::show_cli::VIDEO_USAGE),
             (&["video", "starts-at", "5"], "StartsAt(Some(5.0)): Starts at: 5.00 s."),
-            (&["video", "starts-at", "24"], "The point must be inside the video and leave time between its start and end."),
+            (
+                &["video", "starts-at", "24"],
+                "The point must be inside the video and leave time between its start and end.",
+            ),
             (&["video", "ends-at", "here"], "EndsAt(Some(10.0)): Ends at: 10.00 s."),
             (&["video", "ends-at", "reset"], "EndsAt(None): Ends at: reset."),
             (&["video", "ends-at", "x"], crate::show_cli::VIDEO_USAGE),
@@ -2133,36 +2144,146 @@ mod tests {
             ("audio.mute", &["audio", "mute", "on"], None, "Mute the audio."),
             ("audio.shuffle", &["audio", "shuffle", "off"], None, "Play the tracks in order."),
             ("audio.through", &["audio", "through", "on"], None, "Turn Play through on in the Audio tab."),
-            ("audio.crossfade", &["audio", "crossfade", "0"], None, "Fade no track into the next: each starts as the one before ends."),
+            (
+                "audio.crossfade",
+                &["audio", "crossfade", "0"],
+                None,
+                "Fade no track into the next: each starts as the one before ends.",
+            ),
             ("audio.loop", &["audio", "loop", "off"], None, "Turn Loop off in the Audio tab."),
             ("audio.seek", &["audio", "seek", "10"], Some(playing), "Move Prelude to 0:10."),
             ("audio.playlist.new", &["audio", "playlist", "new", "Lobby"], None, "Make the audio playlist Lobby."),
-            ("audio.playlist.delete", &["audio", "playlist", "delete", "Walk-in"], None, "Delete the audio playlist Walk-in; its sound files stay."),
-            ("audio.playlist.use", &["audio", "playlist", "use", "2"], None, "Show the audio playlist Walk-in in the Audio tab, where Add puts tracks."),
-            ("audio.playlist.rename", &["audio", "playlist", "rename", "Audio", "to", "Hymns"], None, "Rename the audio playlist Audio to Hymns."),
-            ("audio.track.move", &["audio", "track", "move", "Organ", "to", "1"], None, "Move Organ to place 1 in Audio."),
-            ("audio.track.rename", &["audio", "track", "rename", "Prelude", "to", "Opening"], None, "Rename Prelude to Opening in Audio."),
-            ("audio.track.remove", &["audio", "track", "remove", "Prelude"], None, "Take Prelude out of Audio; its sound file stays."),
+            (
+                "audio.playlist.delete",
+                &["audio", "playlist", "delete", "Walk-in"],
+                None,
+                "Delete the audio playlist Walk-in; its sound files stay.",
+            ),
+            (
+                "audio.playlist.use",
+                &["audio", "playlist", "use", "2"],
+                None,
+                "Show the audio playlist Walk-in in the Audio tab, where Add puts tracks.",
+            ),
+            (
+                "audio.playlist.rename",
+                &["audio", "playlist", "rename", "Audio", "to", "Hymns"],
+                None,
+                "Rename the audio playlist Audio to Hymns.",
+            ),
+            (
+                "audio.track.move",
+                &["audio", "track", "move", "Organ", "to", "1"],
+                None,
+                "Move Organ to place 1 in Audio.",
+            ),
+            (
+                "audio.track.rename",
+                &["audio", "track", "rename", "Prelude", "to", "Opening"],
+                None,
+                "Rename Prelude to Opening in Audio.",
+            ),
+            (
+                "audio.track.remove",
+                &["audio", "track", "remove", "Prelude"],
+                None,
+                "Take Prelude out of Audio; its sound file stays.",
+            ),
             ("media-playlist.new", &["media-playlist", "new", "Lobby"], None, "Make the media playlist Lobby."),
-            ("media-playlist.add", &["media-playlist", "add", "Sky.png", "to", "Loop"], None, "Add to the media playlist Loop: Sky.png."),
-            ("media-playlist.remove", &["media-playlist", "remove", "Olive.png", "from", "Loop"], None, "Take out of the media playlist Loop: Olive.png."),
-            ("media-playlist.off", &["media-playlist", "off", "Olive.png", "in", "Loop"], None, "Switch off in the media playlist Loop: Olive.png."),
-            ("media-playlist.on", &["media-playlist", "on", "Olive.png", "in", "Loop"], Some(olive_off), "Switch on again in the media playlist Loop: Olive.png."),
-            ("media-playlist.seconds", &["media-playlist", "seconds", "Loop", "usual"], None, "Have the media playlist Loop show each picture for 8 seconds."),
-            ("media-playlist.item-seconds", &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"], None, "In the media playlist Loop, give back their usual time: Olive.png."),
-            ("media-playlist.follow", &["media-playlist", "follow", "Loop", "/"], None, "Have the media playlist Loop follow the folder /."),
-            ("media-playlist.follow-off", &["media-playlist", "follow", "Loop", "off"], None, "Have the media playlist Loop follow no folder."),
-            ("media-playlist.delete", &["media-playlist", "delete", "Loop", "--yes"], None, "Delete the media playlist Loop; its pictures and videos stay in the bin."),
+            (
+                "media-playlist.add",
+                &["media-playlist", "add", "Sky.png", "to", "Loop"],
+                None,
+                "Add to the media playlist Loop: Sky.png.",
+            ),
+            (
+                "media-playlist.remove",
+                &["media-playlist", "remove", "Olive.png", "from", "Loop"],
+                None,
+                "Take out of the media playlist Loop: Olive.png.",
+            ),
+            (
+                "media-playlist.off",
+                &["media-playlist", "off", "Olive.png", "in", "Loop"],
+                None,
+                "Switch off in the media playlist Loop: Olive.png.",
+            ),
+            (
+                "media-playlist.on",
+                &["media-playlist", "on", "Olive.png", "in", "Loop"],
+                Some(olive_off),
+                "Switch on again in the media playlist Loop: Olive.png.",
+            ),
+            (
+                "media-playlist.seconds",
+                &["media-playlist", "seconds", "Loop", "usual"],
+                None,
+                "Have the media playlist Loop show each picture for 8 seconds.",
+            ),
+            (
+                "media-playlist.item-seconds",
+                &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"],
+                None,
+                "In the media playlist Loop, give back their usual time: Olive.png.",
+            ),
+            (
+                "media-playlist.follow",
+                &["media-playlist", "follow", "Loop", "/"],
+                None,
+                "Have the media playlist Loop follow the folder /.",
+            ),
+            (
+                "media-playlist.follow-off",
+                &["media-playlist", "follow", "Loop", "off"],
+                None,
+                "Have the media playlist Loop follow no folder.",
+            ),
+            (
+                "media-playlist.delete",
+                &["media-playlist", "delete", "Loop", "--yes"],
+                None,
+                "Delete the media playlist Loop; its pictures and videos stay in the bin.",
+            ),
             ("media-playlist.stop", &["media-playlist", "stop"], None, "Stop the media playlist."),
             ("media.next", &["media", "next"], None, "Show Olive.png behind the words."),
             ("media.previous", &["media", "previous"], None, "Show Olive.png behind the words."),
-            ("media.set", &["media", "set", "Sky.png", "scaling=stretch"], None, "Set how Sky.png fills the screen: scaling=stretch."),
-            ("media.delete", &["media", "delete", "Sky.png", "--yes"], None, "Delete from the media bin: Sky.png. The files stay where they are."),
-            ("media.move", &["media", "move", "Olive.png", "later"], None, "Move Olive.png to place 2 in the media bin."),
-            ("media.move-to", &["media", "move", "Lectern", "to", "1"], None, "Move Lectern to place 1 in the media bin."),
-            ("media.input.rename", &["media", "input", "rename", "Lectern", "to", "Pulpit"], None, "Rename Lectern to Pulpit."),
+            (
+                "media.set",
+                &["media", "set", "Sky.png", "scaling=stretch"],
+                None,
+                "Set how Sky.png fills the screen: scaling=stretch.",
+            ),
+            (
+                "media.delete",
+                &["media", "delete", "Sky.png", "--yes"],
+                None,
+                "Delete from the media bin: Sky.png. The files stay where they are.",
+            ),
+            (
+                "media.move",
+                &["media", "move", "Olive.png", "later"],
+                None,
+                "Move Olive.png to place 2 in the media bin.",
+            ),
+            (
+                "media.move-to",
+                &["media", "move", "Lectern", "to", "1"],
+                None,
+                "Move Lectern to place 1 in the media bin.",
+            ),
+            (
+                "media.input.rename",
+                &["media", "input", "rename", "Lectern", "to", "Pulpit"],
+                None,
+                "Rename Lectern to Pulpit.",
+            ),
             ("media.input.mute", &["media", "input", "mute", "Lectern", "on"], None, "Mute Lectern's sound."),
-            ("backdrop.clear", &["backdrop", "clear"], None, "Take the backdrop off: the screens are black when nothing is showing."),
+            (
+                "backdrop.clear",
+                &["backdrop", "clear"],
+                None,
+                "Take the backdrop off: the screens are black when nothing is showing.",
+            ),
             ("video.level-set", &["video", "level", "80"], None, "Set every video's level to 80."),
             ("video.play", &["video", "play"], Some(paused_video), "Play the video."),
             ("video.pause", &["video", "pause"], Some(playing_video), "Pause the video."),
