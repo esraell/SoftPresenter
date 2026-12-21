@@ -5323,17 +5323,8 @@ impl crate::App {
         if let Some(result) = self.ctl_prop_make(args) {
             return result;
         }
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.props.iter().map(|p| p.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.props.iter().map(|p| p.id).collect();
-        let show = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("show") => true,
-            Some("hide") => false,
-            _ => return Err("prop show NAME, or prop hide NAME".to_owned()),
-        };
-        let at = find_by_id("prop", &names, &ids, &rest(args, 2))?;
-        self.run_action(sp_model::ShowAction::Prop { id: ids[at], show });
-        Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
+        self.running.as_ref().ok_or("The app isn't ready.")?;
+        Err("prop show NAME, or prop hide NAME".to_owned())
     }
 
     /// `value list|add|edit|set|set-many|clear|next|prev|current|remove`. A part set to what it

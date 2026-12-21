@@ -12,7 +12,9 @@
 //! ([`perform`]): the playlist rows are ([`playlists`]), the show's live moves ([`show`]), the
 //! song and library rows ([`songs`]), a song's slides changed ([`slides`]), the media ([`media`]),
 //! the settings ([`settings`]), the timers ([`timers`]), messages ([`messages`]) and macros
-//! ([`macros`]), the screens ([`screens`]), and the Bible page's settings ([`bible`]).
+//! ([`macros`]), the screens ([`screens`]), the Bible page's settings ([`bible`]), the props
+//! ([`props`]), the stage screens' message and layouts ([`stage`]), and the themes and their
+//! versions ([`themes`]).
 
 // Read by the catalog's own tests and `sp help --json` only, until the help, the parser and the
 // policies are made from it; most of its fields have no reader before then.
@@ -29,6 +31,7 @@ pub mod objects;
 pub mod perform;
 pub mod playlists;
 pub mod policy;
+pub mod props;
 pub mod render;
 pub mod resolve;
 pub mod screens;
@@ -36,7 +39,9 @@ pub mod settings;
 pub mod show;
 pub mod slides;
 pub mod songs;
+pub mod stage;
 pub mod structured;
+pub mod themes;
 pub mod timers;
 #[cfg(test)]
 mod window_map;

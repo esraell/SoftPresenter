@@ -5630,6 +5630,41 @@ fn a_slide_text_dry_run_changes_nothing_and_names_what_the_real_call_changes() {
     copy.quit().assert_clean(&run);
 }
 
+/// A theme's box changed by a dry run first (`commands::themes`), then for real, with a song of
+/// the theme on the screens: the dry run changes nothing and says how many songs are drawn with
+/// the theme and what the screens do; the real call names in `data.changed` what the dry run did.
+#[test]
+fn a_theme_box_dry_run_changes_nothing_and_says_what_the_change_reaches() {
+    let Some(run) = Run::new("a_theme_box_dry_run_changes_nothing_and_says_what_the_change_reaches") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha Hymn", "--words", &song_text(&[("Verse 1", "Alpha one")])]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["theme", "main", "Evening"]);
+    copy.ok(&["go", "Alpha Hymn", "1"]);
+    let change = ["theme", "box", "Evening", "One language", "1", "size=70"];
+    let tried = || copy.sp(&[&["--dry-run"][..], &change[..]].concat());
+    let dry = tried();
+    assert!(dry.ok, "{}{}", dry.text, run.context());
+    assert_eq!(dry.data["dry_run"], "plan", "{}", dry.text);
+    assert!(dry.text.contains("2 songs are drawn with the theme."), "{}", dry.text);
+    assert_eq!(
+        (&dry.data["plan"]["songs"], &dry.data["plan"]["on_screen"]),
+        (&2.into(), &"now".into()),
+        "with the sample song"
+    );
+    let rev = |plan: &serde_json::Value| plan["plan"]["theme"]["rev"].clone();
+    assert!(rev(&dry.data).is_string(), "{}", dry.data);
+    assert_eq!(rev(&tried().data), rev(&dry.data), "the dry run changed nothing");
+    let real = copy.ok(&change);
+    assert!(real.text.starts_with("Evening, One language, "), "{}", real.text);
+    assert_eq!(dry.data["changed"], real.data["changed"], "the real call changed what the dry run named");
+    assert_eq!(real.data["changed"][0]["name"], "Evening", "{}", real.data);
+    let after = tried();
+    assert_ne!(rev(&after.data), rev(&dry.data), "{}", real.text);
+    assert_eq!(rev(&after.data), real.data["changed"][0]["rev"], "the theme as it is now: {}", after.data);
+    copy.quit().assert_clean(&run);
+}
+
 /// A dry run of `settings set` (`commands::settings`) sets nothing and says what each setting is
 /// and would be; the real call sets them, and names the main theme as the dry run named it.
 #[test]

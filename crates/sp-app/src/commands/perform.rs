@@ -71,6 +71,9 @@ pub enum Step {
     Macro(super::macros::Planned),
     Screen(super::screens::Planned),
     Bible(super::bible::Planned),
+    Prop(super::props::Planned),
+    Stage(super::stage::Planned),
+    Theme(super::themes::Planned),
 }
 
 impl Plan {
@@ -90,6 +93,9 @@ impl Plan {
             Step::Macro(planned) => planned.words(),
             Step::Screen(planned) => planned.words(),
             Step::Bible(planned) => planned.words(),
+            Step::Prop(planned) => planned.words(),
+            Step::Stage(planned) => planned.words(),
+            Step::Theme(planned) => planned.words(),
         }
     }
 
@@ -107,6 +113,9 @@ impl Plan {
             Step::Macro(planned) => planned.data(),
             Step::Screen(planned) => planned.data(),
             Step::Bible(planned) => planned.data(),
+            Step::Prop(planned) => planned.data(),
+            Step::Stage(planned) => planned.data(),
+            Step::Theme(planned) => planned.data(),
         }
     }
 
@@ -128,6 +137,10 @@ impl Plan {
             Step::Screen(planned) => planned.changed(),
             // Kept, but not among the things `data.changed` names.
             Step::Timer(_) | Step::Message(_) | Step::Macro(_) | Step::Bible(_) => Vec::new(),
+            // A prop has no revision: `data.changed` never names one.
+            Step::Prop(_) => Vec::new(),
+            Step::Stage(planned) => planned.changed(),
+            Step::Theme(planned) => planned.changed(app.running.as_ref().map(|running| &running.home_state)),
         }
     }
 }
@@ -280,6 +293,16 @@ mod tests {
         "media.next",
         "media.previous",
         "media.set",
+        "stage.message",
+        "stage.message-clear",
+        "stage.layout",
+        "stage.picture",
+        "stage.frame",
+        "stage.layout-new",
+        "stage.layout-duplicate",
+        "stage.layout-delete",
+        "stage.layout-rename",
+        "stage.layout-move",
         "test",
         "go",
         "select",
@@ -297,6 +320,8 @@ mod tests {
         "media-playlist.stop",
         "message.show",
         "message.hide",
+        "prop.show",
+        "prop.hide",
         "timer.start",
         "timer.stop",
         "timer.reset",
@@ -307,6 +332,12 @@ mod tests {
         "message.new",
         "message.delete",
         "message.show-text",
+        "prop.new",
+        "prop.delete",
+        "prop.rename",
+        "prop.duplicate",
+        "prop.move",
+        "prop.set",
         "macro.new",
         "macro.add",
         "macro.remove",
@@ -418,6 +449,24 @@ mod tests {
         "song.arrangement.delete",
         "song.arrangement.chorus-after",
         "catalog.keep-mine",
+        "theme.main",
+        "theme.duplicate",
+        "theme.rename",
+        "theme.delete",
+        "theme.box",
+        "theme.template",
+        "theme.template-add",
+        "theme.template-duplicate",
+        "theme.template-copy-to",
+        "theme.template-delete",
+        "theme.template-rename",
+        "theme.template-move",
+        "version.add",
+        "version.rename",
+        "version.remove",
+        "version.use",
+        "version.off",
+        "version.keep",
         "playlist.item-show-with",
         "song.text-file",
         "song.keep",
@@ -509,13 +558,17 @@ mod tests {
         // as they are added. `media samples`: it writes the sample pictures first. `media input
         // add|set`: the inputs are looked for as they are named (`input_typed`, `&mut`).
         (Area::Media, 11),
-        (Area::Themes, 18),
+        (Area::Themes, 0),
         (Area::Screens, 0),
         (Area::Timers, 0),
         // `message set`: a setting refused leaves those before it made, not saved (`text=…
         // leaves=soon`), so a plan refused before any of them would make less than it does.
         (Area::Messages, 1),
-        (Area::Props, 10),
+        // `prop new NAME PICTURE` and `prop set PROP picture=ITEM`: the picture is copied into the
+        // app's pictures as it is read, and whether it is a picture is known only then. (A name
+        // of several words typed after `prop new` could end in a picture's file, so it is looked
+        // for on the disk, which a plan never does.)
+        (Area::Props, 2),
         // `macro run`: its steps are carried out one after another, each from what the one before
         // left (a song it goes to runs its first slide's own actions), so what it does is known
         // only by running it.
@@ -533,7 +586,7 @@ mod tests {
         // `reports on|off`). `timelychurch use-newer`, `catalog` and `songbook`: made from what
         // is read from disk or fetched. `deck`: its layout is read as it is first wanted.
         (Area::Settings, 49),
-        (Area::Stage, 10),
+        (Area::Stage, 0),
         (Area::Values, 25),
         // `bible REFERENCE` (`--add` too): the shelf loads each Bible as it is first read
         // (`&mut`). `bible options` with settings: one refused leaves those before it made, as

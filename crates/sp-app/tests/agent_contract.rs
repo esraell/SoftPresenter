@@ -1474,6 +1474,161 @@ fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
     copy.quit();
 }
 
+/// §4.5, the plan kind: for each theme, version, prop and stage row on plan and apply, a dry
+/// run's `data.changed` is what the real call's reply then names, entry for entry and in order,
+/// but for what only the real call knows: the id of a theme or stage layout made, and the rev of
+/// one given a template, version or object with an id of its own. It is so with a slide of the
+/// theme, a version and a prop on the screens, and for a version that goes from a playlist's
+/// item with its last theme. A dry run changes none of what the lists show, and a row refused is
+/// refused alike by both.
+#[test]
+fn a_look_changes_dry_run_names_what_the_real_call_then_names() {
+    let Some(run) = Run::new("a_look_changes_dry_run_names_what_the_real_call_then_names") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne\n\n[Chorus]\nTwo"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["screen", "add", "stage", "Foyer"]);
+
+    let looks = || {
+        let read =
+            [&["themes"][..], &["version", "list"], &["props"], &["stage", "layouts"], &["screens"]].map(|read| {
+                let read = copy.sp(read);
+                (read.text().to_owned(), read.data()["themes"].clone(), read.data()["layouts"].clone())
+            });
+        (read, copy.ok(&["status"]).data()["live"].clone())
+    };
+    let mut tried = std::collections::BTreeSet::new();
+    let mut compare = |words: &[&str]| {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let before = looks();
+        let (dry, again) = (copy.sp(&dry), copy.sp(&dry));
+        assert!(dry.ok() && dry.exit == Some(0), "{words:?}: {dry:?}{}", run.context());
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        // The same plan again, from what it acts on at the same revision.
+        assert_eq!(dry.data()["plan"], again.data()["plan"], "{words:?}: the dry run changed nothing");
+        assert_eq!(looks(), before, "{words:?}: the dry run changed nothing");
+        let real = copy.ok(words);
+        let planned = dry.data()["changed"].as_array().cloned().unwrap_or_default();
+        let mut named = real.data()["changed"].clone();
+        for (k, thing) in named.as_array_mut().into_iter().flatten().enumerate() {
+            let Some(fields) = thing.as_object_mut() else { continue };
+            let plan = planned.get(k).and_then(Value::as_object);
+            for only_then in ["id", "rev"] {
+                if plan.is_some_and(|plan| !plan.contains_key(only_then)) {
+                    assert!(fields.remove(only_then).is_none_or(|made| made.is_string()), "{words:?}: {}", real.reply);
+                }
+            }
+        }
+        assert_eq!(
+            dry.data()["changed"],
+            named,
+            "§4.5: {words:?}: the dry run {} / the real call {}",
+            dry.reply,
+            real.reply
+        );
+        tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+        dry
+    };
+
+    // Themes, their templates and their versions, first with nothing on the screens.
+    compare(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    compare(&["theme", "duplicate", "Built-in"]);
+    compare(&["theme", "rename", "Built-in copy", "to", "Night"]);
+    compare(&["theme", "main", "Evening"]);
+    compare(&["theme", "main", "Evening"]);
+    compare(&["theme", "box", "Evening", "One language", "1", "size=80", "x=0"]);
+    compare(&["theme", "template", "Evening", "Blank", "for=bible"]);
+    compare(&["theme", "template", "add", "Evening", "after", "Blank", "as", "Big"]);
+    compare(&["theme", "template", "duplicate", "Evening", "Big", "as", "Bigger"]);
+    compare(&["theme", "template", "rename", "Evening", "Bigger", "to", "Biggest"]);
+    compare(&["theme", "template", "move", "Evening", "Biggest", "1"]);
+    compare(&["theme", "template", "move", "Evening", "Biggest", "1"]);
+    compare(&["theme", "template", "delete", "Evening", "Big"]);
+    compare(&["version", "add", "Offering", "to", "Evening"]);
+    compare(&["version", "add", "Offering", "to", "Night", "from", "Blank"]);
+    compare(&["version", "rename", "Offering", "to", "Giving"]);
+    compare(&["theme", "template", "duplicate", "Evening", "Blank", "to", "Giving"]);
+    // With a slide on the screens, in a version and without.
+    copy.ok(&["go", "River", "1"]);
+    compare(&["version", "use", "Giving", "--keep"]);
+    compare(&["version", "keep", "off"]);
+    let held = compare(&["theme", "template", "add", "Evening", "in", "Giving", "as", "Extra"]);
+    assert_eq!(held.data()["plan"]["on_screen"], "when_shown", "{}", held.reply);
+    assert_eq!(held.data()["plan"]["songs"], song_titles(&copy).len(), "{}", held.reply);
+    compare(&["version", "off"]);
+    compare(&["version", "off"]);
+    copy.ok(&["go", "River", "2"]);
+    let shown = compare(&["theme", "box", "Evening", "One language", "1", "size=70"]);
+    assert_eq!(shown.data()["plan"]["on_screen"], "now", "{}", shown.reply);
+    copy.ok(&["clear", "all"]);
+    // The version goes with its last theme, and from the playlist's item set to it.
+    copy.ok(&["playlist", "item", "1", "show-with", "Giving"]);
+    compare(&["version", "remove", "Giving", "from", "Evening"]);
+    let last = compare(&["theme", "delete", "Night", "--yes"]);
+    let kinds: Vec<&Value> = last.data()["changed"].as_array().into_iter().flatten().map(|one| &one["kind"]).collect();
+    assert_eq!(kinds, ["playlist", "theme"], "{}", last.reply);
+
+    // Props, one of them on the screens.
+    compare(&["prop", "new", "Logo"]);
+    compare(&["prop", "show", "Logo"]);
+    compare(&["prop", "set", "Logo", "clears=5"]);
+    compare(&["prop", "duplicate", "Logo"]);
+    compare(&["prop", "rename", "2", "to", "Second"]);
+    compare(&["prop", "move", "Second", "1"]);
+    compare(&["prop", "hide", "Second"]);
+    compare(&["prop", "delete", "Logo", "--yes"]);
+
+    // The stage screens' message and layouts, one of them on a stage screen as it goes.
+    compare(&["stage", "message", "Two", "minutes"]);
+    compare(&["stage", "message", "clear"]);
+    compare(&["stage", "message", "clear"]);
+    compare(&["stage", "layout", "new", "Band"]);
+    compare(&["stage", "layout", "duplicate", "Band"]);
+    compare(&["stage", "layout", "rename", "Band copy", "to", "Drums"]);
+    compare(&["stage", "layout", "move", "Drums", "1"]);
+    compare(&["stage", "layout", "Foyer", "Drums"]);
+    compare(&["stage", "layout", "Foyer", "Drums"]);
+    compare(&["stage", "picture", "Drums", "main"]);
+    compare(&["stage", "frame", "Drums", "1", "x=100", "y=100"]);
+    compare(&["stage", "picture", "Drums", "off"]);
+    compare(&["stage", "layout", "delete", "Drums"]);
+
+    // Refused alike.
+    for words in [
+        &["theme", "delete", "Built-in", "--yes"][..],
+        &["theme", "main", "Nowhere"],
+        &["theme", "template", "delete", "Evening", "Nowhere"],
+        &["version", "use", "Nowhere"],
+        &["version", "keep", "on"],
+        &["prop", "show", "Nowhere"],
+        &["stage", "layout", "Foyer", "Nowhere"],
+    ] {
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.sp(&dry);
+        let real = copy.sp(words);
+        assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}", dry.reply);
+        assert!(!real.ok(), "{words:?}: {}", real.reply);
+        assert_eq!(
+            (&dry.reply["code"], dry.exit, dry.text()),
+            (&real.reply["code"], real.exit, real.text()),
+            "§4.5: {words:?}: a dry run's refusal is the real call's"
+        );
+    }
+    let help = copy.ok(&["help"]);
+    let planned: std::collections::BTreeSet<String> = help.data()["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["dry_run"] == "plan")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .filter(|id| ["theme.", "version.", "prop.", "stage."].iter().any(|start| id.starts_with(start)))
+        .collect();
+    assert_eq!(tried, planned, "each theme, version, prop and stage row a dry run plans is compared here");
+    copy.quit();
+}
+
 /// §4.5, the plan kind: for each settings row on plan and apply, a dry run changes nothing the
 /// app says of its settings, and its `data.changed` is what the real call's reply then names: the
 /// main theme with the rev it would have, for the end of song look, and nothing for any other. A

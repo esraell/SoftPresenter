@@ -179,11 +179,19 @@ pub(crate) fn playlists_changed(before: &[crate::service::Service], after: &[cra
     compared(Kind::Playlist, before, after, name, |list| &list.name, crate::service::Service::rev)
 }
 
-/// The screens made, changed or removed between two lists of them, as `data.changed` names them:
-/// a dry run's preview names them the same way.
+/// The same of the screens, each by its id: a dry run's preview names them the same way.
 pub(crate) fn screens_changed(before: &[crate::screens::Screen], after: &[crate::screens::Screen]) -> Vec<Value> {
-    let id = |screen: &crate::screens::Screen| screen.id.to_string();
-    compared(Kind::Screen, before, after, id, |screen| &screen.name, rev_of)
+    compared(Kind::Screen, before, after, |screen| screen.id.to_string(), |screen| &screen.name, rev_of)
+}
+
+/// The same of the stage layouts, each by its id: one moved in the list is no change of its own.
+pub(crate) fn layouts_changed(before: &[sp_model::ThemeTemplate], after: &[sp_model::ThemeTemplate]) -> Vec<Value> {
+    compared(Kind::Layout, before, after, |layout| layout.id.to_string(), |layout| &layout.name, rev_of)
+}
+
+/// The same of the themes, each by its id.
+pub(crate) fn themes_changed(before: &[sp_model::Theme], after: &[sp_model::Theme]) -> Vec<Value> {
+    compared(Kind::Theme, before, after, |theme| theme.id.to_string(), |theme| &theme.name, rev_of)
 }
 
 /// The songs made, changed or put back since `before` (a version of the song replaced in the
@@ -302,23 +310,9 @@ impl crate::App {
         if let Some(state) = state {
             found.extend(playlists_changed(&before.playlists, &state.services.list));
             found.extend(screens_changed(&before.screens, &state.screens));
-            found.extend(compared(
-                Kind::Layout,
-                &before.layouts,
-                &state.stage_layouts,
-                |layout| layout.id.to_string(),
-                |layout| &layout.name,
-                rev_of,
-            ));
+            found.extend(layouts_changed(&before.layouts, &state.stage_layouts));
         }
-        found.extend(compared(
-            Kind::Theme,
-            &before.themes,
-            &self.themes,
-            |theme| theme.id.to_string(),
-            |theme| &theme.name,
-            rev_of,
-        ));
+        found.extend(themes_changed(&before.themes, &self.themes));
         add_changes(reply, found);
     }
 

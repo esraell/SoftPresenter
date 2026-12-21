@@ -240,6 +240,22 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     changed with the `rev` it would have; or one `removed`. No display, output or card is opened
     for a dry run and no Bible is downloaded, so what goes wrong only then (a file that can't go
     to the Trash, a download that fails) is known only from the real call.
+
+    The theme, version, prop and stage changes are planned the same way: `theme main`,
+    `duplicate`, `rename`, `delete`, `box` and `template` (with `for=`, and `template add`,
+    `duplicate`, `delete`, `rename` and `move`), `version add`, `rename`, `remove`, `use`, `off`
+    and `keep`, `prop show`, `hide`, `new` (with one word or none), `delete`, `rename`,
+    `duplicate`, `move` and `set` (but for `picture=`), and `stage message`, `message-clear`,
+    `layout`, `picture` and `frame`. `data.plan` has what it does in a word (`does`) and what it
+    acts on as found (`theme`, `prop` or `layout`, with its `name`, `number` and `id`, and the
+    `rev` of a theme or stage layout). For a change to how a theme looks it says how many `songs`
+    are drawn with the theme, and `on_screen`, what the screens do while a slide drawn with it is
+    on them (`now`, or `when_shown` for a change they show from the next slide shown), or null.
+    For a stage layout it lists the stage `screens` that show it. `data.changed` names what the
+    real call would: the playlists with an item set to a version that goes, the screen set to
+    another stage layout, then the stage layouts or themes, with the `rev` they would have. A
+    theme or stage layout made has no `id` there, and a theme or layout given a new template,
+    version or object no `rev`. Props have no revision and are never named.
   - **`"policy"`**: every other command, and a refusal before a command is planned (one that
     may not be sent). `macro run` is one (its steps are carried out one after another, each from
     what the one before left), `message set` and `bible options` with settings, a passage looked
