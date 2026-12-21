@@ -1179,7 +1179,7 @@ fn credential_body_read_errors_are_bad_requests_unless_too_long() {
     let test = start_test("credential-body");
     let local = SocketAddr::from(([127, 0, 0, 1], test.port));
     test.runtime.block_on(async {
-        for path in ["/api/login", "/api/pair"] {
+        for path in ["/api/login", "/api/pair", "/api/join"] {
             let broken = Body::from_stream(futures_util::stream::iter([
                 Ok(Bytes::from_static(b"{")),
                 Err(std::io::Error::other("body read failed")),
@@ -2987,7 +2987,7 @@ fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
     let login = test.get("/api/login", None);
     assert_eq!(login.status, 405);
     assert_eq!(login.header("allow"), Some("POST"), "{:?}", login.headers);
-    for path in ["/api/pair", "/api/logout"] {
+    for path in ["/api/pair", "/api/logout", "/api/join"] {
         let answer = test.get(path, None);
         assert_eq!(answer.status, 405);
         assert_eq!(answer.header("allow"), Some("POST"), "{:?}", answer.headers);

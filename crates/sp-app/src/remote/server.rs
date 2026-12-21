@@ -2260,7 +2260,7 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     };
     let host = gate.host.as_str();
     if parts.method != Method::POST {
-        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Join with POST.");
+        return not_allowed(host, "POST", "Join with POST.");
     }
     if !origin_allowed(&parts, host) {
         return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
@@ -2307,8 +2307,11 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
     }
-    let Ok(body) = axum::body::to_bytes(body, MOST_LOGIN_BYTES).await else {
-        return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long.");
+    let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\"}.");
+    let body = match read_credentials(body).await {
+        Ok(body) => body,
+        Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
+        Err(BodyRead::Failed) => return bad_request(),
     };
     let code = if form {
         form_code(&body)
@@ -2316,7 +2319,7 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         serde_json::from_slice::<JoinBody>(&body).ok().map(|JoinBody { code }| code)
     };
     let Some(code) = code else {
-        return plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\"}.");
+        return bad_request();
     };
     // As it is shown, however it was typed: what is spent and drawn again is compared so.
     let code = auth::room_code_typed(&code);
