@@ -96,6 +96,8 @@
   "control.plan.show.continuous_off": "„Durchgehend“ ausschalten: „Weiter“ hält an der letzten Folie eines Lieds.",
   "control.plan.show.view": "Das Fenster zur Ansicht {view} wechseln.",
   "control.plan.show.on_screen": "Was auf dem Bildschirm ist",
+  "control.plan.show.passage_or_nothing": "Wenn aus der Bibelstelle keine Folien werden können, ändert sich auf dem Bildschirm nichts.",
+  "control.plan.show.passage_or": "Wenn aus der Bibelstelle keine Folien werden können: {instead}",
   "control.plan.song.rename": "{song} in {title} umbenennen.",
   "control.plan.song.theme": "{song} im Design {theme} zeigen.",
   "control.plan.song.theme_main": "{song} im Hauptdesign zeigen.",

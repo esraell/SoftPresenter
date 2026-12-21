@@ -9,9 +9,13 @@
 //!
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
-//! hands every such row to it ([`planned`]), and no handler of their words has an arm for it,
-//! so it can't keep an old way as well. A dry run of such a row answers from its plan
-//! (`control::dry`), with the refusals the real call gives.
+//! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
+//! song and library rows have no other arm. The show's handlers keep theirs for the words none
+//! of its rows on plan fits (`next zzz`, `first --aim 2`: refused with how the command is used,
+//! as ever) and for its rows not on plan yet (`go --aim`, `words show`, `announce SONG`…); a
+//! move either way is made by the same functions (`App::carry_out_step`, `App::go_song`,
+//! `App::show_slide`…), so there is one way of making it. A dry run of a row on plan answers
+//! from its plan (`control::dry`), with the refusals the real call gives.
 //!
 //! An area plugs in with a [`Run`] on each of its rows and a variant of [`Step`] for its plans.
 //! The rows on plan and apply, and those not yet, are counted by the test below.

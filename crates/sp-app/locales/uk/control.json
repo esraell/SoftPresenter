@@ -96,6 +96,8 @@
   "control.plan.show.continuous_off": "Вимкнути «Підряд»: «Далі» зупиняється на останньому слайді пісні.",
   "control.plan.show.view": "Перемкнути вікно на вигляд {view}.",
   "control.plan.show.on_screen": "Те, що на екрані",
+  "control.plan.show.passage_or_nothing": "Якщо з уривка не вийде зробити слайди, на екрані нічого не зміниться.",
+  "control.plan.show.passage_or": "Якщо з уривка не вийде зробити слайди: {instead}",
   "control.plan.song.rename": "Перейменувати «{song}» на «{title}».",
   "control.plan.song.theme": "Показувати «{song}» у темі «{theme}».",
   "control.plan.song.theme_main": "Показувати «{song}» в основній темі.",

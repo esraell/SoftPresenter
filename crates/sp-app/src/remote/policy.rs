@@ -1666,7 +1666,11 @@ mod tests {
 
     /// The commands open to Buttons whose rows take any words after them have what their handlers
     /// tell apart pinned here from the source: the one arm of `control` that takes each, and
-    /// the words compared by that arm and by each function it hands the words to. A shape added
+    /// the words compared by that arm and by each function it hands the words to. Words a row on
+    /// plan and apply fits (`go`, `select`, `hotkey`) are told apart by its plan instead
+    /// (`commands::show`), which is pinned too, with what it hands them to; the arm then takes
+    /// only the words no such row fits (`go --aim`, and words the command doesn't take, which it
+    /// refuses with how it is used). A shape added
     /// to one of them later (a word after it that makes, changes or deletes something, a guard
     /// that sends some of its words elsewhere) fails this test, and is looked at for Buttons,
     /// instead of being open to it unseen.
@@ -1706,8 +1710,20 @@ mod tests {
                 unpinned.push(format!("control's arms for {word}: {found:#?}"));
             }
         }
+        // The rows whose plans are pinned below (`commands::show`, its `RUN` named `SHOW` in the
+        // catalog): their words go there, not to `control`'s arm.
+        let catalog = include_str!("../commands/catalog.rs");
+        for id in ["go", "select", "hotkey"] {
+            let from = catalog.find(&format!("row(\"{id}\", ")).unwrap_or_else(|| panic!("the row {id}"));
+            let row = &catalog[from + 4..];
+            let row = &row[..row.find("row(").unwrap_or(row.len())];
+            if !row.contains(".runs(&SHOW)") {
+                unpinned.push(format!("{id} is no longer planned by commands::show"));
+            }
+        }
         let sources = [
             ("control.rs", control),
+            ("show.rs", include_str!("../commands/show.rs")),
             ("show_cli.rs", include_str!("../show_cli.rs")),
             ("service_cli.rs", include_str!("../service_cli.rs")),
             ("slide_cli.rs", include_str!("../slide_cli.rs")),
@@ -1721,6 +1737,9 @@ mod tests {
             ("control.rs", "ctl_go", &[]),
             ("control.rs", "go_words", &[]),
             ("control.rs", "go_slide", &[]),
+            ("show.rs", "go_plan", &[]),
+            ("show.rs", "select_plan", &[]),
+            ("show.rs", "hotkey_plan", &[]),
             ("control.rs", "ctl_select", &[]),
             ("control.rs", "ctl_announce", &["media", "media-playlist", "stop"]),
             ("control.rs", "find_media", &[]),

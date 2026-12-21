@@ -3153,7 +3153,7 @@ impl crate::App {
         forget_noted();
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
-        // order it was read in is checked below; no handler has an arm for it.
+        // order it was read in is checked below, before any arm here (`commands::perform`).
         let planned = crate::commands::perform::planned(args);
         let (args, order_rev) = playlist_order_words(args);
         if let Some(refused) = self.refused_by_order(order_rev) {

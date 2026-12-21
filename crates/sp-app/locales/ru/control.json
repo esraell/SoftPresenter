@@ -96,6 +96,8 @@
   "control.plan.show.continuous_off": "Выключить «Подряд»: «Далее» останавливается на последнем слайде песни.",
   "control.plan.show.view": "Переключить окно на вид {view}.",
   "control.plan.show.on_screen": "То, что на экране",
+  "control.plan.show.passage_or_nothing": "Если из отрывка не получится сделать слайды, на экране ничего не изменится.",
+  "control.plan.show.passage_or": "Если из отрывка не получится сделать слайды: {instead}",
   "control.plan.song.rename": "Переименовать «{song}» в «{title}».",
   "control.plan.song.theme": "Показывать «{song}» в теме «{theme}».",
   "control.plan.song.theme_main": "Показывать «{song}» в основной теме.",
