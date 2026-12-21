@@ -13204,7 +13204,7 @@ impl App {
     /// Brings everything that depends on the themes up to date after one was changed or
     /// chosen: the copies slides are drawn with, every thumbnail, and what the window lists.
     /// The output is left as it is; `refresh_output` brings it up to date.
-    fn themes_changed(&mut self) {
+    pub(crate) fn themes_changed(&mut self) {
         self.songs_theme = self.songs_theme.min(self.themes.len().saturating_sub(1));
         // Bible slides are drawn with the main theme's Bible template.
         self.bible_theme = self.songs_theme;
@@ -13260,7 +13260,7 @@ impl App {
     }
 
     /// Carries out what the Theme menu, Bible Options and the Theme Editor asked for this frame.
-    fn handle_themes(&mut self) {
+    pub(crate) fn handle_themes(&mut self) {
         use home::ThemeRequest;
         let Some(running) = self.running.as_mut() else {
             return;

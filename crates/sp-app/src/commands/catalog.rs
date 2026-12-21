@@ -383,6 +383,12 @@ const SHOW: super::perform::Run = super::show::RUN;
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The prop rows on plan and apply.
+const PROP_ROWS: super::perform::Run = super::props::RUN;
+/// The stage rows on plan and apply (the stage screens' switch is the show's).
+const STAGE_ROWS: super::perform::Run = super::stage::RUN;
+/// The theme and version rows on plan and apply.
+const THEME_ROWS: super::perform::Run = super::themes::RUN;
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
 /// drawn again unless it only reads.
@@ -1092,11 +1098,13 @@ pub const CATALOG: &[Spec] = &[
         .says("How a picture or video fills the screen, and whether it loops.")
         .ex(&["media set 2 scaling=fill loop=on"]),
     row("stage.message", Stage, &["stage", "message"], Live, Everyone)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[TEXT])
         .says("Words for the stage screens only.")
         .ex(&["stage message \"Two minutes\""]),
     row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone)
+        .runs(&STAGE_ROWS)
         .room()
         .says("Take the stage screens' words off.")
         .ex(&["stage message clear"]),
@@ -1107,6 +1115,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The stage layouts.")
         .ex(&["stage layouts"]),
     row("stage.layout", Stage, &["stage", "layout"], Live, Everyone)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[SCREEN, LAYOUT])
         .says("Which layout a stage screen shows.")
@@ -1119,41 +1128,48 @@ pub const CATALOG: &[Spec] = &[
         .says("A stage layout's objects, what each shows and where.")
         .ex(&["stage objects Lyrics"]),
     row("stage.picture", Stage, &["stage", "picture"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[LAYOUT, Param::Words { key: "shows", most: 1 }])
         .says("A picture of what an audience screen shows, live, on a stage layout.")
         .ex(&["stage picture Lyrics main"]),
     row("stage.frame", Stage, &["stage", "frame"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[LAYOUT, OBJECT, FRAME])
         .says("Where one of a stage layout's objects sits.")
         .ex(&["stage frame Lyrics 1 x=0 y=0 w=960 h=540"]),
     // The Stage editor's keys over its list of layouts.
     row("stage.layout-new", Stage, &["stage", "layout", "new"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[Param::Optional(&TITLE)])
         .since(UNRELEASED)
         .says("A stage layout, as the Stage editor's New makes it.")
         .ex(&["stage layout new", "stage layout new Band"]),
     row("stage.layout-duplicate", Stage, &["stage", "layout", "duplicate"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[LAYOUT, Param::Optional(&Param::Words { key: "as", most: usize::MAX })])
         .since(UNRELEASED)
         .says("A copy of a stage layout, after it.")
         .ex(&["stage layout duplicate Lyrics", "stage layout duplicate Lyrics as Band"]),
     row("stage.layout-delete", Stage, &["stage", "layout", "delete"], Remove, NotButtons)
+        .runs(&STAGE_ROWS)
         .params(&[LAYOUT])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Delete a stage layout at once, as the Stage editor does; undo puts it back.")
         .ex(&["stage layout delete Band"]),
     row("stage.layout-rename", Stage, &["stage", "layout", "rename"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[LAYOUT, NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a stage layout.")
         .ex(&["stage layout rename Lyrics to Words"]),
     row("stage.layout-move", Stage, &["stage", "layout", "move"], Edit, NotButtons)
+        .runs(&STAGE_ROWS)
         .room()
         .params(&[LAYOUT, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
@@ -1322,11 +1338,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Take the message that is up off, or that message only.")
         .ex(&["message hide", "message hide Welcome"]),
     row("prop.show", Props, &["prop", "show"], Live, Everyone)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .says("Show a prop.")
         .ex(&["prop show Logo"]),
     row("prop.hide", Props, &["prop", "hide"], Live, Everyone)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .says("Take a prop off.")
@@ -1620,6 +1638,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Show words once, as Quick message.")
         .ex(&["message show --text \"Parking lot full\""]),
     row("prop.new", Props, &["prop", "new"], Prepare, NotButtons)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .says("A new prop.")
@@ -1629,30 +1648,35 @@ pub const CATALOG: &[Spec] = &[
         .says("A new prop showing a picture file.")
         .ex(&["prop new Logo logo.png"]),
     row("prop.delete", Props, &["prop", "delete"], Remove, NotButtons)
+        .runs(&PROP_ROWS)
         .params(&[PROP])
         .undo(Undoable)
         .says("Delete a prop.")
         .ex(&["prop delete Logo"]),
     // The Props tab's Rename, Duplicate and settings, and the Edit view's list moves.
     row("prop.rename", Props, &["prop", "rename"], Edit, NotButtons)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP, NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a prop.")
         .ex(&["prop rename Logo to Welcome"]),
     row("prop.duplicate", Props, &["prop", "duplicate"], Prepare, NotButtons)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .since(UNRELEASED)
         .says("A copy of a prop, after it.")
         .ex(&["prop duplicate Logo"]),
     row("prop.move", Props, &["prop", "move"], Edit, NotButtons)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
         .says("Move a prop up or down the list, or to a place in it.")
         .ex(&["prop move Logo up", "prop move Logo 1"]),
     row("prop.set", Props, &["prop", "set"], Edit, NotButtons)
+        .runs(&PROP_ROWS)
         .room()
         .params(&[PROP, Param::Settings { keys: PROP_KEYS }])
         .since(UNRELEASED)
@@ -2977,30 +3001,36 @@ pub const CATALOG: &[Spec] = &[
         .says("A theme's templates.")
         .ex(&["theme templates Classic"]),
     row("theme.main", Themes, &["theme", "main"], Configure, NotButtons)
+        .runs(&THEME_ROWS)
         .params(&[THEME])
         .says("The main theme.")
         .ex(&["theme main Classic"]),
     row("theme.duplicate", Themes, &["theme", "duplicate"], Prepare, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, Param::Optional(&Param::Words { key: "as", most: 1 })])
         .says("Make a copy of a theme.")
         .ex(&["theme duplicate Classic", "theme duplicate Classic as Easter"]),
     row("theme.rename", Themes, &["theme", "rename"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, NEW_NAME])
         .says("Rename a theme.")
         .ex(&["theme rename Classic to Plain"]),
     row("theme.delete", Themes, &["theme", "delete"], Remove, NotButtons)
+        .runs(&THEME_ROWS)
         .params(&[THEME, YES])
         .undo(Irreversible)
         .says("Delete a theme.")
         .ex(&["theme delete Easter --yes"]),
     row("theme.box", Themes, &["theme", "box"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, OBJECT, STYLE_AND_FRAME])
         .says("A template box's look and place.")
         .ex(&["theme box Classic Lyrics 1 size=80 x=0"]),
     row("theme.template", Themes, &["theme", "template"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Settings { keys: TEMPLATE_FOR_KEYS }])
         .says("Whether a template is used for songs, for the Bible, both, or neither.")
@@ -3008,6 +3038,7 @@ pub const CATALOG: &[Spec] = &[
     // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
     // version's.
     row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[
             THEME,
@@ -3019,6 +3050,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
         .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]),
     row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[
             THEME,
@@ -3030,24 +3062,28 @@ pub const CATALOG: &[Spec] = &[
         .says("A copy of a template, after it.")
         .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]),
     row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
         .since(UNRELEASED)
         .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
         .ex(&["theme template duplicate Classic Lyrics to Offering"]),
     row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons)
+        .runs(&THEME_ROWS)
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version })])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Delete a template at once, as the Theme Editor does; undo puts it back.")
         .ex(&["theme template delete Classic \"Lyrics copy\"", "theme template delete Classic Lyrics in Offering"]),
     row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version }), NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a template.")
         .ex(&["theme template rename Classic Lyrics to Words"]),
     row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[
             THEME,
@@ -3078,6 +3114,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The theme versions, the themes that have each, and the one on.")
         .ex(&["version list"]),
     row("version.add", Themes, &["version", "add"], Prepare, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[
             TITLE,
@@ -3087,25 +3124,30 @@ pub const CATALOG: &[Spec] = &[
         .says("Give a theme a version, starting from copies of its templates.")
         .ex(&["version add Offering to Classic"]),
     row("version.rename", Themes, &["version", "rename"], Edit, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[VERSION, TITLE])
         .says("Rename a theme version.")
         .ex(&["version rename Offering Giving"]),
     row("version.remove", Themes, &["version", "remove"], Remove, NotButtons)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[VERSION, Param::Name { key: "from", of: Kind::Theme }])
         .says("Take a version off a theme.")
         .ex(&["version remove Offering from Classic"]),
     row("version.use", Themes, &["version", "use"], Live, Everyone)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[VERSION, Param::Optional(&Param::Flag { word: "--keep" })])
         .says("Show every screen in that version, until the next item (with --keep, until switched back).")
         .ex(&["version use Offering", "version use Offering --keep"]),
     row("version.off", Themes, &["version", "off"], Live, Everyone)
+        .runs(&THEME_ROWS)
         .room()
         .says("Back to the usual look.")
         .ex(&["version off"]),
     row("version.keep", Themes, &["version", "keep"], Live, Everyone)
+        .runs(&THEME_ROWS)
         .room()
         .params(&[ON_OFF])
         .says("The version on stays after the next item, or not.")

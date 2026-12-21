@@ -106,6 +106,37 @@ pub fn layout_verb(args: &[String]) -> Option<&'static str> {
     LAYOUT_VERBS.iter().copied().find(|have| *have == verb)
 }
 
+/// A stage layout's place, by its name, number or id, as `stage layouts` lists them.
+pub fn layout_named(state: &HomeState, typed: &str) -> Result<usize, String> {
+    let names: Vec<String> = state.stage_layouts.iter().map(|layout| layout.name.clone()).collect();
+    let ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|layout| layout.id).collect();
+    crate::commands::ids::find("stage layout", &names, &ids, typed)
+        .map_err(|problem| format!("{problem} The stage layouts: {}.", names.join(", ")))
+}
+
+/// What a new layout is called until it is given a name: the first "Layout N" none is called.
+pub fn new_name(layouts: &[sp_model::ThemeTemplate]) -> String {
+    (1..)
+        .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
+        .find(|name| !layouts.iter().any(|layout| layout.name == *name))
+        .unwrap_or_default()
+}
+
+/// What a layout's copy is called.
+pub fn copy_name(layout: &sp_model::ThemeTemplate) -> String {
+    tf("editor.layout.copy", "{name} copy", &[("name", &layout.name)])
+}
+
+/// Puts a changed layout in its place, to be saved; the Edit view, if it has the layout open,
+/// opens it again as it now is.
+pub fn put(state: &mut HomeState, at: usize, layout: sp_model::ThemeTemplate) {
+    state.stage_layouts[at] = layout;
+    state.stage_layouts_changed = true;
+    if open_layout(state) == Some(at) {
+        state.editing = draft(state, at);
+    }
+}
+
 /// Changes the list of layouts as the editor's keys and drags ask (New, Duplicate, a move), or
 /// the command line: a layout open in the editor stays open wherever it went, and one made is
 /// not opened here (see [`apply`]). Returns the place of the one made.
@@ -122,19 +153,14 @@ pub fn change_list(state: &mut HomeState, request: ListRequest) -> Option<usize>
     match request {
         ListRequest::Open(_) | ListRequest::Delete(_) => None,
         ListRequest::New => {
-            let taken = |name: &str| state.stage_layouts.iter().any(|layout| layout.name == name);
-            let name = (1..)
-                .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
-                .find(|name| !taken(name))
-                .unwrap_or_default();
+            let name = new_name(&state.stage_layouts);
             state.stage_layouts.push(crate::stage::new_layout(name));
             state.stage_layouts_changed = true;
             Some(state.stage_layouts.len() - 1)
         }
         ListRequest::Duplicate(index) => {
             let original = state.stage_layouts.get(index)?;
-            let copy =
-                crate::stage::copy_of(original, tf("editor.layout.copy", "{name} copy", &[("name", &original.name)]));
+            let copy = crate::stage::copy_of(original, copy_name(original));
             state.stage_layouts.insert(index + 1, copy);
             state.stage_layouts_changed = true;
             if open > index {

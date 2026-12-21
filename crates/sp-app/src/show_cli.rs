@@ -5,7 +5,6 @@
 
 use sp_engine::{Command, SlideRef};
 
-use crate::commands::ids::find as find_by_id;
 use crate::control::Reply;
 use crate::home::VideoRequest;
 use crate::key_table::KeyAction;
@@ -725,189 +724,27 @@ impl crate::App {
         Ok(Reply::done(format!("{}: {scaling}, {}.", item.name, if looping { "looping" } else { "not looping" })))
     }
 
-    /// `stage message TEXT | stage message clear`, and `stage layout SCREEN LAYOUT`.
+    /// The stage commands beside `stage on|off`: the layouts and their objects read. The rest are
+    /// carried out by plan and apply (`commands::stage`): only words that fit none of their rows
+    /// come here.
     pub(crate) fn ctl_stage_more(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let result = match word.as_str() {
-            "message" => {
-                let text = args.get(2..).unwrap_or_default().join(" ");
-                if text.trim().is_empty() {
-                    Err("stage message TEXT | stage message clear".to_owned())
-                } else if text.trim().eq_ignore_ascii_case("clear") {
-                    self.with_state(|state| {
-                        if std::mem::take(&mut state.stage_message_live) {
-                            crate::showstate::stage_message(None);
-                        }
-                    });
-                    self.sync_overlay();
-                    Ok(Reply::done("The stage message is off."))
-                } else {
-                    let text = text.replace("\\n", "\n");
-                    self.with_state(|state| {
-                        crate::showstate::stage_message(Some(&text));
-                        state.stage_message = text.clone();
-                        state.stage_message_live = true;
-                    });
-                    self.sync_overlay();
-                    Ok(Reply::done(format!("On the stage screens: \u{201c}{}\u{201d}", text.trim())))
-                }
-            }
-            "layout" => match crate::stage_editor::layout_verb(args) {
-                Some(verb) => self.stage_layout_change(verb, args.get(3..).unwrap_or_default()),
-                None => self.stage_layout(args.get(2..).unwrap_or_default()),
-            },
+        Some(match args.get(1)?.to_lowercase().as_str() {
+            "message" | "layout" | "picture" | "frame" => crate::commands::stage::without_a_row(self, args),
             "layouts" => self.stage_layouts(),
             "objects" => self.stage_objects(args.get(2..).unwrap_or_default()),
-            "picture" => self.stage_picture(args.get(2..).unwrap_or_default()),
-            "frame" => self.stage_frame(args.get(2..).unwrap_or_default()),
             _ => return None,
-        };
-        Some(result)
-    }
-
-    fn stage_layout(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "stage layout SCREEN LAYOUT   (screens and stage layouts by name or number)";
-        let [screen, layout @ ..] = words else { return Err(usage.to_owned()) };
-        if layout.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let screens: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-        let screen_ids: Vec<sp_model::Uuid> = state.screens.iter().map(|s| s.id).collect();
-        let at = find_by_id("screen", &screens, &screen_ids, screen)?;
-        let layouts: Vec<String> = state.stage_layouts.iter().map(|l| l.name.clone()).collect();
-        let layout_ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|l| l.id).collect();
-        let which = find_by_id("stage layout", &layouts, &layout_ids, &layout.join(" "))
-            .map_err(|problem| format!("{problem} The stage layouts: {}.", layouts.join(", ")))?;
-        state.screens[at].stage_layout = Some(state.stage_layouts[which].id);
-        state.screens_changed = true;
-        Ok(Reply::done(format!("{} shows the stage layout {}.", screens[at], layouts[which])))
+        })
     }
 
     /// A stage layout by its name or number, as `stage layouts` lists them.
-    /// `stage layout new [NAME] | duplicate LAYOUT [as NAME] | delete LAYOUT | rename LAYOUT to
-    /// NAME | move LAYOUT up|down|N`: the Stage editor's keys over its list of layouts, through
-    /// its own steps. A layout open in the editor stays open, wherever it went; one made isn't
-    /// opened. A delete is at once, as the editor's, one step for undo; stage screens that
-    /// showed it show the first layout.
-    fn stage_layout_change(&mut self, verb: &str, words: &[String]) -> Result<Reply, String> {
-        use crate::stage_editor::ListRequest;
-        let usage = match verb {
-            "new" => "stage layout new [NAME]",
-            "duplicate" => "stage layout duplicate LAYOUT [as NAME]",
-            "delete" => "stage layout delete LAYOUT",
-            "rename" => "stage layout rename LAYOUT to NAME",
-            _ => "stage layout move LAYOUT up|down|N",
-        };
-        // The editor asks nothing before any of these: a `--yes` is let by.
-        let words: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
-        let name_after = |at: usize, key: &str| -> Result<Option<String>, String> {
-            match words.get(at..).unwrap_or_default() {
-                [] => Ok(None),
-                [said, name @ ..] if said.eq_ignore_ascii_case(key) && !name.join(" ").trim().is_empty() => {
-                    Ok(Some(name.join(" ").trim().to_owned()))
-                }
-                _ => Err(usage.to_owned()),
-            }
-        };
-        let (layout, name, place) = match verb {
-            "new" => (None, Some(words.join(" ").trim().to_owned()).filter(|name| !name.is_empty()), None),
-            _ => {
-                let typed = words.first().ok_or(usage)?;
-                let at = self.stage_layout_at(typed)?;
-                match verb {
-                    "duplicate" => (Some(at), name_after(1, "as")?, None),
-                    "rename" => (Some(at), Some(name_after(1, "to")?.ok_or(usage)?), None),
-                    "move" => match &words[1..] {
-                        [place] => (Some(at), None, Some(place.to_lowercase())),
-                        _ => return Err(usage.to_owned()),
-                    },
-                    _ if words.len() == 1 => (Some(at), None, None),
-                    _ => return Err(usage.to_owned()),
-                }
-            }
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let count = state.stage_layouts.len();
-        let at = layout.unwrap_or_default();
-        let was = state.stage_layouts.get(at).map(|layout| layout.name.clone()).unwrap_or_default();
-        let (said, changed) = match verb {
-            "new" | "duplicate" => {
-                let request = if verb == "new" { ListRequest::New } else { ListRequest::Duplicate(at) };
-                let made = crate::stage_editor::change_list(state, request).ok_or("That stage layout is gone.")?;
-                let layout = &mut state.stage_layouts[made];
-                if let Some(name) = name {
-                    layout.name = name;
-                }
-                let made_as = if verb == "new" { "Made" } else { "Made a copy," };
-                (format!("{made_as} the stage layout {}, number {}.", layout.name, made + 1), Some(made))
-            }
-            "delete" => {
-                let layout = crate::stage_editor::take_out(state, at).ok_or_else(|| {
-                    format!("{was} is the only stage layout, which stays: the stage screens need one.")
-                })?;
-                state.removed.push(crate::removed::Removed::StageLayout { at, layout });
-                let first = state.stage_layouts.first().map(|layout| layout.name.clone()).unwrap_or_default();
-                (
-                    format!(
-                        "Deleted the stage layout {was}. Undo puts it back. Stage screens that showed it show {first}."
-                    ),
-                    None,
-                )
-            }
-            "rename" => {
-                let name = name.unwrap_or_default();
-                if was == name {
-                    return Ok(Reply::done(format!("The stage layout is called {name} already.")));
-                }
-                state.stage_layouts[at].name.clone_from(&name);
-                state.stage_layouts_changed = true;
-                state.stage_rename = None;
-                (format!("Renamed the stage layout {was} to {name}."), Some(at))
-            }
-            _ => {
-                let to = match place.as_deref().unwrap_or_default() {
-                    "up" => at.checked_sub(1),
-                    "down" => (at + 1 < count).then_some(at + 1),
-                    number => match number.parse::<usize>() {
-                        Ok(n) if (1..=count).contains(&n) => Some(n - 1),
-                        _ => return Err(usage.to_owned()),
-                    },
-                };
-                let Some(to) = to.filter(|to| *to != at) else {
-                    return Ok(Reply::done(format!("{was} is number {} of {count} already.", at + 1)));
-                };
-                crate::stage_editor::change_list(state, ListRequest::MoveTo(at, to));
-                (format!("{was} is number {} of {count} now.", to + 1), Some(to))
-            }
-        };
-        let layouts: Vec<String> = state.stage_layouts.iter().map(|layout| layout.name.clone()).collect();
-        let layout = changed.and_then(|place| {
-            let found = state.stage_layouts.get(place)?;
-            Some(serde_json::json!({"name": found.name, "number": place + 1, "id": found.id.to_string()}))
-        });
-        Ok(Reply::with(said, serde_json::json!({"layout": layout, "layouts": layouts})))
-    }
-
     pub(crate) fn stage_layout_at(&self, typed: &str) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let layouts: Vec<String> = state.stage_layouts.iter().map(|l| l.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|l| l.id).collect();
-        find_by_id("stage layout", &layouts, &ids, typed)
-            .map_err(|problem| format!("{problem} The stage layouts: {}.", layouts.join(", ")))
+        crate::stage_editor::layout_named(state, typed)
     }
 
-    /// Puts a changed stage layout in place, to be saved; the Edit view, if it has the layout
-    /// open, opens it again as it now is.
+    /// Puts a changed stage layout in place (`stage_editor::put`).
     pub(crate) fn put_stage_layout(&mut self, at: usize, layout: sp_model::ThemeTemplate) {
-        self.with_state(|state| {
-            state.stage_layouts[at] = layout;
-            state.stage_layouts_changed = true;
-            let open = state.editing.as_ref().is_some_and(|d| crate::stage_editor::is_stage(d) && d.at.slide == at);
-            if open {
-                state.editing = crate::stage_editor::draft(state, at);
-            }
-        });
+        self.with_state(|state| crate::stage_editor::put(state, at, layout));
     }
 
     /// `stage objects LAYOUT`: a stage layout's objects, back first as they are drawn: what each
@@ -963,119 +800,6 @@ impl crate::App {
         }
         let text = format!("{}, back first:\n{}", layout.name, lines.join("\n"));
         Ok(Reply::with(text, serde_json::json!(data)))
-    }
-
-    /// `stage picture LAYOUT main|SCREEN|off`: the layout's screen picture shows that audience
-    /// screen (one is added, at the top right, if it has none); `off` takes its screen pictures
-    /// away.
-    fn stage_picture(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "stage picture LAYOUT main|SCREEN|off   (a picture of what an audience screen shows, live)";
-        let [layout, source @ ..] = words else { return Err(usage.to_owned()) };
-        if source.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.stage_layout_at(layout)?;
-        let source = source.join(" ");
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let mut changed = crate::stage::normalized(&state.stage_layouts[at]);
-        let name = changed.name.clone();
-        let is_picture = |o: &sp_model::Object| matches!(o.kind, sp_model::ObjectKind::Screen { .. });
-        if source.eq_ignore_ascii_case("off") {
-            let before = changed.objects.len();
-            changed.objects.retain(|o| !is_picture(o));
-            let gone = before - changed.objects.len();
-            self.put_stage_layout(at, changed);
-            return Ok(Reply::done(match gone {
-                0 => format!("{name} has no screen picture."),
-                1 => format!("Took the screen picture off {name}."),
-                n => format!("Took {n} screen pictures off {name}."),
-            }));
-        }
-        let audience: Vec<&crate::screens::Screen> =
-            state.screens.iter().filter(|s| s.kind == crate::screens::Kind::Audience).collect();
-        let wanted = if source.eq_ignore_ascii_case("main") {
-            None
-        } else {
-            let names: Vec<String> = audience.iter().map(|s| s.name.clone()).collect();
-            let ids: Vec<sp_model::Uuid> = audience.iter().map(|s| s.id).collect();
-            if let Some(stage) =
-                state.screens.iter().find(|s| s.kind == crate::screens::Kind::Stage && same_name(&s.name, &source))
-            {
-                return Err(format!(
-                    "{} is a stage screen; a screen picture shows an audience screen: main, {}.",
-                    stage.name,
-                    names.join(", ")
-                ));
-            }
-            let found = find_by_id("audience screen", &names, &ids, &source)
-                .map_err(|problem| format!("{problem} The audience screens: main, {}.", names.join(", ")))?;
-            Some(audience[found].id)
-        };
-        let listed: Vec<(sp_model::Uuid, String)> = audience.iter().map(|s| (s.id, s.name.clone())).collect();
-        let shown_name = crate::stage_editor::screen_object_name(wanted, &listed);
-        let place = match changed.objects.iter_mut().find(|o| is_picture(o)) {
-            Some(object) => {
-                if let sp_model::ObjectKind::Screen { screen, .. } = &mut object.kind {
-                    *screen = wanted;
-                }
-                object.name = shown_name;
-                object.frame
-            }
-            None => {
-                let mut object = sp_model::Object::screen(wanted);
-                object.name = shown_name;
-                let place = object.frame;
-                changed.objects.push(object);
-                place
-            }
-        };
-        let describe = |id: Option<sp_model::Uuid>| match id.and_then(|id| listed.iter().find(|(have, _)| *have == id))
-        {
-            Some((_, name)) => name.clone(),
-            None => format!(
-                "the main audience screen ({})",
-                listed.first().map_or("there is none".to_owned(), |(_, name)| name.clone())
-            ),
-        };
-        let place = place.unwrap_or(sp_model::SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
-        let said = format!(
-            "{name} shows what {} shows, at x={:.0} y={:.0} w={:.0} h={:.0}.",
-            describe(wanted),
-            place.x,
-            place.y,
-            place.w,
-            place.h
-        );
-        self.put_stage_layout(at, changed);
-        Ok(Reply::done(said))
-    }
-
-    /// `stage frame LAYOUT OBJECT x=… y=… w=… h=…`: where one of a stage layout's objects sits,
-    /// in the stage's pixels (1920 × 1080). OBJECT is its number in `stage objects` or its name.
-    fn stage_frame(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "stage frame LAYOUT OBJECT x=… y=… w=… h=…";
-        let [layout, object, settings @ ..] = words else { return Err(usage.to_owned()) };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.stage_layout_at(layout)?;
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let current = &state.stage_layouts[at];
-        let objects = crate::stage::objects(current);
-        let names: Vec<String> = objects.iter().map(|o| o.name.clone()).collect();
-        let ids: Vec<sp_model::Uuid> = objects.iter().map(|o| o.id).collect();
-        let index = find_by_id("object", &names, &ids, object)
-            .map_err(|problem| format!("{problem} {}'s objects: {}.", current.name, names.join(", ")))?;
-        let was = objects[index].frame.unwrap_or(sp_model::SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
-        let frame = crate::slide_cli::set_frame(was, settings)?;
-        let name = names[index].clone();
-        let changed = crate::stage::with_frame(current, index, frame);
-        let layout_name = current.name.clone();
-        self.put_stage_layout(at, changed);
-        Ok(Reply::done(format!(
-            "{layout_name}: {name} at x={:.0} y={:.0} w={:.0} h={:.0}.",
-            frame.x, frame.y, frame.w, frame.h
-        )))
     }
 
     /// `stage layouts`: each stage layout, and the screens that show it.

@@ -62,6 +62,9 @@ pub enum Step {
     Show(super::show::Planned),
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
+    Prop(super::props::Planned),
+    Stage(super::stage::Planned),
+    Theme(super::themes::Planned),
 }
 
 impl Plan {
@@ -74,6 +77,9 @@ impl Plan {
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
+            Step::Prop(planned) => planned.words(),
+            Step::Stage(planned) => planned.words(),
+            Step::Theme(planned) => planned.words(),
         }
     }
 
@@ -84,6 +90,9 @@ impl Plan {
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
+            Step::Prop(planned) => planned.data(),
+            Step::Stage(planned) => planned.data(),
+            Step::Theme(planned) => planned.data(),
         }
     }
 
@@ -99,6 +108,10 @@ impl Plan {
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
+            // A prop has no revision: `data.changed` never names one.
+            Step::Prop(_) => Vec::new(),
+            Step::Stage(planned) => planned.changed(),
+            Step::Theme(planned) => planned.changed(app.running.as_ref().map(|running| &running.home_state)),
         }
     }
 }
@@ -197,12 +210,30 @@ mod tests {
         "words.hide",
         "hotkey",
         "continuous",
+        "stage.message",
+        "stage.message-clear",
+        "stage.layout",
+        "stage.picture",
+        "stage.frame",
+        "stage.layout-new",
+        "stage.layout-duplicate",
+        "stage.layout-delete",
+        "stage.layout-rename",
+        "stage.layout-move",
         "go",
         "select",
         "clear",
         "audience",
         "stage",
         "view",
+        "prop.show",
+        "prop.hide",
+        "prop.new",
+        "prop.delete",
+        "prop.rename",
+        "prop.duplicate",
+        "prop.move",
+        "prop.set",
         "announce.stop",
         "library.open",
         "song.delete",
@@ -236,6 +267,24 @@ mod tests {
         "song.arrangement.delete",
         "song.arrangement.chorus-after",
         "catalog.keep-mine",
+        "theme.main",
+        "theme.duplicate",
+        "theme.rename",
+        "theme.delete",
+        "theme.box",
+        "theme.template",
+        "theme.template-add",
+        "theme.template-duplicate",
+        "theme.template-copy-to",
+        "theme.template-delete",
+        "theme.template-rename",
+        "theme.template-move",
+        "version.add",
+        "version.rename",
+        "version.remove",
+        "version.use",
+        "version.off",
+        "version.keep",
         "playlist.item-show-with",
         "song.text-file",
         "song.keep",
@@ -299,14 +348,18 @@ mod tests {
         // read one yet.
         (Area::Playlists, 1),
         (Area::Media, 58),
-        (Area::Themes, 18),
+        (Area::Themes, 0),
         (Area::Screens, 8),
         (Area::Timers, 7),
         (Area::Messages, 6),
-        (Area::Props, 10),
+        // `prop new NAME PICTURE` and `prop set PROP picture=ITEM`: the picture is copied into the
+        // app's pictures as it is read, and whether it is a picture is known only then. (A name
+        // of several words typed after `prop new` could end in a picture's file, so it is looked
+        // for on the disk, which a plan never does.)
+        (Area::Props, 2),
         (Area::Macros, 8),
         (Area::Settings, 101),
-        (Area::Stage, 10),
+        (Area::Stage, 0),
         (Area::Values, 25),
         (Area::Bible, 10),
         // The song files: `song import` (all four shapes) and `songs find --import` read and
