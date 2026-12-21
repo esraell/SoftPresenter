@@ -9,6 +9,9 @@ use crate::i18n::{t, tf, tg, tgf, tk};
 
 /// An object cannot be made smaller than this on either side, in slide units.
 pub const MIN_SIDE: f32 = 20.0;
+/// The furthest an object is placed from the slide's corner, and the most it measures, in slide
+/// units: far past any slide, and a number every saved file and the renderer can take.
+pub const FARTHEST: f32 = 100_000.0;
 /// How many changes can be undone.
 const UNDO_LIMIT: usize = 200;
 /// How far a duplicate or a repeated paste moves in each direction, in slide units.
