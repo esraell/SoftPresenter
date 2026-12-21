@@ -1021,48 +1021,48 @@ pub const CATALOG: &[Spec] = &[
         .params(&[VIDEO_LAYER])
         .says("The video playing: where it is, how long it is, its sound.")
         .ex(&["video status", "video status --layer announcements"]),
-    row("video.play", Media, &["video", "play"], Live, Everyone)
+    row("video.play", Media, &["video", "play"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video.")
         .ex(&["video play", "video play --layer announcements"]),
-    row("video.pause", Media, &["video", "pause"], Live, Everyone)
+    row("video.pause", Media, &["video", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Pause the video.")
         .ex(&["video pause", "video pause --layer announcements"]),
-    row("video.restart", Media, &["video", "restart"], Live, Everyone)
+    row("video.restart", Media, &["video", "restart"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video from its start.")
         .ex(&["video restart", "video restart --layer media"]),
-    row("video.seek", Media, &["video", "seek"], Live, Everyone)
+    row("video.seek", Media, &["video", "seek"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[SECONDS, VIDEO_LAYER])
         .says("Go to a time in the video.")
         .ex(&["video seek 30", "video seek 30 --layer announcements"]),
     // Kept with the item, as `video end` is.
-    row("video.loop", Media, &["video", "loop"], Edit, NotButtons)
+    row("video.loop", Media, &["video", "loop"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF, VIDEO_LAYER])
         .says("Loop the video, or not.")
         .ex(&["video loop on"]),
-    row("video.mute", Media, &["video", "mute"], Live, Everyone)
+    row("video.mute", Media, &["video", "mute"], Live, Everyone).runs(&MEDIA_ROWS)
         .room()
         .params(&[ON_OFF, VIDEO_LAYER])
         .says("Mute the video's sound, or not.")
         .ex(&["video mute on", "video mute off --layer announcements"]),
-    row("video.end", Media, &["video", "end"], Edit, NotButtons)
+    row("video.end", Media, &["video", "end"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Choice { key: "end", values: &["stop", "clear", "loop", "next"] }, VIDEO_LAYER])
         .says("What the video does at its end.")
         .ex(&["video end next", "video end loop --layer announcements"]),
-    row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons)
+    row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video starts: here, a time, or its own start.")
         .ex(&["video starts-at 5"]),
-    row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons)
+    row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video ends: here, a time, or its own end.")

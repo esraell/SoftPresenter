@@ -200,6 +200,15 @@ mod tests {
         "words.hide",
         "hotkey",
         "continuous",
+        "video.play",
+        "video.pause",
+        "video.restart",
+        "video.seek",
+        "video.loop",
+        "video.mute",
+        "video.end",
+        "video.starts-at",
+        "video.ends-at",
         "video.level-set",
         "media.next",
         "media.previous",
@@ -309,19 +318,15 @@ mod tests {
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
         // read one yet.
         (Area::Playlists, 1),
-        // `video play|pause|restart|seek|loop|mute|end|starts-at|ends-at`: not yet. Each reads the
-        // player of the video up on either layer (`layer_video`), `mute` mutes an NDI input when
-        // no video is up, and `end` answers from the state after it; `ctl_video` is still to be
-        // split into plan and carry-out halves as the other media handlers were. `audio play`,
-        // `audio next` and `audio previous`: whether the track can be played, and whether the
-        // sound output answers, are known only once it is tried (`audio_outcome`); `next` with
-        // Shuffle on picks at random as it goes. `media show`: a camera or capture input opens as
-        // it is shown, and its reply waits on it. `media-playlist play`: a followed folder is read
-        // again as it starts (`check_folders`, `&mut`), so what it starts with is known only
-        // then. `media add`, `audio add`, `backdrop set`: the files are read as they are added.
-        // `media samples`: it writes the sample pictures first. `media input add|set`: the
-        // inputs are looked for as they are named (`input_typed`, `&mut`).
-        (Area::Media, 20),
+        // `audio play`, `audio next` and `audio previous`: whether the track can be played, and
+        // whether the sound output answers, are known only once it is tried (`audio_outcome`);
+        // `next` with Shuffle on picks at random as it goes. `media show`: a camera or capture
+        // input opens as it is shown, and its reply waits on it. `media-playlist play`: a
+        // followed folder is read again as it starts (`check_folders`, `&mut`), so what it starts
+        // with is known only then. `media add`, `audio add`, `backdrop set`: the files are read
+        // as they are added. `media samples`: it writes the sample pictures first. `media input
+        // add|set`: the inputs are looked for as they are named (`input_typed`, `&mut`).
+        (Area::Media, 11),
         (Area::Themes, 18),
         (Area::Screens, 8),
         (Area::Timers, 7),

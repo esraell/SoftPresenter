@@ -1,8 +1,9 @@
 //! The media rows on plan and apply (`commands::perform`): the Audio tab's player (pause, stop,
 //! volume, mute, seek), its switches, playlists and tracks; the media playlists (made, filled,
 //! switched, timed, following a folder, deleted, stopped); the media bin's steps, settings,
-//! order and deleting, and its input tiles' names and sound; taking the backdrop off; and every
-//! video's level.
+//! order and deleting, and its input tiles' names and sound; taking the backdrop off; what the
+//! preview block's row asks of a video (play, pause, restart, seek, loop, mute, its end and its
+//! points); and every video's level.
 //!
 //! Each plan reads its words as their handler always did, with the same refusals, and finds just
 //! what would change: the Audio tab's library or a media playlist as it would be after, or the
@@ -12,7 +13,7 @@
 //! answers in the words it always did. The handlers carry out the same plans for words that are
 //! no row (`audio stop now`, `backdrop none`), so both answer alike. A plan carried out once what
 //! it was found against has moved (the library, the media playlists, the bin, the track playing,
-//! the volume) is refused (`changed`), never carried out on what is there now.
+//! the volume, the video playing) is refused (`changed`), never carried out on what is there now.
 //!
 //! The media rows not on plan and apply yet, and why, are in `perform`'s table.
 
@@ -27,8 +28,9 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
 use crate::audio::{Library, Playing};
 use crate::control::{Reply, find_media, find_media_many};
-use crate::home::{AudioRequest, HomeState, MediaRequest};
+use crate::home::{AudioRequest, HomeState, MediaRequest, VideoLive, VideoRequest};
 use crate::i18n::{t, tf};
+use crate::studio::RowVideo;
 
 /// The media rows' two halves.
 pub const RUN: Run = Run { plan, apply };
@@ -146,6 +148,19 @@ pub(crate) enum Change {
     },
     ClearBackdrop,
     VideoLevel(u8),
+    /// A request to a layer's video, as the preview block's row's keys ask it, and the reply (an
+    /// end action's is found once it is kept: what the video will do then).
+    Video {
+        layer: RowVideo,
+        request: VideoRequest,
+        said: String,
+    },
+    /// The sound of the input tile behind the words, which `video mute` mutes when no video is
+    /// there.
+    NdiMute {
+        id: Uuid,
+        muted: bool,
+    },
 }
 
 /// What a plan was found against.
@@ -166,6 +181,9 @@ enum Against {
     Bin(Vec<MediaItem>),
     /// The bin's items by their ids, and the one behind the words.
     Shown(Vec<Uuid>, Option<usize>),
+    /// A layer's video, by its bin item, and whether it is playing when that decides the plan
+    /// (`video play` and `pause`); never where it is.
+    Video(RowVideo, Option<Uuid>, Option<bool>),
 }
 
 impl Against {
@@ -187,6 +205,10 @@ impl Against {
             }
             Against::Bin(_) => Against::Bin(seen.bin.to_vec()),
             Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+            Against::Video(layer, _, playing) => {
+                let video = seen.videos.on(*layer);
+                Against::Video(*layer, video.id, playing.and(video.player.map(|(playing, ..)| playing)))
+            }
         }
     }
 
@@ -206,6 +228,7 @@ impl Against {
                 ("media_playlists", t("control.plan.media.moved_playlists", "The media playlists"))
             }
             Against::Bin(_) | Against::Shown(..) => ("media", t("control.plan.media.moved_bin", "The media bin")),
+            Against::Video(..) => ("video", t("control.plan.media.moved_video", "The video playing")),
         };
         let text = tf(
             "control.plan.moved",
@@ -229,6 +252,52 @@ pub(crate) struct Seen<'a> {
     playing: Playing,
     /// Refused while a remote page's or an assistant's command runs (`App::only_at_the_computer`).
     here: Result<(), String>,
+    videos: Videos<'a>,
+}
+
+/// A layer's video as `sp video` reads it (`App::layer_video`): what the window shows of it, and
+/// its player's state, read from the player at once.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LayerVideo<'a> {
+    /// Its bin item (on the Announcements layer, the item announced), while it has a player.
+    id: Option<Uuid>,
+    live: Option<&'a VideoLive>,
+    /// Whether it is playing, where it is and how long it is, in seconds; `None` with no player.
+    player: Option<(bool, f64, Option<f64>)>,
+}
+
+/// The video on each layer, the layer whose video the row's SOUND key mutes, and the input tile
+/// behind the words.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Videos<'a> {
+    media: LayerVideo<'a>,
+    announced: LayerVideo<'a>,
+    /// The layer of the video the preview block's row has the keys of (`studio::row_video`).
+    row: Option<RowVideo>,
+    ndi: Option<Uuid>,
+}
+
+impl<'a> Videos<'a> {
+    fn of(app: &'a crate::App) -> Videos<'a> {
+        let layer = |layer: RowVideo, id: Option<Uuid>| {
+            let (live, player) = app.layer_video(layer);
+            let player = player.map(|player| (player.playing(), player.position(), player.duration()));
+            LayerVideo { id: id.filter(|_| player.is_some()), live, player }
+        };
+        Videos {
+            media: layer(RowVideo::Media, app.video.as_ref().map(|(id, _)| *id)),
+            announced: layer(RowVideo::Announcement, app.announcing.as_ref().and_then(|on| on.item)),
+            row: app.running.as_ref().and_then(|running| crate::studio::row_video(&running.home_state)).map(|(of, _)| of),
+            ndi: app.live_ndi_item().map(|item| item.id),
+        }
+    }
+
+    fn on(&self, layer: RowVideo) -> &LayerVideo<'a> {
+        match layer {
+            RowVideo::Media => &self.media,
+            RowVideo::Announcement => &self.announced,
+        }
+    }
 }
 
 impl<'a> Seen<'a> {
@@ -239,6 +308,7 @@ impl<'a> Seen<'a> {
             live: app.show.live_media(),
             playing: app.player.playing(),
             here: app.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder),
+            videos: Videos::of(app),
         }
     }
 
@@ -329,6 +399,9 @@ pub(crate) fn plan_words(seen: &Seen, args: &[String]) -> Option<Result<Planned,
             json!({ "does": "clear_backdrop", "backdrop": seen.state.is_some_and(|state| state.backdrop.is_some()) }),
         )),
         ("video", "level") => return level_plan(args),
+        ("video", "play" | "pause" | "restart" | "seek" | "loop" | "mute" | "end" | "starts-at" | "ends-at") => {
+            video_plan(seen, args)
+        }
         _ => return None,
     })
 }
@@ -1273,6 +1346,160 @@ fn level_plan(args: &[String]) -> Option<Result<Planned, String>> {
     })
 }
 
+/// `video play|pause|restart|seek|loop|mute|end|starts-at|ends-at [--layer media|announcements]`,
+/// asked of a layer's video as the preview block's row's keys ask it: the media layer's unless
+/// `--layer` names the other, and for `mute` without it, the video the row's SOUND key mutes
+/// (with none on the media layer, the input tile behind the words).
+fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
+    use crate::show_cli::{VIDEO_USAGE as USAGE, on_off};
+    use sp_model::VideoEnd;
+    let (args, layer) = crate::show_cli::video_layer(args)?;
+    let word = args.get(1).map(|word| word.to_lowercase()).unwrap_or_default();
+    let mute = word == "mute";
+    let layer = match layer {
+        Some(layer) => layer,
+        None if mute => seen.videos.row.unwrap_or(RowVideo::Media),
+        None => RowVideo::Media,
+    };
+    if layer == RowVideo::Media
+        && mute
+        && seen.videos.media.live.is_none()
+        && let Some(id) = seen.videos.ndi
+    {
+        let muted = on_off(args.get(2))?;
+        let words = if muted {
+            t("control.plan.media.ndi_mute", "Mute the NDI item's sound.")
+        } else {
+            t("control.plan.media.ndi_unmute", "Let the NDI item's sound be heard.")
+        };
+        let against = Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live);
+        let data = json!({ "does": "mute", "id": id, "muted": muted });
+        return Ok(planned(Change::NdiMute { id, muted }, against, words.to_owned(), data));
+    }
+    let (none, code) = match layer {
+        RowVideo::Media => ("No video is playing behind the words.", "media"),
+        RowVideo::Announcement => ("No video is playing on the Announcements layer.", "announcements"),
+    };
+    let video = seen.videos.on(layer);
+    let Some((playing, position, length)) = video.player else { return Err(none.to_owned()) };
+    let live = video.live;
+    let against = |playing: Option<bool>| Against::Video(layer, video.id, playing);
+    let name = live.map(|live| live.name.clone());
+    let data = |does: &str, more: Value| {
+        let mut data = json!({ "does": does, "layer": code, "video": name });
+        if let (Some(fields), Some(more)) = (data.as_object_mut(), more.as_object()) {
+            fields.extend(more.clone());
+        }
+        data
+    };
+    let end_words = |end: VideoEnd| {
+        tf("control.plan.media.video_end", "At the video's end: {end}.", &[("end", end.code())])
+    };
+    let (request, said, words, data, playing) = match word.as_str() {
+        "end" => {
+            let end = match args.get(2).map(String::as_str) {
+                Some("stop") => VideoEnd::Stop,
+                Some("clear") => VideoEnd::Clear,
+                Some("loop") => VideoEnd::Loop,
+                Some("next") => VideoEnd::Next,
+                _ => return Err(USAGE.to_owned()),
+            };
+            let data = data("end_action", json!({ "end": end.code() }));
+            (VideoRequest::EndAction(end), String::new(), end_words(end), data, None)
+        }
+        point @ ("starts-at" | "ends-at") => {
+            let live = live.ok_or(none)?;
+            let at = match args.get(2).map(String::as_str) {
+                Some("reset") => None,
+                Some("here") => Some(position),
+                Some(seconds) => Some(seconds.parse::<f64>().ok().filter(|seconds| seconds.is_finite()).ok_or(USAGE)?),
+                None => return Err(USAGE.to_owned()),
+            };
+            let starts = point == "starts-at";
+            if let Some(at) = at {
+                let (start, end) = live.bounds();
+                let valid = if starts {
+                    at >= 0.0 && end.is_some_and(|end| at < end)
+                } else {
+                    at > start && live.duration.is_some_and(|duration| at <= duration)
+                };
+                if !valid {
+                    return Err("The point must be inside the video and leave time between its start and end.".to_owned());
+                }
+            }
+            let (request, label) = if starts {
+                (VideoRequest::StartsAt(at), "Starts at")
+            } else {
+                (VideoRequest::EndsAt(at), "Ends at")
+            };
+            let said = at.map_or_else(|| format!("{label}: reset."), |at| format!("{label}: {at:.2} s."));
+            let seconds = at.map(|at| format!("{at:.2}"));
+            let words = match (starts, &seconds) {
+                (true, Some(seconds)) => {
+                    tf("control.plan.media.video_starts_at", "Start the video at {seconds} s.", &[("seconds", seconds)])
+                }
+                (true, None) => t("control.plan.media.video_starts_reset", "Start the video at its own start.").to_owned(),
+                (false, Some(seconds)) => {
+                    tf("control.plan.media.video_ends_at", "End the video at {seconds} s.", &[("seconds", seconds)])
+                }
+                (false, None) => t("control.plan.media.video_ends_reset", "End the video at its own end.").to_owned(),
+            };
+            let data = data(if starts { "starts_at" } else { "ends_at" }, json!({ "at": at }));
+            (request, said, words, data, None)
+        }
+        "play" if playing => return Ok(same("The video is playing already.".to_owned(), None, against(Some(true)))),
+        "pause" if !playing => return Ok(same("The video is paused already.".to_owned(), None, against(Some(false)))),
+        "play" => {
+            let words = t("control.plan.media.video_play", "Play the video.").to_owned();
+            (VideoRequest::TogglePause, "Playing the video.".to_owned(), words, data("play", json!({})), Some(playing))
+        }
+        "pause" => {
+            let words = t("control.plan.media.video_pause", "Pause the video.").to_owned();
+            (VideoRequest::TogglePause, "Paused the video.".to_owned(), words, data("pause", json!({})), Some(playing))
+        }
+        "restart" => {
+            let words = t("control.plan.media.video_restart", "Play the video from its start.").to_owned();
+            (VideoRequest::Restart, "The video starts again.".to_owned(), words, data("restart", json!({})), None)
+        }
+        "seek" => {
+            let to: f64 = args.get(2).and_then(|w| w.parse().ok()).filter(|s: &f64| *s >= 0.0).ok_or(USAGE)?;
+            match length {
+                None => {
+                    return Err(
+                        "The video's length isn't known yet (it has only just started); try again in a moment."
+                            .to_owned(),
+                    );
+                }
+                Some(length) if to > length => return Err(format!("The video is {length:.0} seconds long.")),
+                Some(_) => {}
+            }
+            let to = live.map_or(to, |live| live.clamp(to));
+            let shown = format!("{to:.1}");
+            let shown = shown.trim_end_matches(".0");
+            let words = tf("control.plan.media.video_seek", "Move the video to {seconds} seconds.", &[("seconds", shown)]);
+            let said = format!("The video is at {shown} seconds.");
+            (VideoRequest::Seek(to), said, words, data("seek", json!({ "to": to })), None)
+        }
+        "loop" => {
+            let end = VideoEnd::from_looping(on_off(args.get(2))?);
+            let data = data("end_action", json!({ "end": end.code() }));
+            (VideoRequest::EndAction(end), String::new(), end_words(end), data, None)
+        }
+        "mute" => {
+            let on = on_off(args.get(2))?;
+            let words = if on {
+                t("control.plan.media.video_mute", "Mute the video's sound.")
+            } else {
+                t("control.plan.media.video_unmute", "Let the video's sound be heard.")
+            };
+            let said = format!("The video's sound is {}.", if on { "off" } else { "on" });
+            (VideoRequest::Muted(on), said, words.to_owned(), data("mute", json!({ "muted": on })), None)
+        }
+        _ => return Err(USAGE.to_owned()),
+    };
+    Ok(planned(Change::Video { layer, request, said }, against(playing), words, data))
+}
+
 impl crate::App {
     /// A media plan carried out, as its handler always carried it out, and its reply.
     pub(crate) fn media_carry_out(&mut self, change: Change) -> Result<Reply, String> {
@@ -1406,6 +1633,28 @@ impl crate::App {
                 self.handle_video_level();
                 Ok(Reply::with(format!("Every video's level is {level}."), json!({ "level": level })))
             }
+            Change::Video { layer, request, said } => {
+                // Asked as the row's keys ask it, and carried out at once.
+                self.with_state(|state| layer.ask(state, request));
+                match layer {
+                    RowVideo::Media => self.handle_video(),
+                    RowVideo::Announcement => self.handle_announcement_video(),
+                }
+                // An end action (`end`, `loop`) is kept with the item: the reply says what will
+                // happen.
+                let said = match (request, layer) {
+                    (VideoRequest::EndAction(end), RowVideo::Media) => self.video_end_said(end),
+                    (VideoRequest::EndAction(end), RowVideo::Announcement) => {
+                        crate::show_cli::announcement_end_said(end)
+                    }
+                    _ => said,
+                };
+                Ok(Reply::done(said))
+            }
+            Change::NdiMute { id, muted } => {
+                self.mute_ndi_media(id, muted);
+                Ok(Reply::done(format!("The NDI item's sound is {}.", if muted { "off" } else { "on" })))
+            }
         }
     }
 
@@ -1457,6 +1706,36 @@ mod tests {
         live: Option<usize>,
         playing: Playing,
         here: Result<(), String>,
+        /// The media layer's video, and its player: playing, where it is, how long it is.
+        video: Option<(VideoLive, (bool, f64, Option<f64>))>,
+        ndi: Option<Uuid>,
+    }
+
+    /// The bench's video's bin item.
+    const VIDEO: Uuid = Uuid::from_u128(7);
+
+    /// A 24-second video, paused 10 seconds in.
+    fn paused_video(bench: &mut Bench) {
+        let live = VideoLive {
+            name: "Walk-in.mp4".to_owned(),
+            position: 10.0,
+            duration: Some(24.0),
+            playing: false,
+            looping: false,
+            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            in_playlist: false,
+            settings: sp_model::VideoSettings::default(),
+        };
+        bench.video = Some((live, (false, 10.0, Some(24.0))));
+    }
+
+    fn playing_video(bench: &mut Bench) {
+        paused_video(bench);
+        if let Some((live, player)) = bench.video.as_mut() {
+            live.playing = true;
+            player.0 = true;
+        }
     }
 
     impl Bench {
@@ -1480,7 +1759,7 @@ mod tests {
             let mut loop_list = crate::media::Playlist::new("Loop".to_owned());
             loop_list.toggle(&bin[0].path);
             state.media_playlists = vec![loop_list];
-            Bench { state, bin, live: None, playing: Playing::default(), here: Ok(()) }
+            Bench { state, bin, live: None, playing: Playing::default(), here: Ok(()), video: None, ndi: None }
         }
 
         fn seen(&self) -> Seen<'_> {
@@ -1490,6 +1769,16 @@ mod tests {
                 live: self.live,
                 playing: self.playing,
                 here: self.here.clone(),
+                videos: Videos {
+                    media: self.video.as_ref().map_or_else(LayerVideo::default, |(live, player)| LayerVideo {
+                        id: Some(VIDEO),
+                        live: Some(live),
+                        player: Some(*player),
+                    }),
+                    announced: LayerVideo::default(),
+                    row: self.video.as_ref().map(|_| RowVideo::Media),
+                    ndi: self.ndi,
+                },
             }
         }
 
@@ -1757,5 +2046,157 @@ mod tests {
         let planned = bench.plan(&["audio", "pause", "on"]).expect("planned");
         assert_eq!(planned.words(), "Change nothing: it is so already.");
         assert_eq!(bench.carry_out(planned.change), "Prelude is paused already.");
+    }
+
+    /// The video rows plan what the row's keys would ask of the video, refuse as their handler
+    /// did, and are refused once the video they were found against has changed.
+    #[test]
+    fn a_video_plan_asks_the_video_what_its_keys_ask_and_refuses_as_they_did() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.plan(&["video", "play"]).expect_err("refused"), "No video is playing behind the words.");
+        assert_eq!(
+            bench.plan(&["video", "seek", "5", "--layer", "announcements"]).expect_err("refused"),
+            "No video is playing on the Announcements layer."
+        );
+        // `--layer` before the word, and `video status`: their handler's.
+        assert!(plan_words(&bench.seen(), &words(&["video", "--layer", "media", "play"])).is_none());
+        assert!(plan_words(&bench.seen(), &words(&["video", "status"])).is_none());
+        // With none behind the words but an input tile, `video mute` mutes the tile's sound.
+        bench.ndi = Some(bench.bin[2].id);
+        let tile = bench.plan(&["video", "mute", "on"]).expect("planned");
+        assert_eq!(tile.words(), "Mute the NDI item's sound.");
+        assert!(matches!(tile.change, Change::NdiMute { muted: true, .. }));
+        assert_eq!(bench.plan(&["video", "mute", "maybe"]).expect_err("refused"), "Say on or off.");
+        paused_video(&mut bench);
+        let said = |planned: Planned| match planned.change {
+            Change::Video { said, request, .. } => format!("{request:?}: {said}"),
+            Change::Same { said, .. } => said,
+            other => panic!("{other:?}"),
+        };
+        let cases: &[(&[&str], &str)] = &[
+            (&["video", "pause"], "The video is paused already."),
+            (&["video", "play"], "TogglePause: Playing the video."),
+            (&["video", "restart"], "Restart: The video starts again."),
+            (&["video", "seek", "30"], "The video is 24 seconds long."),
+            (&["video", "seek", "-1"], crate::show_cli::VIDEO_USAGE),
+            (&["video", "seek", "7"], "Seek(7.0): The video is at 7 seconds."),
+            (&["video", "seek", "7.24"], "Seek(7.24): The video is at 7.2 seconds."),
+            (&["video", "mute", "off"], "Muted(false): The video's sound is on."),
+            (&["video", "loop", "off"], "EndAction(Stop): "),
+            (&["video", "end", "clear"], "EndAction(Clear): "),
+            (&["video", "end", "zzz"], crate::show_cli::VIDEO_USAGE),
+            (&["video", "starts-at", "5"], "StartsAt(Some(5.0)): Starts at: 5.00 s."),
+            (&["video", "starts-at", "24"], "The point must be inside the video and leave time between its start and end."),
+            (&["video", "ends-at", "here"], "EndsAt(Some(10.0)): Ends at: 10.00 s."),
+            (&["video", "ends-at", "reset"], "EndsAt(None): Ends at: reset."),
+            (&["video", "ends-at", "x"], crate::show_cli::VIDEO_USAGE),
+        ];
+        let mut wrong = Vec::new();
+        for (typed, expected) in cases {
+            let got = bench.plan(typed).map_or_else(|refused| refused, said);
+            if got != *expected {
+                wrong.push(format!("{typed:?}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "planned otherwise:\n{}", wrong.join("\n"));
+        // Found paused; carried out once it plays (or once another video is up): refused.
+        let play = bench.plan(&["video", "play"]).expect("planned");
+        let seek = bench.plan(&["video", "seek", "7"]).expect("planned");
+        playing_video(&mut bench);
+        let moved = play.against.moved(&bench.seen()).expect("refused");
+        assert_eq!(moved.0.data["moved"], json!(["video"]));
+        assert!(seek.against.moved(&bench.seen()).is_none(), "where it is or whether it plays doesn't move a seek");
+        bench.video = None;
+        assert!(seek.against.moved(&bench.seen()).is_some(), "the video gone");
+    }
+
+    /// Every media row on plan and apply, by its id, planned on the bench: what it would do, in
+    /// words, and nothing changed. The ids are the catalog's media rows on plan and apply.
+    #[test]
+    fn every_media_row_on_plan_and_apply_is_planned_by_its_id() {
+        fn playing(bench: &mut Bench) {
+            let id = bench.state.audio.playlists[0].tracks[0].id;
+            bench.playing = Playing { track: Some(id), ..Playing::default() };
+            let length = Some(std::time::Duration::from_secs(60));
+            bench.state.audio_playing = Playing { track: Some(id), length, ..Playing::default() };
+        }
+        fn olive_off(bench: &mut Bench) {
+            let path = bench.bin[0].path.clone();
+            bench.state.media_playlists[0].set_off(&path, true);
+        }
+        type Rows<'a> = &'a [(&'a str, &'a [&'a str], Option<fn(&mut Bench)>, &'a str)];
+        let rows: Rows = &[
+            ("audio.pause", &["audio", "pause"], None, "Pause the audio, or play it on if it is paused."),
+            ("audio.pause-set", &["audio", "pause", "on"], Some(playing), "Pause Prelude."),
+            ("audio.stop", &["audio", "stop"], None, "Stop the audio."),
+            ("audio.volume", &["audio", "volume", "70"], None, "Set the audio's volume to 70."),
+            ("audio.mute", &["audio", "mute", "on"], None, "Mute the audio."),
+            ("audio.shuffle", &["audio", "shuffle", "off"], None, "Play the tracks in order."),
+            ("audio.through", &["audio", "through", "on"], None, "Turn Play through on in the Audio tab."),
+            ("audio.crossfade", &["audio", "crossfade", "0"], None, "Fade no track into the next: each starts as the one before ends."),
+            ("audio.loop", &["audio", "loop", "off"], None, "Turn Loop off in the Audio tab."),
+            ("audio.seek", &["audio", "seek", "10"], Some(playing), "Move Prelude to 0:10."),
+            ("audio.playlist.new", &["audio", "playlist", "new", "Lobby"], None, "Make the audio playlist Lobby."),
+            ("audio.playlist.delete", &["audio", "playlist", "delete", "Walk-in"], None, "Delete the audio playlist Walk-in; its sound files stay."),
+            ("audio.playlist.use", &["audio", "playlist", "use", "2"], None, "Show the audio playlist Walk-in in the Audio tab, where Add puts tracks."),
+            ("audio.playlist.rename", &["audio", "playlist", "rename", "Audio", "to", "Hymns"], None, "Rename the audio playlist Audio to Hymns."),
+            ("audio.track.move", &["audio", "track", "move", "Organ", "to", "1"], None, "Move Organ to place 1 in Audio."),
+            ("audio.track.rename", &["audio", "track", "rename", "Prelude", "to", "Opening"], None, "Rename Prelude to Opening in Audio."),
+            ("audio.track.remove", &["audio", "track", "remove", "Prelude"], None, "Take Prelude out of Audio; its sound file stays."),
+            ("media-playlist.new", &["media-playlist", "new", "Lobby"], None, "Make the media playlist Lobby."),
+            ("media-playlist.add", &["media-playlist", "add", "Sky.png", "to", "Loop"], None, "Add to the media playlist Loop: Sky.png."),
+            ("media-playlist.remove", &["media-playlist", "remove", "Olive.png", "from", "Loop"], None, "Take out of the media playlist Loop: Olive.png."),
+            ("media-playlist.off", &["media-playlist", "off", "Olive.png", "in", "Loop"], None, "Switch off in the media playlist Loop: Olive.png."),
+            ("media-playlist.on", &["media-playlist", "on", "Olive.png", "in", "Loop"], Some(olive_off), "Switch on again in the media playlist Loop: Olive.png."),
+            ("media-playlist.seconds", &["media-playlist", "seconds", "Loop", "usual"], None, "Have the media playlist Loop show each picture for 8 seconds."),
+            ("media-playlist.item-seconds", &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"], None, "In the media playlist Loop, give back their usual time: Olive.png."),
+            ("media-playlist.follow", &["media-playlist", "follow", "Loop", "/"], None, "Have the media playlist Loop follow the folder /."),
+            ("media-playlist.follow-off", &["media-playlist", "follow", "Loop", "off"], None, "Have the media playlist Loop follow no folder."),
+            ("media-playlist.delete", &["media-playlist", "delete", "Loop", "--yes"], None, "Delete the media playlist Loop; its pictures and videos stay in the bin."),
+            ("media-playlist.stop", &["media-playlist", "stop"], None, "Stop the media playlist."),
+            ("media.next", &["media", "next"], None, "Show Olive.png behind the words."),
+            ("media.previous", &["media", "previous"], None, "Show Olive.png behind the words."),
+            ("media.set", &["media", "set", "Sky.png", "scaling=stretch"], None, "Set how Sky.png fills the screen: scaling=stretch."),
+            ("media.delete", &["media", "delete", "Sky.png", "--yes"], None, "Delete from the media bin: Sky.png. The files stay where they are."),
+            ("media.move", &["media", "move", "Olive.png", "later"], None, "Move Olive.png to place 2 in the media bin."),
+            ("media.move-to", &["media", "move", "Lectern", "to", "1"], None, "Move Lectern to place 1 in the media bin."),
+            ("media.input.rename", &["media", "input", "rename", "Lectern", "to", "Pulpit"], None, "Rename Lectern to Pulpit."),
+            ("media.input.mute", &["media", "input", "mute", "Lectern", "on"], None, "Mute Lectern's sound."),
+            ("backdrop.clear", &["backdrop", "clear"], None, "Take the backdrop off: the screens are black when nothing is showing."),
+            ("video.level-set", &["video", "level", "80"], None, "Set every video's level to 80."),
+            ("video.play", &["video", "play"], Some(paused_video), "Play the video."),
+            ("video.pause", &["video", "pause"], Some(playing_video), "Pause the video."),
+            ("video.restart", &["video", "restart"], Some(paused_video), "Play the video from its start."),
+            ("video.seek", &["video", "seek", "12.5"], Some(paused_video), "Move the video to 12.5 seconds."),
+            ("video.loop", &["video", "loop", "on"], Some(paused_video), "At the video's end: loop."),
+            ("video.mute", &["video", "mute", "on"], Some(paused_video), "Mute the video's sound."),
+            ("video.end", &["video", "end", "next"], Some(paused_video), "At the video's end: next."),
+            ("video.starts-at", &["video", "starts-at", "here"], Some(paused_video), "Start the video at 10.00 s."),
+            ("video.ends-at", &["video", "ends-at", "20"], Some(paused_video), "End the video at 20.00 s."),
+        ];
+        let mut wrong = Vec::new();
+        for (id, typed, set_up, said) in rows {
+            let mut bench = Bench::new();
+            if let Some(set_up) = set_up {
+                set_up(&mut bench);
+            }
+            let found = super::super::resolve::resolve(&words(typed)).map(|parsed| parsed.spec.id);
+            assert_eq!(found, Some(*id), "{typed:?} is the row {id}");
+            let before = bench.kept();
+            let planned = bench.plan(typed).unwrap_or_else(|problem| panic!("{id}: {problem}"));
+            assert_eq!(bench.kept(), before, "{id}: the plan changed nothing");
+            let does = planned.data()["does"].as_str().map(str::to_owned);
+            if planned.words() != *said || does.is_none() {
+                wrong.push(format!("{id}: {:?} {}", planned.words(), planned.data()));
+            }
+        }
+        assert!(wrong.is_empty(), "planned otherwise:\n{}", wrong.join("\n"));
+        let ids: std::collections::BTreeSet<&str> = rows.iter().map(|(id, ..)| *id).collect();
+        let on_plan: std::collections::BTreeSet<&str> = super::super::catalog::CATALOG
+            .iter()
+            .filter(|spec| spec.area == super::super::catalog::Area::Media && spec.run.is_some())
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(ids, on_plan);
     }
 }

@@ -4637,6 +4637,150 @@ fn ids_as_id(text: &str) -> String {
     out
 }
 
+/// The `video` commands answer word for word as they always have, and leave the video's points,
+/// end and sound as they always did, with a video up and with an input tile behind the words.
+#[test]
+fn the_video_commands_answer_as_they_always_have() {
+    let name = "the_video_commands_answer_as_they_always_have";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Trim.mkv", 24) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    copy.ok(&["media", "show", "Trim"]);
+    let settled = |playing: bool| {
+        copy.wait_for("the video's length, and it playing or paused", Duration::from_secs(30), |_| {
+            let status = copy.sp(&["video", "status"]);
+            status.data["ends_at"].as_f64() == Some(24.0) && status.data["playing"].as_bool() == Some(playing)
+        });
+    };
+    settled(true);
+    // Each command with what it settles before it: the video playing, or paused.
+    let commands: &[(&[&str], Option<bool>)] = &[
+        (&["video", "status", "--layer", "announcements"], None),
+        (&["video", "play", "--layer", "announcements"], None),
+        (&["video", "mute", "on", "--layer", "announcements"], None),
+        (&["video", "--layer", "media", "play"], None),
+        (&["video", "play", "--layer", "stage"], None),
+        (&["video", "play", "--layer", "media", "--layer", "media"], None),
+        (&["video", "play"], Some(true)),
+        (&["video", "PLAY", "--layer", "media"], Some(true)),
+        (&["video", "pause"], Some(true)),
+        (&["video", "pause"], Some(false)),
+        (&["video", "seek"], None),
+        (&["video", "seek", "x"], None),
+        (&["video", "seek", "-3"], None),
+        (&["video", "seek", "99"], None),
+        (&["video", "seek", "10"], None),
+        (&["video", "seek", "12.34", "--layer", "media"], None),
+        (&["video", "loop"], None),
+        (&["video", "loop", "maybe"], None),
+        (&["video", "loop", "on"], None),
+        (&["video", "loop", "off"], None),
+        (&["video", "end"], None),
+        (&["video", "end", "zzz"], None),
+        (&["video", "end", "next"], None),
+        (&["video", "end", "clear"], None),
+        (&["video", "end", "stop"], None),
+        (&["video", "mute"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "off"], None),
+        (&["video", "starts-at"], None),
+        (&["video", "starts-at", "x"], None),
+        (&["video", "starts-at", "30"], None),
+        (&["video", "starts-at", "5"], None),
+        (&["video", "ends-at", "3"], None),
+        (&["video", "ends-at", "25"], None),
+        (&["video", "ends-at", "20"], None),
+        (&["video", "starts-at", "reset"], None),
+        (&["video", "ends-at", "reset"], None),
+        (&["video", "restart"], None),
+        (&["video", "zzz"], None),
+        (&["video"], None),
+        (&["video", "level", "90"], None),
+        (&["media", "show", "Lectern"], None),
+        (&["video", "mute", "on"], None),
+        (&["video", "mute", "off"], None),
+        (&["video", "mute"], None),
+        (&["video", "play"], None),
+        (&["video", "mute", "on", "--layer", "media"], None),
+    ];
+    let mut said = Vec::new();
+    for (words, playing) in commands {
+        if let Some(playing) = playing {
+            settled(*playing);
+        }
+        if words == &["video", "mute", "on"] && said.iter().any(|line: &String| line.starts_with("media show Lectern")) {
+            copy.wait_for("the NDI item on screen", Duration::from_secs(15), |status| {
+                status["media_ndi_source"] == "PC (Lectern)"
+            });
+        }
+        let reply = copy.sp(words);
+        let mut line = format!("{} => ", words.join(" "));
+        match (&reply.ok, &reply.code) {
+            (true, _) => line.push_str("ok"),
+            (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
+        }
+        line.push_str(&format!(": {}", reply.text));
+        let mut data = reply.data.clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("state");
+        }
+        if !data.is_null() && data != serde_json::json!({}) {
+            line.push_str(&format!(" [data {data}]"));
+        }
+        // What is kept: the video's end and points, and its sound.
+        let status = copy.sp(&["video", "status"]).data;
+        let kept: Vec<String> =
+            ["end_action", "starts_at", "ends_at", "muted"].iter().map(|key| format!("{key}={}", status[*key])).collect();
+        line.push_str(&format!(" | {}", kept.join(" ")));
+        said.push(ids_as_id(&line));
+    }
+    let expected: &[&str] = &[];
+    if said != expected {
+        panic!("the video commands answered otherwise:\n{said:#?}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A dry run of a media change changes nothing, and the real call then names in `data.changed`
+/// what the dry run named: an input tile renamed (the media bin's only rename), and a picture
+/// deleted from the bin while a service playlist shows it (named alone, removed, with its place).
+#[test]
+fn a_media_dry_run_changes_nothing_and_the_real_call_names_what_it_named() {
+    let Some(run) = Run::new("a_media_dry_run_changes_nothing_and_the_real_call_names_what_it_named") else {
+        return;
+    };
+    let picture = run.file("Sea.png");
+    write_png(&picture, [20, 60, 120]);
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "input", "add", "Lectern"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media", "1", "in", "Sunday"]);
+    let seen = || (copy.ok(&["media", "--ids"]).data, copy.ok(&["playlist", "Sunday"]).data);
+    for (words, named) in [
+        (&["media", "input", "rename", "Lectern", "to", "Pulpit"][..], 0),
+        (&["media", "delete", "Sea.png", "--yes"], 1),
+    ] {
+        let before = seen();
+        let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+        let dry = copy.ok(&dry);
+        assert_eq!(dry.data["dry_run"], "plan", "{words:?}: {:?}", dry.data);
+        assert_eq!(seen(), before, "{words:?}: the dry run changed nothing");
+        let real = copy.ok(words);
+        assert_eq!(dry.data["changed"], real.data["changed"], "{words:?}: {:?} / {:?}", dry.data, real.data);
+        let changed = real.data["changed"].as_array().cloned().unwrap_or_default();
+        assert_eq!(changed.len(), named, "{words:?}: {:?}", real.data);
+        if named == 1 {
+            assert_eq!((&changed[0]["kind"], &changed[0]["was"], &changed[0]["removed"]), (&"media".into(), &1.into(), &true.into()));
+        }
+        assert_ne!(seen().0, before.0, "{words:?}: the real call changed the bin");
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The media and audio commands answer word for word as they always have, in each shape and each
 /// refusal: whether done, the code, the words, the data and what is named as changed
 /// (`data.changed`), and the picture or video behind the words after each. A command that becomes

@@ -1417,7 +1417,28 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
             read(&["video", "level"]),
             read(&["backdrop"]),
             copy.ok(&["status"]).data()["media"].to_string(),
+            // The video's end, points and sound, and whether it plays; never where it is.
+            {
+                let status = copy.sp(&["video", "status"]);
+                let status = status.data();
+                ["end_action", "starts_at", "ends_at", "muted", "playing"]
+                    .map(|key| status[key].to_string())
+                    .join(" ")
+            },
         ]
+    };
+    // What the copy shows has come to rest after a real call: the same, read twice apart.
+    let settled = || {
+        let began = Instant::now();
+        let mut was = seen();
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let now = seen();
+            if now == was || began.elapsed() > Duration::from_secs(10) {
+                return;
+            }
+            was = now;
+        }
     };
 
     let mut tried = std::collections::BTreeSet::new();
@@ -1486,6 +1507,65 @@ fn a_media_changes_dry_run_names_what_the_real_call_then_names() {
             );
         }
         tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+    }
+    // A 24-second video, shown and playing: what the preview block's row asks of it.
+    let video = run.root.join("Trim.mkv");
+    let made = sp_video::ffmpeg_program().is_some_and(|ffmpeg| {
+        Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=24", "-c:v", "ffv1"])
+            .arg(&video)
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    let video_rows = [
+        "video.play",
+        "video.pause",
+        "video.restart",
+        "video.seek",
+        "video.loop",
+        "video.mute",
+        "video.end",
+        "video.starts-at",
+        "video.ends-at",
+    ];
+    if made {
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["media", "show", "Trim"]);
+        let began = Instant::now();
+        loop {
+            let status = copy.sp(&["video", "status"]);
+            if status.data()["ends_at"].as_f64() == Some(24.0) && status.data()["playing"] == true {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "the video never played{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for words in [
+            &["video", "pause"][..],
+            &["video", "play"],
+            &["video", "restart"],
+            &["video", "seek", "10"],
+            &["video", "loop", "on"],
+            &["video", "mute", "on"],
+            &["video", "end", "next"],
+            &["video", "starts-at", "5"],
+            &["video", "ends-at", "20"],
+        ] {
+            settled();
+            let before = seen();
+            let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
+            let dry = copy.sp(&dry);
+            assert_eq!(dry.data()["dry_run"], "plan", "{words:?}: {}{}", dry.reply, run.context());
+            assert!(dry.data()["plan"]["words"].is_string(), "{words:?}: {}", dry.reply);
+            assert_eq!(seen(), before, "{words:?}: the dry run changed nothing");
+            let real = copy.ok(words);
+            assert_eq!(dry.data()["changed"], real.data()["changed"], "§4.5: {words:?}: {} / {}", dry.reply, real.reply);
+            tried.insert(dry.data()["id"].as_str().unwrap_or_default().to_owned());
+        }
+    } else {
+        eprintln!("agent_contract: the video rows aren't tried here: this computer's FFmpeg makes no test video");
+        tried.extend(video_rows.map(str::to_owned));
     }
     // No track plays here: pausing one, or moving in one, is refused by the dry run as by the
     // real call.
