@@ -5,6 +5,10 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0 — 22 December 2026
+
 Next on a phone always goes on from what is on screen. Deleting a song leaves your playlist open, and Update and Restart says what is on the screens and offers to clear them. On a Mac, a sleeping TV or display no longer freezes the window when a video or a track starts, and on older Windows PCs SoftPresenter no longer closes at the start.
 
 ### Better
@@ -23,6 +27,7 @@ Next on a phone always goes on from what is on screen. Deleting a song leaves yo
 - **Installing NDI on Windows with something on screen.** Install NDI, Install Update and Download are no longer greyed while anything is on screen, since they only download. NDI's installer resets the computer's network settings, so it still never opens with something on screen, and Install asks to clear the screens first.
 - **No crash at the start on older Windows PCs.** On a PC whose graphics are slow to get ready, SoftPresenter could close seconds after it opened. Now it waits for them, and its log notes any long wait.
 - **Timers on the phone page after sleep.** After the computer slept, timers on the phone page and paired button panels were off by as long as it had slept, until SoftPresenter restarted. They now follow the computer's clock again.
+- **A box placed at an impossible number.** Typing something like `inf` as a box's place could lose the stage layouts or props at the next start. Such a number is no longer kept.
 - **`sp` behind a silent program.** `sp` no longer waits behind a program that connected and said nothing.
 - **Connecting too often.** A device refused for connecting too often is told when to try again.
 
