@@ -96,6 +96,8 @@
   "control.plan.show.continuous_off": "Desactivar Continuo: Siguiente se detiene en la última diapositiva de una canción.",
   "control.plan.show.view": "Cambiar la ventana a la vista {view}.",
   "control.plan.show.on_screen": "Lo que está en pantalla",
+  "control.plan.show.passage_or_nothing": "Si su pasaje no se puede convertir en diapositivas, nada cambia en pantalla.",
+  "control.plan.show.passage_or": "Si su pasaje no se puede convertir en diapositivas: {instead}",
   "control.plan.song.rename": "Cambiar el título de {song} a {title}.",
   "control.plan.song.theme": "Mostrar {song} con el tema {theme}.",
   "control.plan.song.theme_main": "Mostrar {song} con el tema principal.",

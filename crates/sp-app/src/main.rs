@@ -409,9 +409,6 @@ type AdvanceAt = (sp_engine::SlideRef, usize, Option<(usize, usize)>);
 /// How many slides in a row can set each other going through their actions.
 const MAX_ACTION_CHAIN: u8 = 3;
 
-/// The slide on screen as the screens are sent it (`Frame::slide`): as it is, words and all,
-/// for the stage screens keep them while they are hidden. The audience screens and the Program
-/// preview draw it without them then (`Frame::words_hidden`, `output::drawn_slide`).
 /// The step of its play order a song of the playlist starts at: its first slide that isn't
 /// switched off, or its last when `last` (Previous going back into it).
 pub(crate) fn start_step(show: &Show, at: usize, last: bool) -> Option<usize> {
@@ -421,6 +418,9 @@ pub(crate) fn start_step(show: &Show, at: usize, last: bool) -> Option<usize> {
     if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }
 }
 
+/// The slide on screen as the screens are sent it (`Frame::slide`): as it is, words and all,
+/// for the stage screens keep them while they are hidden. The audience screens and the Program
+/// preview draw it without them then (`Frame::words_hidden`, `output::drawn_slide`).
 fn frame_slide(show: &Show) -> Option<Arc<Slide>> {
     show.live_slide().map(|(_, slide)| Arc::new(slide.clone()))
 }

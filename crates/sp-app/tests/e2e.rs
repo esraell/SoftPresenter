@@ -4993,6 +4993,142 @@ fn a_live_moves_dry_run_shows_nothing_and_the_real_call_shows_what_it_said() {
     copy.quit().assert_clean(&run);
 }
 
+/// A dry run of a move that starts an item of the playlist (`commands::show`), then the real
+/// call: the dry run shows nothing, and the real call does what its plan said. Its plan and
+/// `status` after the real call; the slide the plan names after it (`live`, when it names one)
+/// is the one then on screen.
+fn a_start_tried(run: &Run, copy: &Copy<'_>, words: &[&str]) -> (Value, Value) {
+    let held = |status: &Value| {
+        ["live", "words_hidden", "media", "announcements", "media_playlist", "playlist", "continuous"]
+            .map(|fact| status[fact].clone())
+    };
+    let before = copy.status();
+    let dry = copy.sp(&[&["--dry-run"][..], words].concat());
+    assert_eq!(held(&copy.status()), held(&before), "{words:?}: the dry run showed nothing{}", run.context());
+    assert_eq!(dry.data["dry_run"], "plan", "{words:?}: {}", dry.text);
+    let real = copy.sp(words);
+    assert!(dry.ok && real.ok, "{words:?}: {} / {}{}", dry.text, real.text, run.context());
+    let after = copy.status();
+    let plan = dry.data["plan"].clone();
+    if let Some(live) = plan.get("live") {
+        assert_eq!(slide_named(live), slide_named(&after["live"]), "{words:?}: the plan {plan} / then {after}");
+    }
+    (plan, after)
+}
+
+/// A slide as `status` and a plan name it: its song and number; `None` for nothing.
+fn slide_named(live: &Value) -> Option<(Value, Value)> {
+    live.is_object().then(|| (live["song"].clone(), live["slide"].clone()))
+}
+
+/// Starting an item of the playlist is planned as it starts (`App::start_item_as`,
+/// `App::continue_playlist`): a picture on the media layer, or on the Announcements layer when
+/// it belongs there; a media playlist, played round; a Bible passage, made into slides only as
+/// it starts, so its plan says what happens if it can't be. Started as Next starts the item
+/// lined up (`--aim`), and a passage as Next goes on into it with Continuous on, from the
+/// Service view and from the Bible view (where the show's own Next goes on). A passage that
+/// can't be made into slides starts nothing, as its plan said: Next then changes nothing.
+#[test]
+fn an_items_start_is_planned_as_it_starts() {
+    use serde_json::json;
+    let Some(run) = Run::new("an_items_start_is_planned_as_it_starts") else { return };
+    let olive = run.file("Olive.png");
+    write_png(&olive, [90, 120, 40]);
+    let notice = run.file("Notice.png");
+    write_png(&notice, [200, 40, 40]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &olive.to_string_lossy(), &notice.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Olive.png", "to", "Loop"]);
+    // Notice has played on the Announcements layer: it belongs there, cleared or not.
+    copy.ok(&["announce", "media", "Notice.png"]);
+    copy.ok(&["clear", "announcements"]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    let alpha = song_text(&[("Verse 1", "Alpha one"), ("Ending", "Alpha end")]);
+    copy.ok(&["song", "new", "Alpha Hymn", "--words", &alpha]);
+    copy.ok(&["playlist", "new", "Reading"]);
+    copy.ok(&["playlist", "add", "Alpha Hymn", "to", "Reading"]);
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Reading"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha Hymn", "to", "Sunday"]);
+    copy.ok(&["playlist", "media", "Olive.png", "in", "Sunday"]);
+    // Another passage than Reading's: that one, on screen last, would be stepped in, not started.
+    copy.ok(&["playlist", "passage", "Psalm 23:1-2", "in", "Sunday"]);
+    copy.ok(&["playlist", "media-playlist", "Loop", "in", "Sunday"]);
+    copy.ok(&["playlist", "media", "Notice.png", "in", "Sunday"]);
+    copy.ok(&["continuous", "on"]);
+    let passage_or_nothing = "If its passage can't be made into slides, nothing changes on screen.";
+
+    // From the Bible view, the show's own Next goes on into the passage at the end of Alpha.
+    copy.ok(&["playlist", "go", "1", "2", "in", "Reading"]);
+    copy.ok(&["view", "bible"]);
+    let (plan, after) = a_start_tried(&run, &copy, &["next"]);
+    assert_eq!((&plan["does"], &plan["item"]["number"]), (&json!("start"), &json!(2)), "{plan}");
+    assert!(plan.get("live").is_none(), "made into slides only as it starts: {plan}");
+    assert_eq!(plan["otherwise"]["does"], "nothing", "{plan}");
+    assert_eq!(slide_named(&plan["otherwise"]["live"]), Some((json!("Alpha Hymn"), json!(2))), "{plan}");
+    assert!(plan["words"].as_str().unwrap_or_default().ends_with(passage_or_nothing), "{plan}");
+    assert_eq!(after["live"]["kind"], "passage", "{after}");
+    copy.ok(&["view", "service"]);
+    // From the Service view, Next at the end of Alpha starts it.
+    copy.ok(&["playlist", "go", "1", "2", "in", "Reading"]);
+    let (plan, after) = a_start_tried(&run, &copy, &["next"]);
+    assert_eq!((&plan["does"], &plan["item"]["number"]), (&json!("start"), &json!(2)), "{plan}");
+    assert_eq!(plan["otherwise"]["does"], "nothing", "{plan}");
+    assert_eq!(after["live"]["kind"], "passage", "{after}");
+    copy.ok(&["clear"]);
+
+    // Each item of Sunday lined up and started, with nothing on screen.
+    copy.ok(&["playlist", "open", "Sunday"]);
+    // A picture: on the media layer, and still no slide.
+    let (plan, after) = a_start_tried(&run, &copy, &["next", "--aim", "2"]);
+    assert_eq!(
+        (&plan["does"], &plan["item"]["number"], &plan["announced"], &plan["live"]),
+        (&json!("start"), &json!(2), &json!(false), &Value::Null),
+        "{plan}"
+    );
+    assert_eq!(after["media"], "Olive.png", "{after}");
+    // A passage.
+    let (plan, after) = a_start_tried(&run, &copy, &["next", "--aim", "3"]);
+    assert_eq!((&plan["item"]["number"], &plan["otherwise"]["live"]), (&json!(3), &Value::Null), "{plan}");
+    assert_eq!(
+        (&after["live"]["kind"], &after["live"]["song"]),
+        (&json!("passage"), &json!("Psalms 23:1-2")),
+        "{after}"
+    );
+    // A media playlist: played round on the media layer, the passage left on screen.
+    let (plan, after) = a_start_tried(&run, &copy, &["next", "--aim", "4"]);
+    assert_eq!((&plan["does"], &plan["live"]["slide"]), (&json!("start"), &json!(1)), "{plan}");
+    assert!(plan.get("otherwise").is_none(), "{plan}");
+    assert_eq!(after["media_playlist"], "Loop", "{after}");
+    // A picture that belongs to the Announcements layer plays there.
+    let (plan, after) = a_start_tried(&run, &copy, &["next", "--aim", "5"]);
+    assert_eq!((&plan["announced"], &plan["live"]["slide"]), (&json!(true), &json!(1)), "{plan}");
+    assert!(!after["announcements"].is_null(), "{after}");
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear"]);
+    copy.quit().assert_clean(&run);
+
+    // The passage's verses are no longer found: it can't be made into slides.
+    let services = run.data.join("services.json");
+    let saved = std::fs::read_to_string(&services).expect("the playlists");
+    assert!(saved.contains("John 3:16-17"), "{saved}");
+    std::fs::write(&services, saved.replace("John 3:16-17", "John 3:99")).expect("the playlists");
+    let copy = run.start(&[]);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["playlist", "go", "1", "2", "in", "Reading"]);
+    copy.ok(&["view", "bible"]);
+    let (plan, after) = a_start_tried(&run, &copy, &["next"]);
+    assert!(plan["words"].as_str().unwrap_or_default().ends_with(passage_or_nothing), "{plan}");
+    assert_eq!(slide_named(&after["live"]), slide_named(&plan["otherwise"]["live"]), "{plan} / {after}");
+    copy.assert_live("Alpha Hymn", 2);
+    copy.ok(&["view", "service"]);
+    let (plan, after) = a_start_tried(&run, &copy, &["next"]);
+    assert_eq!(slide_named(&after["live"]), slide_named(&plan["otherwise"]["live"]), "{plan} / {after}");
+    copy.assert_live("Alpha Hymn", 2);
+    copy.quit().assert_clean(&run);
+}
+
 /// The window's own show moves, as commands, each saying what it did, read back from `status`.
 #[test]
 fn the_windows_show_moves_run_from_the_command_line() {
