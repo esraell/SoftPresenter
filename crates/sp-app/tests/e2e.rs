@@ -7527,6 +7527,21 @@ fn songbook_installed(copy: &Copy<'_>, id: &str) -> bool {
     books.iter().any(|book| book["id"] == id && book["installed"] == true)
 }
 
+/// Removes a free songbook from a copy started with SOFTPRESENTER_SONGBOOK_LOOK_UNTIL=`until`,
+/// and does `meanwhile` once its songs are looked through and before any goes, however long that
+/// takes: it ends the look itself.
+fn remove_songbook_while(run: &Run, id: &str, until: &Path, meanwhile: impl FnOnce()) {
+    let from = run.log().len();
+    let mut command = run.program();
+    command.args(["songbook", "remove", id, "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let removing = command.spawn().expect("the remove asked for");
+    wait_for_log(run, from, "looked through them; waiting for", Duration::from_secs(60));
+    meanwhile();
+    std::fs::write(until, "").expect("the look's end");
+    let removed = removing.wait_with_output().expect("the songbook removed");
+    assert!(removed.status.success(), "{}{}", String::from_utf8_lossy(&removed.stderr), run.context());
+}
+
 /// A free songbook's song whose file was changed outside the app stays when the songbook is
 /// removed, as one changed in the app does: on the screens, with the question about it, or, when
 /// nobody has opened it since, read again as it is opened. Either is the church's own from then
@@ -7613,6 +7628,39 @@ fn a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart(
     assert!(!settings.contains("own_songs"), "{settings}");
 }
 
+/// A song's file changed outside the app after it was looked at, and before it goes, isn't moved
+/// to the Trash: the song comes back into the list, with the file's words, and one that a
+/// playlist uses isn't written over. Both are the church's own, after a restart too.
+#[test]
+fn a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash() {
+    let name = "a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash";
+    let Some(run) = Run::new(name) else { return };
+    let [changed, gone, listed] = [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let until = run.file("looked at");
+    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy())]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Three", "to", "Sunday"]);
+    remove_songbook_while(&run, "laudate", &until, || {
+        change_outside(&changed, "Words of One");
+        change_outside(&listed, "Words of Three");
+    });
+    let within = Duration::from_secs(60);
+    wait_until(&run, "the unchanged song's file gone", within, || !gone.exists());
+    wait_until(&run, "the changed song back in the list", within, || titles(&copy).iter().any(|have| have == "One"));
+    wait_until(&run, "the listed song asked about", within, || asked_about_files(&copy) == 1);
+    assert!(song_says(&copy, "One", "Words from elsewhere"), "{}", run.context());
+    assert!(!titles(&copy).iter().any(|have| have == "Two"));
+    assert!(std::fs::read_to_string(&listed).expect("its file").contains("Words from elsewhere"));
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit();
+    let copy = run.start(&[]);
+    assert!(!songbook_installed(&copy, "laudate"), "nor after a restart{}", run.context());
+    assert!(song_says(&copy, "One", "Words from elsewhere") && song_says(&copy, "Three", "Words from elsewhere"));
+    assert!(!titles(&copy).iter().any(|have| have == "Two"));
+    copy.quit().assert_clean(&run);
+}
+
 /// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
 /// when the songbook is removed, and the words are in it after a quit.
 #[test]
@@ -7649,12 +7697,13 @@ fn a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go() {
     for (key, title) in [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three"), ("laudate/4", "Four")] {
         songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}\n\n[Verse 2]\nMore of {title}"));
     }
-    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_LOOK_SLOW", "10000"), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    let until = run.file("looked at");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy()),
+        ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+    ]);
     copy.ok(&["go", "One"]);
-    let from = run.log().len();
-    std::thread::scope(|scope| {
-        let removing = scope.spawn(|| copy.ok(&["songbook", "remove", "laudate", "--yes"]));
-        wait_for_log(&run, from, "looking through 4 songs of laudate", Duration::from_secs(20));
+    remove_songbook_while(&run, "laudate", &until, || {
         copy.assert_live("One", 1);
         copy.ok(&["next"]);
         copy.assert_live("One", 2);
@@ -7662,8 +7711,6 @@ fn a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go() {
         copy.ok(&["view", "words", "Three"]);
         copy.refused(&["songbook", "remove", "laudate", "--yes"], "is being removed already");
         copy.assert_live("One", 2);
-        assert!(!removing.is_finished(), "removed before all that was tried{}", run.context());
-        removing.join().expect("the songbook removed");
     });
     assert!(copy.status()["live"].is_null(), "it came off as it went: {}", copy.status());
     let have = titles(&copy);
@@ -7679,18 +7726,19 @@ fn a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go() {
 
 /// Measures how long removing a songbook of 3,300 songs holds the app's main thread, a video
 /// looping meanwhile: the app's own figure (its log's `removed` line), and the longest `sp status`
-/// waited. Once with all of them going, and once with all of them staying, another library naming
-/// them. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
+/// waited. Once with all of them going, and twice with all of them staying, another library naming
+/// them: with a pause before it quits, and quitting at once, with how long it takes to close. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn how_long_removing_a_big_songbook_holds_the_app() {
-    for listed in [false, true] {
-        measure_removing_a_big_songbook(listed);
+    for (listed, pause) in [(false, true), (true, true), (true, false)] {
+        measure_removing_a_big_songbook(listed, pause);
     }
 }
 
-/// The measurement, with the songs in another library too (`listed`) or not.
-fn measure_removing_a_big_songbook(listed: bool) {
+/// The measurement, with the songs in another library too (`listed`) or not, and a pause before
+/// it quits or not.
+fn measure_removing_a_big_songbook(listed: bool, pause: bool) {
     let name = "how_long_removing_a_big_songbook_holds_the_app";
     let Some(run) = Run::new(name) else { return };
     // As long as most hymns: four verses of four lines and a chorus.
@@ -7729,12 +7777,16 @@ fn measure_removing_a_big_songbook(listed: bool) {
         });
         let removed = copy.ok(&["songbook", "remove", "pv3300", "--yes"]);
         say(&format!("{} after {:?}", removed.text, removed.took));
-        std::thread::sleep(Duration::from_secs(2));
+        if pause {
+            std::thread::sleep(Duration::from_secs(2));
+        }
         done.store(true, Ordering::Relaxed);
         asking.join().expect("the status asked for")
     });
     // The songs that stay are all written before it quits.
+    let quitting = Instant::now();
     let quitted = copy.quit_within(Duration::from_secs(600));
+    say(&format!("quit after {:?}, with a pause before it: {pause}", quitting.elapsed()));
     let line = quitted.log.lines().find(|line| line.contains("removed pv3300")).unwrap_or("no line in the log");
     say(&format!("in another library too: {listed}; {line}; the longest sp status took {longest:?}"));
 }

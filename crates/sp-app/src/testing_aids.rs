@@ -52,7 +52,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_VIDEO_WAIT",
     "SOFTPRESENTER_AUDIO_OPEN_SLOW",
     "SOFTPRESENTER_FIND_SONGS_SLOW",
-    "SOFTPRESENTER_SONGBOOK_LOOK_SLOW",
+    "SOFTPRESENTER_SONGBOOK_LOOK_UNTIL",
     "SOFTPRESENTER_FIND_SONGS_FAIL",
     "SOFTPRESENTER_FIND_SONGS_CLOUD",
     // Acting by themselves: quitting, resizing, pressing, dropping, choosing, showing.

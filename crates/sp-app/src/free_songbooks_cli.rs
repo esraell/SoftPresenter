@@ -9,7 +9,7 @@
 //! closed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use crate::free_songbooks::{self, Ask, Offered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::outside::{self, Stamp};
+use crate::writer::Guard;
 
 /// How often songs waiting for the screens to clear are looked at again.
 const HOLD_RETRY: Duration = Duration::from_secs(2);
@@ -90,13 +91,27 @@ pub struct Installs {
     looked_rx: Receiver<Looked>,
     /// Songbooks being removed, their songs still being looked through.
     removing: Vec<&'static str>,
+    /// Files of songs taken out that weren't moved to the Trash: they had changed meanwhile.
+    stayed_tx: Sender<Vec<PathBuf>>,
+    stayed_rx: Receiver<Vec<PathBuf>>,
 }
 
 impl Default for Installs {
     fn default() -> Installs {
         let (tx, rx) = channel();
         let (looked_tx, looked_rx) = channel();
-        Installs { tx, rx, busy: Vec::new(), held: Vec::new(), looked_tx, looked_rx, removing: Vec::new() }
+        let (stayed_tx, stayed_rx) = channel();
+        Installs {
+            tx,
+            rx,
+            busy: Vec::new(),
+            held: Vec::new(),
+            looked_tx,
+            looked_rx,
+            removing: Vec::new(),
+            stayed_tx,
+            stayed_rx,
+        }
     }
 }
 
@@ -131,8 +146,8 @@ fn already_installed(book: &Offered, songs: usize) -> String {
 struct Going {
     /// Taken out of the library.
     taken: Vec<usize>,
-    /// The files of those that go to the Trash.
-    moving: Vec<PathBuf>,
+    /// The files of those that go to the Trash, each if it is still as the app has it.
+    moving: Vec<(PathBuf, Guard)>,
     /// Staying, as the church's own.
     kept: Vec<usize>,
 }
@@ -210,6 +225,9 @@ impl crate::App {
     pub(crate) fn tick_free_songbooks(&mut self) -> Option<Instant> {
         while let Ok(looked) = self.free_songbooks.looked_rx.try_recv() {
             self.take_out_songbook(looked);
+        }
+        while let Ok(files) = self.free_songbooks.stayed_rx.try_recv() {
+            files.iter().for_each(|file| self.bring_back_song(file));
         }
         while let Ok(done) = self.free_songbooks.rx.try_recv() {
             self.free_songbooks.busy.retain(|(id, _)| *id != done.book.id);
@@ -313,7 +331,8 @@ impl crate::App {
     ///
     /// A song counts as changed when it was changed in the app, when words typed for it wait in
     /// Edit Words, or when its file was changed outside the app (a question about that stays with
-    /// it).
+    /// it). A file changed there up to the moment it would go to the Trash stays too, and its song
+    /// comes back into the list ([`App::bring_back_song`]).
     ///
     /// Telling which songs nobody changed takes a while for the thousands a songbook has, so it is
     /// done on a thread of its own, and the songs go, and come off the screens, when it is done
@@ -356,16 +375,17 @@ impl crate::App {
             return Err(tf("freesongbooks.not_installed", "{name} isn\u{2019}t installed.", &[("name", book.name)]));
         }
         let count = songs.len();
-        // Testing aid: SOFTPRESENTER_SONGBOOK_LOOK_SLOW=<ms> makes looking through them take that
-        // much longer, to try what is done meanwhile.
-        let slow = crate::testing_aids::var("SOFTPRESENTER_SONGBOOK_LOOK_SLOW")
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .map(|ms| Duration::from_millis(ms.min(60_000)));
+        // Testing aid: SOFTPRESENTER_SONGBOOK_LOOK_UNTIL=<file> makes looking through them last
+        // until that file is there (five minutes at most), to try what is done meanwhile.
+        let until = crate::testing_aids::var("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL").map(PathBuf::from);
         let look = move || {
             let started = Instant::now();
             songs.iter_mut().for_each(LookedSong::look);
-            if let Some(slow) = slow {
-                std::thread::sleep(slow);
+            if let Some(until) = until {
+                crate::applog::event("songbooks", &format!("looked through them; waiting for {}", until.display()));
+                while !until.exists() && started.elapsed() < Duration::from_secs(300) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
             Looked { book, job, songs, took: started.elapsed() }
         };
@@ -471,14 +491,24 @@ impl crate::App {
         }
         if let (Some(staging), Some(folder)) = (staging, folder) {
             let id = book.id;
-            self.writer.then(move || {
+            let (tx, waker) = (self.free_songbooks.stayed_tx.clone(), self.waker.clone());
+            self.writer.then_checking(move |left| {
                 if let Err(e) = std::fs::create_dir_all(&folder) {
                     crate::applog::problem("songbooks", &format!("could not move removed songs to the Trash: {e}"));
                     return Ok(());
                 }
+                // One changed outside the app since it was looked at stays, and its song comes back.
+                let (moving, changed): (Vec<_>, Vec<_>) =
+                    moving.into_iter().partition(|(path, guard)| !path.exists() || left.unchanged(path, guard));
+                if !changed.is_empty() {
+                    let _ = tx.send(changed.into_iter().map(|(path, _)| path).collect());
+                    if let Some(waker) = waker {
+                        let _ = waker.send_event(crate::AppEvent::SongbookDone);
+                    }
+                }
                 let stayed = moving
                     .iter()
-                    .filter(|path| {
+                    .filter(|(path, _)| {
                         let Some(name) = path.file_name() else { return false };
                         path.exists() && std::fs::rename(path, folder.join(name)).is_err()
                     })
@@ -561,7 +591,7 @@ impl crate::App {
         for at in gone {
             match self.sources.get(at) {
                 Some(Some(path)) if own.as_ref().is_some_and(|own| path.starts_with(own)) => {
-                    going.moving.push(path.clone());
+                    going.moving.push((path.clone(), self.stamps.guard(path)));
                     going.taken.push(at);
                 }
                 // A song with a file of its own outside the Songs folder stays, as the church's own.
@@ -641,6 +671,32 @@ impl crate::App {
                 self.unsaved_since.get_or_insert_with(Instant::now);
             } else {
                 noted.remove(place);
+            }
+        }
+    }
+
+    /// Brings a song of a songbook just removed back into the list, as the church's own: its
+    /// file, not moved to the Trash, had changed outside the app meanwhile, and is read again.
+    fn bring_back_song(&mut self, file: &Path) {
+        let Some(running) = self.running.as_mut() else { return };
+        let removed = &mut running.home_state.removed_songs;
+        let source = |at: usize| self.sources.get(at).and_then(Option::as_deref);
+        let Some(place) = removed.iter().position(|at| source(*at) == Some(file)) else { return };
+        let at = removed.swap_remove(place);
+        let Some(song) = self.show.presentations().get(at) else { return };
+        let own = own_song(song);
+        self.show.replace_presentation(at, own);
+        self.note_own_song(at);
+        match self.reload_song(at) {
+            Ok((title, _)) => crate::applog::event(
+                "songbooks",
+                &format!("{title} stays: its file changed outside SoftPresenter while its songbook was removed"),
+            ),
+            Err(problem) => {
+                self.wait_on(outside::Waiting::Song(at));
+                if let Some(running) = self.running.as_mut() {
+                    running.home_state.notices.trouble(problem);
+                }
             }
         }
     }
