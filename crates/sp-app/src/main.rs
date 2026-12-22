@@ -2456,6 +2456,22 @@ fn place_for_a_command(
     Ok(first)
 }
 
+/// Puts the passage a command asks for on the Bible page (`bible REFERENCE` alone), as if looked
+/// up there, in the page's place that is not on screen nor has a slide lined up for Enter in the
+/// Service view (`HomeState::place_to_leave`).
+fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference: &str) -> Result<(), String> {
+    let leave = state.place_to_leave(show);
+    state.bible.lookup = reference.to_owned();
+    state.bible.look_up_from_control(leave);
+    let Some((slot, passage)) = state.bible.pending.take() else {
+        return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
+    };
+    state.place_taken(slot);
+    let asked = state.bible.asked_slides(slot);
+    place_passage(show, slot, passage, asked);
+    Ok(())
+}
+
 /// What a key does to a slide picked (`running::pick_key`) while it is set to `action`, as the
 /// prototype has it: only Next and Previous touch the pick. → doing Next moves it on; any other
 /// key doing Next takes it, as Space and Enter do, since Next starts what is lined up when
@@ -16130,8 +16146,11 @@ impl App {
             A::AudioTab => state.live_tab = 5,
             A::MediaBin => state.media_hidden = !state.media_hidden,
             A::ShowLiveSong => {
-                // The song on screen, chosen in the Service view.
-                if let Some(live) = self.show.live() {
+                // The song on screen, chosen in the Service view; a passage a command put up, on
+                // the Bible page.
+                if !state.go_to_commands_passage(&self.show)
+                    && let Some(live) = self.show.live()
+                {
                     commands.push(Command::Select(live.presentation));
                     state.editing = None;
                     state.bible_open = false;
@@ -24427,6 +24446,50 @@ mod tests {
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
         let asked = keyboard.state.bible.asked_slides(slot);
         super::place_passage(&mut keyboard.show, slot, passage, asked);
+    }
+
+    /// `bible REFERENCE` alone puts the passage on the Bible page in the place that has no slide
+    /// lined up for Enter, however many are looked up; Enter puts up the verse lined up.
+    #[test]
+    fn a_verse_lined_up_for_enter_outlasts_a_passage_a_command_looks_up() {
+        for references in [&["Psalm 117"][..], &["John 3:16", "Psalm 117", "Romans 8:28"]] {
+            let (mut keyboard, verse) = a_playlists_verse_lined_up();
+            let picked = keyboard.state.pick(&keyboard.show);
+            assert!(picked.is_some(), "a verse is lined up over the song on screen");
+            for reference in references {
+                super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, reference).expect(reference);
+                assert_eq!(keyboard.state.pick(&keyboard.show), picked, "{reference}");
+                let place = keyboard.state.bible.slots.expect("its places")[keyboard.state.bible.showing];
+                let there = &keyboard.show.presentations()[place].title;
+                assert_eq!(*there, keyboard.state.bible.held[keyboard.state.bible.showing].deck, "{reference}");
+            }
+            keyboard.press(Key::Named(NamedKey::Enter));
+            let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+            assert_eq!(shown, Some(verse), "{references:?}: {:?}", live_name(&keyboard));
+        }
+    }
+
+    /// Go to the Slide on Screen with a passage a command put up opens it on the Bible page, in a
+    /// place no later command takes, and never chooses the commands' own place in the window.
+    #[test]
+    fn going_to_a_commands_passage_opens_it_where_no_later_one_replaces_it() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        assert!(!keyboard.state.go_to_commands_passage(&keyboard.show), "a song is on screen");
+        let chosen = keyboard.show.selected();
+        let up = a_command_shows(&mut keyboard, "John 3:16");
+        assert!(keyboard.state.go_to_commands_passage(&keyboard.show));
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made for the page");
+        let asked = keyboard.state.bible.asked_slides(slot);
+        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        assert!(keyboard.state.bible_open);
+        assert!(!keyboard.state.bible.for_commands(slot));
+        assert_eq!(keyboard.state.bible.search_centre.map(|centre| centre.slide), Some(up.slide), "the verse up");
+        let before = keyboard.show.presentations()[slot].clone();
+        for reference in ["Psalm 117", "Romans 8:28", "John 3:17"] {
+            a_command_shows(&mut keyboard, reference);
+            assert_eq!(keyboard.show.presentations()[slot].id, before.id, "{reference}");
+        }
+        assert_eq!(keyboard.show.selected(), chosen, "the song chosen");
     }
 
     /// What the Bible page holds and shows, and what of it the operator is in the middle of.

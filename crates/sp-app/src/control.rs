@@ -4725,20 +4725,12 @@ impl crate::App {
     /// window is in, its playlist and an editor open stay as they are; with a Bible slide in the
     /// editor it is refused, as the passage would go in its place.
     fn put_on_the_bible_page(&mut self, reference: &str) -> Result<Reply, String> {
-        let live = self.show.live().map(|at| at.presentation);
         let remote = self.remote_call;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         if let Some(refused) = state.passage_refused(remote) {
             return Err(refused);
         }
-        state.bible.lookup = reference.to_owned();
-        state.bible.look_up_from_control(live);
-        let Some((slot, passage)) = state.bible.pending.take() else {
-            return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
-        };
-        state.place_taken(slot);
-        let asked = state.bible.asked_slides(slot);
-        crate::place_passage(&mut self.show, slot, passage, asked);
+        crate::page_passage_for_a_command(&mut self.show, state, reference)?;
         // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if
         // the operator had begun to type the next reference there.
         if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {

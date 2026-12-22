@@ -2942,6 +2942,40 @@ impl HomeState {
         self.picked = self.picked.take().filter(|picked| picked.passage.is_some() || picked.at.presentation != slot);
     }
 
+    /// The place of the Bible page's that a passage put there now must leave alone: the one on
+    /// screen, else the one with a slide lined up for Enter in the Service view (a playlist's
+    /// verse picked), which would otherwise be gone, and Enter start the item from its first verse.
+    pub fn place_to_leave(&self, show: &Show) -> Option<usize> {
+        let page = self.bible.slots.unwrap_or([usize::MAX; 2]);
+        let live = show.live().map(|at| at.presentation);
+        let lined_up =
+            self.picked.as_ref().filter(|picked| picked.passage.is_none()).map(|picked| picked.at.presentation);
+        live.filter(|at| page.contains(at)).or(lined_up.filter(|at| page.contains(at)))
+    }
+
+    /// Go to the Slide on Screen while a passage a command put up is there: it opens on the Bible
+    /// page, at the verse on screen. The commands' own places are never chosen in the window, as
+    /// a later command puts another passage there. False when something else is on screen.
+    pub fn go_to_commands_passage(&mut self, show: &Show) -> bool {
+        let Some(live) = show.live() else { return false };
+        let Some(place) =
+            self.bible.command_slots.and_then(|slots| slots.iter().position(|at| *at == live.presentation))
+        else {
+            return false;
+        };
+        let Some(saved) = self.bible.command_saved[place].clone() else { return false };
+        let leave = self.place_to_leave(show);
+        self.editing = None;
+        self.bible_open = true;
+        self.bible.open_saved(&saved, leave, SlidesOf::Page);
+        self.bible.go_live = None;
+        // The same verse, wherever it is among the slides the page makes.
+        let first = self.bible.command_held[place].slides.start;
+        let slide = (self.bible.passage_slides().start + live.slide).saturating_sub(first);
+        self.bible.centre_search(slide, None);
+        true
+    }
+
     /// Why a passage isn't put on the Bible page for a command now: a Bible slide is open in the
     /// editor.
     pub fn passage_refused(&self, remote: bool) -> Option<String> {
