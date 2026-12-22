@@ -633,6 +633,9 @@ impl crate::App {
             self.catalog.stale = true;
             if done.installed {
                 self.catalog.apply_pending = true;
+            }
+            // Something new, or asked for by a person: what waits is looked at now.
+            if done.installed || !done.auto {
                 self.catalog.apply_at = None;
             }
             crate::applog::event("catalog", done.result.as_ref().unwrap_or_else(|problem| problem));

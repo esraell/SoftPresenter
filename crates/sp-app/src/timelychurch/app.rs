@@ -859,9 +859,13 @@ fn soonest(have: Option<Instant>, at: Instant) -> Option<Instant> {
 }
 
 impl super::sync::Connection {
-    /// The key a song was to be sung in at a service, as the services list gave it.
+    /// The key a song was to be sung in at a service, as the newest services list gave it: the
+    /// one of a check still waiting to be applied, where there is one with that service.
     pub fn key_sung(&self, kind: &str, service: &Id, song: &Id) -> Option<String> {
-        let found = self.list.services.iter().find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
+        let lists = self.waiting.iter().map(|waiting| &waiting.list).chain([&self.list]);
+        let found = lists
+            .flat_map(|list| &list.services)
+            .find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
         let item = found.items.iter().find(|item| item.song_id.as_ref() == Some(song))?;
         item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
     }
