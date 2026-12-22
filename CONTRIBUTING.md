@@ -1,7 +1,8 @@
 # Contributing to SoftPresenter
 
-Thank you for helping. There are three ways in:
+Thank you for helping. There are four ways in:
 
+- **A question?** [Ask in Discussions](https://github.com/esraell/SoftPresenter/discussions/categories/q-a).
 - **Something doesn't work?** [Open a bug report](https://github.com/esraell/SoftPresenter/issues/new/choose).
 - **An idea, or a Bible translation you'd like offered?** Open an idea or a Bible request from
   the same page.

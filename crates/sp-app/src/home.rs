@@ -363,6 +363,8 @@ pub struct HomeState {
     /// The fonts chosen last in the editor's Font menu, the newest first (`recent_fonts`); kept
     /// with the settings, and listed at the top of the menu.
     pub recent_fonts: Vec<String>,
+    /// Songs that are the church's own whatever their files say (`Prefs::own_songs`).
+    pub own_songs: Vec<sp_model::Uuid>,
     /// True while the Bible page is showing in place of the slide grid.
     pub bible_open: bool,
     /// A slide cut or copied from its menu, for Paste.
@@ -2409,6 +2411,7 @@ impl Default for HomeState {
             live_edit: false,
             fonts: std::sync::Arc::default(),
             recent_fonts: Vec::new(),
+            own_songs: Vec::new(),
             bible_open: false,
             screen_details_open: false,
             displays: Vec::new(),
@@ -2825,22 +2828,47 @@ impl HomeState {
     /// Words left as they were opened, with nothing typed, are not kept. Only Cancel and Escape
     /// throw words away.
     pub fn leave_words(&mut self) {
-        let from = self.reflow_from.take();
-        let Some((song, typed)) = self.reflow.take() else { return };
+        let Some(song) = self.reflow.as_ref().map(|(song, _)| *song) else { return };
         self.words_left.retain(|left| left.song != song);
-        if from.as_deref() != Some(typed.as_str()) {
-            self.words_left.push(WordsLeft { song, typed, from });
-        }
+        let typed = self.close_words();
+        self.words_left.extend(typed);
     }
 
-    /// For a quit: the words open in Edit Words (put in the song whatever happened to it, as
-    /// Done would) and those left there for other songs (`leave_words`), all taken.
+    /// Closes Edit Words and gives the words in it, if any were typed: open just as they were
+    /// opened they are nobody's change, and the song may have been changed since, in the Edit
+    /// view say, which putting them in it would undo.
+    fn close_words(&mut self) -> Option<WordsLeft> {
+        let from = self.reflow_from.take();
+        let (song, typed) = self.reflow.take()?;
+        (from.as_deref() != Some(typed.as_str())).then_some(WordsLeft { song, typed, from })
+    }
+
+    /// Done in Edit Words: the words typed go in the song (`App::handle_reflow`); with nothing
+    /// typed, nothing does.
+    fn finish_words(&mut self) {
+        self.reflow_done = self.close_words().map(|words| (words.song, words.typed));
+    }
+
+    /// Whether an outside source's update (the catalog's, TimelyChurch's) leaves this song for
+    /// later: it is open in the Edit view, or its words are open in Edit Words or were left there
+    /// (`words_left`), typed over the song as it is now.
+    pub fn update_waits(&self, song: usize) -> bool {
+        self.editing.as_ref().is_some_and(|draft| draft.at.presentation == song)
+            || self.reflow.as_ref().is_some_and(|(open, _)| *open == song)
+            || self.words_left.iter().any(|left| left.song == song)
+    }
+
+    /// Whether words typed for this song in Edit Words wait there, open or left (`words_left`).
+    /// Edit Words open on it with nothing typed doesn't count.
+    pub fn words_wait(&self, song: usize) -> bool {
+        self.reflow.as_ref().is_some_and(|(open, typed)| *open == song && self.reflow_from.as_ref() != Some(typed))
+            || self.words_left.iter().any(|left| left.song == song)
+    }
+
+    /// For a quit: the words typed in Edit Words, open (`close_words`) or left there for other
+    /// songs (`leave_words`), all taken.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
-        let mut kept: Vec<WordsLeft> = Vec::new();
-        self.reflow_from = None;
-        if let Some((song, typed)) = self.reflow.take() {
-            kept.push(WordsLeft { song, typed, from: None });
-        }
+        let mut kept: Vec<WordsLeft> = self.close_words().into_iter().collect();
         kept.append(&mut self.words_left);
         kept
     }
@@ -2866,11 +2894,12 @@ impl HomeState {
     }
 
     /// Opens Edit Words on a song, with its words as `words` gives them. Words being typed there
-    /// for another song are left first (`leave_words`); for this same song they stay as typed,
-    /// and words left for it before come back, instead of the song's saved words taking their
-    /// place.
+    /// for another song are left first (`leave_words`); for this same song they stay as typed
+    /// (with nothing typed, its words as they are now take their place), and words left for it
+    /// before come back, instead of the song's saved words taking their place.
     pub fn open_words(&mut self, song: usize, words: impl FnOnce() -> String) {
-        if self.reflow.as_ref().is_some_and(|(open, _)| *open == song) {
+        let typed = |(open, words): &(usize, String)| *open == song && self.reflow_from.as_ref() != Some(words);
+        if self.reflow.as_ref().is_some_and(typed) {
             return;
         }
         self.leave_words();
@@ -3657,6 +3686,7 @@ impl HomeState {
             language: crate::i18n::choice().code().to_owned(),
             interface_size: self.interface_size.code(),
             recent_fonts: self.recent_fonts.clone(),
+            own_songs: self.own_songs.clone(),
             backdrop: self.backdrop.clone(),
             ..crate::service::Prefs::default()
         }
@@ -3721,6 +3751,7 @@ impl HomeState {
         crate::i18n::set_choice(crate::i18n::Choice::from_code(&prefs.language));
         self.interface_size = crate::interface_size::InterfaceSize::from_code(&prefs.interface_size);
         self.recent_fonts = prefs.recent_fonts.clone();
+        self.own_songs = prefs.own_songs.clone();
         // With Always Stays Up off it went when the app quit; a copy that never got to quit
         // (a crash, the power) forgets it here.
         self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());
@@ -7250,8 +7281,7 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     // Escape cancels, as Cancel does (the words typed are not kept), unless it is for a menu or
     // something else over the window; it clears nothing.
     let escape = !state.escape_taken_above(ui.ctx()) && ui.input(|input| input.key_pressed(egui::Key::Escape));
-    let Some((index, text)) = state.reflow.as_mut() else { return };
-    let index = *index;
+    let Some((_, text)) = state.reflow.as_mut() else { return };
     let mut done = escape.then_some(false);
     let field_id = ui.scope_id().with("reflow text");
     let heading = Frame::new().inner_margin(egui::Margin { left: 20, right: 16, top: 12, bottom: 8 });
@@ -7323,8 +7353,7 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     });
     match done {
         Some(true) => {
-            state.reflow_done = state.reflow.take().map(|(_, text)| (index, text));
-            state.reflow_from = None;
+            state.finish_words();
         }
         Some(false) => {
             state.reflow = None;
@@ -9184,12 +9213,7 @@ fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         note = format!("{playlists} {note}");
     }
     // A song on the screens comes off them when it is deleted: say so first.
-    if show.live().is_some_and(|live| songs.contains(&live.presentation)) {
-        let on_screen = if songs.len() == 1 {
-            t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.")
-        } else {
-            t("dialogs.delete_songs.live", "One of them is on the screens now; it comes off.")
-        };
+    if let Some(on_screen) = crate::removed::off_the_screens(show, state, &songs) {
         note = format!("{on_screen} {note}");
     }
     if let Some(delete) = confirm_delete(ui, &question, &note) {
@@ -23355,10 +23379,30 @@ mod tests {
         let words = "[Verse 1]\nWords typed and never finished\n";
         let typed = || Some((1, words.to_owned()));
         let left = |from: Option<&str>| WordsLeft { song: 1, typed: words.to_owned(), from: from.map(str::to_owned) };
-        // The quit: the words open are kept whatever became of the song.
+        // The quit: the words open are kept, with what they were typed over when known.
         let mut state = HomeState { reflow: typed(), ..HomeState::default() };
         assert_eq!(state.words_to_keep(), [left(None)]);
         assert!(state.reflow.is_none() && state.reflow_done.is_none());
+        // Open with nothing typed, or typed and changed back: not kept, as the song may have been
+        // changed since. Typed, also after they were left and opened again: kept.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        assert!(state.words_to_keep().is_empty(), "nothing typed");
+        assert!(state.reflow.is_none() && state.reflow_from.is_none());
+        state.open_words(1, || "its saved words".to_owned());
+        state.reflow = typed();
+        state.leave_words();
+        state.open_words(1, || "its words changed since".to_owned());
+        let typed_over = [left(Some("its saved words"))];
+        assert_eq!(state.words_to_keep(), typed_over, "typed, left and opened again");
+        // Done puts words typed in the song, and with nothing typed nothing.
+        for (open, done) in [(typed(), typed()), (Some((1, "its saved words".to_owned())), None)] {
+            state.open_words(1, || "its saved words".to_owned());
+            state.reflow = open;
+            state.finish_words();
+            assert_eq!(state.reflow_done.take(), done);
+            assert!(state.reflow.is_none() && state.reflow_from.is_none());
+        }
         // Nothing open: nothing to keep.
         assert!(HomeState::default().words_to_keep().is_empty());
         // Opened on a song and typed in, then opened on another song: the words typed for the
@@ -23369,6 +23413,7 @@ mod tests {
         state.reflow = typed();
         state.open_words(1, || "its saved words again".to_owned());
         assert_eq!(state.reflow, typed(), "the same song: what is typed stays");
+        state.open_words(2, || "the other song's words".to_owned());
         state.open_words(2, || "the other song's words".to_owned());
         assert_eq!(state.reflow_done, None, "another song: nothing put in the first");
         assert_eq!(state.words_left, [left(Some("its saved words"))]);
@@ -23387,6 +23432,28 @@ mod tests {
         assert!(left(Some("its saved words")).fits("its saved words"));
         assert!(!left(Some("its saved words")).fits("its words changed since"));
         assert!(left(None).fits("anything"));
+        // The same song's again with nothing typed: its words as they are now.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        state.open_words(1, || "its words changed since".to_owned());
+        assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
+        assert!(state.words_left.is_empty());
+        // An update from outside leaves a song for later while its words are open or left there,
+        // and no longer: not once they are cancelled, or left with nothing typed.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        assert!(state.update_waits(1) && !state.update_waits(2), "open");
+        assert!(!state.words_wait(1), "nothing typed");
+        state.reflow = typed();
+        assert!(state.words_wait(1) && !state.words_wait(2), "typed, and open");
+        state.open_words(2, || "the other song's words".to_owned());
+        assert!(state.update_waits(1) && state.update_waits(2), "left, and the other open");
+        assert!(state.words_wait(1) && !state.words_wait(2), "left; nothing typed for the other");
+        state.leave_words();
+        assert!(state.update_waits(1) && !state.update_waits(2), "the other left with nothing typed");
+        state.open_words(1, || "its saved words".to_owned());
+        (state.reflow, state.reflow_from) = (None, None);
+        assert!(!state.update_waits(1), "opened again and cancelled");
         // A song found by its words and opened (Gamma's "Harbour lantern"), and a song of the
         // catalog looked at (the row under it).
         for (name, down) in [("words-kept-found", false), ("words-kept-catalog", true)] {
@@ -25508,6 +25575,32 @@ mod tests {
         assert!(note(&show, vec![1]).starts_with("It\u{2019}s on the screens now; it comes off. "));
         assert!(note(&show, vec![0, 1]).starts_with("One of them is on the screens now; it comes off. "));
         assert!(!note(&show, vec![0, 2]).contains("screens"), "another song on screen: nothing said");
+    }
+
+    #[test]
+    fn deleting_a_song_on_the_announcements_layer_says_it_stops() {
+        use crate::announcements::Announce;
+        let ctx = egui::Context::default();
+        let mut show = three_songs();
+        let note = |show: &Show, songs: Vec<usize>| {
+            let mut state = HomeState {
+                confirm_delete_songs: songs,
+                announcement_live: Some((Announce::Song(1), "Two".to_owned())),
+                ..HomeState::default()
+            };
+            frame_texts(&ctx, show, &mut state, vec![], 0.0);
+            let texts = frame_texts(&ctx, show, &mut state, vec![], 0.1);
+            let words = texts.into_iter().map(|(text, _)| text).find(|text| text.contains("Trash"));
+            words.expect("the question shows").replace('\n', " ")
+        };
+        let one = "It\u{2019}s playing on the Announcements layer; that stops. ";
+        assert!(note(&show, vec![1]).starts_with(one));
+        let many = "One of them is playing on the Announcements layer; that stops. ";
+        assert!(note(&show, vec![0, 1]).starts_with(many));
+        assert!(!note(&show, vec![0, 2]).contains("Announcements"), "another song plays there: nothing said");
+        // On the screens as a slide too: both are said.
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        assert!(note(&show, vec![1]).starts_with(&format!("It\u{2019}s on the screens now; it comes off. {one}")));
     }
 
     /// Deleting a song takes it out of the playlists for good, so the question says so first: the

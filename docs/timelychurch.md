@@ -257,7 +257,8 @@ applied, saved or drawn for it.
 
 **Applying** happens on the window's thread. New songs and new playlists come at once. Changes
 to songs wait while anything is on screen (as the catalog's updates do), a song open in the
-editor waits until it is closed. Nothing moves under the operator: a playlist made again waits
+editor waits until it is closed, and one with words waiting in Edit Words (open there, or left
+there without Done) until they are done, cancelled, or put in the song at quit. Nothing moves under the operator: a playlist made again waits
 while it holds the song on screen, wherever it is in the list (`app::must_wait`); only that
 playlist waits, and the card's Upcoming services says so: its row reads Waiting for its song,
 in the calm grey, in place of how it stood, and one line under the rows says what that means
