@@ -1305,6 +1305,7 @@ fn see_whats_sent_shows_the_next_report_without_taking_it() {
 
 #[test]
 fn the_queue_keeps_its_limit_and_drops_the_oldest() {
+    let _guard = counting();
     let root = folder("queue");
     let queue = queue_folder(&root);
     std::fs::create_dir_all(&queue).unwrap();
