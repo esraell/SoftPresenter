@@ -9446,7 +9446,31 @@ A.phSlideEdit = ([key, n]) => { const d = deckByKey(key), sl = d && d.slides[+n]
 // The Bible on the phone: type a reference or pick a book and a chapter, then tap a verse to put it on screen. Next and Prev
 // read on through the chapter, as at the computer. A passage goes into the service from the same page.
 const phB = () => state.phB || (state.phB = { step: 'verses', test: 'nt' });
-A.phBible = () => { if (phAtComputer('Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.')) return; phGo('bible'); phBibleDraw(); };
+A.phBible = () => { phGo('bible'); phBibleDraw(); };
+// PROPOSED, 21 December (the owner: "Yes, please build this ... Put it inside Service, as a key with the word Bible"): the Bible
+// on the remote page. A reference typed in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16) is looked up with
+// bible text alone, which leaves the Bible page at the computer as it is; its verses are listed in the translations the computer
+// has chosen, and nothing reaches the screens until Show (bible … --show, sent from that key only). Next and Prev then go verse
+// by verse. The translations are not listed apart: bible rows is refused to a phone, and the reply names the ones it used.
+const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
+const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, busy: false, why: '' });
+A.phBLook = ([n]) => { const m = phBR(), v = n != null && n !== '' ? m.recent[+n] : (($('phBRef') || {}).value || '').trim(); if (!v || m.busy) return;
+  m.busy = true; m.why = ''; phBibleDraw();
+  remoteSend(['bible', 'text', v], true).then(r => { m.busy = false; const d = r && r.ok && r.data;
+    if (d && Array.isArray(d.slides) && d.slides.length) { m.found = { ref: v, passage: d.passage || v, bibles: d.bibles || [], slides: d.slides }; m.recent = [v, ...m.recent.filter(x => x !== v)].slice(0, 5); }
+    else { m.found = null; m.why = r && !r.ok && r.text ? r.text : `Nothing was found for “${v}”. Type a book, a chapter and a verse.`; }
+    phBibleDraw(); const b = $('phBible'); if (b) b.scrollTop = 0; }); };
+A.phBShow = () => { const f = phBR().found; if (f) remoteSend(['bible', f.ref, '--show']); };      // the one key that sends --show; Next and Prev then go on through the passage, which is from outside the playlist (remote.js, REMOTE.away)
+A.phBBack = () => { phBR().found = null; phBibleDraw(); };
+function phBibleRemoteDraw() {
+  const m = phBR(), f = m.found, typed = ($('phBRef') || {}).value || '';
+  const find = html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse" ${{ value: typed }}><button class="btn primary" data-a="phBLook" ${{ disabled: m.busy }}>${m.busy ? 'Looking…' : 'Look Up'}</button></div>`;
+  if (!f) return put('phBible', html`${find}${m.why ? html`<p class="ph-b-why">${m.why}</p>` : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>`}
+    ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span>${r}</span>${I.next}</button>`)}</div>` : ''}`);
+  put('phBible', html`${find}<button class="ph-b-up" data-a="phBBack">${I.prev}<b>${f.passage}</b><span>${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></button>
+    <div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read"><i>${String(sl.group || '').replace(/^.*?(\d+)$/, '$1')}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line">${t}</span>`)}</span></div>`)}</div>
+    <button class="ph-b-show" data-a="phBShow"><b>Show</b><span>${f.passage}</span></button>`);
+}
 A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
 const phBLook = r => { if (!r || r.missing) return refuse(`This sample only has ${BIBLE_SAMPLE}`); lookUp(r, true); phB().step = 'verses'; phBibleDraw(); const b = $('phBible'); if (b) b.scrollTop = 0; };
 A.phBRef = () => { const v = ($('phBRef') || {}).value || ''; if (!v.trim()) return; const r = parseRef(v); if (!r) return refuse('Type a book, a chapter and a verse, like John 3:16'); phBLook(r); if (r && !r.missing && /[:.,]\s*\d|\d\s+\d/.test(v)) { const e = document.querySelector(`.ph-b-v[data-a="phBVerse:${r.from}"]`); if (e) e.scrollIntoView({ block: 'center' }); } };
@@ -9460,7 +9484,8 @@ A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt
       if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
       mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
 function phBibleDraw() {
-  let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); A.phBRef(); } }); }
+  let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); if (phBRemote()) A.phBLook([]); else A.phBRef(); } }); }
+  if (phBRemote()) return phBibleRemoteDraw();
   const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
   const find = html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="go" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBRef">Go</button></div>`;
   if (m.step === 'books') { const all = BOOKS.map(bk), ot = all.slice(0, 39), nt = all.slice(39), list = m.test === 'ot' ? ot : nt;
