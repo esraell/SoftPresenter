@@ -1591,6 +1591,7 @@ fn nothing_is_kept_of_a_run_while_reports_are_off_or_before_the_person_is_told()
         stats::switch_off();
         let mut reporter = reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, enabled, seen);
         reporter.round(false);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "at the start: enabled {enabled}, told {seen}");
         freeze(&mut reporter);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "enabled {enabled}, told {seen}");
     }
