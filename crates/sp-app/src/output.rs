@@ -4487,12 +4487,14 @@ impl Output {
         w: u32,
         h: u32,
     ) {
+        // (See `surface_setup::present_mode` for the one a Wayland window is given.)
+        let offered = self.adapter.as_ref().map(|adapter| surface.get_capabilities(adapter).present_modes);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: w.max(1),
             height: h.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: crate::surface_setup::present_mode(&offered.unwrap_or_default()),
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
@@ -4516,7 +4518,10 @@ impl Output {
         let came = move || {
             let _ = tell.send(OutputMsg::NextPictureCame);
         };
-        let next = NextPicture::new(Arc::new(surface), slow, came);
+        // A surface that never waits for its display is paced by its window's thread, to a
+        // 60 Hz display's refresh: nothing here says what the window's own display refreshes at.
+        let pace = (config.present_mode == wgpu::PresentMode::Mailbox).then_some(next_picture::PACE);
+        let next = NextPicture::new(Arc::new(surface), slow, pace, came);
         let (blitter, close_mark) = self.window_tools(format);
         // A screen has one window: a new one takes the old one's place.
         self.targets.retain(|target| target.id != id);

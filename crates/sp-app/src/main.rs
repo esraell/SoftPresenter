@@ -4573,7 +4573,7 @@ impl App {
             format: home_format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: surface_setup::present_mode(&home_surface.get_capabilities(handle.adapter()).present_modes),
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
@@ -17192,6 +17192,12 @@ fn redraw_after_picture_read(
 
 impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        // Before any window's surface is set up (see `surface_setup::present_mode`).
+        #[cfg(target_os = "linux")]
+        let wayland = winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(el);
+        #[cfg(not(target_os = "linux"))]
+        let wayland = false;
+        surface_setup::note_wayland(wayland);
         if self.running.is_some() {
             return;
         }
