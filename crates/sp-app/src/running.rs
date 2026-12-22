@@ -10,8 +10,8 @@
 //! item only lines it up (the owner, 2026-11-25). An open item that can't be shown now (a missing
 //! picture) is gone past while words are on screen, and refused otherwise ([`step_past`]).
 //! An open picture, video or media playlist that is on screen already isn't started again: with
-//! words on, Next and Previous go on with them, and with no slide on, from the item to the song or
-//! passage after or before it ([`step_from_up`]).
+//! words on, Next and Previous go on with them, as with words cleared over it, and with no words
+//! on since, from the item to the song or passage after or before it ([`step_from_up`]).
 //! At the end of a song Next goes on into the next song or Bible passage when Continuous is on,
 //! passing over headers, placeholders, pictures and videos; Previous goes back the same way,
 //! into the last slide of the item before. At either end of the playlist, or with Continuous
@@ -96,6 +96,8 @@ pub struct Situation<'a> {
     pub picked: Option<&'static str>,
     /// A slide is on screen now (not cleared).
     pub showing: bool,
+    /// The words were cleared over the picture, video or media playlist that is still on screen.
+    pub words_cleared: bool,
 }
 
 /// What to do.
@@ -232,8 +234,11 @@ pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
 /// screen already: Next moves what the audience sees, and starting it again would move nothing. With
 /// a slide on and its words showing (`words_on`) they go on with it, as if the item weren't open.
 /// With no slide on, the item is where the show is: with Continuous on they go into the song or
-/// passage after or before it. With the words hidden it is started again, which changes nothing:
-/// whether the hidden words or the item then lead isn't decided.
+/// passage after or before it. Words of the playlist cleared over it (for an instrumental) are gone
+/// on with first, as long as they have a slide in that direction; after that Next goes on from
+/// whichever of the two is later in the playlist, and Previous from the earlier, so neither turns
+/// back. With the words hidden it is started again, which changes nothing: whether the hidden words
+/// or the item then lead isn't decided.
 pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do {
     let decided = step(situation, forward);
     let Do::Start { item, .. } = decided else { return decided };
@@ -243,7 +248,16 @@ pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do 
     if situation.showing {
         return step(&Situation { open: None, ..*situation }, forward);
     }
-    match step(&Situation { here: Here::Item(item), at_end: true, at_start: true, ..*situation }, forward) {
+    let edge = if forward { situation.at_end } else { situation.at_start };
+    let from = match situation.here {
+        Here::Item(_) if situation.words_cleared && !edge => {
+            return step(&Situation { open: None, ..*situation }, forward);
+        }
+        Here::Item(song) if situation.words_cleared && forward => song.max(item),
+        Here::Item(song) if situation.words_cleared => song.min(item),
+        _ => item,
+    };
+    match step(&Situation { here: Here::Item(from), at_end: true, at_start: true, ..*situation }, forward) {
         Do::Stay(End::ContinuousOff { .. }) => Do::Stay(End::ContinuousOffMedia),
         decided => decided,
     }
@@ -550,7 +564,18 @@ mod tests {
         at_end: bool,
         at_start: bool,
     ) -> Situation<'a> {
-        Situation { stops, titles, open, here, at_end, at_start, continuous: true, picked: None, showing: true }
+        Situation {
+            stops,
+            titles,
+            open,
+            here,
+            at_end,
+            at_start,
+            continuous: true,
+            picked: None,
+            showing: true,
+            words_cleared: false,
+        }
     }
 
     /// With an open item that can't be shown now (the video at 0), the keys go on in the slide on
@@ -647,6 +672,44 @@ mod tests {
             ..situation(&playlist, Here::Nothing, Some(4), false, false)
         };
         assert!(matches!(step_from_up(&picked, false, true), Do::Say(_)));
+    }
+
+    /// Words cleared over the open picture (at 4, between Beta at 3 and Delta at 5) are gone on with.
+    /// From their last slide it is on from the later of the two, and back from their first, from
+    /// the earlier.
+    #[test]
+    fn words_cleared_over_an_open_picture_are_gone_on_with() {
+        let mut playlist = service();
+        playlist.0[4] = Stop::Media(Some(1));
+        let step = |here, (at_end, at_start), continuous, forward| {
+            let s = situation(&playlist, here, Some(4), at_end, at_start);
+            step_from_up(&Situation { continuous, showing: false, words_cleared: true, ..s }, false, forward)
+        };
+        let (mid, end, start) = ((false, false), (true, false), (false, true));
+        for continuous in [true, false] {
+            for (edge, forward, command) in [
+                (mid, true, Command::Next),
+                (start, true, Command::Next),
+                (mid, false, Command::Previous),
+                (end, false, Command::Previous),
+            ] {
+                assert_eq!(step(Here::Item(2), edge, continuous, forward), Do::Show(command), "{edge:?}");
+            }
+        }
+        assert_eq!(step(Here::Item(2), end, true, true), Do::Start { item: 5, last: false });
+        assert_eq!(step(Here::Item(3), start, true, false), Do::Start { item: 2, last: true }, "not Beta's own end");
+        assert_eq!(step(Here::Item(2), start, true, false), Do::Stay(End::Playlist { last: false }));
+        // The picture is above the passage at 5.
+        assert_eq!(step(Here::Item(5), end, true, true), Do::Start { item: 7, last: false }, "never back to it");
+        assert_eq!(step(Here::Item(5), start, true, false), Do::Start { item: 3, last: true });
+        for here in [Here::Item(2), Here::Item(5)] {
+            assert_eq!(step(here, end, false, true), Do::Stay(End::ContinuousOffMedia), "{here:?}");
+            assert_eq!(step(here, start, false, false), Do::Stay(End::ContinuousOffMedia), "{here:?}");
+        }
+        // The song is gone, or is from outside the playlist: on from the picture.
+        for here in [Here::Nothing, Here::Elsewhere] {
+            assert_eq!(step(here, mid, true, true), Do::Start { item: 5, last: false }, "{here:?}");
+        }
     }
 
     /// The words hidden with the open picture on screen: not decided, so nothing changes, as before.

@@ -1453,6 +1453,7 @@ mod tests {
                     continuous: true,
                     picked: None,
                     showing: true,
+                    words_cleared: false,
                 },
                 true,
             )

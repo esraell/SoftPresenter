@@ -740,6 +740,9 @@ pub struct HomeState {
     pub lists: crate::kept::Lists,
     /// The media playlist playing item after item on the media layer, if one is.
     pub media_playing: Option<sp_model::Uuid>,
+    /// The picture, video or media playlist that was on when the words were cleared over it, while
+    /// it stays on and no slide has gone up since: Next then goes on in their song (`App::apply`).
+    pub words_cleared_over: Option<sp_model::Uuid>,
     /// When the item on the media layer will give way, in the playlist's own view.
     pub media_countdown: Option<crate::media::Countdown>,
     /// The last countdown wake set for a tile, keyed by its media id.
@@ -2634,6 +2637,7 @@ impl Default for HomeState {
             ccli_licence: String::new(),
             lists: crate::kept::Lists::default(),
             media_playing: None,
+            words_cleared_over: None,
             media_countdown: None,
             media_countdown_wake: None,
             media_turn: None,
@@ -19417,6 +19421,7 @@ mod tests {
                     continuous: false,
                     picked,
                     showing,
+                    words_cleared: false,
                 },
                 forward,
             )

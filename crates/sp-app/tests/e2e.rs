@@ -5342,6 +5342,142 @@ fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
     copy.quit().assert_clean(&run);
 }
 
+/// Words cleared while an opened picture or media playlist is on behind them (for an instrumental):
+/// Next and Previous go on in their song, Continuous on or off, and the line and a page say so; from
+/// its last slide Next is on from the later of the song and the picture, and back from its first,
+/// Previous is on from the earlier. So it is where a macro cleared them, in a reading of the
+/// playlist, in the second of a song that is there twice, and after the media playlist went on to
+/// its next picture.
+#[test]
+fn next_goes_on_with_words_cleared_over_an_opened_picture() {
+    let Some(run) = Run::new("next_goes_on_with_words_cleared_over_an_opened_picture") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    copy.ok(&["macro", "new", "Instrumental"]);
+    copy.ok(&["macro", "add", "Instrumental", "clear", "slide"]);
+    // The song's slide on, the picture opened and put on behind it, and the words cleared.
+    let cleared = |song: &str, slide: &str, item: &str, clear: &[&str]| {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", song, slide]);
+        copy.ok(&["playlist", "go", item]);
+        copy.ok(&["next"]);
+        copy.ok(clear);
+        copy.wait_for("the words cleared", Duration::from_secs(10), |status| status["live"].is_null());
+    };
+    let (by_hand, by_macro): (&[&str], &[&str]) = (&["clear", "slide"], &["macro", "run", "Instrumental"]);
+    let field = |slide| Some(("Morning Field", slide));
+    // Moved to the top of the playlist, the picture has Quiet River after it, at `below`.
+    for (item, media, after, below) in
+        [("4", "Garden.png", ("Quiet River", 1), "5"), ("6", "Loop one.png", ("Last Light", 1), "6")]
+    {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{media} open, {by}: {then}");
+            for (continuous, clear) in [("on", by_hand), ("off", by_macro)] {
+                copy.ok(&["continuous", continuous]);
+                cleared("1", "1", item, clear);
+                service.assert_up(None, media, &what("the words cleared over it"));
+                let line = service.line();
+                assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
+                phone.until("the song's next slide", |parts| parts["live"]["next"]["slide"] == 2);
+                service.press(by, "next", item);
+                service.assert_up(field(2), media, &what("on in the song"));
+                copy.ok(clear);
+                copy.wait_for("cleared again", Duration::from_secs(10), |status| status["live"].is_null());
+                service.press(by, "previous", item);
+                service.assert_up(field(1), media, &what("back in it"));
+            }
+            cleared("1", "3", item, by_hand);
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            service.press(by, "next", item);
+            service.assert_up(None, media, &what("its last slide, Continuous off"));
+            copy.ok(&["continuous", "on"]);
+            service.press(by, "next", item);
+            service.assert_up(Some(after), media, &what("from its last slide, on from the picture"));
+            cleared("3", "1", item, by_hand);
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("from its first, back to the song before it"));
+            copy.ok(&["playlist", "move", item, "to", "1"]);
+            for (continuous, then) in [("off", None), ("on", Some(("Last Light", 1)))] {
+                copy.ok(&["continuous", continuous]);
+                cleared(below, "2", "1", by_hand);
+                service.press(by, "next", "1");
+                service.assert_up(then, media, &what("above the song, never back to an earlier one"));
+            }
+            copy.ok(&["playlist", "move", "1", "to", item]);
+        }
+    }
+    cleared("3", "1", "4", by_hand);
+    copy.ok(&["next"]);
+    service.assert_up(Some(("Psalms 117:1-2", 2)), "Garden.png", "a reading of the playlist");
+    // The song a second time, at the end: it goes on there, and then ends the playlist.
+    copy.ok(&["playlist", "add", "Morning Field"]);
+    cleared("9", "2", "4", by_hand);
+    copy.ok(&["next"]);
+    service.assert_up(field(3), "Garden.png", "the second Morning Field");
+    assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} end of the playlist"));
+    // The media playlist goes on to its next picture meanwhile.
+    cleared("1", "1", "6", by_hand);
+    copy.ok(&["media-playlist", "seconds", "Welcome", "1"]);
+    copy.wait_for("its next picture", Duration::from_secs(30), |status| status["media"] == "Loop two.png");
+    copy.ok(&["media-playlist", "seconds", "Welcome", "3600"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.live(), Some(("Morning Field".to_owned(), 2)), "after the media playlist went on");
+    copy.quit().assert_clean(&run);
+}
+
+/// The words cleared are forgotten, and Next is on from the picture, once everything has been
+/// cleared, the picture taken off or another put on in its place, and when the song is gone; so it
+/// is when they were cleared before the picture came on, or weren't the playlist's.
+#[test]
+fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
+    let name = "next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    copy.ok(&["continuous", "on"]);
+    let garden = |step: &[&str]| {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(step);
+        copy.ok(&["playlist", "go", "4", "1"]);
+        copy.ok(&["clear", "slide"]);
+        service.assert_up(None, "Garden.png", &format!("{step:?}, its words cleared"));
+    };
+    let field: &[&str] = &["playlist", "go", "1", "1"];
+    let goes_on_to = |after: &str, media: &str, what: &str| {
+        copy.ok(&["next"]);
+        service.assert_up(Some((after, 1)), media, what);
+    };
+    for clear in ["all", "media"] {
+        garden(field);
+        copy.ok(&["clear", clear]);
+        copy.ok(&["next"]);
+        service.assert_up(None, "Garden.png", &format!("clear {clear}, put on again"));
+        goes_on_to("Quiet River", "Garden.png", &format!("clear {clear}"));
+    }
+    garden(field);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    goes_on_to("Last Light", "Loop one.png", "a media playlist put on in its place");
+    garden(field);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    goes_on_to("Quiet River", "Garden.png", "and the picture again");
+    copy.ok(&["clear", "all"]);
+    copy.ok(field);
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    goes_on_to("Quiet River", "Garden.png", "cleared before the picture came on");
+    garden(&["bible", "John 3:16-17", "--show"]);
+    goes_on_to("Quiet River", "Garden.png", "a reading from outside the playlist");
+    garden(field);
+    copy.ok(&["song", "delete", "Morning Field", "--yes"]);
+    copy.ok(&["next"]);
+    service.assert_up(Some(("Quiet River", 1)), "Garden.png", "the song deleted");
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.

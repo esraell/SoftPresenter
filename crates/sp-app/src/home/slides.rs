@@ -4332,6 +4332,7 @@ mod tests {
             continuous: false,
             picked: None,
             showing: false,
+            words_cleared: false,
         };
         assert_eq!(crate::running::step(&situation, true), crate::running::Do::Start { item: 1, last: false });
     }

@@ -3701,6 +3701,7 @@ struct NextLineAt {
     // (`App::item_is_up`).
     live_media: Option<usize>,
     media_playing: Option<Uuid>,
+    words_cleared_over: Option<Uuid>,
     announced_last: Option<announcements::Announce>,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
     // media playlist plays past those of its own: the files and the inputs that can't be shown
@@ -3764,6 +3765,7 @@ impl NextLineAt {
             media: show.media().len(),
             live_media: show.live_media(),
             media_playing: state.media_playing,
+            words_cleared_over: state.words_cleared_over,
             announced_last: state.announced_last,
             unavailable: ids_sum(state.media_unavailable.keys().copied()),
             inputs_out: ids_sum(
@@ -3795,6 +3797,13 @@ fn open_media_refused(show: &Show, state: &HomeState) -> bool {
     let open = state.services.chosen.and_then(|at| state.services.front().items.get(at));
     let Some(service::Item::Media { id, .. }) = open else { return false };
     show.media().iter().find(|item| item.id == *id).is_some_and(|item| media_refusal(state, item).is_some())
+}
+
+/// What is on the Media layer: the media playlist going round there, else the picture or video.
+fn media_up(show: &Show, cycle: Option<&MediaCycle>) -> Option<Uuid> {
+    let live = show.live_media()?;
+    let playing = cycle.filter(|cycle| cycle.shown == live).map(|cycle| cycle.playlist);
+    playing.or_else(|| show.media().get(live).map(|item| item.id))
 }
 
 /// Clear the layers the screens took off and the operator has not since replaced.
@@ -4778,7 +4787,11 @@ impl App {
             if matches!(command, Command::Select(_)) {
                 running.home_state.song_chosen();
             }
+            let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
             let changes = self.show.apply(command);
+            let (up, over) =
+                (media_up(&self.show, self.media_cycle.as_ref()), &mut running.home_state.words_cleared_over);
+            *over = if clears_words { up } else { over.filter(|over| Some(*over) == up && self.show.live().is_none()) };
             reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
 
@@ -7686,6 +7699,7 @@ impl App {
                 continuous,
                 picked,
                 showing,
+                words_cleared: state.words_cleared_over.is_some(),
             };
             let decided = if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
