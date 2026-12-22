@@ -1,6 +1,6 @@
 {
   "remote.not_opened": "Не відкрито: за компʼютером є незавершена робота.",
-  "remote.not_opened.reference": "Не відкрито: за компʼютером на сторінці «Біблія» вводять посилання ({typed}).",
+  "remote.not_opened.reference": "Не відкрито: за компʼютером на сторінці Біблії вводять посилання ({typed}).",
   "remote.song.made": "Створено пісню {title}.",
   "remote.song.made_in": "У бібліотеці {library} створено пісню {title}.",
   "remote.presentation.made": "Створено презентацію {title}.",
@@ -155,6 +155,6 @@
   "remote.item.media_playlist": "{title} (медіасписок)",
   "remote.item.media_playlist_missing": "{title} (немає медіасписку)",
   "remote.item.placeholder": "{title} (порожнє місце)",
-  "remote.refused.passage_editing": "За компʼютером у редакторі відкрито слайд із біблійним текстом. Спробуй ще раз після закриття редактора.",
-  "remote.refused.undo_editing": "Пісню редагують за компʼютером. Відміни зміну там або після закриття редактора."
+  "remote.refused.passage_editing": "За компʼютером у редакторі відкрито слайд Біблії. Спробуйте ще раз після закриття редактора.",
+  "remote.refused.undo_editing": "Пісню редагують за компʼютером. Відмініть зміну там або після закриття редактора."
 }
