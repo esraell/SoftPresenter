@@ -1623,6 +1623,34 @@ mod with_the_demo_church {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A song changed by TimelyChurch whose file isn't written yet is saved as never fetched,
+    /// whoever saves the settings, until it is: a start meanwhile fetches it again.
+    #[test]
+    fn a_song_is_saved_as_fetched_once_its_file_is_written() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "held-song");
+        let seen = |song: &str, updated_at: Option<&str>, fetched_at: i64| SongSeen {
+            song: Id::new(song),
+            key: format!("s{song}"),
+            updated_at: updated_at.map(str::to_owned),
+            fetched_at,
+            ..SongSeen::default()
+        };
+        let both = vec![seen("101", Some("2026-11-24"), 1000), seen("102", Some("2026-11-24"), 1000)];
+        connection.settings.songs.clone_from(&both);
+        connection.hold_song("s101".to_owned());
+        connection.save_settings();
+        connection.save_settings();
+        assert_eq!(files.settings().songs, [seen("101", None, 0), both[1].clone()]);
+        assert_eq!(connection.settings.songs, both, "known meanwhile");
+        connection.songs_written(["s102".to_owned()]);
+        assert_eq!(files.settings().songs[0], seen("101", None, 0), "another song's file");
+        connection.songs_written(["s101".to_owned()]);
+        assert_eq!(files.settings().songs, both);
+        assert!(!connection.holds_songs());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_switched_off_api_is_a_404_and_song_uses_wait_for_it() {
         let church = MockChurch::start();

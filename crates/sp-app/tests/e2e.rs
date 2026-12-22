@@ -15751,6 +15751,61 @@ fn a_timelychurch_playlist_that_couldnt_be_saved_comes_again() {
     }
 }
 
+/// A song TimelyChurch changed whose save fails (here a folder stands where its file is written) is
+/// fetched again at the next start, however the app ended meanwhile: it isn't noted as fetched
+/// until its file holds the change, or it would stay as it was until the church changed it again.
+/// Saved, it isn't asked for again.
+#[test]
+fn a_timelychurch_song_whose_update_couldnt_be_saved_is_fetched_again() {
+    for killed in [true, false] {
+        let name = "a_timelychurch_song_whose_update_couldnt_be_saved_is_fetched_again";
+        let Some(run) = Run::new(name) else { return };
+        let church = SourceStandIn::serve(church_answer);
+        let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+        let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+        let mut copy = run.start(&church_at);
+        pair_with_the_church(&run, &copy);
+        let file_of_it = || {
+            std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten().map(|e| e.path()).find(|path| {
+                path.extension().is_some_and(|kind| kind == "sppres")
+                    && std::fs::read_to_string(path).is_ok_and(|song| song.contains("Quiet Harbour"))
+            })
+        };
+        wait_for(&run, "the song was never written", &|| file_of_it().is_some());
+        let file = file_of_it().expect("its file");
+        let holds = |words: &str| std::fs::read_to_string(&file).is_ok_and(|song| song.contains(words));
+        let saving = file.with_file_name(format!(".{}.saving", file.file_name().unwrap().to_string_lossy()));
+        wait_for(&run, "a save is under way", &|| std::fs::create_dir(&saving).is_ok());
+        church.change();
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, "the update never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+        wait_for(&run, "its save never failed", &|| run.log().contains("[saving] could not write"));
+        // A second check while it waits, which saves what is known of the church too.
+        copy.ok(&["timelychurch", "check"]);
+        std::thread::sleep(Duration::from_secs(2));
+        if killed {
+            copy.kill();
+        } else {
+            // (The reply to Quit can end with "Not saved: …", and is then refused.)
+            copy.sp(&["menu", "Quit"]);
+            copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+        }
+        std::fs::remove_dir(&saving).expect("the folder taken away");
+        assert!(holds("The first line"), "killed {killed}: written after all");
+
+        let copy = run.start(&church_at);
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, &format!("killed {killed}: the update is lost"), &|| holds("The newer line"));
+        copy.quit().assert_clean(&run);
+        let asked = church.asked_for("/songs/101");
+        let copy = run.start(&church_at);
+        copy.ok(&["timelychurch", "check"]);
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(church.asked_for("/songs/101"), asked, "killed {killed}: saved, and asked for again");
+        copy.quit().assert_clean(&run);
+    }
+}
+
 /// The song catalog's update waits the same way.
 #[test]
 fn a_catalog_update_waits_for_words_typed_in_edit_words() {

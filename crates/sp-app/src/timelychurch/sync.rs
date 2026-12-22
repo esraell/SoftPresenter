@@ -289,6 +289,9 @@ pub struct Connection {
     /// The keys of services whose new playlist isn't in the playlists' file yet
     /// ([`Connection::hold_new_services`]).
     unwritten: HashSet<String>,
+    /// The keys of songs changed by TimelyChurch whose files don't hold that yet
+    /// ([`Connection::hold_song`]).
+    unwritten_songs: HashSet<String>,
     unsaved: Unsaved,
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
@@ -365,6 +368,7 @@ impl Connection {
             api_off: None,
             said: Vec::new(),
             unwritten: HashSet::new(),
+            unwritten_songs: HashSet::new(),
             unsaved: Unsaved::default(),
             tx,
             rx,
@@ -688,15 +692,18 @@ impl Connection {
         self.save_settings();
     }
 
-    /// Saves what is kept of the church, but for the services held back
-    /// ([`Connection::hold_new_services`]). A save that fails is said once and tried again.
+    /// Saves what is kept of the church, but for the services and songs held back
+    /// ([`Connection::hold_new_services`], [`Connection::hold_song`]). A save that fails is said once and tried again.
     pub fn save_settings(&mut self) {
         let Some(files) = &self.files else { return };
-        let saved = if self.unwritten.is_empty() {
+        let saved = if self.unwritten.is_empty() && self.unwritten_songs.is_empty() {
             files.save_settings(&self.settings)
         } else {
             let mut settings = self.settings.clone();
             settings.services.retain(|seen| !self.unwritten.contains(&seen.key));
+            for seen in settings.songs.iter_mut().filter(|seen| self.unwritten_songs.contains(&seen.key)) {
+                (seen.updated_at, seen.fetched_at) = (None, 0);
+            }
             files.save_settings(&settings)
         };
         self.unsaved.settings = saved.is_err();
@@ -747,6 +754,28 @@ impl Connection {
     /// The playlists' file holds every playlist there is now.
     pub fn playlists_written(&mut self) {
         if !std::mem::take(&mut self.unwritten).is_empty() {
+            self.save_settings();
+        }
+    }
+
+    /// This song was changed by TimelyChurch, and its file doesn't hold that yet: until it does
+    /// ([`Connection::songs_written`]) the settings saved have it as never fetched, so a start
+    /// that reads the old file fetches it again.
+    pub fn hold_song(&mut self, key: String) {
+        self.unwritten_songs.insert(key);
+    }
+
+    pub fn holds_songs(&self) -> bool {
+        !self.unwritten_songs.is_empty()
+    }
+
+    /// The files of these songs hold them as they are now.
+    pub fn songs_written(&mut self, keys: impl IntoIterator<Item = String>) {
+        let held = self.unwritten_songs.len();
+        for key in keys {
+            self.unwritten_songs.remove(&key);
+        }
+        if self.unwritten_songs.len() != held {
             self.save_settings();
         }
     }

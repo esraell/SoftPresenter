@@ -10316,10 +10316,12 @@ impl App {
     /// Reload or Keep mine), and what couldn't be written, said in the notices and the log.
     fn finish_saves(&mut self) {
         let mut problems = Vec::new();
+        let mut written = Vec::new();
         for done in self.writer.finished() {
             let said = match done {
                 writer::Done::Written { path, seq, stamp } => {
                     self.stamps.written(&path, seq, Some(stamp));
+                    written.push(path.clone());
                     // The playlists as written, to set beside what the next start reads.
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
                         applog::event("saving", &format!("playlists written: {said}"));
@@ -10407,6 +10409,7 @@ impl App {
             };
             problems.push(said);
         }
+        self.timelychurch_files_written(&written);
         // Many at once (a full disk) are one notice; the log has each.
         let Some(first) = problems.first() else { return };
         let said = match problems.len() {

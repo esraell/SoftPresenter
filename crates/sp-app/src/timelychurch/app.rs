@@ -208,6 +208,7 @@ impl crate::App {
                     }
                     if let Some(song) = song {
                         self.replace_song_quietly(at, song);
+                        self.timelychurch.hold_song(key.clone());
                         changed = true;
                     }
                 }
@@ -240,6 +241,7 @@ impl crate::App {
                     self.show.presentations().get(at).is_some_and(|old| old.catalog.as_ref().is_some_and(|m| !m.gone))
                 }) {
                     self.replace_song_quietly(at, song);
+                    self.timelychurch.hold_song(key.clone());
                     changed = true;
                 }
             }
@@ -452,6 +454,22 @@ impl crate::App {
             self.timelychurch.hold_new_services(done.new_services.iter().cloned());
             self.write_playlists();
         }
+    }
+
+    /// These files were written: the songs changed by TimelyChurch among them are noted as fetched
+    /// ([`Connection::hold_song`]), but for one changed since, whose own save is still to come.
+    pub(crate) fn timelychurch_files_written(&mut self, files: &[std::path::PathBuf]) {
+        if files.is_empty() || !self.timelychurch.holds_songs() {
+            return;
+        }
+        let written = |at: usize| {
+            self.sources.get(at).and_then(Option::as_deref).map(crate::load::song_file_for).is_some_and(|file| {
+                files.contains(&file) && !self.stamps.is_writing(&file) && !self.unsaved.contains(&at)
+            })
+        };
+        let places = self.timelychurch_places();
+        let keys: Vec<String> = places.into_iter().filter(|(_, at)| written(*at)).map(|(key, _)| key).collect();
+        self.timelychurch.songs_written(keys);
     }
 
     /// Files a song made from TimelyChurch in the library, and in the library named
