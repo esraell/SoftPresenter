@@ -704,6 +704,43 @@ impl crate::App {
         json!({"versions": versions, "on": on})
     }
 
+    /// The item of the playlist in front the slide on screen (or last on screen) is from: its
+    /// place and its `uid`.
+    fn item_up(&self) -> Option<(usize, sp_model::Uuid)> {
+        let (stops, _) = self.playlist_stops();
+        let crate::running::Here::Item(at) = self.cursor_item(&stops) else { return None };
+        let uids = self.running.as_ref()?.home_state.services.front().uids();
+        Some((at, *uids.get(at)?))
+    }
+
+    /// The item a page's Next or Previous is for: the one it was aimed at, or, when the page
+    /// hadn't yet heard that the show has moved on from that one (`remote/items_up.rs`), the one
+    /// on screen now, so a press never throws the show back. `None` with a slide from outside the
+    /// playlist on screen by now (a reading, a library's song): a page that knows of it sends a
+    /// bare Next, and at that slide's end the aim would start the item it had left.
+    pub(crate) fn aim_as_seen(&mut self, item: usize) -> Option<usize> {
+        let Some(seen) = self.remote.page_seen else { return Some(item) };
+        let Some(next_version) = self.remote.shared().and_then(|shared| shared.version()).map(|at| at + 1) else {
+            return Some(item);
+        };
+        let now = self.item_up();
+        // It may have gone up since the state was last published: no page has seen it then.
+        self.remote.items_up.note(next_version, now.map(|(_, uid)| uid));
+        let now = now.map(|(at, _)| at);
+        let aimed = self.running.as_ref().and_then(|r| r.home_state.services.front().uids().get(item).copied());
+        if now == Some(item)
+            || (now.is_none() && self.show.live().is_none())
+            || !aimed.is_some_and(|aimed| self.remote.items_up.since(seen, aimed))
+        {
+            return Some(item);
+        }
+        crate::applog::event(
+            "remote",
+            "a page pressed Next or Previous before it had what is on screen now: on from that",
+        );
+        now
+    }
+
     /// Publishes the state for pages, if any are connected and something happened since it was
     /// last published (`force`: now, for a page just connected); says when to look again (see
     /// [`Cadence::next`]). Draws a few slides pages asked for, too, after the state: a slide can
@@ -758,7 +795,10 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         let parts = self.remote_parts(slow);
-        shared.publish(parts);
+        if let Some(version) = shared.publish(parts) {
+            let up = self.item_up().map(|(_, uid)| uid);
+            self.remote.items_up.note(version, up);
+        }
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);
         if pass.settles() {

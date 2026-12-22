@@ -992,8 +992,18 @@ act "on the open item" are told which item:
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
 
-Which item is open is the page's to keep right: aimed at the item before, a Next starts that one
-again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
+A press from a page that is a moment behind never throws the show back. When Next or Previous is
+aimed at an item that was on screen in the state the page has received, or has been since, and the
+show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
+presses go two steps, and so do two phones pressing at once. The app learns what a page has
+received from WebSocket pings with the state's version in them, sent after each `snapshot` and each
+change of `live`. Browsers and WebSocket libraries answer pings by themselves; a program that
+handles them itself must send the ping's bytes back in its pong. One that never answers has its
+aim taken as it stands. With something from outside the playlist on screen by then (a reading, a
+library's song), such a press is taken as the bare Next the page would have sent had it known.
+
+Which item is open is still the page's to keep right: once it has been told of the item now on
+screen, a Next aimed at the item before starts that one again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
 up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`:
 
 - The open item is the one on screen (`live_item`), whoever put it there: this page, another, the

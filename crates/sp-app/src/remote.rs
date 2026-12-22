@@ -20,6 +20,7 @@ mod asks;
 pub mod auth;
 pub mod cert;
 pub mod hub;
+mod items_up;
 pub mod pane;
 pub mod policy;
 pub mod server;
@@ -237,6 +238,11 @@ pub struct Remote {
     pub(crate) published_language: Option<crate::i18n::Language>,
     pub clock: Clock,
     pub(crate) looks: state::Looks,
+    /// The items that have been on screen lately, for a page a moment behind ([`items_up`]).
+    items_up: items_up::ItemsUp,
+    /// While a page's command is carried out: the version of the state that page had when it sent
+    /// it, if known ([`server::Caller::seen`]).
+    page_seen: Option<u64>,
     /// A new certificate the operator should hear of, once.
     pub cert_news: Option<String>,
     /// When it was last looked whether the certificate must be made again.
@@ -305,6 +311,8 @@ impl Remote {
             published_language: None,
             clock: Clock::new(),
             looks: state::Looks::default(),
+            items_up: items_up::ItemsUp::default(),
+            page_seen: None,
             cert_news: None,
             cert_checked: None,
             devices_checked: None,
@@ -1406,10 +1414,12 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        self.remote.page_seen = caller.seen;
                         self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
                         self.remote_call = false;
+                        self.remote.page_seen = None;
                     }
                 }
             }

@@ -10100,6 +10100,20 @@ mod remote {
             })
         }
 
+        /// Every JSON message until none has come for a while, so that the server has had this
+        /// page's answers to its pings too.
+        pub fn receive_all(&self, socket: &mut Socket) -> Vec<Value> {
+            self.runtime.block_on(async {
+                let mut all = Vec::new();
+                while let Ok(next) = tokio::time::timeout(Duration::from_millis(400), socket.next()).await {
+                    if let Message::Text(text) = next.expect("open").expect("a message") {
+                        all.push(serde_json::from_str(&text).expect("JSON from the server"));
+                    }
+                }
+                all
+            })
+        }
+
         /// The next picture of the live preview the server sends (a JPEG), if one comes in
         /// time.
         pub fn receive_preview(
@@ -10660,6 +10674,199 @@ fn at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_serv
     copy.quit().assert_clean(&run);
 }
 
+impl AimingPage<'_> {
+    /// Reads everything sent to it, as a page does that has had the time.
+    fn catch_up(&mut self) {
+        for message in self.page.receive_all(&mut self.socket) {
+            if message["type"] == "reply" {
+                assert_eq!(message["reply"]["ok"], true, "{message}");
+            }
+            for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                self.parts[part] = value.clone();
+            }
+        }
+    }
+
+    /// Next or Previous aimed at an item, and nothing read after it.
+    fn press(&mut self, key: &str, item: u64) {
+        let args = [key, "--aim", &self.uid(item)];
+        self.id += 1;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": self.id, "args": args}));
+    }
+}
+
+/// A page a moment behind (a slow connection, two presses at once, another phone's press, a
+/// connection lost under it) still aims at the item the show has just left. Its press goes on from
+/// what is on screen, never back into that item; an item really opened on it is started all the
+/// same, also when it was on screen before.
+#[test]
+fn a_press_from_a_page_that_is_behind_never_throws_the_show_back() {
+    let Some(run) = Run::new("a_press_from_a_page_that_is_behind_never_throws_the_show_back") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for (title, words) in [
+        ("Alpha", "Alpha one\n\nAlpha two"),
+        ("Beta", "Beta one\n\nBeta two"),
+        ("Solo", "Solo"),
+        ("Gamma", "Gamma one\n\nGamma two"),
+    ] {
+        copy.ok(&["song", "new", title, "--words", words]);
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    let mut other = AimingPage::new(&page, &token);
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, shown: String, wanted: &str| {
+        say(&format!("{what}: {shown}"));
+        if shown != wanted {
+            wrong.push(format!("{what}: {shown}, not {wanted}"));
+        }
+    };
+    macro_rules! start_at {
+        ($item:expr, $slide:expr) => {
+            copy.ok(&["playlist", "go", $item, $slide]);
+            phone.catch_up();
+            other.catch_up();
+        };
+    }
+
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.press("next", 1);
+    phone.catch_up();
+    check("Next twice across a song's end", phone.shown(), "Beta 2");
+
+    start_at!("2", "2");
+    for _ in 0..3 {
+        phone.press("next", 2);
+    }
+    phone.catch_up();
+    check("Next three times, over a song with one slide", phone.shown(), "Gamma 2");
+
+    start_at!("2", "1");
+    phone.press("previous", 2);
+    phone.press("previous", 2);
+    phone.catch_up();
+    check("Previous twice across a song's start", phone.shown(), "Alpha 1");
+
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.catch_up();
+    other.press("next", 1);
+    phone.catch_up();
+    check("two phones, the second not yet told", phone.shown(), "Beta 2");
+
+    // The song opened on the page is started, and gone past before it has heard.
+    start_at!("1", "1");
+    for _ in 0..3 {
+        phone.press("next", 3);
+    }
+    phone.catch_up();
+    check("a song of one slide opened, Next three times", phone.shown(), "Gamma 2");
+
+    // The connection goes under a press: the page connects again, and it is pressed again at once.
+    start_at!("1", "2");
+    let mut before = page.socket(&token);
+    page.send(&mut before, serde_json::json!({"type": "hello"}));
+    let had = page.receive_type(&mut before, "snapshot");
+    page.receive_all(&mut before);
+    let press = serde_json::json!({"type": "command", "id": 1, "args": ["next", "--aim", phone.uid(1)]});
+    page.send(&mut before, press.clone());
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1", "the press got through before the connection went");
+    drop(before);
+    let mut again = page.socket(&token);
+    let resume = serde_json::json!({"epoch": had["epoch"], "version": had["version"]});
+    page.send(&mut again, serde_json::json!({"type": "hello", "resume": resume}));
+    page.send(&mut again, press);
+    phone.catch_up();
+    check("the same press again after the connection dropped", phone.shown(), "Beta 2");
+    drop(again);
+
+    // Really opened on the page, with the song after it on screen: started again.
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1");
+    phone.press("next", 1);
+    phone.catch_up();
+    check("the song before opened again, and Next", phone.shown(), "Alpha 1");
+
+    // The same while another phone, unseen, takes the show on.
+    start_at!("2", "2");
+    other.press("next", 2);
+    other.catch_up();
+    phone.press("next", 1);
+    phone.catch_up();
+    check("the song before opened, the show gone on unseen", phone.shown(), "Alpha 1");
+
+    // A phone that slept, or was out of reach, for longer than an answer usually takes.
+    start_at!("1", "2");
+    other.press("next", 1);
+    std::thread::sleep(Duration::from_secs(12));
+    phone.press("next", 1);
+    phone.catch_up();
+    check("Next after 12 s out of reach", phone.shown(), "Beta 2");
+
+    // The show has gone into a reading of the playlist, unseen, and is at its only verse.
+    copy.ok(&["playlist", "passage", "John 3:16", "in", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    start_at!("4", "2");
+    other.press("next", 4);
+    other.catch_up();
+    assert_eq!(other.shown(), "John 3:16 1");
+    phone.press("next", 4);
+    phone.catch_up();
+    check("Next at the end of a reading of the playlist", phone.shown(), "Alpha 1");
+
+    // A verse from outside the playlist, put up by name, with another item open at the computer:
+    // what the page does once it knows (a bare Next), it does before it knows as well. Within a
+    // chapter, and at a chapter's last verse.
+    for (verse, chapter, slide) in [("John 3:17", "John 3:1-36", 17), ("Psalm 117:2", "Psalms 117:1-2", 2)] {
+        let mut after = Vec::new();
+        for knows in [true, false] {
+            start_at!("3", "1");
+            phone.press("go", 1);
+            phone.catch_up();
+            other.catch_up();
+            assert_eq!(phone.shown(), "Alpha 1");
+            copy.ok(&["bible", verse, "--show"]);
+            copy.assert_live(chapter, slide);
+            if knows {
+                phone.catch_up();
+                phone.id += 1;
+                page.send(&mut phone.socket, serde_json::json!({"type": "command", "id": phone.id, "args": ["next"]}));
+            } else {
+                phone.press("next", 1);
+            }
+            phone.catch_up();
+            after.push(phone.shown());
+        }
+        let known = after[0].clone();
+        assert_ne!(known, "Alpha 1", "{verse}: Next goes elsewhere than the aim");
+        check(&format!("Next with {verse} on screen from outside the playlist"), after[1].clone(), &known);
+    }
+
+    // A program that never answers a ping (this one never reads): its aim stands, as in 1.0.0.
+    start_at!("1", "2");
+    let mut deaf = page.socket(&token);
+    page.send(&mut deaf, serde_json::json!({"type": "hello"}));
+    std::thread::sleep(Duration::from_millis(500));
+    phone.press("next", 1);
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1");
+    let press = serde_json::json!({"type": "command", "id": 1, "args": ["next", "--aim", phone.uid(1)]});
+    page.send(&mut deaf, press);
+    phone.catch_up();
+    check("a program that never answers a ping", phone.shown(), "Alpha 1");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
@@ -11048,6 +11255,8 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(copy.status()["live"]["item"], 2);
     for (id, command) in [(17, "next"), (18, "previous")] {
         copy.ok(&["playlist", "go", "1", "1"]);
+        // The page hears of it first: pressed before that, it would go on from item 1.
+        page.receive_all(&mut socket);
         let (stepped, _) = ask(&mut socket, id, &[command, "--aim", "2", "--rev", rev]);
         assert_eq!(stepped["reply"]["ok"], true, "{stepped}");
         assert_eq!(copy.status()["live"]["item"], 2, "{command}");

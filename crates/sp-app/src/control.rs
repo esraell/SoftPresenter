@@ -2433,7 +2433,7 @@ impl crate::App {
                 if !words.is_empty() || (aim.is_some() && !stepping) {
                     return Err(format!("{word}{}", if stepping { " [--aim ITEM [--rev REV]]" } else { "" }));
                 }
-                let aim = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
+                let aim = aim.map(|aim| self.aimed_item(&aim)).transpose()?.and_then(|item| self.aim_as_seen(item));
                 let said = match word.as_str() {
                     "next" => self.step_aimed(true, aim)?,
                     "first" => {
