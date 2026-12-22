@@ -6845,18 +6845,11 @@ mod tests {
         assert_eq!(refused.text, NO_ANSWER);
 
         let began = Instant::now();
-        let answer = send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(1)));
+        let status = send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(1)))
+            .expect("the eighteenth connection was answered");
         assert!(began.elapsed() < Duration::from_secs(1));
-        match answer {
-            Ok(status) => {
-                assert!(!status.ok);
-                assert_eq!(status.text, NO_ANSWER);
-            }
-            // Refused all the same: the app closes the connection with the request still unread,
-            // and Windows may then reset it (WSAECONNRESET) before the refusal is read.
-            Err(problem) if cfg!(windows) && problem.contains("os error 10054") => {}
-            Err(problem) => panic!("the eighteenth connection was neither answered nor refused: {problem}"),
-        }
+        assert!(!status.ok);
+        assert_eq!(status.text, NO_ANSWER);
         drop(silent);
         drop(listening);
         let _ = std::fs::remove_dir_all(&folder);
