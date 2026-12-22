@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use sp_model::{ImageFit, Slide, Theme, Uuid};
 use sp_render::{Built, Fonts, Layers, Picture, build_layers};
@@ -28,6 +29,8 @@ pub struct Asked {
 pub struct Made {
     pub built: Built,
     pub pending: HashSet<String>,
+    /// How long working it out took.
+    pub took: Duration,
     /// Its slide has changed since it was asked for: shown, as it is newer than what is there,
     /// and asked for again. So a tile follows a slide that changes at every frame.
     pub outdated: bool,
@@ -195,6 +198,7 @@ impl Scenes {
 }
 
 fn make(fonts: &mut Fonts, asked: &Asked) -> Made {
+    let began = Instant::now();
     let (w, h) = asked.size;
     let layers = Layers {
         slide: Some(&asked.slide),
@@ -203,13 +207,11 @@ fn make(fonts: &mut Fonts, asked: &Asked) -> Made {
         ..Layers::default()
     };
     let (built, pending) = sp_render::with_async_pictures(|| build_layers(fonts, &layers, &asked.theme, w, h));
-    Made { built, pending, outdated: false }
+    Made { built, pending, took: began.elapsed(), outdated: false }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     const SIZE: (u32, u32) = (480, 270);

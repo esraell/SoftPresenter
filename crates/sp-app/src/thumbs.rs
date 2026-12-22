@@ -457,21 +457,25 @@ impl Thumbs {
         }
         self.drawn_this_frame += 1;
         let drawing = Instant::now();
-        let Made { built, pending: pending_pictures, outdated } = match made {
+        let Made { built, pending: pending_pictures, took: laid_out, outdated } = match made {
             Answer::Ready(made) => *made,
             Answer::Here | Answer::Later => {
                 let still = layers.slide.map(|slide| crate::links::at_rest(slide, &self.timers));
                 let layers = &Layers { slide: still.as_deref(), ..*layers };
                 let (built, pending) =
                     sp_render::with_async_pictures(|| build_layers(&mut self.fonts, layers, theme, w, h));
-                Made { built, pending, outdated: false }
+                Made { built, pending, took: drawing.elapsed(), outdated: false }
             }
         };
         let texture = target_texture(&gpu.device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // One that can't be drawn is kept blank (a new texture is clear), so the window doesn't
         // try again, and ask to be drawn again, on every frame.
+        let painting = Instant::now();
         let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, w, h);
+        if let Some(words) = slow_thumbnail_words(laid_out, painting.elapsed()) {
+            crate::applog::event("window", &words);
+        }
         self.spent_this_frame += drawing.elapsed();
         match &drawn {
             Ok(()) => drop(self.thumbnails_said.remove(&key)),
@@ -759,6 +763,18 @@ fn may_begin_another(drawn: usize, spent: Duration) -> bool {
     drawn == 0 || (drawn < PER_FRAME && spent < FRAME_BUDGET)
 }
 
+/// A thumbnail that takes this long is said in the log, with which part of it was slow.
+const SLOW_THUMBNAIL: Duration = Duration::from_millis(100);
+
+/// The line for a slow thumbnail, never with what is on it: laying out is the reading of fonts
+/// and the setting of the words, painting the graphics card's part, on the window's thread.
+fn slow_thumbnail_words(laid_out: Duration, painted: Duration) -> Option<String> {
+    let ms = |part: Duration| part.as_secs_f64() * 1000.0;
+    (laid_out.max(painted) >= SLOW_THUMBNAIL).then(|| {
+        format!("A thumbnail was slow: laying it out {:.1} ms, painting it {:.1} ms", ms(laid_out), ms(painted))
+    })
+}
+
 /// Which thumbnails to drop so that at most `max` remain: the ones shown longest ago, and
 /// never one shown in the current frame (it is on screen right now).
 fn to_evict(ages: &[(Uuid, u64)], max: usize, current_frame: u64) -> Vec<Uuid> {
@@ -966,6 +982,15 @@ mod tests {
         for (took, what) in worst.iter().take(12) {
             println!("  {took:.1} ms, {what}");
         }
+    }
+
+    #[test]
+    fn a_slow_thumbnail_is_said_with_the_part_that_was_slow() {
+        let ms = Duration::from_millis;
+        assert_eq!(slow_thumbnail_words(ms(99), ms(99)), None);
+        let words = "A thumbnail was slow: laying it out 117.0 ms, painting it 2.0 ms";
+        assert_eq!(slow_thumbnail_words(ms(117), ms(2)).as_deref(), Some(words));
+        assert!(slow_thumbnail_words(ms(2), ms(100)).is_some());
     }
 
     #[test]
