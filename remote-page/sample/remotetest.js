@@ -145,6 +145,10 @@
     const say = q('.grid .slide .lbl.say');
     ok('opening it sends nothing', REMOTE.sent.length === i);
     ok('its key says Tap to show it', !!say && say.textContent.trim() === 'Tap to show it');
+    { // the sample has no media playlist in Service, so its card is drawn here, as Service draws it
+      const box = document.createElement('div'); put(box, deckHTML({ kind: 'mediaPlaylist', key: 'check-mp', title: 'Check', mp: { id: 'check-mp', name: 'Check', items: [] } }));
+      const lbl = [...box.querySelectorAll('.grid .slide .lbl')].find(e => /play them round/.test(e.textContent));
+      ok('a media playlist’s key says tap to play them round, put in the app’s language', !!lbl && /tap to play them round/.test(lbl.textContent) && lbl.classList.contains('say')); }
     click('phTab:remote'); await wait();
   });
   await run('The app’s values are checked where they come in', async () => {
