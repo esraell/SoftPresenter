@@ -130,7 +130,7 @@ impl crate::App {
             return Err(problem);
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let (passage, saved) = state.bible.passage_typed(typed)?;
+        let (passage, saved, _) = state.bible.passage_typed(typed)?;
         let mut lines = vec![saved.lookup.clone()];
         let mut slides = Vec::new();
         for (index, (group, slide)) in passage.slides().enumerate() {

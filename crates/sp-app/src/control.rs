@@ -2729,7 +2729,9 @@ impl crate::App {
             }
             _ => false,
         };
-        let holds: Vec<usize> = (0..list.items.len()).filter(|at| is_live(&list.items[*at])).collect();
+        let reading = state.reading_item(live, state.open_item());
+        let holds: Vec<usize> =
+            (0..list.items.len()).filter(|at| is_live(&list.items[*at]) || reading == Some(*at)).collect();
         state.item_on_screen(&holds).map(|at| (list.name.clone(), at + 1))
     }
 
@@ -2799,6 +2801,13 @@ impl crate::App {
         }
         reply.data["ndi_outputs"] = serde_json::json!(outputs);
         append_ndi_input_status(&mut reply, &self.ndi, self.mcp_call);
+        // Testing aid: SOFTPRESENTER_STATUS_WINDOW=1 has `status` say what the operator's window
+        // has open and holds unfinished too, to compare it before and after a command.
+        if let Some(running) = &self.running
+            && crate::testing_aids::var("SOFTPRESENTER_STATUS_WINDOW").is_some()
+        {
+            reply.data["window"] = running.home_state.window_said(&self.show);
+        }
         reply
     }
 
@@ -4681,53 +4690,61 @@ impl crate::App {
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
         }
-        // The operator's window stays as it is, shown on screen or not: a command never takes the
-        // view, the playlist or the editor open at the computer. A Bible slide open in the editor
-        // would have the passage put in its place, so that is refused.
-        if let Some(refused) =
-            self.running.as_ref().and_then(|running| running.home_state.passage_refused(self.remote_call))
-        {
-            return Err(refused);
+        if !show_it && add_to.is_none() {
+            return self.put_on_the_bible_page(&reference);
         }
+        // Shown, or kept in a playlist, the passage leaves the window as it is, the Bible page and
+        // what is typed there included. A playlist that isn't there is said before anything changes.
+        let list = add_to.map(|into| self.playlist_at_for_cli(into.as_deref())).transpose()?;
+        let remote = self.remote_call;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let Some(slot) = crate::look_up_for_a_command(&mut self.show, state, &reference) else {
-            return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
-        };
         // Said back as the Bible page names it to the operator, in the language typed; the slides
-        // are made from the translations chosen there, as before. The passage's first verse is
-        // what goes on screen, among its chapter's slides when they were made.
-        let (title, first) = (state.bible.reading.clone(), state.bible.passage_slides().start);
-        if let Some(into) = add_to {
-            let list = self.playlist_at_for_cli(into.as_deref())?;
-            let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-            let saved = state.bible.saved().ok_or("The passage could not be kept for a playlist.")?;
-            let name = state.services.list[list].name.clone();
-            // The same passage in the same translations goes in again (read again later), and
-            // the reply says where both are.
-            let item = crate::service::Item::Passage(saved);
-            state.services.add_to(list, item.clone()).ok_or("No such playlist.")?;
-            let places = state.services.places_of(list, &item);
-            if show_it {
-                self.show_reading(SlideRef { presentation: slot, slide: first });
+        // are made from the translations chosen there.
+        let (_, saved, title) = state.bible.passage_typed(&reference)?;
+        // Its first verse goes on screen, among its chapter's slides when they were made.
+        let first =
+            if show_it { Some(crate::place_for_a_command(&mut self.show, state, &reference, remote)?) } else { None };
+        let added = match list {
+            Some(list) => {
+                let name = state.services.list[list].name.clone();
+                // The same passage in the same translations goes in again (read again later), and
+                // the reply says where both are.
+                let item = crate::service::Item::Passage(saved);
+                state.services.add_to(list, item.clone()).ok_or("No such playlist.")?;
+                Some(added_words(&title, &name, &state.services.places_of(list, &item)))
             }
-            return Ok(Reply::done(added_words(&title, &name, &places)));
+            None => None,
+        };
+        if let Some(first) = first {
+            self.apply(vec![Command::GoTo(first)]);
         }
-        if show_it {
-            self.show_reading(SlideRef { presentation: slot, slide: first });
-            return Ok(Reply::done(format!("{title}: {}", self.live_words())));
-        }
-        Ok(Reply::done(format!("Looked up {title}; it is on the Bible page.")))
+        Ok(Reply::done(added.unwrap_or_else(|| format!("{title}: {}", self.live_words()))))
     }
 
-    /// Puts a slide of a passage a command looked up on screen. The song chosen in the window
-    /// stays the one chosen, and Next and Previous go on through the passage, whatever view the
-    /// window is in and whether or not its playlist has the same passage.
-    fn show_reading(&mut self, at: SlideRef) {
-        self.apply(vec![Command::GoTo(at)]);
-        let up = self.show.live().is_some_and(|live| live.presentation == at.presentation);
-        self.with_state(|state| {
-            state.reading = up.then_some(crate::home::Reading { slot: at.presentation, song_chosen: false });
-        });
+    /// `bible REFERENCE` alone: the passage on the Bible page, as if looked up there. The view the
+    /// window is in, its playlist and an editor open stay as they are; with a Bible slide in the
+    /// editor it is refused, as the passage would go in its place.
+    fn put_on_the_bible_page(&mut self, reference: &str) -> Result<Reply, String> {
+        let live = self.show.live().map(|at| at.presentation);
+        let remote = self.remote_call;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        if let Some(refused) = state.passage_refused(remote) {
+            return Err(refused);
+        }
+        state.bible.lookup = reference.to_owned();
+        state.bible.look_up_from_control(live);
+        let Some((slot, passage)) = state.bible.pending.take() else {
+            return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
+        };
+        state.place_taken(slot);
+        let asked = state.bible.asked_slides(slot);
+        crate::place_passage(&mut self.show, slot, passage, asked);
+        // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if
+        // the operator had begun to type the next reference there.
+        if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {
+            state.bible.lookup = typed;
+        }
+        Ok(Reply::done(format!("Looked up {}; it is on the Bible page.", state.bible.reading)))
     }
 
     fn ctl_song(&mut self, args: &[String]) -> Result<Reply, String> {

@@ -1689,7 +1689,7 @@ fn prop_picture_name(prop: &crate::props::Prop) -> Option<&str> {
 fn listed_songs<'a>(
     show: &'a sp_engine::Show,
     state: &'a HomeState,
-    hidden: [usize; 2],
+    hidden: [usize; 4],
 ) -> impl Iterator<Item = (&'a str, &'a sp_model::Presentation)> {
     state
         .song_keys
@@ -1832,7 +1832,7 @@ fn group_steps(
             chosen = Some(step);
         }
     };
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     match group {
         StepGroup::Clear => {
             for what in ClearWhat::ALL {

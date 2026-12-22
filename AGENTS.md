@@ -85,6 +85,8 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_CAPTURE_*` | Capture a particular view or window instead (`_BIBLE`, `_EDITOR` (`=props` for the props), `_THEMES`, `_SETTINGS`, `_STAGE_LAYOUTS`, `_OUTPUT`…) |
 | `SOFTPRESENTER_CAPTURE_HIDE_WORDS=1` | A capture run hides the words of the slide it put on screen, as Hide the Words does, for a picture of what stays up (the background, and no copyright line or end of a song's mark) |
 | `SOFTPRESENTER_GO_LIVE=1` | Start with the first slide on screen and the first media item behind it |
+| `SOFTPRESENTER_STATUS_WINDOW=1` | In a test copy, `status` over the socket says under `window` what the operator's window has open and holds unfinished (the view, the playlist and its open item, the song, the Bible page, the editor's draft, the words in Edit Words), to compare it before and after a command |
+| `SOFTPRESENTER_REFERENCE_TYPED=<text>` | In a test copy, `bible REFERENCE` leaves this in the Bible page's field, as if the next reference had been begun there |
 | `SOFTPRESENTER_OPEN_ITEM=<n>` | Open the nth item of the playlist in front, as a click does |
 | `SOFTPRESENTER_PICK=songs:0,2` | Pick out songs, media items (`media:0,1`) or the playlist's items (`items:1,3`) by place, as Command-clicks do |
 | `SOFTPRESENTER_DROP=<files>` | Drop files on the window (several separated as in PATH), as dragging from the Finder does |

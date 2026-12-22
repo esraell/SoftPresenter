@@ -146,7 +146,6 @@ impl crate::App {
         if !(1..=count).contains(&number) {
             return Err(format!("{shown} has {count} slides; there is no slide {number}."));
         }
-        self.with_state(|state| state.reading = None);
         self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: number - 1 })]);
         Ok(Reply::done(format!("{shown}: {}", self.live_words())))
     }
@@ -167,6 +166,8 @@ impl crate::App {
             None => self.show.live().map_or(self.show.selected(), |at| at.presentation),
         };
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
+        // A passage a command put on screen is not the song chosen in the window, nor made so.
+        let chosen = !self.running.as_ref().is_some_and(|running| running.home_state.bible.for_commands(at));
         // By the group's name, else by its letter.
         let mut index = 0;
         let mut found = None;
@@ -181,7 +182,7 @@ impl crate::App {
         }
         let found = match found {
             Some(slide) => Some(SlideRef { presentation: at, slide }),
-            None if name.trim().chars().count() == 1 => {
+            None if chosen && name.trim().chars().count() == 1 => {
                 self.apply(vec![Command::Select(at)]);
                 let letter = name.trim().chars().next().unwrap_or(' ');
                 self.show.group_start(sp_model::groups_for_key(letter))
@@ -197,7 +198,7 @@ impl crate::App {
         let found = found.ok_or_else(|| {
             format!("{} has no group {}. Its groups: {}.", presentation.title, name.trim(), groups.join(", "))
         })?;
-        self.apply(vec![Command::Select(at), Command::GoTo(found)]);
+        self.apply(chosen.then_some(Command::Select(at)).into_iter().chain([Command::GoTo(found)]).collect());
         Ok(Reply::done(self.live_words()))
     }
 

@@ -550,7 +550,8 @@ impl Deck {
 
 impl SlideDeck {
     /// The slide of this deck that is on screen, if one is. A playlist's Bible passage is on
-    /// screen when one of the Bible page's two places holds it and a slide of that is up.
+    /// screen when one of the Bible page's two places holds it and a slide of that is up, or when
+    /// a command put it up and this is the open item ([`HomeState::reading_item`]).
     fn live_slide(&self, show: &Show, state: &HomeState) -> Option<usize> {
         if self.other_copy_live {
             return None;
@@ -559,8 +560,11 @@ impl SlideDeck {
         match self.at {
             Some(at) => (live.presentation == at).then_some(live.slide),
             None => {
-                let slots = state.bible.slots?;
-                let up = show.presentations().get(live.presentation).filter(|_| slots.contains(&live.presentation))?;
+                let at = live.presentation;
+                let reading = state.reading_item(at, state.open_item());
+                let here = state.bible.slots.is_some_and(|slots| slots.contains(&at))
+                    || (reading.is_some() && reading == self.item);
+                let up = show.presentations().get(at).filter(|_| here)?;
                 (up.title == self.deck.title && live.slide < self.deck.slide_count()).then_some(live.slide)
             }
         }
@@ -794,7 +798,7 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
 /// One song (or the Bible page's passage, or the VoxLive item) shown by itself.
 fn song_alone(show: &Show, state: &HomeState, which: usize, bar: bool) -> Option<Deck> {
     let deck = show.presentations().get(which)?.clone();
-    let bible = state.bible.slots.is_some_and(|slots| slots.contains(&which));
+    let bible = state.bible.places().contains(&which);
     let ringed = state.bible.ringed(which, &deck);
     Some(Deck::Slides(SlideDeck {
         item: None,
@@ -860,8 +864,8 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
         }
         return true;
     }
-    // A Bible passage on the Bible page's own places leaves the playlist showing.
-    let passage = state.bible.slots.is_some_and(|slots| slots.contains(&selected));
+    // A Bible passage in one of the Bible's own places leaves the playlist showing.
+    let passage = state.bible.places().contains(&selected);
     if was_selected != selected && !passage {
         let from = chosen.unwrap_or(0).min(songs.len());
         let found = songs[from..]
@@ -1206,12 +1210,7 @@ pub fn slide_scroll(
                     _ => None,
                 })
                 .rev()
-                .max_by_key(|(_, rank, _)| *rank)
-                // A reading a command put up isn't this playlist's: the view stays where it is.
-                .filter(|(at, ..)| {
-                    !matches!(&decks[*at], Deck::Slides(deck) if deck.passage.is_some())
-                        || !state.reads_on(show, &[], None)
-                });
+                .max_by_key(|(_, rank, _)| *rank);
             if let Some((at, _, slide)) = found {
                 // The item whose slide has just gone on screen is the open one: Next going on
                 // into the next song takes the open item with it.

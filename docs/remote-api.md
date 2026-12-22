@@ -742,7 +742,8 @@ ticks (`timers`, `audio`, `token`), plus:
 `live.item`/`live.playlist` say which item of the playlist in front it was opened from (as the
 window would), `live_item` which item the slide on screen is from (also when a page started it
 with `--aim`; of a song or passage the playlist has twice, the copy it went on screen from, as
-the window marks it; null with no slide on screen). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+the window marks it; null with no slide on screen, and for a passage put there by
+`bible REFERENCE --show`, unless the window's open item is that same passage). `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or

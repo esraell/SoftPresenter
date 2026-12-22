@@ -457,7 +457,7 @@ impl crate::App {
         }
         let list = self.playlist_at(list)?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let (_, saved) = state.bible.passage_typed(typed)?;
+        let (_, saved, _) = state.bible.passage_typed(typed)?;
         let item = Item::Passage(saved);
         let title = item.title().to_owned();
         let name = state.services.list[list].name.clone();

@@ -4733,7 +4733,7 @@ pub struct SongFinder<'a> {
 
 impl<'a> SongFinder<'a> {
     pub fn new(show: &'a Show, state: &'a HomeState) -> SongFinder<'a> {
-        let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+        let hidden = state.bible.places();
         Self::with_keys(show, &state.song_keys, |index| {
             !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
         })
@@ -4776,7 +4776,7 @@ impl<'a> SongFinder<'a> {
 
 /// Updates every playlist together, using the same lookup as opening an item.
 pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -> usize {
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let keys = state.song_keys.as_slice();
     let catalog = &state.catalog;
     let removed = &state.removed_songs;
@@ -4813,7 +4813,7 @@ pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -
 pub fn playlist_song(show: &Show, state: &HomeState, key: &str) -> Option<usize> {
     // Never a Bible passage or a catalog song being looked at (the VoxLive item has a key of its
     // own, which playlists name).
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let listed =
         |index: usize| !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index);
     let by_title = key.strip_prefix("title:");
@@ -5844,7 +5844,7 @@ pub fn list_keys_work(ui: &egui::Ui, state: &HomeState) -> bool {
 /// are dragged up and down to change the order.
 fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     use crate::service::Item;
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let removed = state.removed_songs.clone();
     let listed = |index: usize| !hidden.contains(&index) && !removed.contains(&index);
     // A song in a playlist is found by the name its file gave it; one saved before it had a
@@ -5881,7 +5881,10 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     };
     let live_in = show.live().map(|at| at.presentation);
     // The passage on screen, by its slides' title and as its place keeps it (see `holds_kept`).
-    let live_passage = live_in.filter(|at| hidden.contains(at)).and_then(|at| {
+    // One a command put there is the open item's, or no item's.
+    let reading = live_in.and_then(|at| state.reading_item(at, state.open_item()));
+    let from_page = |at: &usize| hidden.contains(at) && !state.bible.for_commands(*at);
+    let live_passage = live_in.filter(from_page).and_then(|at| {
         let title = show.presentations().get(at)?.title.clone();
         let kept = state.bible.passage_held(at, &title).0;
         Some((title, kept))
@@ -5893,7 +5896,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     let slide_holds: Vec<usize> = (0..items.len())
         .filter(|index| match &items[*index] {
             Item::Song { .. } => live_in.is_some() && looked_up.get(*index).and_then(|(found, _)| *found) == live_in,
-            Item::Passage(saved) => shows_passage(&saved.lookup),
+            Item::Passage(saved) => shows_passage(&saved.lookup) || reading == Some(*index),
             _ => false,
         })
         .collect();

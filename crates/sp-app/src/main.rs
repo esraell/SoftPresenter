@@ -2406,8 +2406,8 @@ fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
 }
 
 /// Puts a Bible passage just made into its place among the show's presentations (one of the Bible
-/// view's two, never the one on screen), `asked` the slides of the passage asked for among those
-/// made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
+/// view's two or of the commands', never the one on screen), `asked` the slides of the passage
+/// asked for among those made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
 /// after a clear (the show's cursor), may be a verse of what the place held before:
 /// - the same passage made again, or made longer (the same chapter's slides, the same title and
 ///   as many, with the verse cleared among the verses now asked for: a verse longer at either
@@ -2435,21 +2435,25 @@ fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, 
     }
 }
 
-/// Looks a passage up for a command and puts it in one of the Bible page's places, which it
-/// returns: not the one on screen, nor, with neither on screen, the one with a verse the operator
-/// has lined up for Enter; one that has to give way is lined up no more. `None`, with the page's
-/// message why, when there is no such passage.
-fn look_up_for_a_command(show: &mut Show, state: &mut HomeState, reference: &str) -> Option<usize> {
-    let slots = state.bible.slots?;
-    let on_screen = show.live().map(|at| at.presentation).filter(|at| slots.contains(at));
-    let lined_up = state.lined_up_passage();
-    state.bible.lookup = reference.to_owned();
-    state.bible.look_up_from_control(on_screen.or(lined_up));
-    let (slot, passage) = state.bible.pending.take()?;
-    state.place_taken(slot);
-    let asked = state.bible.asked_slides(slot);
-    place_passage(show, slot, passage, asked);
-    Some(slot)
+/// Puts the passage a command asks for in one of the places kept for them, never the one on
+/// screen, nor one whose slide is open in the editor, and returns its first verse, for the
+/// screens. The Bible page and the window stay as they are. Refused (for a page, `remote`, in the
+/// app's language) while the editor has the only place free.
+fn place_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    reference: &str,
+    remote: bool,
+) -> Result<sp_engine::SlideRef, String> {
+    let live = show.live().map(|at| at.presentation);
+    let edited = state.editing.as_ref().map(|draft| draft.at.presentation);
+    let in_use: Vec<usize> = live.into_iter().chain(edited).collect();
+    let made = state.bible.passage_for_a_command(reference, &in_use)?;
+    let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
+    state.place_taken(first.presentation);
+    state.chosen_since_reading = false;
+    place_passage(show, first.presentation, passage, None);
+    Ok(first)
 }
 
 /// What a key does to a slide picked (`running::pick_key`) while it is set to `action`, as the
@@ -3594,7 +3598,6 @@ struct NextLineAt {
     playlist: usize,
     chosen: Option<usize>,
     live_item: Option<usize>,
-    reading: Option<home::Reading>,
     continuous: bool,
     keys: usize,
     media: usize,
@@ -3653,7 +3656,6 @@ impl NextLineAt {
             playlist: state.services.current,
             chosen: state.services.chosen,
             live_item: state.live_item,
-            reading: state.reading,
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
@@ -3806,8 +3808,9 @@ struct App {
     show: Show,
     /// The file each song came from, in the show's order; `None` for the bundled sample.
     sources: Vec<Option<PathBuf>>,
-    /// The presentations kept for Bible passages.
-    bible_slots: [usize; 2],
+    /// The presentations kept for Bible passages: the Bible page's two, then the two for those
+    /// commands put on screen (`BiblePage::places`).
+    bible_slots: [usize; 4],
     /// Where the VoxLive item is among the presentations (see `voxlive::item`).
     voxlive_slot: usize,
     /// The two presentations kept for a song of the song catalog being looked at (see
@@ -4572,7 +4575,8 @@ impl App {
                 ),
                 theme_for_bible: self.bible_theme,
                 bible: home::BiblePage {
-                    slots: Some(self.bible_slots),
+                    slots: Some([self.bible_slots[0], self.bible_slots[1]]),
+                    command_slots: Some([self.bible_slots[2], self.bible_slots[3]]),
                     shelf: bible::Shelf::with_installed(),
                     boxes: home::layout_boxes(&self.theme_for_bible, self.bible_layout),
                     box_labels: home::layout_labels(&self.theme_for_bible, self.bible_layout),
@@ -4637,21 +4641,8 @@ impl App {
             if matches!(command, Command::First | Command::Last) && running.home_state.song_report_from.is_none() {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
             }
-            // A reading a command put up (`HomeState::reads_on`) ends with a slide of anything else.
-            let reading = running.home_state.reading.map(|reading| reading.slot);
-            match command {
-                Command::GoTo(sp_engine::SlideRef { presentation, .. }) | Command::GoToStep { presentation, .. }
-                    if reading != Some(presentation) =>
-                {
-                    running.home_state.reading = None;
-                }
-                Command::First | Command::Last => running.home_state.reading = None,
-                Command::Select(_) => {
-                    if let Some(reading) = running.home_state.reading.as_mut() {
-                        reading.song_chosen = true;
-                    }
-                }
-                _ => {}
+            if matches!(command, Command::Select(_)) {
+                running.home_state.chosen_since_reading = true;
             }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
@@ -7300,12 +7291,6 @@ impl App {
             return None;
         }
         let (stops, _) = self.playlist_stops();
-        // A reading a command put up ends at its last slide, though the playlist has the passage.
-        let state = &self.running.as_ref()?.home_state;
-        let holds = self.show.cursor().map_or_else(Vec::new, |at| self.items_holding(at.presentation, &stops));
-        if state.reads_on(&self.show, &holds, if state.playlist_open { state.services.chosen } else { None }) {
-            return None;
-        }
         let item = running::go_on(&stops, self.cursor_item(&stops), true)?;
         Some((item, stops))
     }
@@ -7350,10 +7335,12 @@ impl App {
 
     /// The items of the playlist in front that show this presentation: the items of its song,
     /// or, for one of the Bible page's places, of the passage it holds (more than one when the
-    /// playlist has it twice).
+    /// playlist has it twice). For a passage a command put up, see `HomeState::reading_item`.
     fn items_holding(&self, presentation: usize, stops: &[running::Stop]) -> Vec<usize> {
         let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return Vec::new() };
-        if self.bible_slots.contains(&presentation) {
+        if state.bible.for_commands(presentation) {
+            state.reading_item(presentation, state.open_item()).into_iter().collect()
+        } else if self.bible_slots.contains(&presentation) {
             let title = self.show.presentations().get(presentation).map(|p| p.title.as_str());
             let items = &state.services.front().items;
             (0..items.len())
@@ -7424,13 +7411,13 @@ impl App {
             let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
             let (mut stops, titles) = self.playlist_stops();
-            // A reading a command put up goes on verse by verse, as from the Bible view, though the
-            // playlist has the same passage.
-            let holds = self.show.cursor().map_or_else(Vec::new, |at| self.items_holding(at.presentation, &stops));
-            let here = if state.reads_on(&self.show, &holds, open) {
-                running::Here::Elsewhere
-            } else {
-                self.cursor_item(&stops)
+            // A passage a command put up is from the open item (or the one aimed at) or from none.
+            let reading = self.show.cursor().filter(|at| state.bible.for_commands(at.presentation));
+            let here = match reading {
+                Some(at) => {
+                    state.reading_item(at.presentation, open).map_or(running::Here::Elsewhere, running::Here::Item)
+                }
+                None => self.cursor_item(&stops),
             };
             // The keys never stick on an item that would be refused. A video input that isn't
             // there may be back in a moment: it is asked for all the same, and says why.
@@ -11058,7 +11045,7 @@ impl App {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
         };
         let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-        let existing = |show: &sp_engine::Show, id: Uuid, bible: &[usize; 2]| {
+        let existing = |show: &sp_engine::Show, id: Uuid, bible: &[usize; 4]| {
             show.presentations()
                 .iter()
                 .enumerate()
@@ -17735,11 +17722,6 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
                     let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
                     place_passage(&mut self.show, slot, passage, asked);
-                    if let Some(state) = self.running.as_mut().map(|running| &mut running.home_state)
-                        && state.reading.is_some_and(|reading| reading.slot == slot)
-                    {
-                        state.reading = None;
-                    }
                     // A slide of a playlist's passage clicked goes on screen once the passage is in
                     // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
                     let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -18653,8 +18635,9 @@ fn main() -> ExitCode {
             repaired_lyrics.push((at, loaded.path));
         }
     }
-    // Two empty presentations after the songs hold Bible passages. They have no file.
-    let bible_slots = [songs.len(), songs.len() + 1];
+    // Four empty presentations after the songs hold Bible passages: the Bible page's two, and two
+    // for those commands put on screen. They have no file.
+    let bible_slots = [0, 1, 2, 3].map(|place| songs.len() + place);
     for _ in bible_slots {
         songs.push(sp_model::Presentation {
             id: sp_model::Uuid::new_v4(),
@@ -21240,7 +21223,7 @@ mod tests {
     }
 
     impl Keyboard {
-        /// Alpha and Beta, three slides each, then the Bible view's two places, with Alpha's first
+        /// Alpha and Beta, three slides each, then the Bible's four places, with Alpha's first
         /// slide on screen, as during a service; the window drawn once.
         fn new(state: home::HomeState) -> Keyboard {
             let words =
@@ -21249,7 +21232,7 @@ mod tests {
                 Arc::new(parse_song_text("Alpha", &words("Morning lines"))),
                 Arc::new(parse_song_text("Beta", &words("Evening lines"))),
             ];
-            for _ in 0..2 {
+            for _ in 0..4 {
                 all.push(Arc::new(sp_model::Presentation {
                     id: Uuid::new_v4(),
                     title: "Bible".to_owned(),
@@ -21261,6 +21244,7 @@ mod tests {
             show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
             let mut state = state;
             state.bible.slots = Some([2, 3]);
+            state.bible.command_slots = Some([4, 5]);
             state.song_keys = vec!["title:Alpha".to_owned(), "title:Beta".to_owned()];
             let mut keyboard = Keyboard {
                 ctx: egui::Context::default(),
@@ -22735,10 +22719,11 @@ mod tests {
             state.services.add(crate::service::Item::song(format!("title:{title}"), title.to_owned()));
         }
         let mut keyboard = Keyboard::new(state);
-        // Gamma after the Bible view's two places, its key at its own place.
+        // Gamma after the Bible's four places, its key at its own place.
         let gamma = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nGamma lines\n")));
-        keyboard.state.song_keys.extend([String::new(), String::new(), "title:Gamma".to_owned()]);
-        assert_eq!((gamma, keyboard.state.song_keys.len()), (4, 5));
+        keyboard.state.song_keys.resize(gamma, String::new());
+        keyboard.state.song_keys.push("title:Gamma".to_owned());
+        assert_eq!((gamma, keyboard.state.song_keys.len()), (6, 7));
         // Gamma's item on screen, as during a service.
         keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: gamma, slide: 0 }));
         keyboard.draw();
@@ -24341,35 +24326,178 @@ mod tests {
         (keyboard, slide)
     }
 
+    /// `bible REFERENCE --show` as `ctl_bible` puts it up.
+    fn a_command_shows(keyboard: &mut Keyboard, reference: &str) -> sp_engine::SlideRef {
+        let first =
+            super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, reference, false).expect(reference);
+        keyboard.show.apply(Command::GoTo(first));
+        first
+    }
+
     #[test]
-    fn a_passage_a_command_looks_up_never_takes_the_place_of_a_verse_lined_up_for_enter() {
-        let (mut keyboard, verse) = a_playlists_verse_lined_up();
-        super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("looked up");
-        keyboard.press(Key::Named(NamedKey::Enter));
-        let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
-        assert_eq!(shown, Some(verse), "Enter puts the verse lined up on screen: {:?}", live_name(&keyboard));
+    fn a_verse_lined_up_for_enter_outlasts_every_passage_a_command_shows() {
+        for editing in [false, true] {
+            let (mut keyboard, verse) = a_playlists_verse_lined_up();
+            if editing {
+                let at = sp_engine::SlideRef { presentation: 0, slide: 0 };
+                keyboard.state.editing = super::EditDraft::of(&keyboard.show, at);
+            }
+            for reference in ["John 3:16", "Psalm 117", "Romans 8:28"] {
+                a_command_shows(&mut keyboard, reference);
+            }
+            keyboard.state.editing = None;
+            keyboard.press(Key::Named(NamedKey::Enter));
+            let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+            assert_eq!(shown, Some(verse), "editing {editing}: {:?}", live_name(&keyboard));
+        }
+    }
 
-        // Kept with the Edit view open too, for when it is closed.
-        let (mut keyboard, verse) = a_playlists_verse_lined_up();
-        keyboard.state.editing =
-            super::EditDraft::of(&keyboard.show, sp_engine::SlideRef { presentation: 0, slide: 0 });
-        super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("looked up");
+    /// A passage looked up on the Bible page, as the field's Return does.
+    fn look_up(keyboard: &mut Keyboard, reference: &str) {
+        keyboard.state.bible.lookup = reference.to_owned();
+        keyboard.state.bible.look_up(None);
+        assert!(keyboard.state.pick_passage(&keyboard.show), "its first verse is picked");
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
+        let asked = keyboard.state.bible.asked_slides(slot);
+        super::place_passage(&mut keyboard.show, slot, passage, asked);
+    }
+
+    /// What the Bible page holds and shows, and what of it the operator is in the middle of.
+    fn the_bible_page(keyboard: &Keyboard) -> String {
+        let page = &keyboard.state.bible;
+        let songs = keyboard.show.presentations();
+        let held = page.slots.expect("its places").map(|at| songs[at].id);
+        format!(
+            "{:?}",
+            (
+                (&page.lookup, &page.shown, &page.reading, &page.message, page.showing, &page.held, held),
+                (page.list_book, page.list_chapter, page.session_language(), page.found.len(), page.typed_at),
+                (page.pending.is_some(), &keyboard.state.picked, keyboard.show.selected()),
+            )
+        )
+    }
+
+    /// A passage a command shows leaves the Bible page as it was, whatever the operator is doing
+    /// there: a reference half typed, or a verse picked for Enter. So does one that can't be read.
+    #[test]
+    fn a_passage_a_command_shows_leaves_the_bible_page_as_it_is() {
+        for doing in ["nothing", "typing", "a verse picked"] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            if doing != "nothing" {
+                look_up(&mut keyboard, "Psalm 23:4");
+            }
+            if doing == "typing" {
+                keyboard.state.bible.lookup = "ps 2".to_owned();
+            }
+            let before = the_bible_page(&keyboard);
+            let picked = keyboard.state.pick(&keyboard.show);
+            assert_eq!(picked.is_some(), doing != "nothing", "{doing}");
+            for reference in ["John 3:16", "Ин 3:16", "John 3:36-4:2"] {
+                let up = a_command_shows(&mut keyboard, reference);
+                assert_eq!(keyboard.live(), Some((up.presentation, up.slide)), "{doing}: {reference}");
+                assert_eq!(the_bible_page(&keyboard), before, "{doing}: {reference}");
+            }
+            let live = keyboard.live();
+            for wrong in ["", "Hezekiah 3:16", "nothing at all"] {
+                assert!(
+                    super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, wrong, false).is_err(),
+                    "{wrong}"
+                );
+                assert_eq!((the_bible_page(&keyboard), keyboard.live()), (before.clone(), live), "{doing}: {wrong}");
+            }
+            if let Some(picked) = picked {
+                keyboard.press(Key::Named(NamedKey::Enter));
+                assert_eq!(keyboard.live(), Some((picked.presentation, picked.slide)), "{doing}: Enter");
+            }
+        }
+    }
+
+    /// A passage a command put up and the operator opened in the Edit view is never taken from
+    /// under the draft: the next one goes in the other place, and the one after waits.
+    #[test]
+    fn a_passage_open_in_the_editor_keeps_its_place() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let edited = a_command_shows(&mut keyboard, "John 3:16");
+        keyboard.state.editing = super::EditDraft::of(&keyboard.show, edited);
+        let was = keyboard.show.presentations()[edited.presentation].id;
+        assert_ne!(a_command_shows(&mut keyboard, "Psalm 117").presentation, edited.presentation);
+        let live = keyboard.live();
+        let refused = super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, "Romans 8:28", false);
+        assert!(refused.is_err_and(|why| why.contains("open in the Edit view")));
+        assert_eq!((keyboard.show.presentations()[edited.presentation].id, keyboard.live()), (was, live));
         keyboard.state.editing = None;
-        let kept = keyboard.state.pick(&keyboard.show).expect("still lined up");
-        let slide = keyboard.show.presentations()[kept.presentation].slide(kept.slide).expect("there").1.id;
-        assert_eq!(slide, verse);
+        assert_eq!(a_command_shows(&mut keyboard, "Romans 8:28").presentation, edited.presentation);
+    }
 
-        // With the other place on screen, the one lined up gives way, and is lined up no more.
-        let (mut keyboard, _) = a_playlists_verse_lined_up();
-        let lined_up = keyboard.state.pick(&keyboard.show).expect("lined up").presentation;
-        let up = super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("one");
-        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: up, slide: 15 }));
-        assert!(keyboard.state.pick(&keyboard.show).is_some(), "still lined up as the reading goes up");
-        let next = super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117").expect("two");
-        assert_eq!(next, lined_up);
-        assert_eq!(keyboard.state.pick(&keyboard.show), None);
-        keyboard.press(Key::Named(NamedKey::Enter));
-        assert_eq!(keyboard.live(), Some((up, 15)), "Enter puts nothing never lined up on screen");
+    /// The slides are the ones the page makes: with two versions side by side, and over a
+    /// chapter's end; a version that isn't installed is said, and nothing changes.
+    #[test]
+    fn a_passage_a_command_shows_is_made_as_the_bible_page_makes_it() {
+        let words = |passage: &sp_model::Presentation| {
+            passage
+                .slides()
+                .map(|(_, slide)| slide.texts().into_iter().map(|(_, text)| text.to_string()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        for two in [false, true] {
+            for reference in ["John 3:16", "John 3:36-4:2", "Psalm 117"] {
+                let mut keyboard = Keyboard::new(home::HomeState::default());
+                if two {
+                    let page = &mut keyboard.state.bible;
+                    let other = (0..page.shelf.bibles.len()).find(|at| Some(*at) != page.lead()).expect("a second one");
+                    page.rows =
+                        vec![page.rows[0].clone(), home::BibleRow { bible: Some(other), ..page.rows[0].clone() }];
+                }
+                let page = &mut keyboard.state.bible;
+                page.lookup = reference.to_owned();
+                page.look_up(None);
+                let (_, made) = page.pending.take().expect("the page makes it");
+                let first = page.passage_slides().start;
+                let up = a_command_shows(&mut keyboard, reference);
+                assert_eq!(up.slide, first, "two {two}: {reference}");
+                assert_eq!(
+                    words(&keyboard.show.presentations()[up.presentation]),
+                    words(&made),
+                    "two {two}: {reference}"
+                );
+            }
+        }
+    }
+
+    /// With the page's version not installed any more, a command says so, and neither the page nor
+    /// what is on screen changes.
+    #[test]
+    fn a_passage_a_command_shows_in_a_bible_that_is_gone_changes_nothing() {
+        for gone in [None, Some(usize::MAX)] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            look_up(&mut keyboard, "Psalm 23:4");
+            a_command_shows(&mut keyboard, "John 3:16");
+            for row in &mut keyboard.state.bible.rows {
+                row.bible = gone;
+            }
+            let before = (the_bible_page(&keyboard), keyboard.live());
+            let refused = super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117", false);
+            assert!(refused.as_ref().is_err_and(|why| why.contains("Choose a Bible")), "{gone:?}: {refused:?}");
+            assert_eq!((the_bible_page(&keyboard), keyboard.live()), before, "{gone:?}");
+        }
+    }
+
+    /// A passage a command shows is taken for the open item only when it is that very passage in
+    /// the same translations.
+    #[test]
+    fn a_passage_a_command_shows_is_the_open_items_only_when_it_is_the_same() {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        for reference in ["John 3:16", "Psalm 117"] {
+            let (_, saved, _) = keyboard.state.bible.passage_typed(reference).expect(reference);
+            keyboard.state.services.add(crate::service::Item::Passage(saved));
+        }
+        let up = a_command_shows(&mut keyboard, "john 3 16").presentation;
+        assert_eq!(keyboard.state.reading_item(up, Some(0)), Some(0));
+        assert_eq!(keyboard.state.reading_item(up, Some(1)), None, "another item open, though the playlist has it");
+        assert_eq!(keyboard.state.reading_item(up, None), None);
+        assert_eq!(keyboard.state.reading_item(0, Some(0)), None, "a song");
+        let up = a_command_shows(&mut keyboard, "John 3:17").presentation;
+        assert_eq!(keyboard.state.reading_item(up, Some(0)), None, "another verse of the chapter");
     }
 
     /// Home and End stay in a reading a command put up, in the Service and Bible views, until a
@@ -24379,15 +24507,12 @@ mod tests {
         for bible_open in [false, true] {
             let mut keyboard = Keyboard::new(home::HomeState { bible_open, ..home::HomeState::default() });
             keyboard.show.apply(Command::Select(1));
-            let slot =
-                super::look_up_for_a_command(&mut keyboard.show, &mut keyboard.state, "John 3:16").expect("made");
-            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: slot, slide: 15 }));
-            keyboard.state.reading = Some(home::Reading { slot, song_chosen: false });
+            let slot = a_command_shows(&mut keyboard, "John 3:16").presentation;
             keyboard.press(Key::Named(NamedKey::Home));
             assert_eq!(keyboard.live(), Some((slot, 0)), "bible view {bible_open}");
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((slot, 35)), "bible view {bible_open}");
-            keyboard.state.reading = Some(home::Reading { slot, song_chosen: true });
+            keyboard.state.chosen_since_reading = true;
             keyboard.press(Key::Named(NamedKey::Home));
             assert_eq!(keyboard.live(), Some((1, 0)), "the song chosen since");
             keyboard.press(Key::Named(NamedKey::End));
@@ -24753,8 +24878,8 @@ mod tests {
     /// it, so no item is open.
     fn long_playlist_listed() -> Keyboard {
         let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
-        // The Bible view's two places come after Alpha and Beta.
-        keyboard.state.song_keys.extend(["bible-a".to_owned(), "bible-b".to_owned()]);
+        // The Bible's four places come after Alpha and Beta.
+        keyboard.state.song_keys.extend(["bible-a", "bible-b", "bible-c", "bible-d"].map(str::to_owned));
         for (title, slides) in [("Gamma", 14), ("Delta", 14), ("Epsilon", 4)] {
             let parts: Vec<String> = (1..=slides).map(|n| format!("[Verse {n}]\n{title} line {n}\n")).collect();
             keyboard.show.add_presentation(Arc::new(parse_song_text(title, &parts.join("\n"))));

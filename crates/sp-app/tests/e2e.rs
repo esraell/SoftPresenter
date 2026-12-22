@@ -11013,9 +11013,9 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
     assert_eq!(open(&copy.status()), before, "what the window has open");
     let said = copy.ok(&["status"]).text;
     assert!(said.contains("Next: John 3:17"), "{said}");
-    // The playlist's copy of the passage is marked as the one on screen, as before; a page aims
-    // Next at it then, and it goes on verse by verse too.
-    assert_eq!(copy.status()["live"]["item"], 2);
+    // It is not the playlist's copy: nothing is marked there. A page that has that item open aims
+    // Next at it, and it goes on verse by verse too.
+    assert!(copy.status()["live"]["item"].is_null(), "{}", copy.status()["live"]);
     copy.ok(&["next", "--aim", "2"]);
     copy.assert_live("John 3:1-36", 17);
     copy.ok(&["previous"]);
@@ -11054,6 +11054,158 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
     assert_eq!(copy.status()["live"]["item"], 2);
     copy.ok(&["next", "--aim", "Beta"]);
     copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// What the window has open and holds unfinished (`SOFTPRESENTER_STATUS_WINDOW`), once its own
+/// frames have settled: it has said the same for a second.
+fn settled_window(copy: &Copy<'_>) -> Value {
+    let window = || copy.status()["window"].clone();
+    let (began, mut since, mut said) = (Instant::now(), Instant::now(), window());
+    assert!(!said.is_null(), "a copy started without SOFTPRESENTER_STATUS_WINDOW");
+    while since.elapsed() < Duration::from_secs(1) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the window never settled: {said}{}", copy.run.context());
+        std::thread::sleep(Duration::from_millis(100));
+        let now = window();
+        if now != said {
+            (since, said) = (Instant::now(), now);
+        }
+    }
+    said
+}
+
+/// A phone shows a passage and steps through it with bare `next` and `previous`, and the window at
+/// the computer stays exactly as it was: the view, the playlist and its open item, the Bible page
+/// and the reference begun there, the slide open in the editor with its change, and the words
+/// typed in Edit Words.
+#[test]
+fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_window() {
+    let name = "a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let typed = "\n\n[Verse 9]\nTyped and never finished\n";
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", typed),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let window = || copy.status()["window"].clone();
+    let says = |part: &str, words: &str| window()[part].as_str().is_some_and(|said| said.contains(words));
+    let settled = || settled_window(&copy);
+    let until = |what: &str, holds: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !holds() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}: {}{}", window(), run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut id = 100;
+    for view in ["service", "bible", "edit", "words"] {
+        copy.ok(&["playlist", "go", "Alpha"]);
+        match view {
+            "edit" => {
+                copy.ok(&["menu", "EditView"]);
+                until("the Edit view never opened", &|| says("editor", "Alpha one"));
+                let before = settled();
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                until("the slide being edited never changed", &|| window()["editor"] != before["editor"]);
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+                until("Edit Words never opened", &|| says("words", "Typed and never finished"));
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled();
+        // What is compared is there: the reference begun, over the passage the page shows.
+        assert!(says("bible", "ps 11") && says("bible", "Psalm 23"), "{view}: {before}");
+        let mut phone = |args: &[&str], passage: &str, slide: u64| {
+            id += 1;
+            let reply = page.command(&mut socket, id, args);
+            assert_eq!(reply["ok"], true, "{view}: {args:?}: {reply}");
+            copy.assert_live(passage, slide);
+            assert_eq!(settled(), before, "{view}: the window after {args:?}");
+        };
+        phone(&["bible", "John 3:16", "--show"], "John 3:1-36", 16);
+        phone(&["next"], "John 3:1-36", 17);
+        phone(&["next"], "John 3:1-36", 18);
+        phone(&["previous"], "John 3:1-36", 17);
+        phone(&["bible", "Psalm 117", "--show"], "Psalms 117:1-2", 1);
+        phone(&["next"], "Psalms 117:1-2", 2);
+        phone(&["previous"], "Psalms 117:1-2", 1);
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
+}
+
+/// The one exception: the item open is that same passage. It is taken as the playlist's copy, so
+/// at its end Next never shows the reading again: it goes on into the item after it with
+/// Continuous on, and stays with it off.
+#[test]
+fn a_passage_shown_by_a_command_is_the_open_items_when_it_is_the_same() {
+    let Some(run) = Run::new("a_passage_shown_by_a_command_is_the_open_items_when_it_is_the_same") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "2"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &2.into()), "{status}");
+    copy.ok(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    copy.sp(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["live"]["item"], 3, "the item after it: {}", copy.status()["live"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// `--add` keeps a passage in a playlist and changes nothing else, `undo` after it brings back what
+/// was removed before it, as after `playlist add`, and a playlist or a passage that isn't there is
+/// said before anything changes, on screen or off.
+#[test]
+fn a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing() {
+    let name = "a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    let now = || {
+        let status = copy.status();
+        let list = copy.ok(&["playlist", "Sunday"]).text;
+        (status["live"].clone(), status["playlist"].clone(), list, settled_window(&copy)["bible"].clone())
+    };
+    let before = now();
+    for wrong in [
+        &["bible", "Psalm 117", "--show", "--add", "to", "No Such List"][..],
+        &["bible", "Psalm 117", "--add", "to", "No Such List"],
+        &["bible", "Hezekiah 3:16", "--show"],
+        &["bible", "Hezekiah 3:16", "--add", "to", "Sunday"],
+    ] {
+        let refused = copy.sp(wrong);
+        assert!(!refused.ok, "{wrong:?}: {}", refused.text);
+        assert_eq!(now(), before, "{wrong:?}");
+    }
+    let items = || copy.ok(&["playlist", "Sunday"]).data.as_array().map_or(0, Vec::len);
+    copy.ok(&["playlist", "remove", "2", "from", "Sunday"]);
+    copy.ok(&["bible", "Psalm 117", "--add", "to", "Sunday"]);
+    let added = now();
+    assert!(added.2.contains("Psalm"), "{}", added.2);
+    assert_eq!((&added.0, &added.3), (&before.0, &before.3), "nothing on screen or the Bible page changed");
+    assert_eq!(items(), 3);
+    copy.ok(&["undo"]);
+    let back = now().2;
+    assert!(back.contains("John 3:16") && back.contains("Psalm"), "the reading is back beside the new one: {back}");
+    assert_eq!(items(), 4);
     copy.quit().assert_clean(&run);
 }
 

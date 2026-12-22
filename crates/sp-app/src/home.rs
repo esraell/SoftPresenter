@@ -504,9 +504,9 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
-    /// The reading a command put on screen (`bible REFERENCE --show`), until a slide of anything
-    /// else, or an item of the playlist, is put on screen.
-    pub reading: Option<Reading>,
+    /// A song has been chosen since a command last put a passage on screen, so the first and last
+    /// slide are that song's again (`end_command`).
+    pub chosen_since_reading: bool,
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
@@ -1154,6 +1154,14 @@ pub struct BiblePage {
     /// What each of the two places was last given, by place (as `slots`): the slides' title,
     /// the passage asked for and its slides among them.
     pub held: [Held; 2],
+    /// Two more places, for the passages commands put on screen (`bible REFERENCE --show`), so
+    /// that the page and the operator's window stay as they are. A new one goes in the place
+    /// that is not on screen, as the page's do.
+    pub command_slots: Option<[usize; 2]>,
+    /// What each of those was last given, by place, and the passage as a playlist would keep it
+    /// (see `HomeState::reading_item`).
+    pub command_held: [Held; 2],
+    pub command_saved: [Option<crate::service::SavedPassage>; 2],
     /// How the passage shown is kept, for when it is made again or a verse longer.
     pub keep: Keep,
     /// The passage now shown as the operator reads it: named in the operator's language (the
@@ -1266,6 +1274,9 @@ impl Default for BiblePage {
             shown: String::new(),
             made_with: String::new(),
             held: Default::default(),
+            command_slots: None,
+            command_held: Default::default(),
+            command_saved: Default::default(),
             keep: Keep::Lead,
             reading: String::new(),
             language: None,
@@ -1534,12 +1545,13 @@ impl BiblePage {
 
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
     /// numbering), made with the page's translations and options as looking it up would make
-    /// it, but leaving the page as it is: its slides, and the passage as a playlist keeps it
-    /// (named and numbered in the language typed, as Add to keeps a passage looked up).
+    /// it, but leaving the page as it is: its slides, the passage as a playlist keeps it (named
+    /// and numbered in the language typed, as Add to keeps a passage looked up), and its name as
+    /// the page would say it to the operator.
     pub fn passage_typed(
         &mut self,
         typed: &str,
-    ) -> Result<(sp_model::Presentation, crate::service::SavedPassage), String> {
+    ) -> Result<(sp_model::Presentation, crate::service::SavedPassage, String), String> {
         let rows = self.row_choices()?;
         let in_use: Vec<&sp_bible::Bible> = rows.iter().map(|row| row.bible.as_ref()).collect();
         let first_numbering = in_use[0].info.numbering;
@@ -1548,7 +1560,7 @@ impl BiblePage {
         let said = sp_bible::read_reference(typed, &in_use[0].info.language)
             .map(|reference| reference.languages)
             .unwrap_or_default();
-        let typed_in = crate::bible_language::typed_bible(&said, &self.reading().session, &languages).1;
+        let (reader, typed_in) = crate::bible_language::reading_typed(&said, &self.reading(), &languages);
         let lookup = match &typed_in {
             Some(language) => crate::bible::renumbered(typed, crate::bible::numbering_of(language, &in_use), &in_use),
             None => typed.to_owned(),
@@ -1566,7 +1578,54 @@ impl BiblePage {
             numbering: Some(numbering.name().to_owned()),
             ..self.settings()
         };
-        Ok((passage, saved))
+        let name = crate::bible::name_for_operator(&passage.title, &in_use, &languages[reader.min(rows.len() - 1)]);
+        Ok((passage, saved, name))
+    }
+
+    /// The passage a command puts on screen, made as the page makes one looked up (with a slide a
+    /// verse, its whole chapter), leaving the page as it is: its first verse, in one of the
+    /// commands' two places, never one in use (`in_use`: on screen, or open in the editor), and
+    /// the slides for that place. `Ok(None)` when both are.
+    pub fn passage_for_a_command(
+        &mut self,
+        typed: &str,
+        in_use: &[usize],
+    ) -> Result<Option<(SlideRef, sp_model::Presentation)>, String> {
+        let slots = self.command_slots.ok_or("The app isn't ready.")?;
+        let (asked, saved, _) = self.passage_typed(typed)?;
+        let passage = asked.title.clone();
+        let rows = self.row_choices()?;
+        let (deck, slides) = crate::bible::page_deck(asked, &rows, &self.options, self.template);
+        let Some(place) = slots.iter().position(|slot| !in_use.contains(slot)) else { return Ok(None) };
+        let first = SlideRef { presentation: slots[place], slide: slides.start };
+        self.command_held[place] = Held {
+            deck: deck.title.clone(),
+            passage,
+            slides,
+            kept: saved.lookup.clone(),
+            numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+        };
+        self.command_saved[place] = Some(saved);
+        Ok(Some((first, deck)))
+    }
+
+    /// Whether the presentation at this place is a passage a command put on screen.
+    pub fn for_commands(&self, presentation: usize) -> bool {
+        self.command_slots.is_some_and(|slots| slots.contains(&presentation))
+    }
+
+    /// The places among the show's presentations kept for Bible passages: the page's two, then
+    /// the commands' (`usize::MAX`, no presentation's, before they are given).
+    pub fn places(&self) -> [usize; 4] {
+        let [one, two] = self.slots.unwrap_or([usize::MAX; 2]);
+        let [three, four] = self.command_slots.unwrap_or([usize::MAX; 2]);
+        [one, two, three, four]
+    }
+
+    /// What a place of the page's, or of the commands', was last given.
+    fn held_at(&self, presentation: usize) -> Option<&Held> {
+        let place = self.places().iter().position(|place| *place == presentation)?;
+        self.held.iter().chain(&self.command_held).nth(place)
     }
 
     /// The choices a passage is made with, as text, so a change to any of them can be noticed.
@@ -1736,8 +1795,7 @@ impl BiblePage {
     /// `presentation`, when that is one of the page's places and the slides are some of the
     /// passage's chapter's: to ring them.
     pub fn ringed(&self, presentation: usize, deck: &sp_model::Presentation) -> Option<std::ops::Range<usize>> {
-        let place = self.slots?.iter().position(|slot| *slot == presentation)?;
-        let held = &self.held[place];
+        let held = self.held_at(presentation)?;
         let count = deck.slide_count();
         (held.deck == deck.title && held.slides.end <= count && held.slides.len() < count).then(|| held.slides.clone())
     }
@@ -1745,18 +1803,17 @@ impl BiblePage {
     /// Whether the presentation at `presentation`, titled `title`, holds a playlist's passage
     /// kept as `lookup`: its slides were made from it (their title is it, or the place keeps it
     /// so, named in another language or numbering). How the playlist knows its passage is on
-    /// screen.
+    /// screen. Never one a command put there (see `HomeState::reading_item`).
     pub fn holds_kept(&self, presentation: usize, title: &str, lookup: &str) -> bool {
-        lookup == title || self.passage_held(presentation, title).0 == lookup
+        !self.for_commands(presentation) && (lookup == title || self.passage_held(presentation, title).0 == lookup)
     }
 
-    /// The passage a slide of one of the page's places stands for, when it is on screen, and
+    /// The passage a slide of one of the Bible's places stands for, when it is on screen, and
     /// the numbering it is named in: the passage asked for whose slides the place holds (the
     /// presentation titled `title`), as it is kept; or the slides' own title (in the first
     /// translation's numbering) when the place holds something else.
     pub fn passage_held(&self, presentation: usize, title: &str) -> (String, Option<sp_bible::Numbering>) {
-        let place = self.slots.and_then(|slots| slots.iter().position(|slot| *slot == presentation));
-        match place.map(|place| &self.held[place]) {
+        match self.held_at(presentation) {
             Some(held) if held.deck == title && !held.kept.is_empty() => (held.kept.clone(), held.numbering),
             _ => (title.to_owned(), None),
         }
@@ -2231,13 +2288,17 @@ impl BiblePage {
 
 type ThemePicture = (Option<String>, Option<String>);
 
-/// A Bible passage a command put on screen, from outside the playlist whatever the window shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reading {
-    /// Which of the Bible page's two places it is in.
-    pub slot: usize,
-    /// A song has been chosen since, so the first and last slide are that song's.
-    pub song_chosen: bool,
+/// Why a command's passage waits for the editor, in words for a page (in the app's language) or
+/// for the command line.
+pub fn a_bible_slide_is_open(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    with_language(if remote { current() } else { Language::English }, || {
+        t(
+            "remote.refused.passage_editing",
+            "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.",
+        )
+        .to_owned()
+    })
 }
 
 /// The Theme Editor's working copy of a theme.
@@ -2551,7 +2612,7 @@ impl Default for HomeState {
             list_kind: crate::kept::ListKind::All,
             live_row_seen: None,
             live_item: None,
-            reading: None,
+            chosen_since_reading: false,
             song_report_from: None,
             song_report_sheet: None,
             song_report_save: None,
@@ -2796,63 +2857,77 @@ impl HomeState {
         }
     }
 
-    /// Whether what is on screen (or last was) is a reading a command put there, which Next and
-    /// Previous go on with whatever view the window is in: a playlist with the same passage
-    /// (`holds`, its items' places) isn't where it came from, unless that item is the open one.
-    pub fn reads_on(&self, show: &Show, holds: &[usize], open: Option<usize>) -> bool {
-        self.reading.is_some_and(|reading| show.cursor().is_some_and(|at| at.presentation == reading.slot))
-            && !open.is_some_and(|open| holds.contains(&open))
+    /// The item of the playlist in front that a passage a command put up is taken as: the one
+    /// open (`open`), when it is that same passage in the same translations, so Next goes on into
+    /// the item after it rather than read it again. Otherwise the passage is from no playlist,
+    /// though one has it: Next goes on verse by verse, and nothing is marked in the list.
+    pub fn reading_item(&self, presentation: usize, open: Option<usize>) -> Option<usize> {
+        let place = self.bible.command_slots?.iter().position(|slot| *slot == presentation)?;
+        let reading = crate::service::Item::Passage(self.bible.command_saved[place].clone()?);
+        open.filter(|at| self.services.front().items.get(*at).is_some_and(|item| item.same_as(&reading)))
+    }
+
+    /// What the window has open and holds unfinished, for the tests to compare before and after a
+    /// command (`SOFTPRESENTER_STATUS_WINDOW`).
+    pub fn window_said(&self, show: &Show) -> serde_json::Value {
+        let page = &self.bible;
+        let held: Vec<_> = page
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|at| show.presentations().get(*at))
+            .map(|passage| (passage.id, &passage.title))
+            .collect();
+        let draft = self.editing.as_ref().map(|draft| (draft.serial, draft.at, draft.selected, &draft.slide));
+        serde_json::json!({
+            "view": format!("{:?}", (self.bible_open, self.edit_kind(), self.slide_view, self.live_tab)),
+            "playlist": format!("{:?}", (
+                (self.playlist_open, self.services.current, self.services.chosen, &self.item_picks.places),
+                (self.library_shown, self.list_kind, &self.filter, &self.library_search),
+            )),
+            "song": format!("{:?}", (show.selected(), self.selected_slide, &self.picked, &self.picked_songs)),
+            "bible": format!("{:?}", (
+                (&page.lookup, &page.shown, &page.reading, &page.message, page.showing, &page.held, held),
+                (page.list_book, page.list_chapter, page.session_language(), page.found.len(), page.side, page.view),
+            )),
+            "editor": format!("{:?}", (draft, &self.edit_steps, &self.edit_redo)),
+            "words": format!("{:?}", (&self.reflow, self.words_left.len())),
+        })
+    }
+
+    /// The item open, while the left column lists the playlist in front.
+    pub fn open_item(&self) -> Option<usize> {
+        self.services.chosen.filter(|_| self.playlist_open)
     }
 
     /// What Home and End, `first` and `last` do: the song chosen's first or last slide, or, while a
-    /// reading a command put up is on screen and no song has been chosen since, the reading's.
+    /// passage a command put up is on screen and no song has been chosen since, the passage's.
     pub fn end_command(&self, show: &Show, last: bool) -> Command {
-        self.reading
-            .filter(|reading| !reading.song_chosen)
-            .filter(|reading| show.live().is_some_and(|live| live.presentation == reading.slot))
-            .and_then(|reading| {
-                let slides = show.presentations().get(reading.slot)?.slide_count();
+        show.live()
+            .map(|live| live.presentation)
+            .filter(|at| self.bible.for_commands(*at) && !self.chosen_since_reading)
+            .and_then(|presentation| {
+                let slides = show.presentations().get(presentation)?.slide_count();
                 let slide = if last { slides.checked_sub(1)? } else { 0 };
-                Some(Command::GoTo(SlideRef { presentation: reading.slot, slide }))
+                Some(Command::GoTo(SlideRef { presentation, slide }))
             })
             .unwrap_or(if last { Command::Last } else { Command::First })
     }
 
-    /// The Bible page's place holding a playlist's passage with a slide lined up in the Service
-    /// view, waiting for Enter there: another passage put in it would go on screen instead.
-    pub fn lined_up_passage(&self) -> Option<usize> {
-        let picked = self.picked.as_ref().filter(|picked| picked.passage.is_none())?;
-        self.bible.slots.is_some_and(|slots| slots.contains(&picked.at.presentation)).then_some(picked.at.presentation)
-    }
-
-    /// Another passage takes this place of the Bible page's for a command: the verse lined up in
-    /// it goes, never to be put on screen by Enter as a verse of the new one, and so does the
-    /// reading that was there.
+    /// Another passage takes this place of the Bible's: a slide lined up there in the Service view
+    /// is lined up no more, never to be put on screen by Enter as a verse of the new one.
     pub fn place_taken(&mut self, slot: usize) {
-        if self.lined_up_passage() == Some(slot) {
-            self.picked = None;
-        }
-        self.reading = self.reading.filter(|reading| reading.slot != slot);
+        self.picked = self.picked.take().filter(|picked| picked.passage.is_some() || picked.at.presentation != slot);
     }
 
-    /// Why a command's passage is refused now, in words for a page (in the app's language) or for
-    /// the command line: a Bible slide is open in the editor.
+    /// Why a passage isn't put on the Bible page for a command now: a Bible slide is open in the
+    /// editor.
     pub fn passage_refused(&self, remote: bool) -> Option<String> {
-        use crate::i18n::{Language, current, with_language};
-        let language = if remote { current() } else { Language::English };
-        self.editing_a_passage().then(|| {
-            with_language(language, || {
-                t(
-                    "remote.refused.passage_editing",
-                    "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.",
-                )
-                .to_owned()
-            })
-        })
+        self.editing_a_passage().then(|| a_bible_slide_is_open(remote))
     }
 
-    /// Whether the slide open in the editor is one of the Bible page's two places: another passage
-    /// put there would take the slide away from under the draft.
+    /// Whether the slide open in the editor is in one of the Bible page's two places: another
+    /// passage put there would take the slide away from under the draft.
     pub fn editing_a_passage(&self) -> bool {
         let slots = self.bible.slots.unwrap_or([usize::MAX; 2]);
         self.editing
@@ -2893,7 +2968,7 @@ impl HomeState {
     /// True for a presentation the app makes itself (a Bible passage, the VoxLive item, a song
     /// of the song catalog being looked at): shown, never edited, moved or deleted.
     pub fn app_made(&self, presentation: usize) -> bool {
-        self.bible.slots.is_some_and(|slots| slots.contains(&presentation))
+        self.bible.places().contains(&presentation)
             || self.voxlive_slot == Some(presentation)
             || self.catalog.holds(presentation)
     }
@@ -3055,13 +3130,13 @@ impl HomeState {
         !on_screen
     }
 
-    /// The presentations kept out of the song lists: the Bible page's two, the VoxLive item
+    /// The presentations kept out of the song lists: the Bible's four, the VoxLive item
     /// (which has its own row under LIBRARY) and the two places for a song of the song catalog
     /// being looked at.
-    pub fn hidden_slots(&self) -> [usize; 5] {
-        let [first, second] = self.bible.slots.unwrap_or([usize::MAX; 2]);
+    pub fn hidden_slots(&self) -> [usize; 7] {
+        let [first, second, third, fourth] = self.bible.places();
         let [one, two] = self.catalog.slots.unwrap_or([usize::MAX; 2]);
-        [first, second, self.voxlive_slot.unwrap_or(usize::MAX), one, two]
+        [first, second, third, fourth, self.voxlive_slot.unwrap_or(usize::MAX), one, two]
     }
 
     /// Whether the Bible view is open, or asked for this frame (the switch comes in the next).
@@ -3225,7 +3300,6 @@ impl HomeState {
     pub fn show_from_item(&mut self, item: Option<usize>) {
         self.song_report_from = Some(item);
         if item.is_some() {
-            self.reading = None;
             self.live_item = item;
         }
     }
@@ -7562,7 +7636,7 @@ impl SongFinder {
         typed: &str,
         epoch: u64,
         show: &Show,
-        hidden: [usize; 5],
+        hidden: [usize; 7],
         removed: &[usize],
         front: Option<&crate::libraries::Library>,
         keys: &[String],
@@ -12486,7 +12560,7 @@ mod tests {
         };
         for reference in ["Psalm 23:4", "Пс 22:4", "gen 1 1", "Быт 1 1", "John 3:16-18", "Ів 3:16"] {
             let mut quiet = bible_page();
-            let (passage, saved) = quiet.passage_typed(reference).expect(reference);
+            let (passage, saved, name) = quiet.passage_typed(reference).expect(reference);
             assert!(
                 quiet.lookup.is_empty() && quiet.shown.is_empty() && quiet.pending.is_none(),
                 "{reference}: the page is left as it was"
@@ -12496,6 +12570,7 @@ mod tests {
             page.look_up(None);
             let (_, deck) = page.pending.take().expect("made");
             assert_eq!(passage.title, page.shown, "{reference}");
+            assert_eq!(name, page.reading, "{reference}: its name");
             let kept = page.saved().expect("kept");
             assert_eq!(
                 (saved.lookup.as_str(), saved.numbering.as_deref()),
@@ -20003,21 +20078,6 @@ mod tests {
         assert!(!state.editing_a_passage());
     }
 
-    /// Next goes on with a reading a command put up, unless the item opened is that passage.
-    #[test]
-    fn a_reading_put_up_by_a_command_is_read_on_unless_its_item_is_the_open_one() {
-        let mut show = service_with_bible_places();
-        let mut state = HomeState::default();
-        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
-        assert!(!state.reads_on(&show, &[1], Some(0)), "no reading");
-        state.reading = Some(Reading { slot: 0, song_chosen: false });
-        assert!(state.reads_on(&show, &[], None));
-        assert!(state.reads_on(&show, &[1], Some(0)), "the playlist has it, another item is open");
-        assert!(!state.reads_on(&show, &[1], Some(1)), "its own item is open");
-        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
-        assert!(!state.reads_on(&show, &[], None), "something else is on screen");
-    }
-
     #[test]
     fn a_click_on_a_slide_puts_it_on_screen_as_before_and_the_pick_goes() {
         let ctx = egui::Context::default();
@@ -24412,7 +24472,7 @@ mod tests {
             songs: vec!["noel".to_owned()],
         };
         let ctx = egui::Context::default();
-        let hidden = [usize::MAX; 5];
+        let hidden = [usize::MAX; 7];
         let mut finder = SongFinder::default();
         let mut rows = |front: Option<&crate::libraries::Library>| {
             let rows = finder.rows("105", 1, &show, hidden, &[], front, &keys, &ctx).unwrap().unwrap();
@@ -24445,7 +24505,7 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut finder = SongFinder::default();
-        let hidden = [4, usize::MAX, usize::MAX, usize::MAX, usize::MAX];
+        let hidden = [4; 7];
         let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], None, &[], &ctx).unwrap().unwrap().to_vec();
         assert_eq!(
             rows("LIGHT"),
@@ -24467,7 +24527,7 @@ mod tests {
         let show = Show::new((0..10_000).map(|n| Arc::new(parse_song_text(&format!("Song {n}"), words))).collect());
         assert_eq!(show.presentations()[0].slide_count(), 4);
         let ctx = egui::Context::default();
-        let hidden = [usize::MAX; 5];
+        let hidden = [usize::MAX; 7];
         let mut finder = SongFinder::default();
         finder.asker.use_worker();
         SONGS_EXAMINED.with(|examined| examined.set(0));

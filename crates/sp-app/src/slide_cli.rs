@@ -225,7 +225,8 @@ impl crate::App {
             Item::Passage(saved) => {
                 let passage =
                     self.running.as_mut().ok_or("The app isn't ready.")?.home_state.bible.passage_of(saved)?;
-                // The same passage on screen from the Bible page, so its slide is marked.
+                // The same passage on screen from the Bible page, so its slide is marked (put up by
+                // a command, only while it is taken as an item's: `HomeState::reading_item`).
                 let same = |on: &Presentation| {
                     on.title == passage.title
                         && on
@@ -233,8 +234,15 @@ impl crate::App {
                             .map(|(_, slide)| slide.texts())
                             .eq(passage.slides().map(|(_, slide)| slide.texts()))
                 };
+                let from_none = |at| {
+                    self.running.as_ref().map(|running| &running.home_state).is_some_and(|state| {
+                        state.bible.for_commands(at) && state.reading_item(at, state.open_item()).is_none()
+                    })
+                };
                 let at = self.show.live().map(|live| live.presentation).filter(|at| {
-                    self.bible_slots.contains(at) && self.show.presentations().get(*at).is_some_and(|on| same(on))
+                    self.bible_slots.contains(at)
+                        && !from_none(*at)
+                        && self.show.presentations().get(*at).is_some_and(|on| same(on))
                 });
                 Ok(Read {
                     title: passage.title.clone(),
