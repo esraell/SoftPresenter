@@ -4742,6 +4742,7 @@ impl crate::App {
         // the operator had begun to type the next reference there.
         if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {
             state.bible.lookup = typed;
+            state.bible.begun_at = Some(std::time::Instant::now());
         }
         Ok(Reply::done(format!("Looked up {}; it is on the Bible page.", state.bible.reading)))
     }

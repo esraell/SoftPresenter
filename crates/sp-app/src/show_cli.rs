@@ -79,8 +79,12 @@ impl crate::App {
         };
         // Never opened over something the operator has begun: a slide asked for still goes up.
         if state.keeps_item_unopened(&chosen) {
-            let why = crate::home::not_opened(self.remote_call);
-            let Some(number) = slide else { return Err(why) };
+            let why = crate::home::not_opened(self.remote_call, state.reference_in_the_way());
+            let Some(number) = slide else {
+                // A passage waits for a Bible slide in the editor: said as `bible REFERENCE` says it.
+                let passage = matches!(chosen, crate::service::Item::Passage(_));
+                return Err(state.passage_refused(self.remote_call).filter(|_| passage).unwrap_or(why));
+            };
             let shown = self.show_item_unopened((list, at), &chosen, song, number)?;
             return Ok(Reply::done(format!("{shown} {why}")));
         }

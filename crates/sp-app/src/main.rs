@@ -4764,6 +4764,7 @@ impl App {
         {
             // The passage asked for, as it is kept, not the chapter its slides were made from.
             let bible = &mut running.home_state.bible;
+            bible.used(at.presentation, &title);
             let (passage, numbering) = bible.passage_held(at.presentation, &title);
             bible.note_shown(&passage, numbering, jiff::ZonedDateTime::now().datetime());
         }
@@ -11746,7 +11747,8 @@ impl App {
     /// opened as it would have been, something being unfinished in the window.
     pub(crate) fn said_not_opened(&self, song: usize) -> Option<String> {
         let state = &self.running.as_ref()?.home_state;
-        (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call))
+        let begun = state.reference_in_the_way().filter(|_| state.bible_open);
+        (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call, begun))
     }
 
     /// Imports songs from files and folders, as the File menu and the import button do (see
@@ -24835,6 +24837,8 @@ mod tests {
         assert_eq!(says(state), (false, false, false), "nothing begun");
         // A reference begun: under the Service view only another passage would overwrite it.
         state.bible.lookup = "ps 11".to_owned();
+        assert_eq!(says(state), (false, false, false), "text left there, not typed lately");
+        state.bible.begun_at = Some(Instant::now());
         assert_eq!(says(state), (false, false, true));
         state.bible_open = true;
         assert_eq!(says(state), (true, true, true));
@@ -24856,6 +24860,59 @@ mod tests {
             state.editing.as_mut().expect("open").at.presentation = at;
             assert_eq!(says(state), (true, false, bible), "a slide of {at} in the editor");
         }
+    }
+
+    /// A reference typed in Scripture Lookup is begun until it is looked up, its passage goes on
+    /// screen (from the page or by a command, in whatever language it was asked for), or a minute
+    /// has gone by; another passage going on screen leaves it begun.
+    #[test]
+    fn a_reference_is_begun_until_it_is_used_or_left_for_a_minute() {
+        let typed = || {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            keyboard.state.bible.focus_lookup = true;
+            keyboard.draw();
+            assert!(!keyboard.state.reference_begun(), "nothing typed");
+            keyboard.waiting.push(egui::Event::Text("jn 3:16".to_owned()));
+            keyboard.draw();
+            assert_eq!(keyboard.state.bible.lookup, "jn 3:16");
+            assert!(keyboard.state.reference_begun(), "typed");
+            keyboard
+        };
+        // Left: the keyboard still in the field, and nothing looked up.
+        let keyboard = typed();
+        let at = keyboard.state.bible.begun_at.expect("typed");
+        assert!(keyboard.state.bible.begun(at + home::BEGUN_FOR - Duration::from_secs(1)));
+        assert!(!keyboard.state.bible.begun(at + home::BEGUN_FOR), "left for a minute");
+        // Return looks it up.
+        let mut keyboard = typed();
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert!(!keyboard.state.reference_begun(), "looked up");
+        // It shows itself on the page after the typing pause, still begun, then a click puts it up.
+        let mut keyboard = typed();
+        for _ in 0..10 {
+            keyboard.draw();
+        }
+        assert!(keyboard.state.reference_begun(), "only shown on the page");
+        let place = bible_place(&keyboard).expect("on the page");
+        let on_screen = |keyboard: &mut Keyboard, place: usize| {
+            let title = keyboard.show.presentations()[place].title.clone();
+            keyboard.state.bible.used(place, &title);
+        };
+        on_screen(&mut keyboard, place);
+        assert_eq!(keyboard.state.bible.lookup, "jn 3:16", "the field keeps what was typed");
+        assert!(!keyboard.state.reference_begun(), "its verse was put on screen");
+        // A command puts up another passage, then the one typed, named in Russian.
+        let mut keyboard = typed();
+        for (reference, begun) in [("Psalm 117", true), ("Ин 3:16", false)] {
+            let place = a_command_shows(&mut keyboard, reference).presentation;
+            on_screen(&mut keyboard, place);
+            assert_eq!(keyboard.state.reference_begun(), begun, "{reference} on screen");
+        }
+        // Typed in again, it is begun again.
+        keyboard.waiting.push(egui::Event::Text("-18".to_owned()));
+        keyboard.draw();
+        assert!(keyboard.state.reference_begun(), "{}", keyboard.state.bible.lookup);
     }
 
     /// What a command put up leads Next only while the window has open what it had then.

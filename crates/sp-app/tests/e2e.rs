@@ -11557,14 +11557,25 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
         assert_eq!(settled_window(&copy), before, "the window after playlist go {args:?}");
     }
     // From the Service view a song opens as ever, the reference still there; a passage doesn't.
+    // (Begun again: a reference is begun for a minute only.)
+    copy.ok(&["bible", "Psalm 23:4"]);
     copy.ok(&["view", "service"]);
-    copy.refused(&["playlist", "go", "2"], why);
+    copy.refused(&["playlist", "go", "2"], "unfinished at the computer. (Bible: ps 11)");
     let bible = settled_window(&copy)["bible"].clone();
     let said = copy.ok(&["playlist", "go", "Beta", "1"]).text;
     assert!(!said.contains(why), "{said}");
     let status = copy.status();
     assert_eq!((&status["playlist"]["item"], &status["selected_song"]), (&3.into(), &"Beta".into()), "{status}");
     assert_eq!(settled_window(&copy)["bible"], bible);
+    // Once its passage has been on screen the reference left in the field holds nothing up.
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    copy.refused(&["playlist", "go", "Alpha"], why);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    copy.refused(&["playlist", "go", "Alpha"], why);
+    copy.ok(&["bible", "Psalm 11", "--show"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    assert_eq!(copy.status()["selected_song"], "Alpha");
     copy.quit().assert_clean(&run);
 }
 

@@ -352,8 +352,10 @@ each time with the token the last reply gave.
 name, make or bring in, but never over something the operator has begun. `playlist go` leaves a
 reference begun on the Bible page; `song new` and `song import` leave that page with one begun, an
 editor open, and words, a title or a playlist's name being typed. The rest of the command is done,
-and the reply ends "Not opened: something is unfinished at the computer."; `playlist go` without a
-slide has nothing else to do, so it is refused with those words. Slides still being made, or a
+and the reply ends "Not opened: something is unfinished at the computer.", with the reference when
+that is what is unfinished ("(Bible: ps 11)"); `playlist go` without a slide has nothing else to do,
+so it is refused with those words. A reference is begun for a minute after the last key typed in it,
+and only until it is looked up or its passage goes on screen, from the page or by a command. Slides still being made, or a
 large bundle still being read, are looked at again when they are done.
 
 <a id="next-after-a-command"></a>

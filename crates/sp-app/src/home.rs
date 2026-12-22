@@ -1113,6 +1113,9 @@ enum BibleLookup {
     Command,
 }
 
+/// How long a reference typed and not looked up counts as begun, from the last key.
+pub const BEGUN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1190,6 +1193,9 @@ pub struct BiblePage {
     /// When Scripture Lookup was last typed in: its passage is made a moment after typing
     /// stops, without waiting for Return.
     pub typed_at: Option<f64>,
+    /// When the operator last typed in Scripture Lookup, until what is typed is looked up or its
+    /// passage goes on screen ([`BiblePage::begun`]).
+    pub begun_at: Option<std::time::Instant>,
     /// Put the cursor in Scripture Lookup with its words selected, when it is next drawn.
     pub focus_lookup: bool,
     /// The passages that were on screen, newest first, and whether that list has changed
@@ -1291,6 +1297,7 @@ impl Default for BiblePage {
             found_slides: Default::default(),
             live_words: None,
             typed_at: None,
+            begun_at: None,
             focus_lookup: false,
             history: Vec::new(),
             history_changed: false,
@@ -1657,6 +1664,29 @@ impl BiblePage {
         self.command_saved[place] = Some(saved.clone());
         self.command_from_item[place] = true;
         Some((slots[place], passage))
+    }
+
+    /// Whether the operator is typing a reference: typed in within the last minute
+    /// ([`BEGUN_FOR`]), and neither looked up nor on screen since. One left there longer, or
+    /// used, holds nothing up, whether or not the field still has the keyboard.
+    pub fn begun(&self, now: std::time::Instant) -> bool {
+        let typed = self.lookup.trim();
+        let lately = self.begun_at.is_some_and(|at| now.saturating_duration_since(at) < BEGUN_FOR);
+        lately && !typed.is_empty() && typed != self.reading.trim()
+    }
+
+    /// The passage in this place (the presentation titled `title`) has gone on screen, by
+    /// whatever way: a reference begun that names it, in any language, is used.
+    pub fn used(&mut self, presentation: usize, title: &str) {
+        if self.begun_at.is_none() {
+            return;
+        }
+        let held = self.held_at(presentation).filter(|held| held.deck == title);
+        let Some(shown) = held.map(|held| held.passage.clone()) else { return };
+        let typed = self.lookup.clone();
+        if self.passage_typed(&typed).is_ok_and(|(passage, ..)| passage.title == shown) {
+            self.begun_at = None;
+        }
     }
 
     /// Whether the presentation at this place is a passage a command put on screen.
@@ -2203,6 +2233,7 @@ impl BiblePage {
                     // The field then says the passage in full, in the operator's language:
                     // "john 3" becomes "John 3:1-36", "ин 3" "От Иоанна 3:1-36".
                     self.lookup = self.reading.clone();
+                    self.begun_at = None;
                     self.found.clear();
                 }
             }
@@ -2353,11 +2384,15 @@ pub fn a_bible_slide_is_open(remote: bool) -> String {
 
 /// Said by a command that would have opened something in the window and left the window as it is
 /// ([`HomeState::unfinished`]), in words for a page (in the app's language) or for the command
-/// line.
-pub fn not_opened(remote: bool) -> String {
+/// line; with the reference begun on the Bible page (`begun`), when that is what is unfinished.
+pub fn not_opened(remote: bool, begun: Option<&str>) -> String {
     use crate::i18n::{Language, current, with_language};
     with_language(if remote { current() } else { Language::English }, || {
-        t("remote.not_opened", "Not opened: something is unfinished at the computer.").to_owned()
+        let said = t("remote.not_opened", "Not opened: something is unfinished at the computer.");
+        match begun {
+            Some(typed) => format!("{said} ({}: {})", t("topbar.view.bible", "Bible"), typed.trim()),
+            None => said.to_owned(),
+        }
     })
 }
 
@@ -3057,10 +3092,14 @@ impl HomeState {
         self.editing_a_passage().then(|| a_bible_slide_is_open(remote))
     }
 
-    /// Whether a reference is typed on the Bible page that isn't the passage it shows.
+    /// Whether a reference is being typed on the Bible page ([`BiblePage::begun`]).
     pub fn reference_begun(&self) -> bool {
-        let typed = self.bible.lookup.trim();
-        !typed.is_empty() && typed != self.bible.reading.trim()
+        self.bible.begun(std::time::Instant::now())
+    }
+
+    /// The reference begun, when it is what keeps a command from opening something.
+    pub fn reference_in_the_way(&self) -> Option<&str> {
+        self.reference_begun().then_some(self.bible.lookup.as_str())
     }
 
     /// Whether the operator is in the middle of something that a song opened in the window would
@@ -11236,6 +11275,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
     if let Some(typed) = &started {
         state.bible.lookup = typed.clone();
         state.bible.typed_at = Some(ui.input(|input| input.time));
+        state.bible.begun_at = Some(std::time::Instant::now());
     }
     let language = state
         .bible
@@ -11269,6 +11309,9 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         ui.painter().rect_stroke(rect, 17.0, Stroke::new(1.5, crate::studio::TEXT_FAINT), StrokeKind::Inside);
     }
     let now = ui.input(|input| input.time);
+    if lookup.changed() {
+        state.bible.begun_at = Some(std::time::Instant::now());
+    }
     if lookup.changed() && completion.accepted.is_none() {
         state.bible.typed_at = Some(now);
     }
