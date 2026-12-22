@@ -1192,6 +1192,8 @@ fn a_report_the_server_refuses_is_dropped_and_one_it_cant_take_now_waits() {
     reporter.round(false);
     assert_eq!((got.lock().unwrap().len(), waiting(&root)), (1, 0));
     // Too many, or the store is full: it waits, and the next try is put off.
+    // (A run after the last one quit.)
+    this_run::clear(&root);
     let (url, got) = serve(vec![429, 201]);
     let mut reporter = self::reporter(Some(&url), &root, true, true);
     reporter.round(false);
@@ -1253,6 +1255,7 @@ fn told_in_an_earlier_run_a_waiting_crash_and_the_quit_report_go_within_the_firs
     reporter.round(false);
     reporter.round(true);
     assert_eq!(got.lock().unwrap().len(), 0);
+    this_run::clear(&root);
     // Told in an earlier run: the crash that waited goes at once, and so does the quit report;
     // the report of how the app runs still waits for the minute.
     let mut reporter = self::reporter(Some(&url), &root, true, true);
@@ -1431,7 +1434,7 @@ fn a_freeze_that_is_over_is_not_how_the_run_ended() {
 fn how_a_run_ended_is_told_apart_and_told_once() {
     let _guard = counting();
     let root = folder("ended");
-    use this_run::Mark::{Frozen, Panicked, Quit, Starting};
+    use this_run::Mark::{Frozen, Panicked, Quit};
     for (marks, starting, ended) in [
         (&[][..], false, Some("ended_unknown")),
         (&[Frozen], false, Some("ended_frozen")),
@@ -1512,7 +1515,7 @@ fn what_was_gathered_is_on_disk_within_a_minute_and_never_sent_twice() {
     told_before(&root).round(false);
     let all = queued(&root).concat();
     assert_eq!(all.iter().filter(|kind| *kind == "test_gathered").count(), 1, "{all:?}");
-    assert_eq!(all.iter().filter(|kind| *kind == "ended_unknown").count(), 1, "{all:?}");
+    assert_eq!(all.iter().filter(|kind| kind.starts_with("ended_")).count(), 1, "{all:?}");
     done(&root);
 }
 

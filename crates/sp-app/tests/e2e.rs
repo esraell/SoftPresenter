@@ -2313,10 +2313,9 @@ impl Reporting {
 #[test]
 fn a_freeze_ended_from_outside_is_in_the_next_starts_report() {
     let Some(it) = Reporting::new("a_freeze_ended_from_outside_is_in_the_next_starts_report", true) else { return };
-    let frozen = it.run.launch(&[
-        ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()),
-        ("SOFTPRESENTER_SLOW_DRAWING", "10000"),
-    ]);
+    let frozen = it
+        .run
+        .launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_SLOW_DRAWING", "10000")]);
     // Killed while a drawing holds the window: the mark is there from the freeze's third second.
     it.wait("the freeze is on disk", || {
         it.this_run.join("frozen").exists()
