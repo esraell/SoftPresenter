@@ -257,7 +257,9 @@ pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do 
         Here::Item(song) if situation.words_cleared => song.min(item),
         _ => item,
     };
-    match step(&Situation { here: Here::Item(from), at_end: true, at_start: true, ..*situation }, forward) {
+    // The open item is up already, so it must not lead here either, or it would be started again.
+    let on = Situation { open: None, here: Here::Item(from), at_end: true, at_start: true, ..*situation };
+    match step(&on, forward) {
         Do::Stay(End::ContinuousOff { .. }) => Do::Stay(End::ContinuousOffMedia),
         decided => decided,
     }
