@@ -10219,6 +10219,36 @@ fn a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// With a passage a phone put on screen, `next` says the next verse, though the playlist has the
+/// same passage and another item is open; at its end the item open; and, when the item open is that
+/// same passage, the item after it.
+#[test]
+fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
+    let Some(run) = Run::new("a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    phone.send(&["bible", "Psalm 117", "--show"]);
+    copy.assert_live("Psalms 117:1-2", 1);
+    assert_eq!(phone.parts["live"]["live_item"], Value::Null, "it is no item of the playlist");
+    assert_eq!(phone.next_as_said()["title"], "Psalms 117:1-2");
+    copy.assert_live("Psalms 117:1-2", 2);
+    assert_eq!(phone.next_as_said()["words"], "Alpha one", "the item open, not the one after the playlist's copy");
+    copy.assert_live("Alpha", 1);
+
+    copy.ok(&["playlist", "go", "2"]);
+    phone.send(&["bible", "Psalm 117:2", "--show"]);
+    phone.until("the passage taken as the item open", |parts| parts["live"]["live_item"] == 2);
+    copy.assert_live("Psalms 117:1-2", 2);
+    let next = phone.next_as_said();
+    assert!(next["title"].as_str().is_some_and(|title| title.starts_with("John 3:16")), "the item after it: {next}");
+    assert_eq!(copy.status()["live"]["item"], 3);
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
