@@ -231,6 +231,37 @@
       if (was && was !== 'remote' && q(`[data-a="phTab:${was}"]`)) click(`phTab:${was}`); await wait();
     }
   });
+  await run('The phone: the Bible looks up with bible text, and only Show puts it on screen', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    // The stand-in has no Bible: bible text is answered here as the app answers it (docs/cli.md), John 3:16-17 in two translations.
+    const orig = window.remoteSend, verse = (v, de, en) => ({ group: `John 3:${v}`, slide: v - 15, words: `${de} / ${en} / John 3:${v}` });
+    window.remoteSend = (args, quiet) => args[0] === 'bible' && args[1] === 'text' ? (REMOTE.sent.push(args), Promise.resolve({ ok: true, text: '', data: { bibles: ['lut1912', 'kjv'], passage: args[2],
+      slides: [verse(16, 'Also hat Gott die Welt geliebt', 'For God so loved the world'), verse(17, 'Denn Gott hat seinen Sohn nicht gesandt', 'For God sent not his Son')] } })) : orig(args, quiet);
+    try {
+      const shows = i => sentSince(i).filter(x => /--show/.test(x)), i = REMOTE.sent.length;
+      click('phTab:playlist'); await wait();
+      ok('Service has a key with the word Bible', !!q('.ph-svc [data-a="phBible"]') && q('.ph-svc [data-a="phBible"]').offsetParent !== null && /Bible/.test(q('.ph-svc [data-a="phBible"]').textContent));
+      click('.ph-svc [data-a="phBible"]'); await wait();
+      ok('opening it sends nothing', sentSince(i).length === 0 && !!q('#phBRef'));
+      const box = q('#phBRef'); box.value = 'Johannes 3,16-17'; box.dispatchEvent(new Event('input', { bubbles: true })); await wait();
+      ok('typing sends nothing', sentSince(i).length === 0);
+      click('#phBible [data-a="phBLook"]'); await wait(60);
+      ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17');
+      ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also hat Gott/.test(q('#phBible').textContent) && /For God so loved/.test(q('#phBible').textContent));
+      q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); click('#phBible .ph-b-v'); await wait();
+      ok('scrolling and tapping a verse send no --show', shows(i).length === 0);
+      const j = REMOTE.sent.length; click('#phBible [data-a="phBShow"]'); await wait();
+      ok('Show sends the passage with --show, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show');
+      // the app says the passage is on (as it would after Show): Next and Prev go on through it, aimed at no song of the playlist
+      const P = window.REMOTE_FIXTURE.snapshot.parts, verseOn = n => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...P.live, live_item: null, live: { ...P.live.live, id: null, item: null, song: 'Johannes 3,16-17', kind: 'passage', number: null, slide: n, slides: 2, words: 'Also hat Gott die Welt geliebt' } } } });
+      verseOn(1); await wait();
+      const k = REMOTE.sent.length; click('step:1'); await wait(20); verseOn(2); await wait(600); click('step:-1'); await wait(20); verseOn(1); await wait(600);
+      ok('Next and Prev after it send next and previous, never a song or an item', sentSince(k).join('|') === 'next|previous');
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: P.live } }); await wait();
+      click('#phBible [data-a="phBBack"]'); await wait();
+      ok('the passage is kept under Looked up', /Johannes 3,16-17/.test(q('#phBible .ph-b-recent').textContent) && shows(k).length === 0);
+    } finally { window.remoteSend = orig; click('phTab:remote'); await wait(); }
+  });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],

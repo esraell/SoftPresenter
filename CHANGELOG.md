@@ -5,6 +5,10 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
+### New
+
+- **The Bible on a phone.** On the Remote Control page on a phone, Service has a Bible key: type a passage in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16), read its verses in the translations chosen at the computer, and tap Show to put it on screen. Nothing reaches the screens before Show, the Bible page at the computer is left as it is while you look, and Next and Prev then go verse by verse.
+
 ### Better
 
 - **A phone held sideways.** On the Remote Control page, a phone turned sideways keeps the phone view, also when it is wider than 720 px (most phones are), instead of getting the computer layout with Prev and Next below the edge of the screen. Sideways, the tabs, Prev and Next share one row along the bottom, so they are always on the screen, and on Remote what is on screen sits beside the big Next pad. Turning the phone keeps the tab and sends nothing. Tablets are unchanged.

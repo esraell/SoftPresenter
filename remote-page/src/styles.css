@@ -3934,6 +3934,16 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-v span { font: 500 16px/1.4 var(--font); }
   body.ph2 .ph-b-v.live { background: rgba(255, 75, 20, .22); box-shadow: inset 0 0 0 2px var(--hot); } body.ph2 .ph-b-v.live i { color: var(--hot); }
   body.ph2 .ph-b-range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  /* PROPOSED, 21 December: the Bible on the remote page (main.js, phBibleRemoteDraw). The verses are read, not keys: Show is. */
+  body.ph2 .ph-b-v-read span.rm-content { display: grid; gap: 6px; }
+  body.ph2 .ph-b-v-read .ph-b-line { font: 500 16px/1.4 var(--font); overflow-wrap: anywhere; }
+  body.ph2 .ph-b-v-read .ph-b-line + .ph-b-line { color: var(--dim); }
+  body.ph2 .ph-b-note, body.ph2 .ph-b-why { margin: 4px 2px; font: 500 15px/1.4 var(--font); color: var(--dim); }
+  body.ph2 .ph-b-why { color: var(--ink); }
+  body.ph2 .ph-b-recent { display: grid; gap: 6px; } body.ph2 .ph-b-recent .cap { margin: 6px 2px 0; }
+  body.ph2 .ph-b-up span { overflow-wrap: anywhere; text-align: right; }
+  body.ph2 .ph-b-show { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); box-shadow: 0 -10px 20px rgba(0,0,0,.6); }
+  body.ph2 .ph-b-show b { font: 800 20px/1 var(--font); } body.ph2 .ph-b-show span { min-width: 0; font: 600 15px/1.2 var(--font); overflow-wrap: anywhere; }
 }
 @media (max-width: 720px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-width: 500px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body.ph2 .ph-ed-row button span { font: 700 20px/1 var(--font); }
@@ -4022,7 +4032,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
   /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
      "done at the computer". Each comes back when the app has its command. */
-  body.ph2.ph-app .ph-svc [data-a="phBible"], body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
 
