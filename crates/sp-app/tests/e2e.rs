@@ -1021,6 +1021,8 @@ fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_tak
         [("", true, true), ("", false, false), ("unfinished 2\nsoftware\n", true, false)]
     {
         crashed_after(lines);
+        // Software graphics that got the start before through left theirs.
+        let _ = std::fs::remove_file(&worked);
         if worked_before {
             std::fs::write(&worked, "").expect("the note that they worked");
         }
