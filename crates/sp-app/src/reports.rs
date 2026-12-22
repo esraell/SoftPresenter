@@ -416,8 +416,9 @@ pub fn standing() -> Option<Standing> {
 /// up unless it has been handed to the system. The `keeper` then keeps the choice and deletes what waited,
 /// and is waited for a moment (`KEEP_WAIT`).
 ///
-/// Two limits, known and left: ending the app by force during a save slower than that moment loses
-/// the choice. And where the lock that keeps the app to one copy can't be had and two run on one
+/// Three limits, known and left: ending the app by force during a save slower than that moment loses
+/// the choice. A new number that can't be saved is used in this run, and the old one is back at the
+/// next start (the person is told). And where the lock that keeps the app to one copy can't be had and two run on one
 /// folder, Off in one doesn't stop the other, whose next change is saved over it.
 pub fn set_enabled(enabled: bool) {
     if let Some(shared) = SHARED.get() {
@@ -525,7 +526,9 @@ fn keep(shared: &Shared) -> u64 {
     let delete = || !clear || clear_waiting(&shared.folder);
     // Ended between the two: Off is on disk already, and the next start deletes the rest. A new
     // number, or On, is kept only once nothing old is left: until then the old settings stay on disk
-    // with what was made under them, or the next start would send that under the new ones.
+    // with what was made under them, or the next start would send that under the new ones. If the app
+    // ends before then, the next start has the old number and its own reports, and may send them
+    // under it; the person was told that the change isn't saved.
     let (written, deleted) = if saved.enabled == Some(false) {
         let written = write_saved(&shared.folder, &saved);
         (written, delete())
@@ -1005,8 +1008,8 @@ impl Reporter {
         if !may && (first || was) {
             let files = self.shared.files();
             let deleted = clear_waiting(&self.shared.folder);
-            drop(files);
-            // The keeper tries again, and nothing is sent until it is gone, should they go on.
+            // The keeper tries again, and nothing is sent until it is gone, should they go on. Set
+            // with the files still held, or a try that began in between would think it done.
             if !deleted {
                 let mut state = lock(&self.shared);
                 state.clear = true;
@@ -1014,6 +1017,7 @@ impl Reporter {
                 drop(state);
                 self.shared.wake.notify_all();
             }
+            drop(files);
         }
         let mut facts = facts.unwrap_or_default();
         if active {
