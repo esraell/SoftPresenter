@@ -4393,6 +4393,90 @@ fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_pas
     copy.quit().assert_clean(&run);
 }
 
+/// Next and Previous never stick on a missing picture or video opened in a playlist: they go on
+/// in the song on screen, from sp, a phone's page and the operator's window (its menu's Next
+/// Slide does what the Space and arrow keys do), as the "Next:" line says. Next by itself goes
+/// from a song to the next one, past them. One that is there is still started.
+#[test]
+fn next_and_previous_go_past_an_open_picture_or_video_that_is_missing_and_start_one_that_is_there() {
+    let name = "next_and_previous_go_past_an_open_picture_or_video_that_is_missing_and_start_one_that_is_there";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let copy = run.start(&[]);
+    for song in ["Alpha", "Beta"] {
+        copy.ok(&["song", "new", song, "--words", "Line one\n\nLine two\n\nLine three"]);
+    }
+    let [here, gone] = ["Here.png", "Gone.png"].map(|name| run.file(name));
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    for picture in [&here, &gone] {
+        write_png(picture, [200, 40, 30]);
+    }
+    for file in [&gone, &video, &here] {
+        copy.ok(&["media", "add", &file.to_string_lossy()]);
+        copy.ok(&["playlist", "media", &file.file_name().expect("a name").to_string_lossy()]);
+    }
+    copy.ok(&["playlist", "add", "Beta"]);
+    copy.quit().assert_clean(&run);
+    for file in [&gone, &video] {
+        std::fs::remove_file(file).expect("the file goes");
+    }
+    let copy = run.start(&[]);
+    wait_until(&run, "the two files found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let up = || {
+        let live = copy.status()["live"].clone();
+        (live["song"].as_str().unwrap_or_default().to_owned(), live["slide"].as_u64().unwrap_or_default())
+    };
+    let at = |song: &str, slide| (song.to_owned(), slide);
+    let mut id = 0;
+    for (item, what) in [("2", "the missing picture"), ("3", "the missing video")] {
+        for by in ["sp", "the window", "a page"] {
+            copy.ok(&["playlist", "go", "1", "1"]);
+            copy.ok(&["playlist", "go", item]);
+            let said = copy.ok(&["status"]).text;
+            assert!(said.contains("Next: Verse 2") || said.contains("Next: slide 2"), "with {what} open: {said}");
+            for (word, menu, slide) in
+                [("next", "NextSlide", 2), ("next", "NextSlide", 3), ("previous", "PreviousSlide", 2)]
+            {
+                match by {
+                    "sp" => drop(copy.ok(&[word])),
+                    "the window" => drop(copy.ok(&["menu", menu])),
+                    _ => {
+                        id += 1;
+                        let said = page.command(&mut socket, id, &[word, "--aim", item]);
+                        assert_eq!(said["ok"], true, "{said}");
+                    }
+                }
+                assert_eq!(up(), at("Alpha", slide), "{word} from {by} with {what} open");
+            }
+        }
+    }
+    // Next from the end of a song goes on into the next one by itself, never onto one of them.
+    copy.ok(&["playlist", "go", "1", "3"]);
+    copy.ok(&["menu", "Continuous"]);
+    copy.ok(&["next"]);
+    assert_eq!(up(), at("Beta", 1), "Next with Continuous on");
+    copy.ok(&["menu", "Continuous"]);
+    // One that is there is started, though the song has more slides.
+    for by in ["sp", "the window", "a page"] {
+        copy.ok(&["playlist", "go", "1", "1"]);
+        copy.ok(&["clear", "media"]);
+        assert_eq!(copy.status()["media"], Value::Null);
+        copy.ok(&["playlist", "go", "4"]);
+        assert!(copy.ok(&["status"]).text.contains("Next: Here.png"), "the line says the picture");
+        match by {
+            "sp" => drop(copy.ok(&["next"])),
+            "the window" => drop(copy.ok(&["menu", "NextSlide"])),
+            _ => assert_eq!(page.command(&mut socket, 90, &["next", "--aim", "4"])["ok"], true),
+        }
+        assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the
