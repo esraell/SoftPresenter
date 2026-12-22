@@ -1853,6 +1853,31 @@ fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
     quitted.assert_clean(&run);
 }
 
+/// The start that crashed on 18 December 2026, as its three reports tell it: the window's thread
+/// asked for the OpenGL context to make its thumbnails' painter, waited its second in vain and
+/// panicked, waited another second in vain to let go of what it had made and panicked again, and
+/// the program ended, 4 s after it began. So the screens' thread held the context for more than a
+/// second twice over: here its first two compute pipelines take 2.5 s each. The start must be
+/// 5 s longer and nothing else: no thread asks for the context meanwhile, and nothing panics.
+#[cfg(windows)]
+#[test]
+fn the_opengl_start_that_crashed_on_18_december_only_takes_longer() {
+    let name = "the_opengl_start_that_crashed_on_18_december_only_takes_longer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "2500:2@output")]) else {
+        return;
+    };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "2500");
+    let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
+    assert_eq!((held.len(), screens), (2, 2), "the context was held twice, by the screens: {held:#?}{}", run.context());
+    let waited = painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    assert!(waited >= 5.0, "the window's thread waited out both holds before it asked for the context: {waited} s");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
 /// The same driver with the two painters made at the same moment, as before (testing aid:
 /// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines of the painters 1.5 s each,
 /// on both threads: each thread waits for the other's holds, longer than a second but under the
