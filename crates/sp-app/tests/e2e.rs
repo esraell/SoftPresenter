@@ -4393,6 +4393,72 @@ fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_pas
     copy.quit().assert_clean(&run);
 }
 
+/// The same of a playlist that isn't in front, with a reference begun at the computer, so it isn't
+/// opened there: what is missing, or has nothing to play, is refused with why, not said to show, and
+/// nothing on the screens or in the window changes. One that is there plays.
+#[test]
+fn a_missing_picture_of_a_playlist_not_in_front_is_refused_too() {
+    let Some(run) = Run::new("a_missing_picture_of_a_playlist_not_in_front_is_refused_too") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two"]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    let pictures = ["Here.png", "Gone.png", "Plain.png"].map(|name| run.file(name));
+    for picture in &pictures {
+        write_png(picture, [200, 40, 30]);
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    for (name, holds) in [("Loop", &["Here.png", "Gone.png"][..]), ("Lost", &["Plain.png"])] {
+        copy.ok(&["media-playlist", "new", name]);
+        copy.ok(&[&["media-playlist", "add"], holds, &["to", name]].concat());
+    }
+    copy.ok(&["media-playlist", "new", "Empty"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "media-playlist", "Loop"]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for picture in ["Gone.png", "Here.png", "Plain.png"] {
+        copy.ok(&["playlist", "media", picture]);
+    }
+    for name in ["Lost", "Empty"] {
+        copy.ok(&["playlist", "media-playlist", name]);
+    }
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.quit().assert_clean(&run);
+    for picture in &pictures[1..] {
+        std::fs::remove_file(picture).expect("the picture goes");
+    }
+    let copy = run.start(&[("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    wait_until(&run, "the two pictures found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["announce", "Notices"]);
+    // The reference is begun for a minute from here.
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    let up = || {
+        let status = copy.status();
+        ["live", "announcements", "media", "playlist"].map(|part| status[part].clone())
+    };
+    let before = up();
+    assert_eq!((&before[0]["slide"], &before[1], &before[2]), (&1.into(), &"Notices, slide 1".into(), &Value::Null));
+    let (missing, empty) = ("isn't on this computer", "nothing in it to play");
+    for (item, why) in [("1", missing), ("3", missing), ("4", empty), ("5", empty)] {
+        copy.refused(&["playlist", "go", item, "1", "in", "Sunday"], why);
+        assert_eq!(up(), before, "playlist go {item} 1 in Sunday");
+    }
+    let said = copy.ok(&["playlist", "go", "2", "1", "in", "Sunday"]).text;
+    let not_opened = "Not opened: a reference is being typed on the Bible page at the computer (ps 11).";
+    assert_eq!(said, format!("Playing Here.png on the Announcements layer. {not_opened}"));
+    let after = up();
+    assert_eq!(after[1], "Loop (Here.png)");
+    assert_eq!([&after[0], &after[2], &after[3]], [&before[0], &before[2], &before[3]]);
+    copy.quit().assert_clean(&run);
+}
+
 /// Next and Previous with a missing picture or video open, or a media playlist whose files are all
 /// missing, from sp, a phone's page and the
 /// operator's window (its menu's Next Slide does what the Space and arrow keys do): they go on in
@@ -11882,59 +11948,35 @@ fn a_timed_slide_of_a_commands_song_leaves_the_item_opened_since() {
     copy.quit().assert_clean(&run);
 }
 
-/// A macro asked for just as a chain of slides setting each other going is stopped is dropped with
-/// the chain, and its answer says so: only the macros that ran are said to have.
+/// What a command asks for just as a chain of slides setting each other going is stopped is dropped
+/// with the chain, and the answer says so: a macro, a message, a prop and a timer. (The chain's limit
+/// is 0 here, so each of them meets it.)
 #[test]
-fn a_macro_dropped_with_a_chain_of_slides_is_not_said_to_have_run() {
-    let Some(run) = Run::new("a_macro_dropped_with_a_chain_of_slides_is_not_said_to_have_run") else { return };
-    let copy = run.start(&[]);
-    for (title, other) in [("Alpha", "Beta"), ("Beta", "Alpha")] {
-        copy.ok(&["song", "new", title, "--words", &format!("{title} one\n\n{title} two")]);
-        copy.ok(&["macro", "new", &format!("To {other}")]);
-    }
-    for (title, other) in [("Alpha", "Beta"), ("Beta", "Alpha")] {
-        copy.ok(&["macro", "add", &format!("To {other}"), "song", other]);
-        copy.ok(&["slide", "macro", title, "1", &format!("To {other}")]);
-    }
+fn what_is_dropped_with_a_chain_of_slides_is_not_said_to_be_done() {
+    let Some(run) = Run::new("what_is_dropped_with_a_chain_of_slides_is_not_said_to_be_done") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_CHAIN_LIMIT", "0")]);
     copy.ok(&["timer", "new", "Walk", "countdown", "5:00"]);
-    copy.ok(&["macro", "new", "Walk"]);
-    copy.ok(&["macro", "add", "Walk", "start", "timer", "Walk"]);
-    // A chain is over in a few turns of the app's loop, so it is set going again until a macro
-    // has met one at its limit: then more than the chain's own action is left undone.
-    let dropped = || {
-        let log = run.log();
-        let chains = log.lines().filter(|line| line.contains("stopped a chain of slides"));
-        chains.filter(|line| !line.contains("; 1 left undone")).count()
-    };
-    let over = std::sync::atomic::AtomicBool::new(false);
-    let refused = std::thread::scope(|scope| {
-        let asking: Vec<_> = (0..6)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut refused = 0;
-                    while !over.load(Ordering::Relaxed) {
-                        let reply = copy.sp(&["macro", "run", "Walk"]);
-                        if !reply.ok {
-                            assert!(reply.text.contains("The macro Walk didn't run."), "{}", reply.text);
-                            refused += 1;
-                        }
-                    }
-                    refused
-                })
-            })
-            .collect();
-        let began = Instant::now();
-        while dropped() == 0 && began.elapsed() < Duration::from_secs(60) {
-            copy.sp(&["go", "Alpha", "2"]);
-            copy.sp(&["go", "Alpha", "1"]);
-            // Over before the next is begun, so a chain only ever has one action of its own waiting.
-            std::thread::sleep(Duration::from_millis(400));
-        }
-        over.store(true, Ordering::Relaxed);
-        asking.into_iter().map(|asking| asking.join().expect("the macros asked for")).sum::<usize>()
-    });
-    assert!(dropped() > 0, "no macro met a chain at its limit{}", run.context());
-    assert_eq!(refused, dropped(), "each one dropped is said to be{}", run.context());
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "start", "timer", "Walk"]);
+    copy.ok(&["message", "new", "Parking", "Move the blue car"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    let stopped = || run.log().matches("stopped a chain of slides").count();
+    assert_eq!(stopped(), 0);
+    let why = "Slides were setting each other going, and were stopped just then; try again.";
+    for (dropped, (args, said)) in [
+        (&["macro", "run", "Opening"][..], "The macro Opening didn't run."),
+        (&["message", "show", "Parking"], "Not done."),
+        (&["prop", "show", "Banner"], "Not done."),
+        (&["prop", "hide", "Banner"], "Not done."),
+        (&["timer", "start", "Walk"], "Not done."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        copy.refused(args, &format!("{said} {why}"));
+        assert_eq!(stopped(), dropped + 1, "{args:?} was dropped{}", run.context());
+    }
+    assert!(!timer_runs(&copy.status(), "Walk"), "{}", copy.status());
     copy.quit().assert_clean(&run);
 }
 

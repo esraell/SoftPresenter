@@ -88,6 +88,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_STATUS_WINDOW=1` | In a test copy, `status` over the socket says under `window` what the operator's window has open and holds unfinished (the view, the playlist and its open item, the song, the Bible page, the editor's draft, the words in Edit Words), to compare it before and after a command, and whether the window has drawn what is on screen now (`drawn`) |
 | `SOFTPRESENTER_REFERENCE_TYPED=<text>` | In a test copy, `bible REFERENCE` leaves this in the Bible page's field, as if the next reference had been begun there |
 | `SOFTPRESENTER_OPEN_ITEM=<n>` | Open the nth item of the playlist in front, as a click does |
+| `SOFTPRESENTER_CHAIN_LIMIT=<n>` | In a test copy, stop a chain of slides setting each other going after `n` slides instead of 3. With `0` every macro, message, prop or timer asked for is dropped, as one that meets a chain at its limit is |
 | `SOFTPRESENTER_OPEN_ITEM_WHEN=<file>` | In a test copy, once the file is there, open the item of the playlist in front whose place (from 0) it holds, as a click on its row does, and take the file away |
 | `SOFTPRESENTER_PICK=songs:0,2` | Pick out songs, media items (`media:0,1`) or the playlist's items (`items:1,3`) by place, as Command-clicks do |
 | `SOFTPRESENTER_DROP=<files>` | Drop files on the window (several separated as in PATH), as dragging from the Finder does |

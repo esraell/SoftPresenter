@@ -7372,7 +7372,10 @@ impl App {
         if actions.is_empty() {
             return true;
         }
-        if depth >= MAX_ACTION_CHAIN {
+        // Testing aid: SOFTPRESENTER_CHAIN_LIMIT=<n> stops a chain after that many slides (0: whatever
+        // is asked for is dropped, as what meets a chain at its limit is).
+        let limit = testing_aids::var("SOFTPRESENTER_CHAIN_LIMIT").and_then(|limit| limit.parse().ok());
+        if depth >= limit.unwrap_or(MAX_ACTION_CHAIN) {
             // Said once for the chain: what waited is dropped here, and nothing follows it.
             applog::event("actions", &macros::chain_stopped(depth, actions.len()));
             return false;

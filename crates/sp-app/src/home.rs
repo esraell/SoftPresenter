@@ -3040,9 +3040,10 @@ impl HomeState {
         self.up_by_command = Some(presentation);
     }
 
-    /// The operator opens an item in the window: Next goes by it again. A command's song still on
-    /// screen stays a command's, so one of its slides going on by itself doesn't take the window
-    /// off the item just opened.
+    /// The operator opens an item in the window, or clicks a picture or media playlist's tile there
+    /// (which shows it too, on a layer of its own, under the words): Next goes by that item again. A
+    /// command's slide still up stays a command's, so its song going on by itself doesn't take the
+    /// window off the item.
     pub fn opened_here(&mut self) {
         self.shown_by_command = None;
     }
