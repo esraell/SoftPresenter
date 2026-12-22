@@ -7428,7 +7428,9 @@ fn a_question_about_a_songs_file_goes_when_the_song_does() {
         copy.ok(&["go", title]);
         let was = std::fs::read_to_string(file).expect("the song's file");
         std::fs::write(file, was.replace(words, "Words from elsewhere")).expect("changed outside");
-        wait_until(&run, "the question", Duration::from_secs(20), asked);
+        // Its file is looked at when it is opened: on screen, it is asked about, not read again.
+        copy.ok(&["select", title]);
+        assert!(asked(), "nothing is asked about {title}: {}", copy.ok(&["notices"]).text);
         copy.ok(remove);
         assert!(copy.status()["live"].is_null(), "{title} came off");
         assert!(!asked(), "the question about {title} is still there: {}", copy.ok(&["notices"]).text);
