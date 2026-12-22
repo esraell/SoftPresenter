@@ -11409,6 +11409,126 @@ fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_wind
     copy.wait_for_quit(QUIT_WITHIN);
 }
 
+/// The commands that put a song on screen leave the window exactly as it was, from a phone and from
+/// `sp`, in each view: its playlist and open item, the song chosen, the Bible page and the reference
+/// begun there, the slide open in the editor with its change, and the words typed in Edit Words.
+#[test]
+fn a_song_shown_by_a_command_changes_nothing_in_the_window() {
+    let Some(run) = Run::new("a_song_shown_by_a_command_changes_nothing_in_the_window") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    copy.ok(&["macro", "new", "To Beta"]);
+    copy.ok(&["macro", "add", "To Beta", "song", "Beta"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    for view in ["service", "bible", "edit", "words"] {
+        match view {
+            "edit" => {
+                copy.ok(&["view", "service"]);
+                copy.ok(&["menu", "EditView"]);
+                wait_until(&run, "the Edit view", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"].as_str().is_some_and(|said| said.contains("Alpha one"))
+                });
+                let before = settled_window(&copy);
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                wait_until(&run, "the slide being edited changed", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"] != before["editor"]
+                });
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled_window(&copy);
+        for (args, song, slide) in [
+            (&["go", "Beta"][..], "Beta", 1),
+            (&["go", "Delta", "2"], "Delta", 2),
+            (&["group", "verse 1"], "Delta", 1),
+            (&["group", "verse 2", "in", "Beta"], "Beta", 2),
+            // A group's letter in a song that isn't the one on screen.
+            (&["group", "a", "in", "Delta"], "Delta", 1),
+            (&["macro", "run", "To Beta"], "Beta", 1),
+            (&["next"], "Beta", 2),
+            (&["previous"], "Beta", 1),
+            (&["last"], "Beta", 2),
+            (&["first"], "Beta", 1),
+        ] {
+            for phone in [true, false] {
+                // `next` and `previous` step on from the call before: once each.
+                if !phone && matches!(args[0], "next" | "previous") {
+                    continue;
+                }
+                if phone {
+                    id += 1;
+                    let reply = page.command(&mut socket, id, args);
+                    assert_eq!(reply["ok"], true, "{view}: {args:?}: {reply}");
+                } else {
+                    copy.ok(args);
+                }
+                copy.assert_live(song, slide);
+                assert_eq!(settled_window(&copy), before, "{view}, from a phone {phone}: the window after {args:?}");
+            }
+        }
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
+}
+
+/// Next after a song a command put on screen: on in that song and, with Continuous on, into the
+/// item after it in the playlist, the window's own open item staying open; after a song of the
+/// library, the window's open item starts. An item opened in the window since is what comes next.
+#[test]
+fn next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window() {
+    let Some(run) = Run::new("next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    let step = |word: &str, song: &str, slide: u64, open: u64| {
+        copy.ok(&[word]);
+        copy.assert_live(song, slide);
+        // The left column follows the window's song as it is next drawn.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(copy.status()["playlist"]["item"], open, "the open item after {word} to {song} {slide}");
+    };
+    copy.ok(&["continuous", "off"]);
+    copy.ok(&["go", "Beta", "1"]);
+    assert_eq!(copy.status()["live"]["item"], 3);
+    step("next", "Beta", 2, 1);
+    // At the end of the playlist it stays, and never goes to the item open in the window.
+    step("next", "Beta", 2, 1);
+    step("previous", "Beta", 1, 1);
+    copy.ok(&["playlist", "go", "Beta"]);
+    copy.ok(&["go", "Alpha", "2"]);
+    step("next", "Alpha", 2, 3);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["next"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &3.into()), "{status}");
+    step("next", "Beta", 1, 3);
+    // A song of the library, then the item open.
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Delta", "1"]);
+    assert!(copy.status()["live"]["item"].is_null());
+    step("next", "Delta", 2, 1);
+    step("next", "Alpha", 1, 1);
+    // Another item opened while the song is on screen: it is what Next starts.
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["playlist", "go", "Beta"]);
+    step("next", "Beta", 1, 3);
+    copy.quit().assert_clean(&run);
+}
+
 /// The one exception: the item open is that same passage. It is taken as the playlist's copy, so
 /// at its end Next never shows the reading again: it goes on into the item after it with
 /// Continuous on, and stays with it off.

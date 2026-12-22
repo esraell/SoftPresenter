@@ -504,9 +504,10 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
-    /// A song has been chosen since a command last put a passage on screen, so the first and last
-    /// slide are that song's again (`end_command`).
-    pub chosen_since_reading: bool,
+    /// What a command last put on screen (`go SONG`, `group`, a macro's Song step, `bible
+    /// REFERENCE --show`), until a song is chosen in the window. The window stays on what it has
+    /// open; Next and Previous, the first and the last slide go by this ([`FromCommand`]).
+    pub shown_by_command: Option<FromCommand>,
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
@@ -2323,6 +2324,17 @@ pub fn a_bible_slide_is_open(remote: bool) -> String {
     })
 }
 
+/// What a command put on screen, the window staying on what it has open
+/// ([`HomeState::shown_by_command`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FromCommand {
+    /// The song's, or the passage's, place among the show's presentations.
+    pub presentation: usize,
+    /// The playlist's item open in the window then, by its `uid`: once the operator opens another,
+    /// that one is what Next goes on to.
+    pub open: Option<sp_model::Uuid>,
+}
+
 /// The Theme Editor's working copy of a theme.
 #[derive(Clone, Debug)]
 pub struct ThemeEdit {
@@ -2634,7 +2646,7 @@ impl Default for HomeState {
             list_kind: crate::kept::ListKind::All,
             live_row_seen: None,
             live_item: None,
-            chosen_since_reading: false,
+            shown_by_command: None,
             song_report_from: None,
             song_report_sheet: None,
             song_report_save: None,
@@ -2922,16 +2934,39 @@ impl HomeState {
         self.services.chosen.filter(|_| self.playlist_open)
     }
 
+    /// The open item's `uid`, while the left column lists the playlist in front.
+    fn open_uid(&self) -> Option<sp_model::Uuid> {
+        self.open_item().and_then(|at| self.services.front().uids().get(at).copied())
+    }
+
+    /// A command puts a slide of this presentation on screen: the window stays on what it has
+    /// open, and the keys that run the show go on from the slide ([`HomeState::command_leads`]).
+    pub fn show_by_command(&mut self, presentation: usize) {
+        self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid() });
+    }
+
+    /// Whether Next and Previous go on from this presentation, on screen or last there, as though
+    /// its item of the playlist were the one open: a command put it up, and the operator has
+    /// chosen no song and opened no other item since.
+    pub fn command_leads(&self, presentation: usize) -> bool {
+        self.shown_by_command.is_some_and(|by| by.presentation == presentation && by.open == self.open_uid())
+    }
+
     /// What Home and End, `first` and `last` do: the song chosen's first or last slide, or, while a
-    /// passage a command put up is on screen and no song has been chosen since, the passage's.
+    /// passage or song a command put up is on screen and no song has been chosen since, that one's
+    /// (a song's once it is cleared too).
     pub fn end_command(&self, show: &Show, last: bool) -> Command {
+        let cleared = || show.cursor().filter(|at| !self.bible.for_commands(at.presentation));
         show.live()
-            .map(|live| live.presentation)
-            .filter(|at| self.bible.for_commands(*at) && !self.chosen_since_reading)
+            .or_else(cleared)
+            .map(|at| at.presentation)
+            .filter(|at| self.shown_by_command.is_some_and(|by| by.presentation == *at))
             .and_then(|presentation| {
-                let slides = show.presentations().get(presentation)?.slide_count();
-                let slide = if last { slides.checked_sub(1)? } else { 0 };
-                Some(Command::GoTo(SlideRef { presentation, slide }))
+                let song = show.presentations().get(presentation)?;
+                let order = song.order();
+                let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
+                let step = if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }?;
+                Some(Command::GoToStep { presentation, step })
             })
             .unwrap_or(if last { Command::Last } else { Command::First })
     }

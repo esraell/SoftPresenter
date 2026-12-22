@@ -522,10 +522,8 @@ fn action_commands(show: &Show, state: &home::HomeState, action: &sp_model::Show
                 song.order().into_iter().find(|slide| song.slide(*slide).is_some_and(|(_, s)| s.enabled))
             });
             Some(match (at, first) {
-                (Some(at), Some(slide)) => {
-                    vec![Command::Select(at), Command::GoTo(sp_engine::SlideRef { presentation: at, slide })]
-                }
-                (Some(at), None) => vec![Command::Select(at)],
+                // The song chosen in the window stays: only what is on screen changes.
+                (Some(at), Some(slide)) => vec![Command::GoTo(sp_engine::SlideRef { presentation: at, slide })],
                 _ => Vec::new(),
             })
         }
@@ -2451,7 +2449,7 @@ fn place_for_a_command(
     let made = state.bible.passage_for_a_command(reference, &in_use)?;
     let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
     state.place_taken(first.presentation);
-    state.chosen_since_reading = false;
+    state.show_by_command(first.presentation);
     place_passage(show, first.presentation, passage, None);
     Ok(first)
 }
@@ -3627,6 +3625,7 @@ struct NextLineAt {
     playlist: usize,
     chosen: Option<usize>,
     live_item: Option<usize>,
+    by_command: Option<home::FromCommand>,
     continuous: bool,
     keys: usize,
     media: usize,
@@ -3686,6 +3685,7 @@ impl NextLineAt {
             playlist: state.services.current,
             chosen: state.services.chosen,
             live_item: state.live_item,
+            by_command: state.shown_by_command,
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
@@ -4673,7 +4673,7 @@ impl App {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
             }
             if matches!(command, Command::Select(_)) {
-                running.home_state.chosen_since_reading = true;
+                running.home_state.shown_by_command = None;
             }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
@@ -7289,7 +7289,12 @@ impl App {
         for action in actions {
             let Some(running) = self.running.as_mut() else { break };
             match action_commands(&self.show, &running.home_state, &action) {
-                Some(commands) => self.apply(commands),
+                Some(commands) => {
+                    if let (sp_model::ShowAction::Song { .. }, Some(Command::GoTo(at))) = (&action, commands.first()) {
+                        running.home_state.show_by_command(at.presentation);
+                    }
+                    self.apply(commands);
+                }
                 None => do_state_action(&mut running.home_state, &action, Instant::now()),
             }
         }
@@ -7307,9 +7312,37 @@ impl App {
             return vec![command];
         }
         match self.goes_on_into() {
-            Some((item, stops)) => self.start_commands(item, false, &stops, true).unwrap_or_else(|| vec![command]),
+            Some((item, stops)) => {
+                let beside = self.goes_on_beside_the_window(&stops);
+                let Some(commands) = self.start_commands(item, false, &stops, !beside) else { return vec![command] };
+                if let (true, Some(running)) = (beside, self.running.as_mut())
+                    && let Some(
+                        Command::GoTo(sp_engine::SlideRef { presentation, .. })
+                        | Command::GoToStep { presentation, .. },
+                    ) = commands.first()
+                {
+                    running.home_state.show_by_command(*presentation);
+                }
+                commands
+            }
             None => vec![command],
         }
+    }
+
+    /// The item of the playlist in front that what a command put on screen is from, while Next
+    /// goes on from it as though it were the open one (`HomeState::command_leads`).
+    fn item_a_command_leads_from(&self, stops: &[running::Stop]) -> Option<usize> {
+        let state = &self.running.as_ref()?.home_state;
+        let at = self.show.cursor()?.presentation;
+        let holds = if state.command_leads(at) { self.items_holding(at, stops) } else { Vec::new() };
+        state.item_on_screen(&holds)
+    }
+
+    /// Whether the show goes on from an item a command put on screen while the window has another
+    /// open (or a library): the item Next goes on into isn't opened in the window either.
+    fn goes_on_beside_the_window(&self, stops: &[running::Stop]) -> bool {
+        let open = self.running.as_ref().and_then(|running| running.home_state.open_item());
+        self.item_a_command_leads_from(stops).is_some_and(|item| Some(item) != open)
     }
 
     /// The item of the playlist in front that the show's own Next goes on into with Continuous
@@ -7409,7 +7442,13 @@ impl App {
         let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
         match decided {
             running::Do::Show(command) => self.apply(vec![command]),
-            running::Do::Start { item, last } => self.start_item_as(item, last, aim.is_none())?,
+            running::Do::Start { item, last } => {
+                let beside = aim.is_none() && self.goes_on_beside_the_window(&self.playlist_stops().0);
+                self.start_item_as(item, last, aim.is_none() && !beside)?;
+                if beside && let (Some(live), Some(running)) = (self.show.live(), self.running.as_mut()) {
+                    running.home_state.show_by_command(live.presentation);
+                }
+            }
             running::Do::Say(words) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.refuse(words.clone());
@@ -7439,9 +7478,9 @@ impl App {
         } else if aim.is_none() && state.bible_open {
             state.bible_step(&self.show, forward)
         } else {
-            let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
             let (mut stops, titles) = self.playlist_stops();
+            let open = aim.or_else(|| self.item_a_command_leads_from(&stops)).or_else(|| state.open_item());
             // A passage a command put up is from the open item (or the one aimed at) or from none.
             let reading = self.show.cursor().filter(|at| state.bible.for_commands(at.presentation));
             let here = match reading {
@@ -20381,7 +20420,8 @@ mod tests {
         let go = sp_model::ShowAction::Song { key: "song".to_owned() };
         assert_eq!(
             action_commands(&show, &state, &go),
-            Some(vec![Command::Select(0), Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 })])
+            Some(vec![Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 })]),
+            "put on screen, and no song chosen in the window"
         );
         let gone = sp_model::ShowAction::Song { key: "nowhere".to_owned() };
         assert_eq!(action_commands(&show, &state, &gone), Some(Vec::new()));
@@ -24642,12 +24682,60 @@ mod tests {
             assert_eq!(keyboard.live(), Some((slot, 0)), "bible view {bible_open}");
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((slot, 35)), "bible view {bible_open}");
-            keyboard.state.chosen_since_reading = true;
+            keyboard.state.shown_by_command = None;
             keyboard.press(Key::Named(NamedKey::Home));
             assert_eq!(keyboard.live(), Some((1, 0)), "the song chosen since");
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((1, 2)));
         }
+    }
+
+    /// Home and End are a song's a command put up, on screen or cleared, in its slides that are on,
+    /// until a song is chosen in the window.
+    #[test]
+    fn home_and_end_stay_in_a_song_a_command_put_up() {
+        for cleared in [false, true] {
+            let mut keyboard = Keyboard::new(home::HomeState::default());
+            let mut beta = (*keyboard.show.presentations()[1]).clone();
+            beta.groups[2].slides[0].enabled = false;
+            keyboard.show.replace_presentation(1, Arc::new(beta));
+            for (key, slide) in [(NamedKey::End, 1), (NamedKey::Home, 0)] {
+                keyboard.state.show_by_command(1);
+                keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 1 }));
+                if cleared {
+                    keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+                }
+                keyboard.press(Key::Named(key));
+                assert_eq!(keyboard.live(), Some((1, slide)), "cleared {cleared}: {key:?}");
+            }
+            assert_eq!(keyboard.show.selected(), 0, "the song chosen in the window");
+            keyboard.state.shown_by_command = None;
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((0, 2)), "the song chosen since");
+        }
+    }
+
+    /// What a command put up leads Next only while the window has open what it had then.
+    #[test]
+    fn a_song_a_command_put_up_leads_until_another_item_is_opened() {
+        let mut state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
+        for title in ["Alpha", "Beta", "Alpha"] {
+            state.services.add(crate::service::Item::song(format!("title:{title}"), title.to_owned()));
+        }
+        state.services.chosen = Some(0);
+        assert!(!state.command_leads(1), "nothing was put up");
+        state.show_by_command(1);
+        assert!(state.command_leads(1) && !state.command_leads(0));
+        // The open item moved down by one put in over it is still the same item.
+        state.services.list[0].items.insert(0, crate::service::Item::Header { name: "Opening".to_owned() });
+        state.services.chosen = Some(1);
+        assert!(state.command_leads(1), "the open item only moved");
+        // The same song further down is another item.
+        state.services.chosen = Some(3);
+        assert!(!state.command_leads(1), "another item opened");
+        state.services.chosen = Some(1);
+        state.playlist_open = false;
+        assert!(!state.command_leads(1), "a library listed");
     }
 
     #[test]

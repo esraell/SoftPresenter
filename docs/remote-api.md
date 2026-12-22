@@ -1022,10 +1022,10 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   goes by what is open in its window.
 - While something from outside the playlist is on screen (a verse of the Bible page, a library's
   song) and nothing is lined up, the open item keeps its place in the list but Next is sent with
-  no `--aim`: the computer's own Next. At the end of a library's song that one stays there, but it
-  starts the window's open item, from its first slide, if the window hasn't been drawn since
-  (minimised, say). At the end of a verse it starts that item unless the window's Bible page is
-  open. With an item lined up, Next is aimed at it: the verse goes on,
+  no `--aim`: the computer's own Next. At the end of a library's song a command put up, and at the
+  end of a verse, it starts the window's open item, from its first slide (after a verse, unless the
+  window's Bible page is open). At the end of a library's song shown from the window, which has no
+  item open then, that one stays there. With an item lined up, Next is aimed at it: the verse goes on,
   and that item comes after it. A slide the app refuses changes none of
   this: what was open before the tap is open again.
 - A second Next waits until the first one's change has moved what is on screen (it comes right
@@ -1035,8 +1035,8 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   tab, or drops picks or the cue.
 
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
-`last` on the passage `bible REFERENCE --show` put on screen, until a song is chosen); from a page
-use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
+`last` on what `go SONG`, `group NAME`, a macro's song step or `bible REFERENCE --show` put on
+screen, until a song is chosen in the window); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
 is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the

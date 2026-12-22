@@ -327,12 +327,12 @@ each time with the token the last reply gave.
 
 | Command | Does |
 |---|---|
-| `go SONG [SLIDE]` | Puts a slide on screen (the first if SLIDE is left out), opening the song from the library; SONG may be its stable id (from `songs --json`) |
+| `go SONG [SLIDE]` | Puts a slide of a song of the library on screen (the first if SLIDE is left out); SONG may be its stable id (from `songs --json`). The window stays as it is: its view, its playlist, open item and song, the Bible page and the Edit view. [What Next does then](#next-after-a-command) |
 | `playlist go ITEM [SLIDE] [in PLAYLIST]` | Opens a playlist item as a click does: a song, or a passage on the Bible page, and with SLIDE puts that slide on screen. Continuous then follows the playlist. A picture or video, or a media playlist, has one thing to show: `1` shows it (or plays the media playlist round and round); without it, it is only opened. One of the announcements (what plays or last played on the Announcements layer, what a macro plays there, the Canva Sync playlist's) plays on the Announcements layer, as a click on its tile does: "Playing Bars.mp4 on the Announcements layer." A picture or video that is missing or can't be read, or a media playlist with nothing to play, is refused with `1`, saying why |
 | `next`, `previous` (or `back`), `first`, `last` | As the arrow keys, Home and End; a switched-off slide is passed over and an arrangement is followed. Like the keys, `next` and `previous` act on the open item: with another item of the playlist opened (`sp playlist go ITEM` without a slide, a click on its row), they start it at its first slide, also after a reading from the Bible page or a song from a library has been shown and cleared (while one of those is still on screen, they go on with it and the item opened waits, until `next` at its last slide starts the item opened; `previous` at its first slide stays, and Enter starts the item opened at once). An opened picture or video that is missing or can't be read is gone past while words are on screen, and with none on (or hidden), or at their end, refused, saying why; so is a media playlist with nothing to play, except that the reply is `ok` with why as its text. At the end of a song, with Continuous on, they go on into the next song or Bible passage (or back into the item before); at either end of the playlist, or with Continuous off, the reply starts with why nothing changed, and its `data` is `{"at_end": true}` (the window says nothing then, and a page needn't either). While a slide picked in the window waits for Enter (what the find box or Scripture Lookup opened), they go on with what is on screen, and with nothing on screen they put nothing on and reply "Press Enter to put the picked verse on screen." (or slide) |
 | `next --aim ITEM [--rev REV]`, `previous --aim ITEM [--rev REV]` | Next or Previous as if ITEM (its number, title or `uid` in the playlist in front: a `uid`, from `playlist --json`, names the item exactly wherever it has been moved to, and needs no `--rev`; one no longer there is refused) were the open item and nothing were picked: for a page or script that keeps its own open item, as the remote control page does. An item it starts goes on screen without becoming the window's open item, and the window's picks, chosen song and page stay as they are. With `--rev` (the playlist's `rev` from the remote control state), a playlist changed since is refused: "Sunday has changed since it was last looked at; look again and try once more." |
 | `go --aim ITEM [SLIDE] [--rev REV]` | A slide of that item of the playlist in front on screen (its first without SLIDE; a picture, video or media playlist with `1` or nothing, on the Announcements layer when it is one of the announcements, as with `playlist go`), without opening the item in the window or choosing its song there. A picture or video that is missing or can't be read is refused, saying why, and nothing on the screens changes |
-| `group NAME\|LETTER [in SONG]` | A group's first slide on screen: `group chorus`, `group c`, `group "verse 2"` |
+| `group NAME\|LETTER [in SONG]` | A group's first slide on screen: `group chorus`, `group c`, `group "verse 2"` (in the song on screen without SONG). The window stays as it is, as with `go SONG` |
 | `hotkey KEY` | The slide with that hot key, in the song on screen (or shown) |
 | `select SONG` | Shows a song's slides in the window without putting anything on screen |
 | `continuous on\|off` | Continuous: after a song's last slide, Next goes on to the playlist's next item |
@@ -346,6 +346,14 @@ each time with the token the last reply gave.
 | `stage frame LAYOUT OBJECT x= y= w= h=` | Where one of a stage layout's objects sits, in the stage's pixels (1920 × 1080). OBJECT is its number in `stage objects` or its name |
 | `test bars\|grid\|white\|off` | A test pattern on the audience screens |
 | `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works); words being typed there for that song stay |
+
+<a id="next-after-a-command"></a>
+**Next after `go SONG`, `group` or a macro's song step.** The window stays on what it has open, and
+Next (from anywhere) goes on in the song on screen. A song the playlist in front has is taken as
+that item: with Continuous on, Next goes on from its end into the item after it, and the window's
+open item stays the open one. After a song the playlist doesn't have, Next starts the window's open
+item. Once a song is chosen, or another item opened, in the window, Next goes by that again. `first`
+and `last` are the song's too until then.
 
     $ sp go "River Song"
     On screen: River Song, slide 1 of 3 (Verse 1).

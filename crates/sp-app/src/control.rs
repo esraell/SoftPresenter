@@ -3378,8 +3378,12 @@ impl crate::App {
             Some(number) => return Err(no_such_slide(&song.title, song.slide_count(), &number.to_string())),
             None => song.order().into_iter().find(|s| song.slide(*s).is_some_and(|(_, sl)| sl.enabled)).unwrap_or(0),
         };
-        self.with_state(|state| state.show_from_item(None));
-        self.apply(vec![Command::Select(at), Command::GoTo(SlideRef { presentation: at, slide })]);
+        // The window stays on the song and item it has open.
+        self.with_state(|state| {
+            state.show_from_item(None);
+            state.show_by_command(at);
+        });
+        self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide })]);
         Ok(Reply::done(self.live_words()))
     }
 

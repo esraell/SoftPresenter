@@ -22,6 +22,29 @@ fn on_off(word: Option<&String>) -> Result<bool, String> {
     }
 }
 
+/// The first slide that is on of the group a name typed on the command line means in this song: by
+/// the group's name, else, for one letter, by the group that letter's key goes to (a group named in
+/// the church's own language answers its English key, as with the key itself).
+fn group_slide(song: &sp_model::Presentation, typed: &str) -> Option<usize> {
+    let first = |is_it: &dyn Fn(&str) -> bool| {
+        let mut before = 0;
+        for group in &song.groups {
+            if is_it(&group.name)
+                && let Some(skip) = group.slides.iter().position(|slide| slide.enabled)
+            {
+                return Some(before + skip);
+            }
+            before += group.slides.len();
+        }
+        None
+    };
+    first(&|name| same_name(name, typed)).or_else(|| {
+        let mut letters = typed.trim().chars();
+        let names = letters.next().filter(|_| letters.next().is_none()).map(sp_model::groups_for_key)?;
+        first(&|name| names.contains(&sp_model::group_name_in_english(name).as_str()))
+    })
+}
+
 impl crate::App {
     /// `playlist go ITEM [SLIDE] [in PLAYLIST]`: opens an item as a click on it does (so the
     /// continuous playlist follows on from it), and with a slide number puts that slide on screen.
@@ -166,29 +189,8 @@ impl crate::App {
             None => self.show.live().map_or(self.show.selected(), |at| at.presentation),
         };
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        // A passage a command put on screen is not the song chosen in the window, nor made so.
-        let chosen = !self.running.as_ref().is_some_and(|running| running.home_state.bible.for_commands(at));
         // By the group's name, else by its letter.
-        let mut index = 0;
-        let mut found = None;
-        for group in &presentation.groups {
-            if same_name(&group.name, &name)
-                && let Some(skip) = group.slides.iter().position(|slide| slide.enabled)
-            {
-                found = Some(index + skip);
-                break;
-            }
-            index += group.slides.len();
-        }
-        let found = match found {
-            Some(slide) => Some(SlideRef { presentation: at, slide }),
-            None if chosen && name.trim().chars().count() == 1 => {
-                self.apply(vec![Command::Select(at)]);
-                let letter = name.trim().chars().next().unwrap_or(' ');
-                self.show.group_start(sp_model::groups_for_key(letter))
-            }
-            None => None,
-        };
+        let found = group_slide(&presentation, &name);
         let mut groups: Vec<&str> = Vec::new();
         for group in &presentation.groups {
             if !groups.contains(&group.name.as_str()) {
@@ -198,7 +200,9 @@ impl crate::App {
         let found = found.ok_or_else(|| {
             format!("{} has no group {}. Its groups: {}.", presentation.title, name.trim(), groups.join(", "))
         })?;
-        self.apply(chosen.then_some(Command::Select(at)).into_iter().chain([Command::GoTo(found)]).collect());
+        // The window stays on the song and item it has open.
+        self.with_state(|state| state.show_by_command(at));
+        self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: found })]);
         Ok(Reply::done(self.live_words()))
     }
 
@@ -726,7 +730,7 @@ impl crate::App {
 
 #[cfg(test)]
 mod tests {
-    use super::same_name;
+    use super::{group_slide, same_name};
 
     #[test]
     fn names_match_in_any_case_in_any_alphabet() {
@@ -736,5 +740,24 @@ mod tests {
         assert!(same_name("Strophe Ä", "strophe ä"));
         assert!(!same_name("Припев", "Куплет"));
         assert!(!same_name("Припев 1", "Припев"));
+    }
+
+    #[test]
+    fn a_group_is_found_by_its_name_or_its_key_in_the_song_asked_for() {
+        let mut song =
+            sp_model::parse_song_text("Song", "[Verse 1]\nOne\n\nOne more\n\n[Припев]\nTwo\n\n[Verse 2]\nThree\n");
+        for (typed, slide) in
+            [("verse 1", Some(0)), ("ПРИПЕВ", Some(2)), ("c", Some(2)), (" C ", Some(2)), ("verse 2", Some(3))]
+        {
+            assert_eq!(group_slide(&song, typed), slide, "{typed}");
+        }
+        for typed in ["bridge", "zz", "", "ab"] {
+            assert_eq!(group_slide(&song, typed), None, "{typed}");
+        }
+        // Its first slide that is on.
+        song.groups[0].slides[0].enabled = false;
+        assert_eq!(group_slide(&song, "Verse 1"), Some(1));
+        song.groups[1].slides[0].enabled = false;
+        assert_eq!(group_slide(&song, "c"), None);
     }
 }
