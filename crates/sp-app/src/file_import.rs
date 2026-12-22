@@ -632,7 +632,11 @@ impl App {
                 state.libraries_changed = true;
                 true
             }
-            Added::AllSongs(songs) => self.redo_all_songs_import(songs, redo),
+            Added::AllSongs(songs) => {
+                let staying = self.import_songs_staying(added, redo);
+                let songs: Vec<usize> = songs.iter().copied().filter(|at| !staying.contains(at)).collect();
+                self.redo_all_songs_import(&songs, redo)
+            }
         }
     }
 
@@ -667,7 +671,22 @@ impl App {
         })
     }
 
+    /// The songs of an import into All Songs that Undo leaves where they are, in the library and on
+    /// the screens: words typed for them wait in Edit Words, and would go with them. None for a
+    /// Redo, which finds them there and writes only those Undo took away.
+    pub(crate) fn import_songs_staying(&self, added: &Added, redo: bool) -> Vec<usize> {
+        let (Added::AllSongs(songs), Some(running), false) = (added, self.running.as_ref(), redo) else {
+            return Vec::new();
+        };
+        let state = &running.home_state;
+        songs.iter().copied().filter(|at| !state.removed_songs.contains(at) && state.words_wait(*at)).collect()
+    }
+
     fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
+        // Undone, its songs come off the screens first, as songs deleted do.
+        if !redo {
+            self.take_off_screens(songs);
+        }
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
         // What Undo took away: a Redo writes only these again. A song Undo was refused for kept

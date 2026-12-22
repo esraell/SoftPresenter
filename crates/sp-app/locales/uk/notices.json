@@ -320,6 +320,7 @@
   "notices.ask.the_theme": "Тему {name}",
   "notices.ask.changed_outside": "{name} змінено поза SoftPresenter. Перечитати з файлу чи залишити версію SoftPresenter і записати її поверх файлу?",
   "notices.reload.no_file": "{title} не має файлу, який можна прочитати.",
+  "notices.reload.not_saved": "{title}: є зміна, яку поки не вдалося зберегти, тому файл не прочитано знову.",
   "notices.reload.file_gone": "{title}: файлу більше немає; «Залишити мою» збереже його знову.",
   "notices.reload.unreadable": "Не вдалося перечитати {title} ({why}); версію SoftPresenter збережено.",
   "notices.keep.song_deleted": "Цю презентацію видалено.",

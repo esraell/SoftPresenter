@@ -320,6 +320,7 @@
   "notices.ask.the_theme": "El tema {name}",
   "notices.ask.changed_outside": "{name} se cambió fuera de SoftPresenter. ¿Leer de nuevo desde su archivo o mantener la versión de SoftPresenter y escribirla sobre el archivo?",
   "notices.reload.no_file": "{title} no tiene ningún archivo que leer.",
+  "notices.reload.not_saved": "{title} tiene un cambio que aún no se ha podido guardar, así que no se ha vuelto a leer.",
   "notices.reload.file_gone": "El archivo de {title} ya no existe; Mantener la mía lo vuelve a guardar.",
   "notices.reload.unreadable": "No se pudo volver a leer {title} ({why}); se mantiene la versión de SoftPresenter.",
   "notices.keep.song_deleted": "Esa presentación se eliminó.",

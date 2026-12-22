@@ -320,6 +320,7 @@
   "notices.ask.the_theme": "Das Design {name}",
   "notices.ask.changed_outside": "{name} wurde außerhalb von SoftPresenter geändert. Neu aus der Datei laden oder die Version von SoftPresenter behalten und über die Datei schreiben?",
   "notices.reload.no_file": "{title} hat keine Datei zum Lesen.",
+  "notices.reload.not_saved": "{title} hat eine Änderung, die noch nicht gespeichert werden konnte, und wurde deshalb nicht neu gelesen.",
   "notices.reload.file_gone": "{title}: Die Datei ist weg; „Meine behalten“ speichert sie wieder.",
   "notices.reload.unreadable": "{title} konnte nicht neu gelesen werden ({why}); die Version von SoftPresenter bleibt.",
   "notices.keep.song_deleted": "Diese Präsentation wurde gelöscht.",

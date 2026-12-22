@@ -141,7 +141,18 @@ pub enum Done {
     Problem(String),
 }
 
-type Job = Box<dyn FnOnce() -> Result<(), String> + Send>;
+type Job = Box<dyn FnOnce(&AsLeft<'_>) -> Result<(), String> + Send>;
+
+/// How this thread's saves left the files, for a job handed over with [`Writer::then_checking`].
+pub struct AsLeft<'a>(&'a HashMap<PathBuf, Left>);
+
+impl AsLeft<'_> {
+    /// Whether the file is as the app has it (`guard`, from [`outside::Stamps::guard`]), so a job
+    /// may move it: not changed outside the app since, nor kept from a save for that.
+    pub fn unchanged(&self, path: &Path, guard: &Guard) -> bool {
+        !changed_outside(path, guard, self.0)
+    }
+}
 
 enum Task {
     Save { seq: u64, save: Save },
@@ -249,8 +260,13 @@ impl Writer {
     /// deleted song's file to the Trash: after its last save, never before). What it returns
     /// wrong is told to the operator.
     pub fn then(&self, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.then_checking(move |_| job());
+    }
+
+    /// Like [`Writer::then`], for a job that asks first whether a file is still as the app has it.
+    pub fn then_checking(&self, job: impl FnOnce(&AsLeft<'_>) -> Result<(), String> + Send + 'static) {
         if self.thread.is_none() {
-            if let Err(problem) = job() {
+            if let Err(problem) = job(&AsLeft(&HashMap::new())) {
                 self.shared.lock().done.push(Done::Problem(problem));
             }
             return;
@@ -417,6 +433,11 @@ impl Retries {
         self.files.remove(path).map(|retry| retry.tries)
     }
 
+    /// Whether the last save of `path` failed, and it is to be tried again.
+    pub fn waits(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
     /// The files whose next try is due at `now` (all of them, `at_once`, as a quit begins); each
     /// is counted as on its way until it is written or fails again.
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {
@@ -491,7 +512,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                 }
                 Some(done)
             }
-            Task::Job(job) => job().err().map(Done::Problem),
+            Task::Job(job) => job(&AsLeft(&left)).err().map(Done::Problem),
         };
         if let Some(folder) = &unflushed {
             let more_into_it = matches!(
@@ -517,6 +538,21 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
     }
 }
 
+/// Whether a file changed outside the app, by its guard: `left` is how this thread's saves left
+/// theirs.
+fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) -> bool {
+    let expected = match guard {
+        Guard::Any => return false,
+        Guard::Unchanged(then) => *then,
+        Guard::AsLeft => match left.get(path) {
+            Some(Left::As(then)) => *then,
+            Some(Left::Refused) => return true,
+            None => return false,
+        },
+    };
+    outside::stamp(path) != expected
+}
+
 /// Writes one file, unless its guard says it changed outside the app.
 fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Option<Duration>) -> Done {
     let Save { path, kind, guard, make_folder, keep_old_in, content } = save;
@@ -527,16 +563,7 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         );
         return Done::NotRead { path, seq, kind };
     }
-    let expected = match guard {
-        Guard::Any => None,
-        Guard::Unchanged(then) => Some(then),
-        Guard::AsLeft => match left.get(&path) {
-            Some(Left::As(then)) => Some(*then),
-            Some(Left::Refused) => return Done::ChangedOutside { path, seq },
-            None => None,
-        },
-    };
-    if expected.is_some_and(|then| outside::stamp(&path) != then) {
+    if changed_outside(&path, &guard, left) {
         left.insert(path.clone(), Left::Refused);
         return Done::ChangedOutside { path, seq };
     }
@@ -601,6 +628,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A job that moves files asks, once the saves before it are done, whether each is still as
+    /// the app has it: as last read, or as its own save left it, and not one kept from a save.
+    #[test]
+    fn a_job_is_told_which_files_changed_outside_the_app() {
+        let dir = TempDir::new("checking");
+        let files =
+            ["read", "read, changed", "saved", "saved, changed", "refused", "gone"].map(|name| dir.0.join(name));
+        let [read, read_changed, saved, saved_changed, refused, gone] = files.clone();
+        files.iter().for_each(|file| std::fs::write(file, "as read").unwrap());
+        let seen = |file: &Path| Guard::Unchanged(outside::stamp(file));
+        let guards = [seen(&read), seen(&read_changed), Guard::AsLeft, Guard::AsLeft, Guard::AsLeft, seen(&gone)];
+        let refused_as = seen(&refused);
+        for file in [&read_changed, &refused] {
+            std::fs::write(file, "changed outside").unwrap();
+        }
+        std::fs::remove_file(&gone).unwrap();
+        let writer = quiet();
+        for file in [&saved, &saved_changed] {
+            writer.write(Save::new(file.clone(), Kind::Song, Guard::Any, || b"the app's save".to_vec()));
+        }
+        writer.write(Save::new(refused, Kind::Song, refused_as, || b"never written".to_vec()));
+        writer.then(move || std::fs::write(saved_changed, "changed after the save").map_err(|e| e.to_string()));
+        let (tx, rx) = mpsc::channel();
+        writer.then_checking(move |left| {
+            let same: Vec<bool> = files.iter().zip(&guards).map(|(file, guard)| left.unchanged(file, guard)).collect();
+            tx.send(same).map_err(|e| e.to_string())
+        });
+        assert_eq!(rx.recv().unwrap(), [true, false, true, false, false, false]);
     }
 
     fn quiet() -> Writer {

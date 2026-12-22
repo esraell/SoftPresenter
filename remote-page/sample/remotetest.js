@@ -33,6 +33,13 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  await run('The sample’s other answers', async () => {
+    const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
+    ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);
+    const r = await remoteSend(['bible', 'text', 'Johannes 3,16-18'], true), d = r.data || {};
+    ok('a passage looked up comes verse by verse, in both translations', r.ok && d.passage === 'Johannes 3,16-18' && (d.bibles || []).join() === 'syn,kjv' && (d.slides || []).length === 3 && d.slides[0].group === 'От Иоанна 3:16' && /For God so loved/.test(d.slides[0].words));
+    ok('one the sample doesn’t have is refused', !(await remoteSend(['bible', 'text', 'John 99'], true)).ok);
+  });
   await run('Running the show', async () => {
     let i = REMOTE.sent.length; key('ArrowRight');
     ok('Next goes to the app, aimed at this page’s open item', sentSince(i).includes(`next ${aimText(null, REMOTE.parts.playlist.rev)}`));

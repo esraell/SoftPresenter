@@ -3,6 +3,7 @@
   "tools.announce.no_slide": "Esa presentación no tiene ninguna diapositiva activa.",
   "tools.announce.media_gone": "Esa imagen o vídeo ya no está en la mediateca.",
   "tools.announce.playlist_empty": "Esa lista multimedia no tiene nada que reproducir.",
+  "tools.announce.input": "{name} es una entrada de vídeo; no puede reproducirse en la capa de anuncios.",
   "tools.announce.off": "Los anuncios se paran mientras hay una diapositiva en pantalla. Anuncios los vuelve a poner en marcha.",
   "tools.stage.item.now": "Diapositiva actual",
   "tools.stage.item.next": "Diapositiva siguiente",
