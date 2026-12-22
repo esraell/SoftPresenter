@@ -67,6 +67,9 @@ const MAX_REQUEST: u64 = 64 * 1024;
 /// limits.)
 const MOST_CONNECTIONS: usize = 16;
 
+/// How long a caller has to send its whole request.
+const REQUEST_WITHIN: Duration = Duration::from_secs(5);
+
 /// How long a refused connection is kept for its caller's request to come in (see [`Refusals`]):
 /// `sp` sends its own as soon as it has connected.
 const REFUSED_WITHIN: Duration = Duration::from_secs(2);
@@ -518,14 +521,33 @@ fn shows_media(args: &[String]) -> bool {
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
 }
 
+/// Reads a connection until a moment, however slowly its words come: a limit on each read alone
+/// would let a caller that sends a byte now and then keep its place.
+struct ReadUntil<'a> {
+    stream: &'a UnixStream,
+    until: Instant,
+}
+
+impl Read for ReadUntil<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        // (Windows counts in milliseconds, and takes none for no limit.)
+        if left < Duration::from_millis(1) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let _ = self.stream.set_read_timeout(Some(left));
+        self.stream.read(into)
+    }
+}
+
 /// Reads one request from a connection, hands it to the app and writes back its reply. A wait
 /// for a change, a track or a camera is answered on its own thread, so other commands go on.
 fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     let taken = std::time::Instant::now();
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
-    let read = BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line);
+    let request = ReadUntil { stream: &stream, until: taken + REQUEST_WITHIN };
+    let read = BufReader::new(request.take(MAX_REQUEST)).read_line(&mut line);
     // When the request was read, and its words as the log may show them, for the timing a tester
     // may ask for (`cli_timing`); nothing is kept for it otherwise.
     let mut timing = crate::cli_timing::asked().is_some().then(|| Timing {
@@ -619,6 +641,13 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     };
     write_reply(&stream, reply);
     say_timing(timing, turn);
+    if too_long {
+        // As for a caller refused ([`Refusals`]): what is left of its request is read, up to as
+        // much again, or Windows would drop the reply.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let rest = ReadUntil { stream: &stream, until: Instant::now() + REFUSED_WITHIN };
+        let _ = std::io::copy(&mut rest.take(MAX_REQUEST), &mut std::io::sink());
+    }
     // Closed before the reply stops counting as unwritten: all of it is the other end's then.
     drop(stream);
     drop(unwritten);
@@ -6742,6 +6771,47 @@ mod tests {
         assert!(took < Duration::from_secs(1), "waited {took:?} behind a connection that said nothing");
         drop(silent);
         drop(listening);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A caller has so long for its whole request, however it sends it: one that sends a byte now
+    /// and then doesn't keep its place.
+    #[test]
+    fn a_request_that_trickles_in_is_not_waited_for() {
+        let (mut caller, stream) = UnixStream::pair().expect("a pair");
+        let trickle = std::thread::spawn(move || {
+            // Until the other end is closed, or for long enough that the test fails.
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(10) && caller.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let began = Instant::now();
+        let request = ReadUntil { stream: &stream, until: began + Duration::from_millis(300) };
+        let mut line = String::new();
+        assert!(BufReader::new(request.take(MAX_REQUEST)).read_line(&mut line).is_err());
+        assert!(began.elapsed() >= Duration::from_millis(250), "gave up after {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(5), "waited {:?}", began.elapsed());
+        drop(stream);
+        trickle.join().expect("the caller");
+    }
+
+    /// A request longer than is read is told so, though it was all sent before the reply is read.
+    #[test]
+    fn a_request_too_long_is_told_so() {
+        let folder = socket_folder("too-long");
+        let path = folder.join("c.sock");
+        let _listening = echo_at(&path).expect("listening");
+        for _ in 0..5 {
+            let mut caller = UnixStream::connect(&path).expect("connected");
+            caller.set_read_timeout(Some(Duration::from_secs(5))).expect("reply timeout");
+            let mut request = "x".repeat(MAX_REQUEST as usize * 3 / 2);
+            request.push('\n');
+            caller.write_all(request.as_bytes()).expect("the request is taken");
+            std::thread::sleep(Duration::from_millis(50));
+            let refused = read_socket_reply(caller);
+            assert_eq!((refused.ok, refused.text.as_str()), (false, "A command may be at most 64 KB."));
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 
