@@ -4074,6 +4074,30 @@ fn a_live_lock_question_names_the_song_the_slide_and_its_words() {
     copy.quit();
 }
 
+/// Asked whether a step may be sent, the app says what it would do now, which `sp mcp`'s own
+/// question then says: the slide it goes to with its words, or that nothing would change.
+#[test]
+fn a_check_of_a_step_says_what_it_would_do() {
+    let Some(run) = Run::new("a_check_of_a_step_says_what_it_would_do") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows\n\nThe river runs"]);
+    copy.ok(&["go", "River", "1"]);
+    let step = |words: &[&str]| {
+        let reply = copy.raw(&json!({"v": 3, "args": words,
+            "mcp": {"tool": "next_slide", "check": true, "asked": true}}));
+        assert_eq!(reply["ok"], true, "{words:?}: {reply}");
+        reply["data"]["step"].clone()
+    };
+    let next = step(&["next"]);
+    assert_eq!((&next["slide"]["slide"], &next["slide"]["words"]), (&json!(2), &json!("The river runs")), "{next}");
+    assert!(next["nothing"].is_null(), "{next}");
+    assert!(step(&["previous"])["nothing"].is_string(), "at the first slide");
+    assert!(step(&["clear", "slide"]).is_null(), "not a step");
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 1, "nothing moved");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

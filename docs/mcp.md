@@ -522,7 +522,9 @@ The question is written by the server from what the app found, never in the assi
 words, and it shows the words that will go on the screens (the slide's, or the message's), not
 only a name: an assistant can make a song and give it any title, so a title alone proves
 nothing. A slide an assistant made is always shown whole (its slides are kept small enough); a
-long slide from elsewhere in the library is shown to about 800 characters. Quotation marks of
+long slide from elsewhere in the library is shown to about 800 characters. For the next or
+previous slide it says what the step would do now: the slide or verse with its words, the item
+that would start, or the next build. With nowhere to go the tool says so, and nobody is asked. Quotation marks of
 every kind, and the characters that change how text is shown (right-to-left overrides,
 zero-width spaces), are taken out of what it quotes.
 

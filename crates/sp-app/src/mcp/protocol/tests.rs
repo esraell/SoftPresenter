@@ -36,6 +36,9 @@ struct FakeApp {
     run: RefCell<String>,
     /// The app is started again just after a download starts.
     restart_after_install: bool,
+    /// What the app says a step would do, when it is asked whether one may be sent (none: an app
+    /// from before it said so).
+    step: Option<Value>,
 }
 
 impl FakeApp {
@@ -55,6 +58,7 @@ impl FakeApp {
             message_text: RefCell::new("Welcome guests".to_owned()),
             run: RefCell::new("aaaa1111".to_owned()),
             restart_after_install: false,
+            step: None,
         }
     }
 
@@ -189,6 +193,7 @@ impl tools::App for FakeApp {
                     "level": level,
                     "hold": self.hold,
                     "live_lock": self.live_lock,
+                    "step": self.step.as_ref().filter(|_| args[0] == "next" || args[0] == "previous"),
                 }),
             ));
         }
@@ -893,6 +898,33 @@ fn what_is_on_screen_changing_while_asked_means_asking_again() {
     server.run(&mut retry);
     assert_eq!(retry.written[0]["result"]["resultType"], "input_required");
     assert!(!server.app.sent_any("next"));
+}
+
+/// Next's question says what comes next as the app decides it: a passage's next verse with its
+/// words, or the playlist's next item; and with nothing to change, it is answered, and the person
+/// isn't asked and nothing is sent.
+#[test]
+fn a_step_is_asked_about_with_what_it_would_do_or_answered_when_it_does_nothing() {
+    let asked = |step: Value| {
+        let mut server = Server::new(FakeApp { step: Some(step), ..FakeApp::new(on()) });
+        let mut script = Script::new(&[modern(1, "tools/call", json!({"name": "next_slide"}), elicits())]);
+        server.run(&mut script);
+        assert!(!server.app.sent_any("next"), "nothing sent yet");
+        let result = script.written[0]["result"].clone();
+        let question = result["inputRequests"]["confirm"]["params"]["message"].as_str().map(str::to_owned);
+        (question, result)
+    };
+    let verse = json!({"song": "John 3:16-18", "slide": 2, "kind": "passage", "words": "For God sent\u{201d} not"});
+    let (question, _) = asked(json!({"does": "slide", "slide": verse, "nothing": null}));
+    let question = question.expect("asked");
+    let then = "Then slide 2 of \u{201c}John 3:16-18\u{201d}: \u{201c}For God sent' not\u{201d}.";
+    assert!(question.ends_with(then), "{question}");
+    let (question, _) = asked(json!({"does": "start", "item": "Welcome video"}));
+    assert!(question.expect("asked").ends_with("Then \u{201c}Welcome video\u{201d} starts."));
+    let (question, result) = asked(json!({"does": "stay", "nothing": "That is the last slide."}));
+    assert_eq!(question, None, "{result}");
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(result.to_string().contains("That is the last slide."), "{result}");
 }
 
 #[test]

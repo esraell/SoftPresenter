@@ -446,15 +446,17 @@ impl crate::App {
                 // or Live lock is on, which that level's commands meet too.
                 let screens = level.is_some_and(|(switches, full)| full || switches.screens);
                 let view = self.running.as_ref().map(|running| &running.home_state.mcp);
-                let _ = reply.send(Reply::with(
-                    "Allowed.",
-                    serde_json::json!({
-                        "screens": screens,
-                        "level": view.map_or("off", |view| view.level_word()),
-                        "hold": view.is_some_and(|view| view.held_since().is_some()),
-                        "live_lock": view.is_some_and(|view| view.live_lock()),
-                    }),
-                ));
+                let mut said = serde_json::json!({
+                    "screens": screens,
+                    "level": view.map_or("off", |view| view.level_word()),
+                    "hold": view.is_some_and(|view| view.held_since().is_some()),
+                    "live_lock": view.is_some_and(|view| view.live_lock()),
+                });
+                // Of a step, what it would do now, which its question says (`next_slide`).
+                if let Some(step) = self.step_foreseen(&request.args) {
+                    said["step"] = step;
+                }
+                let _ = reply.send(Reply::with("Allowed.", said));
             }
             Ok(kind) => {
                 // Last, once every other check let it by: the person's yes in this window for

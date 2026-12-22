@@ -264,6 +264,14 @@ impl crate::App {
         Outlook::Ask { said, tie: json!({"up": up, "then": then}).to_string() }
     }
 
+    /// What a step of the show (`next`, `previous`, `first`, `last`) would do now, for the question
+    /// `sp mcp` asks; `None` for any other command, or a step refused.
+    pub(super) fn step_foreseen(&self, args: &[String]) -> Option<Value> {
+        let seen = show::foresee(self, &crate::commands::resolve::resolve(args)?);
+        crate::control::forget_noted();
+        seen?.ok()?.step(self)
+    }
+
     /// What two rows not on plan and apply would put up: a passage's first verse, and a picture
     /// or video of the media bin.
     fn asked_without_a_plan(&self, parsed: &Parsed, quoted: impl Fn(&str) -> String) -> Option<String> {

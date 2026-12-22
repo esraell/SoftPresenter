@@ -956,6 +956,29 @@ impl Foreseen {
         json!({"does": word(&self.does), "said": said(&self.does), "after": after, "item": item, "pick": slide(&self.pick)})
     }
 
+    /// What a step would do, for `sp mcp`'s own question (`mcp_control`'s check of one): the slide
+    /// it would put on with its words, the item it would start, or the reply when it would change
+    /// nothing. `None` for a command that isn't a step.
+    pub fn step(&self, app: &crate::App) -> Option<Value> {
+        if !STEPS.contains(&self.id) {
+            return None;
+        }
+        let slide = match &self.does {
+            Does::Slide(shown) | Does::Start { slide: Some(shown), .. } => {
+                let mut slide = shown.json();
+                slide["words"] = json!(slide_line(&app.show, shown.at));
+                Some(slide)
+            }
+            _ => None,
+        };
+        let item = match &self.does {
+            Does::Start { title, .. } => Some(title),
+            _ => None,
+        };
+        let nothing = self.nothing(app).map(|reply| reply.text);
+        Some(json!({"does": word(&self.does), "slide": slide, "item": item, "nothing": nothing}))
+    }
+
     /// The reply when it would change nothing: a step at an end of what it steps through, or
     /// words hidden or on screen already. The command isn't carried out, and nobody is asked.
     pub fn nothing(&self, app: &crate::App) -> Option<Reply> {

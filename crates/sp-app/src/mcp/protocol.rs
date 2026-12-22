@@ -551,6 +551,10 @@ impl<A: App> Server<A> {
             Ok(plan) => plan,
             Err(problem) => return Some(Answer::failed(problem).result()),
         };
+        // Nothing to change: its answer, and nobody is asked.
+        if plan.commands.is_empty() {
+            return Some(Answer::done(plan.question).result());
+        }
         // The answer to a question asked before (2026-07-28): good only for this plan.
         if context.modern
             && let (Some(responses), Some(state)) =

@@ -1010,7 +1010,8 @@ impl Answer {
 }
 
 /// A change to the screens or a removal, found exactly: the question, what it is tied to, and
-/// the commands that carry it out.
+/// the commands that carry it out. With no commands there is nothing to change (Next at the end
+/// of a song): `question` is then the answer, and nobody is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub question: String,
@@ -1515,6 +1516,37 @@ fn playlist_items(args: &Args, app: &dyn App, tool: &str) -> Result<(usize, Play
     Ok((at, choices, reply))
 }
 
+/// What `next` or `previous` would do now, as the app says when it is asked whether it may be sent
+/// (nothing is done); null from an app that doesn't say. `Err` with its refusal.
+fn step_foreseen(app: &dyn App, tool: &str, command: &str) -> Result<Value, String> {
+    let call = McpCall { tool: tool.to_owned(), asked: true, check: true, ..McpCall::default() };
+    let reply = app.send(&words(&[command]), &call)?;
+    if !reply.ok {
+        note(&reply.text, reply.code().unwrap_or(Code::Failed), seen_of(&reply));
+        return Err(reply.text);
+    }
+    Ok(reply.data["step"].clone())
+}
+
+/// What a step would do, for its question: the slide it goes to with its words (named by its
+/// song when it is another than `now`), the item it starts, or a build.
+fn step_words(step: &Value, now: Option<&str>) -> String {
+    let slide = &step["slide"];
+    if let Some(number) = slide["slide"].as_u64() {
+        let words = shown_words(slide["words"].as_str().unwrap_or_default());
+        return match slide["song"].as_str().filter(|song| Some(*song) != now) {
+            Some(song) => format!(" Then slide {number} of {}: {words}.", quoted_name(song, 80)),
+            None => format!(" Then slide {number}: {words}."),
+        };
+    }
+    match (step["does"].as_str(), step["item"].as_str()) {
+        (_, Some(item)) => format!(" Then {} starts.", quoted_name(item, 80)),
+        (Some("build_next"), _) => " Then the next build of the slide on the screens.".to_owned(),
+        (Some("build_back"), _) => " Then the last build of the slide on the screens goes back.".to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// The words of a slide of a song, as `slides` gives them, for a question: so the person sees
 /// what goes on the screens, not only a title (which an assistant may have given a song).
 fn slide_words(app: &dyn App, tool: &str, read: Vec<String>, slide: u64) -> Result<String, String> {
@@ -1898,7 +1930,13 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
             } else {
                 ("Go back to the slide before on the screens now?", "previous")
             };
-            // Within a song, the words of the slide it goes to.
+            // What the step would do now, as the app decides it: a verse, the next item, a build or
+            // nothing. With nothing to change, that is the answer: nothing is asked or sent.
+            let step = step_foreseen(app, tool.name, command)?;
+            if let Some(nothing) = step["nothing"].as_str() {
+                return Ok(Plan { question: nothing.to_owned(), binding: String::new(), commands: Vec::new() });
+            }
+            // Within a song, the words of the slide it goes to, from an app that says no more.
             let current = live.get("slide").and_then(Value::as_u64).unwrap_or_default();
             let goes_to = match command {
                 "next" => status.data.get("next_slide").and_then(Value::as_u64),
@@ -1906,6 +1944,7 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
             };
             let then = match (live.get("kind").and_then(Value::as_str), live.get("id").and_then(Value::as_str), goes_to)
             {
+                _ if !step.is_null() => step_words(&step, live.get("song").and_then(Value::as_str)),
                 (Some("song"), Some(id), Some(slide)) => {
                     let words = slide_words(app, tool.name, vec!["slides".into(), id.to_owned()], slide)?;
                     format!(" Then slide {slide}: {}.", shown_words(&words))
@@ -1916,7 +1955,7 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
             Ok(Plan {
                 question: format!("{question} {now}{then}"),
                 binding: format!(
-                    "{command}|{}|{}|{}|{}|{}|{then}",
+                    "{command}|{}|{}|{}|{}|{}|{then}|{step}",
                     key("kind"),
                     key("id"),
                     key("song"),
