@@ -2846,7 +2846,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   while the library's files are saved, and the window still answers. Settings › About ›
   Anonymous reports has the On/Off key (off stops at once and deletes what waited; a choice that can't be saved is said, and tried again), Reset my
   anonymous id (a new random number, made from nothing about the computer) and See what's
-  sent: the next report exactly as it would go, with Copy. `sp reports`, `reports show`,
+  sent: the next regular report as it stands now, with Copy. `sp reports`, `reports show`,
   `reports on|off` and `reports reset-id` do the same; a remote page and an AI assistant can't.
   It all runs on a thread of its own, so the screens and the window never wait for it. A test
   copy (`SOFTPRESENTER_QUIET`, a data folder of its own, or a run that only saves a picture)

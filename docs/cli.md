@@ -1514,7 +1514,7 @@ an AI assistant can't use these: whether a computer sends reports is decided at 
 | Command | Does |
 |---|---|
 | `reports` | Whether anonymous reports are on, whether this copy may send them (a test copy never does), and how many have gone since the app started (`--json`: `on`, `starts_on` (how reports start where the computer is: false in the EU, the EEA and the UK), `told`, `may_send`, `anonymous_id`, `sent`, `saved` (false while the last change couldn't be kept on disk; it is tried again), `deleted` (false while what waited before an Off or a new id couldn't be deleted yet: nothing is sent until it is)) |
-| `reports show` | The next report exactly as it would be sent, as JSON: all of it (See what's sent) |
+| `reports show` | The next regular report as it stands now, as JSON (See what's sent). A crash report, or one already waiting, isn't shown |
 | `reports on`, `reports off` | Switches them. Off stops at once and deletes any report that was waiting |
 | `reports reset-id` | A new random anonymous id; what waited under the old one is deleted |
 

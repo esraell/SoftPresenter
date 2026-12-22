@@ -2,8 +2,8 @@
 
 What SoftPresenter sends to `POST /v1/public/report` when anonymous reports are on: every
 field, and the rules the app and the server both keep. [PRIVACY.md](../PRIVACY.md) says the same
-in plain words, and Settings › About › See what's sent shows the next report exactly as it would
-go.
+in plain words, and Settings › About › See what's sent shows the next regular report as it
+stands now (a crash report, or one already waiting, isn't shown there).
 
 This page is the format's description, and the one that is edited. The app builds a report only
 from the closed types in `crates/sp-app/src/reports/format.rs`, and checks it with
@@ -65,7 +65,7 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (the same way, before the program ends, or from the next start) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash or a report that waits and the report at quit
   go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
   to no sooner than five minutes after the last one, and not while reports already wait for the
