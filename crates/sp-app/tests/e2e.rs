@@ -12117,11 +12117,17 @@ fn church_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
         // The app asks from today on.
         let query = target.split_once('?').map_or("", |(_, query)| query);
         let today = query.split('&').find_map(|part| part.strip_prefix("from=")).unwrap_or("");
+        let service = |id: &str, name: &str| {
+            serde_json::json!({"id": id, "type": "setlist", "name": name, "date": today, "time": "10:00",
+                "event_id": null, "updated_at": at, "items": items})
+        };
+        let mut services = vec![service("setlist-501", "Sunday (Demo)")];
+        if changed {
+            services.push(service("setlist-502", "Evening (Demo)"));
+        }
         return json(
             "200 OK",
-            serde_json::json!({"from": today, "to": today, "next_cursor": null, "services": [
-                {"id": "setlist-501", "type": "setlist", "name": "Sunday (Demo)", "date": today, "time": "10:00",
-                 "event_id": null, "updated_at": at, "items": items}]}),
+            serde_json::json!({"from": today, "to": today, "next_cursor": null, "services": services}),
         );
     }
     let Some((id, title)) = songs.iter().find(|(id, _)| path.ends_with(&format!("/songs/{id}"))) else {
@@ -12256,6 +12262,39 @@ fn a_timelychurch_update_that_waited_comes_once_the_words_are_let_go() {
     copy.ok(&["view", "words", "Own Song"]);
     wait_for(&run, "the update that waited never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
     assert!(copy.ok(&["timelychurch", "newer"]).text.contains("Nothing"), "taken, not offered");
+    copy.quit().assert_clean(&run);
+}
+
+/// A playlist that came with an update of which a song still waits, deleted, stays deleted: when
+/// what waits is looked at again, and after a restart. (It came back every 20 seconds.)
+#[test]
+fn a_timelychurch_playlist_deleted_while_an_update_waits_stays_deleted() {
+    let Some(run) = Run::new("a_timelychurch_playlist_deleted_while_an_update_waits_stays_deleted") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+    let copy = run.start(&church_at);
+    pair_with_the_church(&run, &copy);
+    let listed = |copy: &Copy<'_>| copy.ok(&["playlists"]).text.contains("Evening (Demo)");
+    // Its Edit Words open: this song's update waits.
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the new playlist never came", &|| listed(&copy));
+    copy.ok(&["playlist", "delete", "Evening (Demo)"]);
+    assert!(!listed(&copy));
+    // What waits is looked at every 20 seconds.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(25) {
+        assert!(!listed(&copy), "back after {:?}{}", began.elapsed(), run.context());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "the update still waits");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&church_at);
+    // This start's check is in once the song's update is.
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    assert!(!listed(&copy), "back after a restart{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

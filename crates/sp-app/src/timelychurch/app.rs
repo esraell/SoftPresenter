@@ -359,6 +359,12 @@ impl crate::App {
                     changed = true;
                 }
                 None => {
+                    // Followed from now on, also while the rest of the check waits: deleted
+                    // meanwhile, it isn't made again. When it last changed is noted once all of
+                    // it is in.
+                    let date = planned.date.clone();
+                    let seen = super::store::ServiceSeen { key: key.clone(), updated_at: None, date };
+                    self.timelychurch.settings.services.push(seen);
                     done.new_playlists.push(made.name.clone());
                     services.list.push(Service {
                         origin: Some(ServiceOrigin {
