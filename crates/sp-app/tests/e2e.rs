@@ -2399,6 +2399,60 @@ fn a_run_killed_while_it_starts_is_reported_as_ended_while_starting() {
     assert_eq!(it.ends(), ["ended_starting"], "{}", it.run.context());
 }
 
+/// A start that never finished is noted twice, for the person (`running`) and for the reports
+/// (`this-run`): the next start says it once and reports it once. After two in a row, the start
+/// that tries software graphics (where there are any) says so once and each end is reported once;
+/// an ordinary start then says and reports nothing more.
+#[test]
+fn starts_that_never_finished_are_each_said_once_and_reported_once() {
+    let Some(it) = Reporting::new("starts_that_never_finished_are_each_said_once_and_reported_once", true) else {
+        return;
+    };
+    let running = it.run.data.join("running");
+    let queue = it.this_run.with_file_name("queue");
+    let waits = || std::fs::read_dir(&queue).is_ok_and(|mut waiting| waiting.next().is_some());
+    // Ended while its reporter says it is starting, and once the ends before it (`ended`) are in the
+    // queue or have come.
+    let dies_starting = |ended: usize| {
+        let starting = it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
+        let began = Instant::now();
+        while !(it.this_run.join("starting").exists() && (it.ends().len() >= ended || waits())) {
+            assert!(began.elapsed() < START_WITHIN, "it said that it is starting{}", it.run.context());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(starting);
+        assert!(it.this_run.join("starting").exists(), "it ended before its window was up{}", it.run.context());
+        // A quiet copy that is killed counts as no crash, so the crash is noted here; and the window
+        // may have come up just before the reporter knew of it.
+        let note = std::fs::read_to_string(&running).expect("the note that it was running");
+        assert!(note.contains("\nstarting\n"), "{note:?}");
+        std::fs::write(&running, note.replace("opened\n", "") + "crashed\n").expect("the note of a crash");
+    };
+    let said = |words: &str| it.run.log().matches(words).count();
+    let (once, again) =
+        ("[start] an unfinished start: the last time, ", "[start] unfinished starts: the last 2 times, ");
+    // The start after some that ended: every end so far is reported by the time it has quit.
+    let finishes = |ends: usize| {
+        let copy = it.start();
+        it.wait("every end is reported", || it.ends().len() >= ends);
+        copy.quit().assert_clean(&it.run);
+        assert_eq!(it.ends(), vec!["ended_starting"; ends], "{}", it.run.context());
+    };
+    dies_starting(0);
+    finishes(1);
+    assert_eq!((said(once), said(again)), (1, 0), "{}", it.run.context());
+    dies_starting(1);
+    dies_starting(2);
+    finishes(3);
+    // (The one before may have ended before it came to saying that the first of the two had.)
+    let one = said(once);
+    assert!(one <= 2 && said(again) == 1, "{}", it.run.context());
+    let software = said("This start tries software graphics first");
+    assert_eq!(software, usize::from(!cfg!(target_os = "macos")), "{}", it.run.context());
+    finishes(3);
+    assert_eq!((said(once), said(again)), (one, 1), "said once each{}", it.run.context());
+}
+
 /// Two runs killed and one that quits leave only the choice on disk, and send nothing.
 fn nothing_is_kept_or_sent(it: &Reporting, more: &[(&str, &str)]) {
     let mut switches = vec![("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())];
