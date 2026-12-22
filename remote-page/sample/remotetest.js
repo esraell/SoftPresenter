@@ -59,7 +59,7 @@
       m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy; }
     i = REMOTE.sent.length; click('clear:all');
     ok('Clear All', sentSince(i).includes('clear all'));
-    i = REMOTE.sent.length; click('out:audience');
+    i = REMOTE.sent.length; click('out:audience'); if (!q('#sheet').hidden) click([...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')].find(b => /Switch Off/.test(b.textContent)));      // on a phone it asks first
     ok('the audience switch', sentSince(i).includes('audience off'));
     i = REMOTE.sent.length; click('tab:Messages'); click(`message:${DOC.messages[0].id}`);
     ok('a message showing is hidden by name', sentSince(i).includes('message hide'));
@@ -157,6 +157,24 @@
     if (q('[data-a="msgTo:stage"]')) { click('msgTo:stage'); q('#stageMsg').value = 'Two minutes'; i = REMOTE.sent.length; click('stageMsg:show');
       ok('a message for the stage goes to the app as its stage message', sentSince(i).includes('stage message Two minutes')); click('msgTo:screens'); }
     click('tab:Timers');
+  });
+  await run('The phone: Audience and Stage ask before they switch the screens off', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const sent = i => sentSince(i).filter(x => /^(audience|stage) /.test(x)), open = () => !q('#sheet').hidden;
+    const keys = () => [...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')], key = w => keys().find(b => b.textContent.trim() === w);
+    const was = { audience: state.audience, stage: state.stage }; state.audience = true; state.stage = true; render(); await wait();
+    let i = REMOTE.sent.length; click('out:audience');
+    ok('a tap on Audience sends nothing yet, and asks', sent(i).length === 0 && open() && /audience screens off/i.test(q('#sheet').textContent));
+    { const k = keys(), next = q('.mobilebar [data-a="step:1"]'), r = b => b.getBoundingClientRect(), last = k[k.length - 1];
+      ok('Cancel, not Switch Off, is the key on the right, where Next is', last && last.textContent.trim() === 'Cancel' && !!key('Switch Off') && (!next || r(key('Switch Off')).right <= r(next).left + 1 || r(key('Switch Off')).bottom <= r(next).top + 1 || r(key('Switch Off')).top >= r(next).bottom - 1));
+      ok('and Switch Off stays in the left half, clear of a Next as wide as half the bar', r(key('Switch Off')).right <= innerWidth / 2); }
+    click(key('Cancel')); ok('Cancel leaves them as they are', sent(i).length === 0 && !open());
+    click('out:stage'); ok('Stage asks too', sent(i).length === 0 && open() && /stage screens off/i.test(q('#sheet').textContent));
+    state.stage = false; render(); await wait();      // meanwhile someone switches them at the computer
+    click(key('Switch Off')); ok('Switch Off always switches off, whatever happened meanwhile', sent(i).join('|') === 'stage off' && !open());
+    i = REMOTE.sent.length; state.audience = false; render(); await wait(); click('out:audience');
+    ok('switching them on again is one tap, with no question', sent(i).join('|') === 'audience on' && !open());
+    state.audience = was.audience; state.stage = was.stage; render(); await wait();
   });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
