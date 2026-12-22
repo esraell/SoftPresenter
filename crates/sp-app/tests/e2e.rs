@@ -10024,7 +10024,8 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
 impl AimingPage<'_> {
     /// Reads on until the page's parts satisfy `ready`.
     fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) {
-        for _ in 0..500 {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(20) {
             if ready(&self.parts) {
                 return;
             }
@@ -10051,7 +10052,8 @@ impl AimingPage<'_> {
         let id = self.id;
         self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": id, "args": args}));
         let mut reply = Value::Null;
-        for _ in 0..500 {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(20) {
             let live = &self.parts["live"];
             let done = match said["kind"].as_str() {
                 Some("slide") => {
