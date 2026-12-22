@@ -10389,6 +10389,45 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     copy.quit().assert_clean(&run);
 }
 
+/// A phone puts up one verse of the passage open in the Service view: it is not that item, so at
+/// its end Next starts the item, from its first verse. The page is told so, and its Next and the
+/// computer's both do it. Off a Mac the window may be covered and never change its view
+/// (`settled_window`): then this isn't checked, and is said.
+#[test]
+fn at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_service_view() {
+    let name = "at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_service_view";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    for by_page in [true, false] {
+        copy.ok(&["playlist", "go", "2"]);
+        copy.ok(&["view", "service"]);
+        let in_service = settled_window(&copy)["view"].as_str().is_some_and(|view| view.starts_with("(false, None"));
+        if !in_service && !cfg!(target_os = "macos") {
+            eprintln!("the window never went to the Service view: Next there is not checked");
+            break;
+        }
+        assert!(in_service, "{}", copy.status()["window"]);
+        assert_eq!(copy.status()["playlist"]["item"], 2, "the passage is still the item open");
+        phone.send(&["bible", "Psalm 117:2", "--show"]);
+        copy.assert_live("Psalms 117:1-2", 2);
+        phone.until("the item open, next", |parts| {
+            parts["live"]["live_item"].is_null() && parts["live"]["next"]["title"] == "Psalms 117:1-2"
+        });
+        if by_page {
+            phone.next_as_said();
+        } else {
+            copy.ok(&["menu", "NextSlide"]);
+        }
+        copy.assert_live("Psalms 117:1-2", 1);
+        assert_eq!(copy.status()["live"]["item"], 2, "by the page: {by_page}");
+    }
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
