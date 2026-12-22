@@ -1170,6 +1170,7 @@ fn quote_mark(c: char) -> bool {
             | '\u{2032}'..='\u{2037}'
             | '\u{2039}'
             | '\u{203a}'
+            | '\u{275b}'..='\u{275e}'
             | '\u{2e42}'
             | '\u{300c}'..='\u{300f}'
             | '\u{301d}'..='\u{301f}'
@@ -1201,6 +1202,30 @@ pub(crate) fn quoted_name(name: &str, most: usize) -> String {
         flat
     };
     format!("\u{201c}{cut}\u{201d}")
+}
+
+/// The most letters of one name, or one slide's or message's words, the window's question shows.
+/// Its list wraps a question whole, however long, and scrolls: about 45 letters a line, 20 lines
+/// at once, Allow and Don't Allow after the last. This is a little over one such view.
+pub(crate) const WINDOW_MOST: usize = 1000;
+
+/// A name or words as the question in SoftPresenter's window quotes them ([`quoted_name`]): all of
+/// them, or as many as [`WINDOW_MOST`] with how many more there are said after the quote, in the
+/// app's own words.
+pub(crate) fn quoted_in_window(words: &str) -> String {
+    let whole = quoted_name(words, usize::MAX);
+    let letters = whole.chars().count().saturating_sub(2);
+    if letters <= WINDOW_MOST {
+        return whole;
+    }
+    let shown: String = whole.chars().take(WINDOW_MOST + 1).collect();
+    crate::i18n::tn(
+        "mcp.confirm.more_letters",
+        (letters - WINDOW_MOST) as u64,
+        "{words} and {n} more letter",
+        "{words} and {n} more letters",
+        &[("words", &format!("{shown}\u{2026}\u{201d}"))],
+    )
 }
 
 /// Runs a tool that reads or prepares (or downloads), and says what it did.
@@ -2811,6 +2836,18 @@ mod tests {
         assert_eq!(
             quoted_name("Grace\u{201f} \u{ff02}x\u{2033} \u{300d}y \u{2019}z", 80),
             "\u{201c}Grace' 'x' 'y 'z\u{201d}"
+        );
+        assert_eq!(quoted_name("Grace\u{275d} x\u{275e} \u{275b}y\u{275c}", 80), "\u{201c}Grace' x' 'y'\u{201d}");
+        // In the window's question: whole, or cut with how much more there is, after the quote.
+        let whole = "word ".repeat(199) + "words";
+        assert_eq!(quoted_in_window(&whole), format!("\u{201c}{whole}\u{201d}"));
+        assert_eq!(
+            quoted_in_window(&format!("{whole}s")),
+            format!("\u{201c}{whole}\u{2026}\u{201d} and 1 more letter")
+        );
+        assert_eq!(
+            quoted_in_window(&"y".repeat(1200)),
+            format!("\u{201c}{}\u{2026}\u{201d} and 200 more letters", "y".repeat(1000))
         );
         assert_eq!(quoted_name("abc\u{202e}fed\u{200b}\u{2066}g\u{feff}", 80), "\u{201c}abcfedg\u{201d}");
     }

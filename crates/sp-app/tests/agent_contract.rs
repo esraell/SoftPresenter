@@ -4249,6 +4249,7 @@ fn an_assistants_item_number_needs_the_playlist_as_it_was_read() {
         copy.ok(&["playlist", "header", header, "in", "Evening"]);
     }
     copy.ok(&["playlist", "placeholder", "Sermon", "in", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
     let (token, _) = hello(&copy, "claude-code");
     let titles = || -> Vec<String> {
         let read = copy.ok(&["playlist", "Evening"]);
@@ -4308,6 +4309,207 @@ fn an_assistants_item_number_needs_the_playlist_as_it_was_read() {
     // At the computer, a number is what the person sees.
     copy.ok(&["playlist", "remove", "1", "from", "Evening"]);
     assert_eq!(titles()[0], "One");
+    copy.quit();
+}
+
+/// The person's Allow, in the window, to the question a call waits on.
+fn allow(copy: &Copy<'_>, question: &str) {
+    let notice = asked_in_window(copy, question).unwrap_or_else(|| panic!("asked in the window: {question}"));
+    copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+}
+
+/// Live lock's yes for a macro, or for a slide that does something of its own, is for what the
+/// question listed: each step, with the words it would put up. The words of a message, of the song
+/// a step goes to, or the macro itself changed after the yes make it `changed`, and nothing goes up.
+#[test]
+fn a_live_lock_yes_for_a_macro_is_for_the_words_its_steps_put_up() {
+    let Some(run) = Run::new("a_live_lock_yes_for_a_macro_is_for_the_words_its_steps_put_up") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows\n\nThe river runs"]);
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still\n\nThe lake is deep"]);
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    copy.ok(&["macro", "new", "Start"]);
+    copy.ok(&["macro", "add", "Start", "show message Parking", "then", "song River"]);
+    // A slide of another song shows the message as it goes up.
+    copy.ok(&["macro", "new", "Aside"]);
+    copy.ok(&["macro", "add", "Aside", "show message Parking"]);
+    copy.ok(&["slide", "macro", "Lake", "2", "Aside"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    let nothing_up = |what: &str| {
+        let status = copy.ok(&["status"]);
+        assert!(
+            status.data()["live"].is_null() && !status.reply.to_string().contains("Other words"),
+            "{what}: {status:?}"
+        );
+        let shown = copy.ok(&["messages"]);
+        assert!(!shown.reply.to_string().contains("\"live\":true"), "{what}: {shown:?}");
+    };
+    for (words, changes, back) in [
+        // By the assistant itself, which needs no yes to edit.
+        (
+            &["macro", "run", "Start"][..],
+            &["message", "set", "Parking", "text=Other words"][..],
+            &["message", "set", "Parking", "text=A car has its lights on"][..],
+        ),
+        (
+            &["macro", "run", "Start"],
+            &["slide", "text", "River", "1", "Other words"],
+            &["slide", "text", "River", "1", "The river flows"],
+        ),
+        (&["macro", "run", "Start"], &["macro", "add", "Start", "clear all"], &["macro", "remove", "Start", "3"]),
+        (
+            &["go", "Lake", "2"],
+            &["message", "set", "Parking", "text=Other words"],
+            &["message", "set", "Parking", "text=A car has its lights on"],
+        ),
+        (&["go", "Lake", "2"], &["macro", "add", "Aside", "clear all"], &["macro", "remove", "Aside", "2"]),
+    ] {
+        let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(question.contains("\u{201c}Parking\u{201d}"), "the message it shows: {question}");
+        assert!(question.contains("A car has its lights on"), "and its words: {question}");
+        if words[0] == "macro" {
+            assert!(question.contains("1. ") && question.contains("2. "), "each step: {question}");
+            assert!(question.contains("\u{201c}River\u{201d}") && question.contains("The river flows"), "{question}");
+        }
+        allow(&copy, &question);
+        let edited = unhurried(&copy, &token, changes);
+        assert_eq!(edited["ok"], true, "{changes:?}: {edited}");
+        let late = confirmed(&copy, &token, words, &first);
+        assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{changes:?}: {late}");
+        nothing_up(&format!("{changes:?}"));
+        copy.ok(back);
+    }
+    // Nothing changed: it runs, once.
+    let run_it = ["macro", "run", "Start"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &run_it));
+    allow(&copy, &question);
+    let done = confirmed(&copy, &token, &run_it, &first);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["live"]["song"], "River");
+    // More than the question can show: refused, and nobody is asked.
+    copy.ok(&["message", "new", "Long", &"word ".repeat(180)]);
+    copy.ok(&["macro", "new", "Many"]);
+    for _ in 0..6 {
+        copy.ok(&["macro", "add", "Many", "show message Long"]);
+    }
+    let refused = unhurried(&copy, &token, &["macro", "run", "Many"]);
+    assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("bad_request")), "{refused}");
+    copy.quit();
+}
+
+/// Live lock's question for an item of a playlist that isn't in front says the slide and its words
+/// as for the one in front, and its yes is for those; with the playlists' order sent too, and
+/// whatever the case of the command's own words. A passage's slide is said by its number.
+#[test]
+fn a_live_lock_yes_for_an_item_of_another_playlist_is_for_the_slide_it_shows() {
+    let Some(run) = Run::new("a_live_lock_yes_for_an_item_of_another_playlist_is_for_the_slide_it_shows") else {
+        return;
+    };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows\n\nThe river runs"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "River", "to", "Evening"]);
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Evening"]);
+    copy.ok(&["playlist", "new", "Morning"]);
+    copy.ok(&["playlist", "open", "Morning"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    let order = copy.ok(&["playlists", "--rev"]).data()["rev"].as_str().expect("the order's rev").to_owned();
+    for (at, words) in [
+        &["playlist", "go", "River", "2", "in", "Evening"][..],
+        &["Playlist", "GO", "River", "2", "IN", "Evening"],
+        &["playlist", "go", "River", "2", "in", "Evening", "--rev", &order],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let runs = if at == 0 { "runs" } else { "turns" };
+        copy.ok(&["slide", "text", "River", "2", &format!("The river {runs}")]);
+        let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(question.contains("slide 2 of \u{201c}River"), "{words:?}: {question}");
+        assert!(question.contains(&format!("\u{201c}The river {runs}\u{201d}")), "{words:?}: {question}");
+        allow(&copy, &question);
+        let edited = unhurried(&copy, &token, &["slide", "text", "River", "2", "Other words"]);
+        assert_eq!(edited["ok"], true, "{edited}");
+        let late = confirmed(&copy, &token, words, &first);
+        assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{words:?}: {late}");
+        assert!(copy.ok(&["status"]).data()["live"].is_null(), "{words:?}: nothing went up");
+    }
+    let (_, question) =
+        waits_on_a_yes(&unhurried(&copy, &token, &["playlist", "go", "John 3:16-17", "2", "in", "Evening"]));
+    assert!(question.contains("slide 2 of \u{201c}John 3:16"), "{question}");
+    let show = ["playlist", "go", "River", "1", "in", "Evening"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &show));
+    allow(&copy, &question);
+    let done = confirmed(&copy, &token, &show, &first);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 1);
+    copy.quit();
+}
+
+/// Live lock's yes to a clear is for what was up when it was asked: another slide or message up
+/// since makes it `changed`, and stays up; what is on another layer doesn't matter to it.
+#[test]
+fn a_live_lock_yes_to_a_clear_is_for_what_was_up() {
+    let Some(run) = Run::new("a_live_lock_yes_to_a_clear_is_for_what_was_up") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows\n\nThe river runs"]);
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for (words, since) in [
+        (&["clear", "slide"][..], &["go", "River", "2"][..]),
+        (&["clear", "all"], &["go", "River", "2"]),
+        (&["clear", "all"], &["message", "show", "Parking"]),
+        (&["clear", "messages"], &["message", "show", "Parking"]),
+        (&["audience", "off"], &["go", "River", "2"]),
+    ] {
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["go", "River", "1"]);
+        let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        allow(&copy, &question);
+        copy.ok(since);
+        let late = confirmed(&copy, &token, words, &first);
+        assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{words:?} {since:?}: {late}");
+        assert_eq!(copy.ok(&["status"]).data()["live"]["song"], "River", "{words:?}: still up");
+    }
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["go", "River", "1"]);
+    copy.ok(&["message", "show", "Parking"]);
+    let clear = ["clear", "messages"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &clear));
+    allow(&copy, &question);
+    copy.ok(&["go", "River", "2"]);
+    let done = confirmed(&copy, &token, &clear, &first);
+    assert_eq!(done["ok"], true, "only the message's layer: {done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 2);
+    copy.quit();
+}
+
+/// The window's question shows a slide's words whole, however many lines they take, and one with
+/// more than it shows says how many more letters there are.
+#[test]
+fn a_live_lock_question_shows_a_slides_words_whole() {
+    let Some(run) = Run::new("a_live_lock_question_shows_a_slides_words_whole") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let long = format!("{}and the last word is Zion", "The river flows on ".repeat(20));
+    let longer = "x".repeat(1200);
+    copy.ok(&["song", "new", "River", "--words", &format!("{long}\n\n{longer}")]);
+    copy.ok(&["message", "new", "Parking", &long]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in [&["go", "River", "1"][..], &["message", "show", "Parking"]] {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(question.contains(&format!("\u{201c}{long}\u{201d}")), "{words:?}: {question}");
+        assert!(asked_in_window(&copy, &question).is_some(), "the window asks the same");
+    }
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["go", "River", "2"]));
+    assert!(question.ends_with("x\u{2026}\u{201d} and 200 more letters"), "{question}");
     copy.quit();
 }
 

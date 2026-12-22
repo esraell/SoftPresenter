@@ -418,8 +418,9 @@ impl crate::App {
     /// one edited, after the person's yes, is then `changed`.
     fn named_now(&self, args: &[String]) -> Vec<String> {
         use crate::commands::catalog::Param;
-        let Some(parsed) = crate::commands::resolve::resolve(args) else { return Vec::new() };
-        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return Vec::new() };
+        // Words that don't read as the row's name nothing here: `App::outlook` ties the yes to
+        // everything they may name.
+        let Some((parsed, params)) = super::outlook::read_names(args) else { return Vec::new() };
         let named = parsed
             .spec
             .params
@@ -440,13 +441,20 @@ impl crate::App {
         named
     }
 
-    /// Before a Live lock question about a song named, or after its yes: the song read again if
-    /// its file changed outside, as finding it by name to carry the command out does. Else the
-    /// yes would be to the words as they were, and the file's would go up.
+    /// Before a Live lock question about a song, or after its yes: each song it names, or would
+    /// open (an item's, a macro's step's), read again if its file changed outside, as carrying the
+    /// command out does. Else the yes would be to the words as they were, and the file's would go
+    /// up.
     fn read_named_again(&mut self, args: &[String]) {
         use crate::commands::catalog::{Kind as Of, Param};
-        let Some(parsed) = crate::commands::resolve::resolve(args) else { return };
-        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return };
+        // One read again may do more than it did, and open others: looked at again, a few times.
+        for _ in 0..crate::MAX_ACTION_CHAIN {
+            let read = self.songs_opened(args).into_iter().filter(|at| self.freshen(*at, false)).count();
+            if read == 0 {
+                break;
+            }
+        }
+        let Some((parsed, params)) = super::outlook::read_names(args) else { return };
         for param in parsed.spec.params {
             let bare = match param {
                 Param::Optional(inner) => *inner,

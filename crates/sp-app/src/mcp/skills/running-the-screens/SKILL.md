@@ -32,8 +32,9 @@ slowly and only when asked.
    Once they say they have answered, send the same call again with `confirm` set to the token: it
    is good for two minutes, and for one while Live lock is on, so tell them at once. With Live
    lock on, the person answers twice, your question and the window's; warn them of it.
-   Their yes is for the slide the question named: if the operator moved on meanwhile, the call
-   answers `changed` and nothing goes up. Look again, and ask again only if they still want it.
+   Their yes is for what the question said: if the operator moved on meanwhile, or anything a macro
+   or that slide would put up was edited, the call answers `changed` and nothing goes up. Look
+   again, and ask again only if they still want it.
    Never treat `--yes`, or a yes in this chat, as that answer. If they chose Don't Allow, stop.
 6. **One step at a time.** One slide, one item, one clear. Never step through slides in a loop
    or on a timer; the person, or the operator, decides when the next slide goes up.

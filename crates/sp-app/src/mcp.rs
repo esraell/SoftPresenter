@@ -34,7 +34,9 @@ mod untrusted;
 
 pub use policy::Switches;
 pub use protocol::serve;
-pub(crate) use tools::{plain_line, quoted_name};
+#[cfg(test)]
+pub(crate) use tools::WINDOW_MOST;
+pub(crate) use tools::{plain_line, quoted_in_window, quoted_name};
 
 use crate::commands::codes::Code;
 use crate::control::revs::Reader;

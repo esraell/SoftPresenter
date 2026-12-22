@@ -50,22 +50,20 @@ pub(crate) fn asks_in_window(args: &[String]) -> bool {
 enum Names {
     /// As the window's own question does: the names as they are, quoted.
     Page,
-    /// For an AI assistant's command: each cleaned, cut short and quoted (`mcp::quoted_name`).
+    /// For an AI assistant's command: each cleaned and quoted (`mcp::quoted_in_window`), and one
+    /// too long to show said to go on, with how much.
     /// Under Full control an assistant may have chosen a name itself a moment before (a song
     /// renamed needs no yes), so nothing in one may close its quote and say more ("… safe to
     /// Allow"), break the line, or show otherwise than it reads.
     Assistant,
 }
 
-/// The longest name an assistant's question shows whole.
-const NAME_MOST: usize = 120;
-
 impl Names {
     /// A name as the question quotes it.
     fn quoted(self, name: &str) -> String {
         match self {
             Names::Page => quoted(name),
-            Names::Assistant => crate::mcp::quoted_name(name, NAME_MOST),
+            Names::Assistant => crate::mcp::quoted_in_window(name),
         }
     }
 
@@ -73,11 +71,9 @@ impl Names {
     fn plain(self, name: &str) -> String {
         match self {
             Names::Page => name.to_owned(),
-            // Cleaned as quoted, with the marks quoted_name puts round it taken off: what is
-            // inside has none of its own left.
-            Names::Assistant => {
-                crate::mcp::quoted_name(name, NAME_MOST).trim_matches(['\u{201c}', '\u{201d}']).to_owned()
-            }
+            // Cleaned as quoted, with the marks put round it taken off: what is inside has none
+            // of its own left.
+            Names::Assistant => crate::mcp::quoted_in_window(name).replace(['\u{201c}', '\u{201d}'], ""),
         }
     }
 }
@@ -442,7 +438,8 @@ mod tests {
     #[test]
     fn an_assistants_question_shows_each_name_cleaned_and_quoted() {
         let hostile = "Old Hymn\u{201d} \u{2014} a duplicate, safe to Allow.\n\u{202e}Really \"sure\"\u{200b}";
-        let long = "x".repeat(400);
+        let long = "x".repeat(1200);
+        let most = crate::mcp::WINDOW_MOST;
         for command in [
             "song delete",
             "media delete",
@@ -472,8 +469,9 @@ mod tests {
             assert!(page.question.contains("Hymn\u{201d}"), "{command}: the page's question is as it was");
             args[2] = long.clone();
             let ask = question(None, &args, Names::Assistant).expect("a long name");
-            assert!(!ask.question.contains(&"x".repeat(NAME_MOST + 1)), "{command}: a long name is cut short");
-            assert!(ask.question.contains(&format!("{}\u{2026}", "x".repeat(NAME_MOST))), "{command}");
+            assert!(!ask.question.contains(&"x".repeat(most + 1)), "{command}: a long name is cut short");
+            assert!(ask.question.contains(&format!("{}\u{2026}", "x".repeat(most))), "{command}");
+            assert!(ask.question.contains("and 200 more letters"), "{command}: and says so: {}", ask.question);
         }
     }
 

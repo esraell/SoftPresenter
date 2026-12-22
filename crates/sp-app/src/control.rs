@@ -4117,16 +4117,21 @@ impl crate::App {
 
     /// The same in the window's language, as the window says it.
     pub(crate) fn action_said(&self, action: &sp_model::ShowAction) -> String {
+        self.action_named(action, str::to_owned)
+    }
+
+    /// The same, with the name of what it acts on given as `named` gives it (quoted, say).
+    pub(crate) fn action_named(&self, action: &sp_model::ShowAction, named: impl Fn(&str) -> String) -> String {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return String::new() };
         crate::macros::said(
             action,
-            |id| state.messages.iter().find(|x| x.id == id).map(|x| x.name.clone()),
-            |id| state.props.iter().find(|x| x.id == id).map(|x| x.name.clone()),
-            |id| state.timers.iter().find(|x| x.id == id).map(|x| x.name.clone()),
-            |_| crate::macros::step_song_title(&self.show, state, action),
-            |id| self.show.media().iter().find(|x| x.id == id).map(|x| x.name.clone()),
-            |id| state.media_playlists.iter().find(|p| p.id == id).map(|p| p.name.clone()),
-            |id| state.versions.iter().find(|v| v.id == id).map(|v| v.name.clone()),
+            |id| state.messages.iter().find(|x| x.id == id).map(|x| named(&x.name)),
+            |id| state.props.iter().find(|x| x.id == id).map(|x| named(&x.name)),
+            |id| state.timers.iter().find(|x| x.id == id).map(|x| named(&x.name)),
+            |_| crate::macros::step_song_title(&self.show, state, action).map(|title| named(&title)),
+            |id| self.show.media().iter().find(|x| x.id == id).map(|x| named(&x.name)),
+            |id| state.media_playlists.iter().find(|p| p.id == id).map(|p| named(&p.name)),
+            |id| state.versions.iter().find(|v| v.id == id).map(|v| named(&v.name)),
         )
     }
 

@@ -62,7 +62,7 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub enum Step {
     Playlist(super::playlists::Planned),
-    Show(super::show::Planned),
+    Show(Box<super::show::Planned>),
     Song(super::songs::Planned),
     Slides(super::slides::Planned),
     Settings(super::settings::Planned),

@@ -214,11 +214,13 @@ enum Does {
     Build {
         forward: bool,
     },
-    /// An item of the playlist in front started: its place from 0 and title, whether it plays on
-    /// the Announcements layer, and the slide it puts on when that is known before it starts.
+    /// An item of a playlist (`list`, by its place) started: its place from 0 and title, whether it
+    /// plays on the Announcements layer, and the slide it puts on when that is known before it
+    /// starts.
     /// For a passage, made into slides only as it starts, what happens instead when it can't be
     /// (`otherwise`), and the slide on screen then.
     Start {
+        list: usize,
         item: usize,
         title: String,
         announced: bool,
@@ -296,7 +298,7 @@ fn said(does: &Does) -> String {
         Does::Build { forward: false } => {
             t("control.plan.show.build_back", "Take back the last build of the slide on screen.").to_owned()
         }
-        Does::Start { item, title, announced, slide, otherwise } => {
+        Does::Start { item, title, announced, slide, otherwise, .. } => {
             let number = (item + 1).to_string();
             let started = if *announced {
                 tf(
@@ -490,7 +492,7 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
         "announce.stop" => switch(Change::AnnounceStop, Does::Clear(Clearing::Announcements)),
         other => return Err(Refusal(Reply::failed(format!("{other} has no plan in the show's rows.")))),
     };
-    Ok(Plan { id, step: Step::Show(planned) })
+    Ok(Plan { id, step: Step::Show(Box::new(planned)) })
 }
 
 // The rows open to Buttons that take any words after them (`go`, `select`, `hotkey`): what
@@ -564,12 +566,12 @@ fn foreseen_step(app: &crate::App, decided: Option<&Do>) -> (Does, After) {
                     _ => false,
                 } =>
             {
-                started(app, item, false, &stops, false)
+                started(app, front_at(app), item, false, &stops, false)
             }
             _ => foreseen(app, Command::Next),
         },
         Do::Show(command) => foreseen(app, *command),
-        Do::Start { item, last } => started(app, *item, *last, &app.playlist_stops().0, true),
+        Do::Start { item, last } => started(app, front_at(app), *item, *last, &app.playlist_stops().0, true),
         Do::Say(words) => (Does::Say(words.clone()), live()),
         Do::Stay(end) => (Does::Stay(end.clone()), live()),
     }
@@ -620,24 +622,31 @@ fn moves(show: &Show, command: Command) -> Moves {
     }
 }
 
-/// An item of the playlist in front started, as `App::start_item_as` starts it (`whole`), or as
+/// The playlist in front, by its place.
+fn front_at(app: &crate::App) -> usize {
+    state(app).map_or(0, |state| state.services.front_at())
+}
+
+/// An item of a playlist (`list`; `stops`, as `App::playlist_stops_of` gives them), started as
+/// `App::start_item_as` starts one of the playlist in front (`whole`), or as
 /// Next going on into it starts it (`App::continue_playlist`, which plays nothing on the
 /// Announcements layer): what it does on screen, and the slide on screen after. A picture or
 /// video, and a media playlist, leave the slide on screen as it is.
-fn started(app: &crate::App, item: usize, last: bool, stops: &[Stop], whole: bool) -> (Does, After) {
+fn started(app: &crate::App, list: usize, item: usize, last: bool, stops: &[Stop], whole: bool) -> (Does, After) {
     let title = state(app)
-        .and_then(|state| state.services.front().items.get(item).map(|item| item.title().to_owned()))
+        .and_then(|state| state.services.list.get(list)?.items.get(item).map(|item| item.title().to_owned()))
         .unwrap_or_default();
     let now = || app.show.live().and_then(|at| Shown::of(app, at));
     let live = || After::Known(now());
     let start = |announced: bool, slide: Option<Shown>| Does::Start {
+        list,
         item,
         title: title.clone(),
         announced,
         slide,
         otherwise: None,
     };
-    if whole && app.announced_item(item, stops).is_some() {
+    if whole && app.announced_item_of(list, item, stops).is_some() {
         return (start(true, None), live());
     }
     match stops.get(item) {
@@ -663,6 +672,7 @@ fn started(app: &crate::App, item: usize, last: bool, stops: &[Stop], whole: boo
                 After::Unknown => now(),
             };
             let does = Does::Start {
+                list,
                 item,
                 title: title.clone(),
                 announced: false,
@@ -769,17 +779,19 @@ pub(crate) struct Foreseen {
     after: After,
     /// The slide a pick would be on.
     pick: Option<Shown>,
+    /// The slide of a passage it puts on, by its number: made only as it starts.
+    verse: Option<usize>,
     id: &'static str,
 }
 
 /// What these words would do, for the rows that move the show or its pick, on plan and apply or
 /// not; decided where the command itself decides it, and nothing is changed. `None` for any other
-/// row, and for what can't be known before it is carried out (a slide of a passage made only as it
-/// starts, an item of a playlist that isn't in front). `Err`: the command's own refusal.
+/// row ([`foresees`]), and for what can't be known before it is carried out (an item with nothing
+/// to show). `Err`: the command's own refusal.
 pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Foreseen, Refusal>> {
     let id = parsed.spec.id;
     let refuse = |text: String| Refusal::of(text, parsed.spec.words[0]);
-    let of = |(does, after): (Does, After)| Foreseen { does, after, pick: None, id };
+    let of = |(does, after): (Does, After)| Foreseen { does, after, pick: None, verse: None, id };
     let picked = |at: SlideRef| Foreseen { pick: Shown::of(app, at), ..of(foreseen(app, Command::HideWords)) };
     let found = match id {
         "words.show" => match (app.show.shown_again(), app.show.live()) {
@@ -828,7 +840,8 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
                         Some(word) => Some(word.parse::<usize>().ok()?),
                         None => None,
                     };
-                    item_foreseen(app, item, slide)?.map(of)
+                    let (seen, verse) = item_foreseen(app, front_at(app), item, slide)?;
+                    seen.map(|seen| Foreseen { verse, ..of(seen) })
                 }
                 Err(text) => Err(text),
             }
@@ -844,8 +857,11 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
                     let title = services.list[list].items[item].title().to_owned();
                     Ok(of((Does::Select(title), After::Unknown)))
                 }
-                Ok((list, item, slide)) if list == services.front_at() => item_foreseen(app, item, slide)?.map(of),
-                Ok(_) => return None,
+                // Of whichever playlist it is in: the command brings that one to the front first.
+                Ok((list, item, slide)) => {
+                    let (seen, verse) = item_foreseen(app, list, item, slide)?;
+                    seen.map(|seen| Foreseen { verse, ..of(seen) })
+                }
                 Err(text) => Err(text),
             }
         }
@@ -861,31 +877,74 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
     Some(found.map_err(refuse))
 }
 
-/// What `go --aim` or `playlist go` puts on from an item of the playlist in front: its slide
-/// `slide` (from 1), or it started. `None` when it can't be known before (a passage's slide).
-fn item_foreseen(app: &crate::App, item: usize, slide: Option<usize>) -> Option<Result<(Does, After), String>> {
-    let (stops, titles) = app.playlist_stops();
+/// What `go --aim` or `playlist go` puts on from an item of a playlist, by its place: its slide
+/// `slide` (from 1), or it started; and the slide's number for a passage, whose words are made
+/// only as it starts. `None` when it has nothing to show.
+#[allow(clippy::type_complexity)]
+fn item_foreseen(
+    app: &crate::App,
+    list: usize,
+    item: usize,
+    slide: Option<usize>,
+) -> Option<(Result<(Does, After), String>, Option<usize>)> {
+    let (stops, titles) = app.playlist_stops_of(list);
     let song = match (stops.get(item)?, slide) {
         (Stop::Song { at, .. }, Some(number)) => (*at, number),
-        (Stop::Passage, Some(_)) => return None,
+        (Stop::Passage, Some(number)) => {
+            return Some((Ok(started(app, list, item, false, &stops, true)), Some(number)));
+        }
         (Stop::Nothing | Stop::Media(None) | Stop::MediaPlaylist(false), _) => return None,
-        (_, None | Some(1)) => return Some(Ok(started(app, item, false, &stops, true))),
+        (_, None | Some(1)) => return Some((Ok(started(app, list, item, false, &stops, true)), None)),
         _ => return None,
     };
     let (presentation, number) = song;
     let count = app.show.presentations().get(presentation).map_or(0, |song| song.slide_count());
     if !(1..=count).contains(&number) {
         let title = titles.get(item).map(String::as_str).unwrap_or_default();
-        return Some(Err(crate::control::no_such_slide(title, count, &number.to_string())));
+        return Some((Err(crate::control::no_such_slide(title, count, &number.to_string())), None));
     }
-    Some(Ok(foreseen(app, Command::GoTo(SlideRef { presentation, slide: number - 1 }))))
+    Some((Ok(foreseen(app, Command::GoTo(SlideRef { presentation, slide: number - 1 }))), None))
+}
+
+/// Whether a row's effect on the show is worked out by [`foresee`]: where that gives nothing, it
+/// can't be known before.
+pub(crate) fn foresees(id: &str) -> bool {
+    matches!(
+        id,
+        "words.show"
+            | "show-picked"
+            | "group"
+            | "pick.slide"
+            | "pick.step"
+            | "go.aim"
+            | "playlist.go"
+            | "next"
+            | "next.aim"
+            | "previous"
+            | "previous.aim"
+            | "first"
+            | "last"
+            | "go"
+            | "select"
+            | "hotkey"
+            | "words.hide"
+            | "clear"
+            | "audience"
+            | "stage"
+            | "continuous"
+            | "view"
+            | "announce.stop"
+    )
 }
 
 /// The words of a slide as one line, its texts and lines parted by a slash.
-fn slide_line(show: &Show, at: SlideRef) -> String {
-    let Some((_, slide)) = show.presentations().get(at.presentation).and_then(|song| song.slide(at.slide)) else {
-        return String::new();
-    };
+pub(crate) fn slide_line(show: &Show, at: SlideRef) -> String {
+    let slide = show.presentations().get(at.presentation).and_then(|song| song.slide(at.slide));
+    slide.map(|(_, slide)| words_line(slide)).unwrap_or_default()
+}
+
+/// The words of a slide, a song's or a prop's, as one line, as [`slide_line`] gives them.
+pub(crate) fn words_line(slide: &sp_model::Slide) -> String {
     let texts: Vec<String> = slide.texts().into_iter().map(|(_, text)| text).collect();
     let lines = texts.iter().flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty());
     lines.collect::<Vec<_>>().join(" / ")
@@ -919,6 +978,11 @@ impl Foreseen {
         match &self.does {
             Does::Slide(shown) => slide(shown),
             Does::Start { slide: Some(shown), .. } => slide(shown),
+            Does::Start { title, .. } if let Some(number) = self.verse => tf(
+                "mcp.confirm.passage_slide",
+                "Show slide {slide} of {passage} on the audience screens.",
+                &[("slide", &number.to_string()), ("passage", &quoted(title))],
+            ),
             Does::Start { title, announced: true, .. } => {
                 tf("mcp.confirm.announce", "Play {item} on the Announcements layer.", &[("item", &quoted(title))])
             }
@@ -945,15 +1009,34 @@ impl Foreseen {
                 json!([shown.json(), song.map(|song| [song.id.to_string(), crate::control::revs::song_rev(song)])])
             })
         };
-        let after = match &self.after {
-            After::Known(shown) => json!(slide(shown)),
-            After::Unknown => json!("unknown"),
+        let after = match (&self.does, &self.after) {
+            // What these take off or bring back is tied to by itself (`outlook::leans_on`): the
+            // slide left on screen is no part of a clear of another layer.
+            (Does::Clear(_) | Does::Audience(_) | Does::Stage(_), _) => Value::Null,
+            (_, After::Known(shown)) => json!(slide(shown)),
+            (_, After::Unknown) => json!("unknown"),
         };
         let item = match &self.does {
-            Does::Start { item, .. } => state(app).map(|state| (*item, state.services.front().rev())),
+            Does::Start { list, item, .. } => {
+                state(app).and_then(|state| Some((*item, state.services.list.get(*list)?.rev())))
+            }
             _ => None,
         };
         json!({"does": word(&self.does), "said": said(&self.does), "after": after, "item": item, "pick": slide(&self.pick)})
+    }
+
+    /// The slide it puts on screen, whose own actions and macros are then done too.
+    pub fn puts_on(&self) -> Option<SlideRef> {
+        match &self.does {
+            Does::Slide(shown) | Does::Start { slide: Some(shown), .. } => Some(shown.at),
+            _ => None,
+        }
+    }
+
+    /// Whether what goes up isn't seen in it whole: an item started that isn't a song's slide (a
+    /// passage, made into slides as it starts; a picture, a video, a media playlist).
+    pub fn starts_unseen(&self) -> bool {
+        matches!(self.does, Does::Start { slide: None, .. })
     }
 
     /// What a step would do, for `sp mcp`'s own question (`mcp_control`'s check of one): the slide

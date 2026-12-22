@@ -80,9 +80,13 @@ command that Hold would refuse (one that puts something on the screens, moves on
 something off, a deletion, a screen's setup) waits on the person's yes in SoftPresenter's
 window, at every level, as below. The question says what would go up or come off as a volunteer
 knows it: “Claude Code” asks to change what is on the screens: Show slide 3 of “River (Chorus)” on
-the audience screens: “The river runs / …”. A command with no such sentence is shown in its own
-words, each thing by its name, never its id. A command that would change nothing (`next` at the
-end) is answered as it always is, and one that names nothing there is refused; nobody is asked.
+the audience screens: “The river runs / …”. The words are shown whole; of a name, a slide or a
+message longer than 1,000 letters, the first 1,000, and how many more there are. A macro's steps
+are listed, each with what it names and the words it would put up, and so is what a slide does of
+its own as it goes up; steps that would take more than 4,000 letters are refused, not asked about.
+A command with no such sentence is shown in its own words, each thing by its name, never its id. A
+command that would change nothing (`next` at the end) is answered as it always is, and one that names
+nothing there is refused; nobody is asked.
 
 The yes is for what was asked about, and nothing else. It is tied to:
 
@@ -90,9 +94,16 @@ The yes is for what was asked about, and nothing else. It is tied to:
   object by the song it is in, an audio track by the audio playlists, a theme's version or template
   by the themes; a list of songs or items is tied by its words, and the playlist or library it is
   in);
-- for a command that goes on from what is up (`next`, `previous`, `first`, `last`, `words show`,
-  `media next`, `message hide`, a macro, a cut on the switcher), what was up when it was asked;
-- what would come of it: the slide that would go up, by its song's id and revision.
+- for a command that goes on from what is up, or takes it off (`next`, `previous`, `first`, `last`,
+  `words show`, `media next`, `message hide`, a macro, a cut on the switcher; `clear`, for the layer
+  it clears; `audience` and `stage`), what was up when it was asked. (Not what goes on by itself:
+  a clear is still good when a slide or a media playlist that advances on its own has moved on.)
+- what would come of it: the slide that would go up, by its song's id and revision, whichever
+  playlist it is in;
+- for a macro, for a slide that does something of its own, and for whatever can't be seen before it
+  is done (a passage, a picture or a media playlist started; words that don't say plainly what they
+  name), everything it may put up: the messages, props, macros, songs, playlists, themes, timers and
+  media, as they were. An edit to any of them ends the yes.
 
 If any of that changed before the call is sent again (the operator went to another slide, a song
 was edited, or renamed so that the same words name another), the call is `changed`, nothing goes
@@ -112,11 +123,12 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
 - The app answers `needs_confirmation`, with `data.confirm: {token, question}`. The question is
   worded from what the command names now, with who asks: “Claude Code” asks: Delete “Old Hymn”?
   It comes out of 2 playlists too. … This can't be undone. Each name in it is cleaned (one line, no format
-  characters, its own quotation marks made plain apostrophes) and cut short at 120 letters, since
-  an assistant may have chosen it a moment before.
+  characters, its own quotation marks made plain apostrophes), since an assistant may have chosen it
+  a moment before; of one longer than 1,000 letters it shows those, and says how many more there are.
 - The same question goes into the window's notices, with Allow and Don't Allow (or
   `sp notices answer N agent:allow|agent:deny` at the computer). No remote page and no assistant
-  can answer it.
+  can answer it. Allow takes a click once its question has been on show in the same place for a
+  second, so a click meant for one question never allows another that took its place.
 - The assistant sends the same call again with `confirm` set to the token (a parameter of
   `run_command` and of every tool that asks first). Before the person answers, it is told
   `needs_confirmation` again, with the same token. After Allow it is carried out, once; after

@@ -7675,10 +7675,18 @@ impl App {
 
     /// The playlist in front as the keys that run the show see it, with each item's title.
     fn playlist_stops(&self) -> (Vec<running::Stop>, Vec<String>) {
+        let front = self.running.as_ref().map(|running| running.home_state.services.front_at());
+        front.map(|at| self.playlist_stops_of(at)).unwrap_or_default()
+    }
+
+    /// A playlist, by its place, as those keys would see it were it in front.
+    fn playlist_stops_of(&self, list: usize) -> (Vec<running::Stop>, Vec<String>) {
         use running::Stop;
         let Some(running) = self.running.as_ref() else { return (Vec::new(), Vec::new()) };
         let state = &running.home_state;
-        let items = &state.services.front().items;
+        let Some(items) = state.services.list.get(list).map(|playlist| &playlist.items) else {
+            return (Vec::new(), Vec::new());
+        };
         let has_slides = |at: usize| {
             self.show.presentations().get(at).is_some_and(|song| {
                 song.order().into_iter().any(|slide| song.slide(slide).is_some_and(|(_, one)| one.enabled))
@@ -8152,8 +8160,18 @@ impl App {
     /// started, if it is a picture, video or media playlist that belongs to the announcements
     /// (see `announcements::for_media`).
     fn announced_item(&self, item: usize, stops: &[running::Stop]) -> Option<(announcements::Announce, Option<Uuid>)> {
+        self.announced_item_of(self.running.as_ref()?.home_state.services.front_at(), item, stops)
+    }
+
+    /// The same for an item of any playlist, by its place (`stops`: `playlist_stops_of` it).
+    fn announced_item_of(
+        &self,
+        list: usize,
+        item: usize,
+        stops: &[running::Stop],
+    ) -> Option<(announcements::Announce, Option<Uuid>)> {
         let state = &self.running.as_ref()?.home_state;
-        match (state.services.front().items.get(item)?, stops.get(item)?) {
+        match (state.services.list.get(list)?.items.get(item)?, stops.get(item)?) {
             (service::Item::Media { .. }, running::Stop::Media(Some(at))) => {
                 announcements::for_media(state, self.show.media().get(*at)?)
             }

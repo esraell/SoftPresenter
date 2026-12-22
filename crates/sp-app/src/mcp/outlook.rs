@@ -10,7 +10,11 @@
 //!   hand, with the parts of the screens its effect depends on, and one that isn't is tied to
 //!   all of them;
 //! - what would come of it: the very plan the command carries out, or what the show would put on
-//!   (`commands::show::foresee`), each slide by its song's id and revision.
+//!   (`commands::show::foresee`), each slide by its song's id and revision;
+//! - where it does more than its words say (a macro's steps, a slide's own), or what would come of
+//!   it can't be seen before, everything kept that it may put up ([`Part::Kept`]): the messages,
+//!   props, macros, songs, playlists, themes and media, by their revisions. A macro's steps name a
+//!   message by its id: its words may be others by the time the yes comes.
 //!
 //! If any of it moved after the person was asked, the call is `changed` and is asked again. No
 //! clock is in it: where a video or a track is, how long a slide has been up, or what a timer
@@ -18,8 +22,11 @@
 
 use serde_json::{Value, json};
 
-use super::{plain_line, quoted_name};
+use sp_model::ShowAction;
+
+use super::{plain_line, quoted_in_window, quoted_name};
 use crate::commands::catalog::{Access, Kind as Of, Param, Spec};
+use crate::commands::codes::Code;
 use crate::commands::perform::Step;
 use crate::commands::resolve::Parsed;
 use crate::commands::show;
@@ -27,17 +34,26 @@ use crate::control::Reply;
 use crate::control::revs::{Reader, rev_of, song_rev};
 use crate::i18n::tf;
 
-/// The longest name, title or run of slide words the app adds to a question: what the yes is
-/// tied to is the whole thing. A word the assistant typed is shown whole (`SHOWN_MOST`).
-pub(super) const NAME_MOST: usize = 120;
+/// The most letters the steps of a macro, or of a slide, may take in a question: about a hundred
+/// lines of the window's list, which scrolls. More than that isn't asked about, but refused.
+const STEPS_MOST: usize = 4000;
+
+/// The refusal of a command whose steps don't fit in the question.
+const TOO_MANY_STEPS: &str = "This runs more steps than SoftPresenter can show in the question it asks in its window while Live lock is on, so nothing was asked or done. The person can run it at the computer.";
 
 /// A part of what is up, or of what the operator set, that a command may go on from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Part {
     /// The slide on screen, or the place kept once it was cleared; its builds; its words hidden.
     Slides,
+    /// The slide on screen alone, for what takes it off: its song, and its place there unless it
+    /// goes on to the next by itself (a loop before the service).
+    Showing,
     /// The picture or video behind the words.
     Media,
+    /// The same for what takes it off: the media playlist that plays there, whichever of its
+    /// items it is at, or else the picture or video.
+    Behind,
     /// The media playlist that plays there.
     Cycle,
     /// What plays on the Announcements layer.
@@ -45,7 +61,11 @@ pub(super) enum Part {
     /// The track, and whether it is paused.
     Audio,
     Message,
+    /// The message on the stage screens.
+    StageMessage,
     Props,
+    /// Whose screen is shown over AirPlay.
+    Mirror,
     /// The theme version the screens are in.
     Version,
     /// The songs, all of them.
@@ -54,24 +74,63 @@ pub(super) enum Part {
     Bible,
     /// The sound desk and the switcher, as last heard from them.
     Gear,
+    /// Everything kept that a macro, a slide's own steps or a playlist's item may put up.
+    Kept,
 }
 
 const ALL: &[Part] = &[
     Part::Slides,
-    Part::Media,
-    Part::Cycle,
+    Part::Behind,
     Part::Announced,
     Part::Audio,
     Part::Message,
+    Part::StageMessage,
     Part::Props,
+    Part::Mirror,
     Part::Version,
     Part::Songs,
     Part::Bible,
     Part::Gear,
+    Part::Kept,
 ];
 
+/// What a slide's own steps may go on from or put up: they reach no sound desk or switcher.
+const RUNS: &[Part] = &[
+    Part::Slides,
+    Part::Behind,
+    Part::Announced,
+    Part::Audio,
+    Part::Message,
+    Part::StageMessage,
+    Part::Props,
+    Part::Version,
+    Part::Songs,
+    Part::Bible,
+    Part::Kept,
+];
+
+/// What is up, all of it: what Clear All takes off, and what the audience and stage switches
+/// bring back or hide.
+const UP: &[Part] =
+    &[Part::Showing, Part::Behind, Part::Announced, Part::Audio, Part::Message, Part::StageMessage, Part::Props];
+
+/// The parts `clear WHAT` takes off.
+fn taken_off(what: &str) -> &'static [Part] {
+    use crate::control::Clearing;
+    use sp_engine::Layer;
+    match crate::control::clearing(what) {
+        Ok(Clearing::Layer(Layer::Slides)) => &[Part::Showing],
+        Ok(Clearing::Layer(Layer::Media)) => &[Part::Behind],
+        Ok(Clearing::Layer(Layer::Props)) => &[Part::Props],
+        Ok(Clearing::Layer(Layer::Messages)) => &[Part::Message],
+        Ok(Clearing::Layer(Layer::Audio)) => &[Part::Audio],
+        Ok(Clearing::Layer(Layer::Announcements) | Clearing::Announcements) => &[Part::Announced],
+        Ok(Clearing::All | Clearing::Layer(Layer::Masks)) | Err(_) => UP,
+    }
+}
+
 /// The parts of what is up that a row's effect depends on: none for one whose words, and what
-/// they name, say all of it (`go River 2`, `clear`). `None` for a row nobody has classed, which
+/// they name, say all of it (`go River 2`). `None` for a row nobody has classed, which
 /// is tied to every part.
 pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
     Some(match id {
@@ -87,80 +146,28 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
             &[Part::Audio]
         }
         "message.hide" => &[Part::Message],
+        // They take off, or bring back, whatever is up (`clear`: see `taken_off`).
+        "clear" | "audience" | "stage" => UP,
+        "stage.message-clear" => &[Part::StageMessage],
+        "mirror.stop" => &[Part::Mirror],
+        // One thing after another, each found as it comes round.
+        "media-playlist.play" | "announce.media-playlist" => &[Part::Kept],
         "version.off" | "version.keep" => &[Part::Version],
         "bible" => &[Part::Bible],
         // Found inside a song its words name in one run (`object delete slide SONG N OBJECT`).
         "object.delete" => &[Part::Songs],
         "mixer.toggle" | "mixer.level" | "mixer.softkey" | "atem.cut" | "atem.auto" | "atem.dsk" | "atem.dsk-tie"
         | "atem.macro-stop" => &[Part::Gear],
-        "go"
-        | "go.aim"
-        | "playlist.go"
-        | "select"
-        | "clear"
-        | "audience"
-        | "stage"
-        | "continuous"
-        | "view"
-        | "identify"
-        | "test"
-        | "stage.message"
-        | "stage.message-clear"
-        | "stage.layout"
-        | "media.show"
-        | "media-playlist.play"
-        | "video.level-set"
-        | "message.show"
-        | "message.show-text"
-        | "prop.show"
-        | "prop.hide"
-        | "timer.start"
-        | "timer.stop"
-        | "timer.reset"
-        | "value.set"
-        | "value.set-many"
-        | "value.clear"
-        | "value.next"
-        | "value.prev"
-        | "value.current"
-        | "announce"
-        | "announce.media"
-        | "announce.media-playlist"
-        | "audio.play"
-        | "audio.volume"
-        | "audio.mute"
-        | "audio.shuffle"
-        | "audio.through"
-        | "audio.crossfade"
-        | "audio.loop"
-        | "voxlive.show"
-        | "voxlive.refresh"
-        | "canva.stop"
-        | "mirror.stop"
-        | "mixer.mute"
-        | "mixer.unmute"
-        | "mixer.pan"
-        | "mixer.scene"
-        | "atem.program"
-        | "atem.preview"
-        | "atem.usk"
-        | "atem.macro-run"
-        | "atem.stream"
-        | "atem.record"
-        | "atem.audio-set"
-        | "deck.page"
-        | "library.open"
-        | "playlist.open"
-        | "version.use"
-        | "view.words"
-        | "notices.seen"
-        | "notices.clear"
-        | "output.test"
-        | "screen.add"
-        | "screen.add-ndi"
-        | "screen.set"
-        | "screen.set-ndi"
-        | "screen.voxlive" => &[],
+        "go" | "go.aim" | "playlist.go" | "select" | "continuous" | "view" | "identify" | "test" | "stage.message"
+        | "stage.layout" | "media.show" | "video.level-set" | "message.show" | "message.show-text" | "prop.show"
+        | "prop.hide" | "timer.start" | "timer.stop" | "timer.reset" | "value.set" | "value.set-many"
+        | "value.clear" | "value.next" | "value.prev" | "value.current" | "announce" | "announce.media"
+        | "audio.play" | "audio.volume" | "audio.mute" | "audio.shuffle" | "audio.through" | "audio.crossfade"
+        | "audio.loop" | "voxlive.show" | "voxlive.refresh" | "canva.stop" | "mixer.mute" | "mixer.unmute"
+        | "mixer.pan" | "mixer.scene" | "atem.program" | "atem.preview" | "atem.usk" | "atem.macro-run"
+        | "atem.stream" | "atem.record" | "atem.audio-set" | "deck.page" | "library.open" | "playlist.open"
+        | "version.use" | "view.words" | "notices.seen" | "notices.clear" | "output.test" | "screen.add"
+        | "screen.add-ndi" | "screen.set" | "screen.set-ndi" | "screen.voxlive" => &[],
         // What a deletion takes is named by its words, and what it finds is in its plan.
         "stage.layout-delete"
         | "media.delete"
@@ -202,6 +209,22 @@ fn plan_stands(id: &str) -> bool {
     !["video.", "audio.", "timer.", "source.", "output.", "notices.", "remote."].iter().any(|area| id.starts_with(area))
 }
 
+/// The words a command gives its things by, each found to be one word (or the list its row takes):
+/// `None` when they don't read so (`playlist rename 3 to Good Friday`, whose name is two words),
+/// and what they name isn't known.
+fn named_in(parsed: &Parsed) -> Option<serde_json::Map<String, Value>> {
+    crate::commands::structured::params_of(parsed.spec, &parsed.words).ok()
+}
+
+/// The row an assistant's words are, and what they name, without the playlists' order that may be
+/// sent with them (`--rev REV`), which is no word of the row's.
+pub(super) fn read_names(args: &[String]) -> Option<(Parsed, serde_json::Map<String, Value>)> {
+    let (args, _) = crate::control::playlist_order_words(args);
+    let parsed = crate::commands::resolve::resolve(args)?;
+    let named = named_in(&parsed)?;
+    Some((parsed, named))
+}
+
 /// What a command would do, for the question.
 pub(super) enum Outlook {
     /// Worth asking about: what it would do, in the window's words, and what a yes is tied to
@@ -222,20 +245,61 @@ impl crate::App {
         };
         parsed.dry_for = Some(reader);
         let spec = parsed.spec;
-        let up = self.parts(leans_on(spec.id).unwrap_or(ALL));
-        let quoted = |words: &str| quoted_name(words, NAME_MOST);
+        let up = match spec.id {
+            "clear" => self.parts(taken_off(parsed.rest().first().map_or("all", String::as_str))),
+            id => self.parts(leans_on(id).unwrap_or(ALL)),
+        };
+        let quoted = quoted_in_window;
         if let Some(seen) = show::foresee(self, &parsed) {
             crate::control::forget_noted();
             return match seen {
                 Err(refused) => Outlook::Answer(Box::new(refused.0)),
                 Ok(seen) => match seen.nothing(self) {
                     Some(reply) => Outlook::Answer(Box::new(reply)),
-                    None => Outlook::Ask {
-                        said: seen.asked(self, quoted),
-                        tie: json!({"up": up, "then": seen.tie(self)}).to_string(),
-                    },
+                    None => {
+                        let mut said = seen.asked(self, quoted);
+                        // What a slide does of its own as it goes up is agreed to with it.
+                        let does = seen.puts_on().map(|at| self.slide_steps(at)).unwrap_or_default();
+                        let more = match (does.is_empty(), seen.starts_unseen()) {
+                            (false, _) => RUNS,
+                            (true, true) => &[Part::Bible, Part::Kept],
+                            (true, false) => &[],
+                        };
+                        if !does.is_empty() {
+                            let Some(steps) = self.steps_asked(&does) else { return too_many_steps() };
+                            said = tf(
+                                "mcp.confirm.also",
+                                "{what} That slide also does this: {steps}",
+                                &[("what", &said), ("steps", &steps)],
+                            );
+                        }
+                        let up = json!([up, self.parts(more)]);
+                        Outlook::Ask { said, tie: json!({"up": up, "then": seen.tie(self)}).to_string() }
+                    }
                 },
             };
+        }
+        // What can't be seen before is tied to all it may come from: an effect on the show that
+        // couldn't be worked out, or words that don't say which things they name.
+        let names_things =
+            spec.params.iter().any(|param| matches!(crate::control::dry::bare(param), Param::Name { .. }));
+        let unseen = show::foresees(spec.id) || (names_things && named_in(&parsed).is_none());
+        let up = if unseen { self.parts(ALL) } else { up };
+        if spec.id == "macro.run"
+            && let Some(made) = self.macro_named(&parsed)
+        {
+            crate::control::forget_noted();
+            let Some(steps) = self.steps_asked(&made.actions) else { return too_many_steps() };
+            let steps = match steps.is_empty() {
+                true => crate::i18n::t("mcp.confirm.no_steps", "(it has no steps)").to_owned(),
+                false => steps,
+            };
+            let said = tf(
+                "mcp.confirm.macro",
+                "Run the macro {macro}: {steps}",
+                &[("macro", &quoted(&made.name)), ("steps", &steps)],
+            );
+            return Outlook::Ask { said, tie: json!({"up": up, "then": rev_of(made)}).to_string() };
         }
         let mut then = Value::Null;
         let mut said = None;
@@ -270,6 +334,107 @@ impl crate::App {
         let seen = show::foresee(self, &crate::commands::resolve::resolve(args)?);
         crate::control::forget_noted();
         seen?.ok()?.step(self)
+    }
+
+    /// The macro `macro run` names, found as it finds it.
+    fn macro_named(&self, parsed: &Parsed) -> Option<&crate::macros::Macro> {
+        let macros = &self.running.as_ref()?.home_state.macros;
+        let names: Vec<String> = macros.iter().map(|made| made.name.clone()).collect();
+        let ids: Vec<sp_model::Uuid> = macros.iter().map(|made| made.id).collect();
+        macros.get(crate::commands::ids::find("macro", &names, &ids, &parsed.rest().join(" ")).ok()?)
+    }
+
+    /// What a slide does of its own when it goes on screen: its actions, and its macros' steps.
+    fn slide_steps(&self, at: sp_engine::SlideRef) -> Vec<ShowAction> {
+        let slide = self.show.presentations().get(at.presentation).and_then(|song| song.slide(at.slide));
+        let macros = self.running.as_ref().map(|running| running.home_state.macros.as_slice()).unwrap_or_default();
+        slide.map(|(_, slide)| crate::macros::slide_does(slide, macros, true, |_| false)).unwrap_or_default()
+    }
+
+    /// The song and first slide a "Go to Presentation" step puts on, found as running it finds them.
+    fn step_slide(&self, step: &ShowAction) -> Option<sp_engine::SlideRef> {
+        let ShowAction::Song { .. } = step else { return None };
+        let at = crate::macros::step_song(&self.show, &self.running.as_ref()?.home_state, step)?;
+        let song = self.show.presentations().get(at)?;
+        let slide = song.order().into_iter().find(|slide| song.slide(*slide).is_some_and(|(_, one)| one.enabled))?;
+        Some(sp_engine::SlideRef { presentation: at, slide })
+    }
+
+    /// The steps of a macro or a slide for the question, numbered, in the window's words: each
+    /// with the name of what it acts on and the words it would put up, and what the slide it goes
+    /// to does in turn. `None` when they don't fit ([`STEPS_MOST`]).
+    fn steps_asked(&self, steps: &[ShowAction]) -> Option<String> {
+        let mut left = STEPS_MOST;
+        self.steps_said(steps, 0, &mut left)
+    }
+
+    fn steps_said(&self, steps: &[ShowAction], depth: u8, left: &mut usize) -> Option<String> {
+        // A chain of slides setting each other going stops here (`App::run_actions`).
+        if depth >= crate::MAX_ACTION_CHAIN {
+            return Some(String::new());
+        }
+        let state = &self.running.as_ref()?.home_state;
+        let mut said = Vec::new();
+        for (at, step) in steps.iter().enumerate() {
+            let mut line = format!("{}. {}", at + 1, self.action_named(step, quoted_in_window));
+            let goes_to = self.step_slide(step);
+            let words = match step {
+                ShowAction::Message { id, show: true } => {
+                    let message = state.messages.iter().find(|message| message.id == *id);
+                    message.map(|message| crate::commands::messages::one_line(&message.text))
+                }
+                ShowAction::Prop { id, show: true } => {
+                    let prop = state.props.iter().find(|prop| prop.id == *id);
+                    prop.map(|prop| show::words_line(&prop.slide))
+                }
+                _ => goes_to.map(|at| show::slide_line(&self.show, at)),
+            };
+            if let Some(words) = words.filter(|words| !words.trim().is_empty()) {
+                line.push_str(&format!(" ({})", quoted_in_window(&words)));
+            }
+            *left = left.checked_sub(line.chars().count())?;
+            if let Some(at) = goes_to {
+                let more = self.steps_said(&self.slide_steps(at), depth + 1, left)?;
+                if !more.is_empty() {
+                    line = tf(
+                        "mcp.confirm.also",
+                        "{what} That slide also does this: {steps}",
+                        &[("what", &line), ("steps", &format!("[{more}]"))],
+                    );
+                }
+            }
+            said.push(line);
+        }
+        Some(said.join("; "))
+    }
+
+    /// The songs a command would open, which reads each again first if its file changed outside:
+    /// the slide it puts on, and those its steps, or that slide's, go to.
+    pub(super) fn songs_opened(&self, args: &[String]) -> Vec<usize> {
+        let (args, _) = crate::control::playlist_order_words(args);
+        let Some(parsed) = crate::commands::resolve::resolve(args) else { return Vec::new() };
+        let first = show::foresee(self, &parsed).and_then(Result::ok).and_then(|seen| seen.puts_on());
+        let mut slides: Vec<sp_engine::SlideRef> = first.into_iter().collect();
+        if parsed.spec.id == "macro.run"
+            && let Some(made) = self.macro_named(&parsed)
+        {
+            slides.extend(made.actions.iter().filter_map(|step| self.step_slide(step)));
+        }
+        crate::control::forget_noted();
+        // Each slide's own steps after it, each slide once.
+        let mut at = 0;
+        while let Some(slide) = slides.get(at).copied() {
+            let next: Vec<_> = self.slide_steps(slide).iter().filter_map(|step| self.step_slide(step)).collect();
+            slides.extend(next.into_iter().filter(|next| !slides.contains(next)).collect::<Vec<_>>());
+            at += 1;
+        }
+        // The song on screen isn't opened again: its file is asked about where it is used.
+        let live = self.show.live().map(|at| at.presentation);
+        let mut songs: Vec<usize> =
+            slides.iter().map(|slide| slide.presentation).filter(|at| Some(*at) != live).collect();
+        songs.sort_unstable();
+        songs.dedup();
+        songs
     }
 
     /// What two rows not on plan and apply would put up: a passage's first verse, and a picture
@@ -313,6 +478,20 @@ impl crate::App {
                     "hidden": self.show.words_hidden(),
                 })
             }
+            Part::Showing => json!(self.show.live().map(|at| {
+                let song = self.show.presentations().get(at.presentation);
+                let by_itself =
+                    song.and_then(|song| song.slide(at.slide)).is_some_and(|(_, one)| one.advance.is_some());
+                json!([
+                    song.map(|song| [song.id.to_string(), song_rev(song)]),
+                    (!by_itself).then_some(at.slide),
+                    self.show.words_hidden(),
+                ])
+            })),
+            Part::Behind => match self.media_cycle.as_ref() {
+                Some(cycle) => json!(["playlist", cycle.playlist]),
+                None => json!(self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.id)),
+            },
             Part::Media => json!(self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.id)),
             Part::Cycle => json!(self.media_cycle.as_ref().map(|cycle| cycle.playlist)),
             // The item, never the place in it: it goes round by itself.
@@ -325,6 +504,10 @@ impl crate::App {
                         .map(|(message, _)| (message.id, rev_of(message)))
                 )
             }
+            Part::StageMessage => {
+                json!(state.filter(|state| state.stage_message_live).map(|state| &state.stage_message))
+            }
+            Part::Mirror => json!(state.map(|state| &state.mirror.connected)),
             Part::Props => {
                 json!(state.map(|state| state.props_live.iter().map(|(prop, _)| prop.id).collect::<Vec<_>>()))
             }
@@ -332,6 +515,22 @@ impl crate::App {
             Part::Songs => json!(self.show.version()),
             Part::Bible => json!(state.map(|state| state.bible.choices())),
             Part::Gear => json!([self.gear.mixer_part(), self.gear.atem_part()]),
+            // A timer without the time it is at, which is never in its saved form.
+            Part::Kept => json!(state.map(|state| {
+                let playlists: Vec<_> = state.services.list.iter().map(|list| (&list.name, list.rev())).collect();
+                json!([
+                    self.show.version(),
+                    rev_of(&state.messages),
+                    rev_of(&state.props),
+                    rev_of(&state.macros),
+                    rev_of(&state.media_playlists),
+                    rev_of(&state.timers),
+                    rev_of(&state.versions),
+                    rev_of(&self.themes),
+                    rev_of(&playlists),
+                    rev_of(&format!("{:?}", self.show.media())),
+                ])
+            })),
         };
         Value::Array(parts.iter().map(part).collect())
     }
@@ -339,7 +538,7 @@ impl crate::App {
     /// Each thing a command's words name, as typed and by its own name, where the two differ (an
     /// id, a number, part of a name): the question shows the name.
     fn names_of(&self, parsed: &Parsed) -> Vec<(String, String)> {
-        let Ok(params) = crate::commands::structured::params_of(parsed.spec, &parsed.words) else { return Vec::new() };
+        let Some(params) = named_in(parsed) else { return Vec::new() };
         let named = |of: Of, typed: &str| -> Option<String> {
             if of != Of::Item {
                 return self.thing_named(of, typed).map(|(name, _)| name);
@@ -362,6 +561,12 @@ impl crate::App {
         crate::control::forget_noted();
         names
     }
+}
+
+/// The answer to a command whose steps don't fit in the question: nothing is asked or done.
+fn too_many_steps() -> Outlook {
+    crate::control::forget_noted();
+    Outlook::Answer(Box::new(Reply::refused(Code::BadRequest, TOO_MANY_STEPS)))
 }
 
 /// A command as the question shows it when it has no sentence of its own: the row's words and
@@ -417,16 +622,34 @@ mod tests {
             .map(|spec| spec.id)
             .collect();
         assert!(missing.is_empty(), "say what each goes on from (`leans_on`): {missing:?}");
-        // Whatever moves on from what is up is never classed as fixed by its words.
+        // Whatever moves on from what is up is never classed as fixed by its words. (Whole words:
+        // the switcher's `preview` isn't one.)
         for spec in CATALOG.iter().filter(|spec| asked_about(spec) && !spec.id.starts_with("deck.")) {
-            let relative = ["next", "prev", "first", "last", "toggle"];
+            let relative = ["next", "prev", "previous", "first", "last", "toggle"];
             let last = spec.words.last().copied().unwrap_or_default();
             // A value's next item is in its plan, by its number.
-            if relative.iter().any(|word| last.starts_with(word)) && !spec.id.starts_with("value.") {
+            if relative.contains(&last) && !spec.id.starts_with("value.") {
                 assert!(leans_on(spec.id).is_some_and(|parts| !parts.is_empty()), "{} is relative", spec.id);
             }
         }
+        // Nor what takes off whatever is up.
+        for id in ["clear", "stage.message-clear", "mirror.stop", "announce.stop", "media-playlist.stop", "audio.stop"]
+        {
+            assert!(leans_on(id).is_some_and(|parts| !parts.is_empty()), "{id} takes off what is up");
+        }
         assert!(plan_stands("value.next") && plan_stands("media.next"));
+    }
+
+    /// What a yes is tied to by name is read without the playlists' order sent with the words, which
+    /// would else hide every name; words that name nothing plainly are known not to.
+    #[test]
+    fn the_names_in_a_command_are_read_whatever_comes_with_them() {
+        for sent in ["playlist go River 2 in Sunday", "playlist go River 2 in Sunday --rev 0123456789abcdef"] {
+            let (parsed, named) = read_names(&words(sent)).expect("read");
+            assert_eq!(parsed.spec.id, "playlist.go");
+            assert_eq!((&named["item"], &named["in"]), (&json!("River"), &json!("Sunday")), "{sent}");
+        }
+        assert!(read_names(&words("playlist rename 3 to Good Friday")).is_none());
     }
 
     /// A command with no sentence of its own shows its row's words and options as they are, and

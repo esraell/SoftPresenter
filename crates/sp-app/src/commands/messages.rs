@@ -169,7 +169,7 @@ impl Planned {
 }
 
 /// A message's words on one line, for a sentence.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.trim().replace('\n', " / ")
 }
 
