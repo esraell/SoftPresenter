@@ -16,8 +16,11 @@
 //! them on: `region`), but nothing is counted, written or sent until they have been told: the setup's step has been passed, or the one-time notice
 //! shown (`should_tell`). Then one report every fifteen minutes, one as the app quits and one
 //! for a crash, none sooner than a minute after being told (in a later run, a crash that waits
-//! and the report at quit go at once). Turning them off stops at once and deletes what was
-//! waiting. A test copy never sends (`environment`).
+//! and the report at quit go at once). A freeze brings the next report forward. Turning them off
+//! stops at once and deletes what was waiting. A test copy never sends (`environment`).
+//!
+//! **A run that ends without quitting** loses at most its last minute: the next report is kept on
+//! disk as it grows, and the next start sends it, with how the run ended (`this_run`).
 //!
 //! **Off holds:** the choice is followed in memory at once, and kept on disk by a thread of its own
 //! (`keeper`), which waits for no network and tries again until it is kept. A choice that is on disk
@@ -40,7 +43,7 @@ pub mod this_run;
 pub mod ui;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -62,6 +65,13 @@ const EVERY: Duration = Duration::from_secs(15 * 60);
 /// Nothing is sent sooner than this after the person was told (or after the app started), so
 /// that turning reports off in the first minute means nothing ever left.
 const NOT_BEFORE: Duration = Duration::from_secs(60);
+/// How often the next report is written to disk as it stands, in case the run ends without
+/// quitting, and how soon after that a freeze may have it written again.
+const KEEP_EVERY: Duration = Duration::from_secs(60);
+const KEEP_FROZEN: Duration = Duration::from_secs(15);
+/// A freeze brings the next report forward, but never to sooner than this after the last one: a
+/// computer that freezes time after time sends one in five minutes.
+const EARLY: Duration = Duration::from_secs(5 * 60);
 const QUIT_BUDGET: Duration = Duration::from_secs(2);
 /// How long a choice waits for its save, at the most, so that it is most often on disk before
 /// anything else can happen. A slow disk holds the window no longer than this.
@@ -202,6 +212,13 @@ static CHOSEN: AtomicBool = AtomicBool::new(false);
 /// A change couldn't be kept, and the person hasn't been told yet (`unsaved_since`).
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 
+/// The window has told the reporter how things stand, which it does only once it is up.
+static OPENED: AtomicBool = AtomicBool::new(false);
+/// The watchdog noted a freeze the reporter hasn't looked at yet.
+static FROZE: AtomicBool = AtomicBool::new(false);
+/// When the last panic was, in the counters' milliseconds; nought when there was none lately.
+static PANICKED_AT: AtomicU64 = AtomicU64::new(0);
+
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -303,8 +320,10 @@ pub fn random_hex() -> String {
 // The calls the app makes (each cheap, and none waiting)
 
 /// Reads the settings and starts the reporter's thread, which sleeps until there is something
-/// to do. `quiet_run` is a run that only saves a picture.
-pub fn start(quiet_run: bool) {
+/// to do. `quiet_run` is a run that only saves a picture. `alone`: this copy is known to be the only
+/// one on its data folder (`one_copy`); one that isn't leaves alone what another may be keeping of
+/// its run, and keeps nothing of its own.
+pub fn start(quiet_run: bool, alone: bool) {
     let Some(folder) = reports_folder() else { return };
     let target = environment(quiet_run, |name| std::env::var(name).ok());
     let saved = read_saved(&folder);
@@ -325,7 +344,7 @@ pub fn start(quiet_run: bool) {
     }
     let keeping = shared.clone();
     let _ = std::thread::Builder::new().name("reports keeper".to_owned()).spawn(move || keeper(&keeping));
-    let reporter = Reporter::new(shared, saved);
+    let reporter = Reporter { alone, ..Reporter::new(shared, saved) };
     let _ = std::thread::Builder::new().name("reports".to_owned()).spawn(move || reporter.run());
     let _ = std::thread::Builder::new().name("reports watchdog".to_owned()).spawn(watchdog);
 }
@@ -371,6 +390,7 @@ fn gpu_in(state: &Mutex<State>) -> Option<Option<GpuFacts>> {
 /// The window's latest facts. Never waits: if the reporter holds the lock this time, the next
 /// call brings the same.
 pub fn set_facts(facts: Facts) {
+    OPENED.store(true, Ordering::Relaxed);
     if let Some(shared) = SHARED.get()
         && let Ok(mut state) = shared.state.try_lock()
     {
@@ -778,6 +798,18 @@ pub fn start_failed(kind: &'static str, line: Option<(&str, &str)>) {
     quit_begin();
 }
 
+/// The app has quit, whichever way (`applog::last_run::ended`): the next start won't say that this
+/// run ended without quitting. Where the last report had no time to be queued, the kept one stays for
+/// the next start, unless reports are off or the number was reset, and it only waits to be deleted.
+pub fn ended() {
+    if let Some(shared) = SHARED.get() {
+        let state = lock(shared);
+        let stays = state.enabled && !state.clear;
+        drop(state);
+        this_run::quit(&shared.folder, stays);
+    }
+}
+
 /// Waits, at most `most`, for the report a failed start began sending ([`start_failed`]) to have
 /// gone (or to be kept on disk for the next start). Nothing waits when none was begun.
 pub fn wait_sent(most: Duration) {
@@ -819,6 +851,8 @@ pub fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
             let _ = std::fs::remove_file(folder.join(name));
         }
     }
+    this_run::mark_now(&folder, this_run::Mark::Panicked);
+    PANICKED_AT.store(stats::since_start_ms().max(1), Ordering::Relaxed);
 }
 
 /// Writes a file only this user can read: a crash's own words, before they are looked at, may
@@ -838,31 +872,71 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Watches the operator's window and the screens' thread: a thread that stays in one stretch of
 /// work for three seconds is frozen, and this notes it (which thread, and the number of the step
 /// it last finished), and notes again when it recovers, with how long it was. It looks once a
-/// second while reports are on, and does nothing else.
+/// second while reports are on, keeps the marks of this run (`this_run`), and does nothing else.
+/// It takes no lock that a frozen thread could be holding, and never waits for the reporter.
 fn watchdog() {
-    let mut frozen: [bool; 2] = [false; 2];
+    let mut watch = Watch::default();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        let Some(shared) = SHARED.get() else { continue };
         if !stats::is_on() {
+            watch = Watch::default();
             continue;
         }
-        for (at, who) in [stats::Who::Ui, stats::Who::Screens].into_iter().enumerate() {
-            let (busy_for, phase, ended) = stats::watch(who);
+        let seen = [stats::Who::Ui, stats::Who::Screens].map(|who| (who, stats::watch(who)));
+        if watch.look(&shared.folder, seen) {
+            FROZE.store(true, Ordering::Relaxed);
+            shared.wake.notify_all();
+        }
+    }
+}
+
+/// What the watchdog remembers from one look to the next.
+#[derive(Default)]
+struct Watch {
+    frozen: [bool; 2],
+    opened: bool,
+}
+
+/// A thread, and what [`stats::watch`] says of it.
+type Seen = (stats::Who, (Option<Duration>, u32, Option<Duration>));
+
+impl Watch {
+    /// One look. True when a freeze has just been noted.
+    fn look(&mut self, folder: &Path, seen: [Seen; 2]) -> bool {
+        let before = self.frozen.contains(&true);
+        let mut froze = false;
+        for (at, (who, (busy_for, phase, ended))) in seen.into_iter().enumerate() {
             let (freeze, over) = who.freeze_codes();
             if let Some(took) = ended
-                && frozen[at]
+                && self.frozen[at]
             {
-                frozen[at] = false;
-                stats::event_ms(over, took.as_secs_f64() * 1000.0);
+                self.frozen[at] = false;
+                stats::event_surely(over, None, Some(took.as_secs_f64() * 1000.0));
             }
-            if let Some(busy_for) = busy_for
-                && busy_for >= stats::FREEZE_AFTER
-                && !frozen[at]
-            {
-                frozen[at] = true;
-                stats::event_n(freeze, f64::from(phase));
+            if busy_for.is_some_and(|busy_for| busy_for >= stats::FREEZE_AFTER) && !self.frozen[at] {
+                self.frozen[at] = true;
+                froze = true;
+                stats::event_surely(freeze, Some(f64::from(phase)), None);
             }
         }
+        match (before, self.frozen.contains(&true)) {
+            // At each look, as what is kept of the run may have been begun anew (a new number).
+            (_, true) => this_run::mark(folder, this_run::Mark::Frozen),
+            (true, false) => this_run::unmark(folder, this_run::Mark::Frozen),
+            _ => {}
+        }
+        if !self.opened && OPENED.load(Ordering::Relaxed) {
+            self.opened = true;
+            this_run::unmark(folder, this_run::Mark::Starting);
+        }
+        // The app went on after a panic (one that was caught): it isn't what will end this run.
+        let panicked = PANICKED_AT.load(Ordering::Relaxed);
+        if panicked > 0 && stats::since_start_ms().saturating_sub(panicked) >= 60_000 {
+            PANICKED_AT.store(0, Ordering::Relaxed);
+            this_run::unmark(folder, this_run::Mark::Panicked);
+        }
+        froze
     }
 }
 
@@ -894,6 +968,19 @@ struct Reporter {
     /// go without the wait: an app that stops in its first minute at every start would
     /// otherwise never say so. (Told in this run, nothing at all goes in the first minute.)
     told_before: bool,
+    /// This copy is the only one on its data folder, so it may take what the last run left and
+    /// keep its own (`this_run`).
+    alone: bool,
+    /// What is kept of this run has been begun, under the number the reports carry now.
+    begun: bool,
+    /// When reports became active, and when the next report was last written to disk.
+    active_since: Instant,
+    last_kept: Option<Instant>,
+    /// A freeze was noted that is not on disk yet, and one that no report has taken yet.
+    freeze_unkept: bool,
+    freeze_waits: bool,
+    /// What the last run left was queued, and goes without waiting for the next report.
+    left_waits: bool,
     last_report: Option<Instant>,
     last_tick: Option<Instant>,
     last_footprint: Option<Instant>,
@@ -920,6 +1007,13 @@ impl Reporter {
             looked: false,
             not_before: Instant::now() + NOT_BEFORE,
             grace: NOT_BEFORE,
+            alone: true,
+            begun: false,
+            active_since: Instant::now(),
+            last_kept: None,
+            freeze_unkept: false,
+            freeze_waits: false,
+            left_waits: false,
             last_report: None,
             last_tick: None,
             last_footprint: None,
@@ -1004,6 +1098,11 @@ impl Reporter {
         }
         if active && (anew || !was) {
             self.not_before = Instant::now() + self.grace;
+            self.active_since = Instant::now();
+            self.last_kept = None;
+            self.begun = false;
+            FROZE.store(false, Ordering::Relaxed);
+            (self.freeze_unkept, self.freeze_waits) = (false, false);
         }
         // Off, or the person not told: whatever an earlier run left waiting is never sent.
         let first = !std::mem::replace(&mut self.looked, true);
@@ -1021,9 +1120,18 @@ impl Reporter {
             }
             drop(files);
         }
+        if active && self.alone && !self.begun {
+            self.begin_run();
+        }
         let mut facts = facts.unwrap_or_default();
         if active {
+            let froze = FROZE.swap(false, Ordering::Relaxed);
+            self.freeze_unkept |= froze;
+            self.freeze_waits |= froze;
             self.gather(&mut facts);
+            if !quit && self.keep_due() {
+                self.keep(&facts);
+            }
         }
         if preview {
             let report = self.running_report(&facts, false);
@@ -1038,10 +1146,11 @@ impl Reporter {
             return;
         }
         let crashed = crash_files(&self.shared.folder);
-        let due = waited && self.last_report.is_none_or(|at| at.elapsed() >= EVERY);
-        if !(quit || due || !crashed.is_empty()) {
+        let due = waited && self.last_report.is_none_or(|at| at.elapsed() >= self.next_after());
+        if !(quit || due || !crashed.is_empty() || self.left_waits) {
             return;
         }
+        self.left_waits = false;
         let started = Instant::now();
         for file in crashed {
             self.queue_crash(&file, &facts);
@@ -1051,7 +1160,15 @@ impl Reporter {
             let up = self.began.elapsed().as_secs_f64();
             self.collector.close_minute(up, crate::when::unix_now());
             let report = self.running_report(&facts, true);
+            // First, so that a run that ends between the two loses this report, not sends it twice.
+            let files = self.shared.files();
+            this_run::let_go(&self.shared.folder);
+            drop(files);
             self.enqueue(report);
+            (self.freeze_unkept, self.freeze_waits) = (false, false);
+            if !quit {
+                self.keep(&facts);
+            }
         }
         let budget = if quit { QUIT_BUDGET } else { Duration::from_secs(20) };
         let result = self.drain(budget.saturating_sub(started.elapsed()));
@@ -1065,6 +1182,72 @@ impl Reporter {
         }
     }
 
+    /// How long after the last report the next one goes: sooner after a freeze, unless reports
+    /// already wait for the network, when one more would only push the oldest out.
+    fn next_after(&self) -> Duration {
+        if self.freeze_waits && queue_files(&queue_folder(&self.shared.folder)).is_empty() { EARLY } else { EVERY }
+    }
+
+    /// Whether the next report should be written to disk now.
+    fn keep_due(&self) -> bool {
+        self.last_kept.unwrap_or(self.active_since).elapsed() >= KEEP_EVERY
+            || (self.freeze_unkept && self.last_kept.is_none_or(|at| at.elapsed() >= KEEP_FROZEN))
+    }
+
+    /// Writes the next report to disk as it stands, for the next start to send if this run ends
+    /// without quitting (`this_run`).
+    fn keep(&mut self, facts: &Facts) {
+        self.last_kept = Some(Instant::now());
+        self.freeze_unkept = false;
+        if !self.begun {
+            return;
+        }
+        let Some(body) = format::fit(self.running_report(facts, false)) else { return };
+        // As for the queue: dropped if reports were turned off, or reset, since it was made.
+        let _files = self.shared.files();
+        if self.still() {
+            this_run::keep(&self.shared.folder, &body);
+        }
+    }
+
+    /// Takes what the last run left, and begins to keep this one: with the first round where the
+    /// person was told earlier, so that a start that ends here is known of. After an Off or a reset it
+    /// waits until what was to go is gone, or the `keeper` would delete the new with the old.
+    fn begin_run(&mut self) {
+        let files = self.shared.files();
+        if !self.still() {
+            return;
+        }
+        let left = this_run::take(&self.shared.folder);
+        this_run::begin(&self.shared.folder, !OPENED.load(Ordering::Relaxed));
+        // The window came up in between: the watchdog's look at that may be over already.
+        if OPENED.load(Ordering::Relaxed) {
+            this_run::unmark(&self.shared.folder, this_run::Mark::Starting);
+        }
+        drop(files);
+        self.begun = true;
+        if let Some(left) = left {
+            self.queue_left(left);
+        }
+    }
+
+    /// Queues what the last run left: the report it had not sent, with how it ended among its
+    /// events. A run that ended before it had kept one gets a report with only that, made at once
+    /// from what needs no asking, as this run may be about to end the same way.
+    fn queue_left(&mut self, left: this_run::Left) {
+        let kept = left.report.and_then(|body| format::left_behind(&body, left.ended));
+        let body = kept.or_else(|| {
+            let hardware = self.hardware.clone().unwrap_or_else(info::Hardware::of_the_build);
+            let nothing = Facts::default();
+            let about = format::About { facts: None, ..self.about(&hardware, None, &nothing) };
+            format::fit(format::only_ended(&about, left.ended?))
+        });
+        if let Some(body) = body {
+            self.queue(&body);
+            self.left_waits = true;
+        }
+    }
+
     /// The readings of this round, into the rows that wait for the next report.
     fn gather(&mut self, facts: &mut Facts) {
         // A round woken between two readings (the window asked for something) takes none.
@@ -1074,7 +1257,13 @@ impl Reporter {
             stats::event_n("sleep", at.elapsed().as_secs_f64().round());
         }
         if let Some(file) = facts.video_file.clone() {
-            facts.video_size = *self.video_sizes.entry(file.clone()).or_insert_with(|| sp_video::video_summary(&file));
+            // Not asked just after a freeze: what froze the window may be this very file (on a
+            // network folder that went away), and the freeze is to be on disk first.
+            facts.video_size = if self.freeze_unkept {
+                self.video_sizes.get(&file).copied().flatten()
+            } else {
+                *self.video_sizes.entry(file.clone()).or_insert_with(|| sp_video::video_summary(&file))
+            };
         }
         if tick {
             self.last_tick = Some(Instant::now());
@@ -1146,6 +1335,11 @@ impl Reporter {
             crate::applog::event("reports", "a report did not pass its own check and was not kept");
             return;
         };
+        self.queue(&body);
+    }
+
+    /// Puts a report that passed the check among those that wait to be sent.
+    fn queue(&self, body: &[u8]) {
         // Turned off, or a new number, since it was made: it is dropped. Looked at with the files
         // held, so what is written before that change is there for the keeper to delete.
         let _files = self.shared.files();
@@ -1257,11 +1451,12 @@ pub fn crash_files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Deletes everything that waits to be sent: the queue, and any crash written down. Whether
-/// nothing is left.
+/// Deletes everything that waits to be sent: the queue, any crash written down, and what is kept of
+/// this run or left by the last. Whether nothing is left.
 pub fn clear_waiting(folder: &Path) -> bool {
     let queue = queue_folder(folder);
-    let mut all = !queue.exists() || std::fs::remove_dir_all(queue).is_ok();
+    let mut all = this_run::clear(folder);
+    all &= !queue.exists() || std::fs::remove_dir_all(queue).is_ok();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("crash-") {
             all &= std::fs::remove_file(entry.path()).is_ok();

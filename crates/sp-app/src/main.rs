@@ -18864,7 +18864,11 @@ fn main() -> ExitCode {
         bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default()
     };
     start_steps::mark("song ids settled");
-    reports::start(options.capture_home.is_some());
+    // Not for a list of the displays, which may run beside the copy running on this folder: what
+    // that copy keeps of its run would be taken for a run that is over.
+    if !options.list_displays {
+        reports::start(options.capture_home.is_some(), hold.is_some());
+    }
     // Whether this copy keeps the videos' FFmpeg in a folder of its own (Windows), worked out
     // before anything looks for FFmpeg.
     ffmpeg_fetch::prepare(options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some());

@@ -17,13 +17,18 @@ pub struct Hardware {
 }
 
 impl Hardware {
-    pub fn read() -> Hardware {
-        let mut hardware = Hardware {
+    /// What is known without running a program or reading a file.
+    pub fn of_the_build() -> Hardware {
+        Hardware {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             cores: std::thread::available_parallelism().map_or(1, usize::from),
             ..Hardware::default()
-        };
+        }
+    }
+
+    pub fn read() -> Hardware {
+        let mut hardware = Hardware::of_the_build();
         if cfg!(target_os = "macos") {
             let read = |program: &str, args: &[&str]| quiet_command(program, args).map(|text| text.trim().to_owned());
             hardware.os_version = read("sw_vers", &["-productVersion"]).unwrap_or_default();

@@ -29,9 +29,12 @@
 //! may be waiting for the network at that moment. The one lock here is held for a small write at a
 //! time, and never by a thread that is drawing: a frozen thread can't be holding it.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use super::format::MAX_SENT;
 
 const FOLDER: &str = "this-run";
 /// A folder being taken is called this, and the number of the program that takes it.
@@ -85,8 +88,10 @@ pub struct Left {
 /// program takes it.
 pub fn take(reports: &Path) -> Option<Left> {
     let _held = lock();
+    // One that was being taken when that program was killed: nobody comes back for it, and taking it
+    // now might count its end twice.
+    clear_taken(reports);
     let taken = reports.join(format!("{TAKEN}{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&taken);
     std::fs::rename(folder(reports), &taken).ok()?;
     let has = |mark: Mark| taken.join(mark.name()).exists();
     let ended = if has(Mark::Quit) {
@@ -100,9 +105,16 @@ pub fn take(reports: &Path) -> Option<Left> {
     } else {
         Some("ended_unknown")
     };
-    let left = Left { report: std::fs::read(taken.join(REPORT)).ok(), ended };
+    let left = Left { report: read_report(&taken.join(REPORT)), ended };
     let _ = std::fs::remove_dir_all(&taken);
     Some(left)
+}
+
+/// A kept report, if it is no longer than one that is sent may be: a longer file isn't one.
+fn read_report(file: &Path) -> Option<Vec<u8>> {
+    let mut report = Vec::new();
+    std::fs::File::open(file).ok()?.take(MAX_SENT as u64 + 1).read_to_end(&mut report).ok()?;
+    (report.len() <= MAX_SENT).then_some(report)
 }
 
 /// Makes this run's folder. `starting`: its window isn't up yet. Where a folder is there already
@@ -136,8 +148,9 @@ pub fn mark_now(reports: &Path, mark: Mark) {
 
 fn put(reports: &Path, mark: Mark) {
     // Without the folder the write fails, which is right: nothing is kept of this run.
-    if OURS.load(Relaxed) {
-        let _ = std::fs::write(folder(reports).join(mark.name()), "");
+    let file = folder(reports).join(mark.name());
+    if OURS.load(Relaxed) && !file.exists() {
+        let _ = std::fs::write(file, "");
     }
 }
 
@@ -170,9 +183,9 @@ pub fn let_go(reports: &Path) {
     }
 }
 
-/// The app has quit. The folder goes, or, when the last report had no time to be queued, stays
-/// with the mark of a quit, for the next start to queue it.
-pub fn quit(reports: &Path) {
+/// The app has quit. The folder goes, or, when the last report had no time to be queued and may
+/// still be sent (`stays`), it stays with the mark of a quit, for the next start to queue it.
+pub fn quit(reports: &Path, stays: bool) {
     let _held = lock();
     if !OURS.load(Relaxed) {
         return;
@@ -180,19 +193,33 @@ pub fn quit(reports: &Path) {
     // First, so that a folder that can't be deleted says so too.
     put(reports, Mark::Quit);
     let folder = folder(reports);
+    if !stays {
+        let _ = std::fs::remove_file(folder.join(REPORT));
+    }
     if !folder.join(REPORT).exists() {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
 
-/// Deletes all of it: reports were turned off, or the install has a new number.
-pub fn clear(reports: &Path) {
+/// Deletes all of it: reports were turned off, or the install has a new number. Whether nothing is
+/// left. (While something is, the folder is still this run's, so that a quit can say so.)
+pub fn clear(reports: &Path) -> bool {
     let _held = lock();
-    OURS.store(false, Relaxed);
-    let _ = std::fs::remove_dir_all(folder(reports));
+    let folder = folder(reports);
+    let gone = !folder.exists() || std::fs::remove_dir_all(&folder).is_ok();
+    if gone {
+        OURS.store(false, Relaxed);
+    }
+    clear_taken(reports) && gone
+}
+
+/// Deletes what was being taken by a program that ended before it was done.
+fn clear_taken(reports: &Path) -> bool {
+    let mut all = true;
     for entry in std::fs::read_dir(reports).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(TAKEN) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            all &= std::fs::remove_dir_all(entry.path()).is_ok();
         }
     }
+    all
 }

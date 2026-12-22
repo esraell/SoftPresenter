@@ -429,11 +429,15 @@ fn note(kind: &'static str, n: Option<f64>, ms: Option<f64>) {
     }
     // A lock someone holds is not waited for: the event is lost rather than the caller held up.
     if let Ok(mut events) = EVENTS.try_lock() {
-        if events.len() >= EVENTS_KEPT {
-            events.remove(0);
-        }
-        events.push(Event { t: reported_ms() as f64 / 1000.0, kind, n, ms });
+        push(&mut events, kind, n, ms);
     }
+}
+
+fn push(events: &mut Vec<Event>, kind: &'static str, n: Option<f64>, ms: Option<f64>) {
+    if events.len() >= EVENTS_KEPT {
+        events.remove(0);
+    }
+    events.push(Event { t: reported_ms() as f64 / 1000.0, kind, n, ms });
 }
 
 /// Notes that something happened.
@@ -449,6 +453,14 @@ pub fn event_n(kind: &'static str, n: f64) {
 /// Notes that something happened, with how long it took.
 pub fn event_ms(kind: &'static str, ms: f64) {
     note(kind, None, Some(ms));
+}
+
+/// The same for the watchdog, whose thread draws nothing: it waits for the lock (held for a moment
+/// at a time), so a freeze is never lost to the reporter reading the events just then.
+pub fn event_surely(kind: &'static str, n: Option<f64>, ms: Option<f64>) {
+    if is_on() {
+        push(&mut EVENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), kind, n, ms);
+    }
 }
 
 /// The events since the last call.

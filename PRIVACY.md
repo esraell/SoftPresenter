@@ -52,7 +52,9 @@ choice is kept and always wins, wherever the computer is taken.
   and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
   `video_1080p30`, `prop`.
 - Things that happened, as codes with a number: a slow frame and how long it took, a freeze, a
-  display plugged in, that a notice was shown (never its words).
+  display plugged in, that a notice was shown (never its words), and that the app ended last time
+  without quitting: after a crash of its own, while it was starting, while it was frozen, or in a
+  way it can't tell (Force Quit and a power cut look the same to it).
 - How many times each view and menu command was used: `view_bible: 7`.
 - Lines from the log that report a problem with the graphics, the screens or video playing,
   and only those that can't hold a name: a line with a quotation, a file name, a folder or
@@ -88,9 +90,12 @@ To have an install's reports deleted sooner, open an
 
 ### When
 
-One report every fifteen minutes while the app runs, one as it quits or fails to start, and one
-after a crash.
-With no network they wait on disk (a quarter of a megabyte at the most) and go later. Sending
+One report every fifteen minutes while the app runs (sooner after a freeze, but not within five
+minutes of the last), one as it quits or fails to start, one after a crash, and, when the app ended
+without quitting, one at the next start with what had not been sent.
+For that last one, the next report is kept on your computer while the app runs, written again about
+once a minute; it is deleted as the app quits, and when you turn reports off.
+With no network reports wait on disk (a quarter of a megabyte at the most) and go later. Sending
 never holds up the screens or the window.
 
 ## Reporting a problem or asking for something

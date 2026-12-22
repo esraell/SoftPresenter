@@ -67,8 +67,21 @@ file, so the two can't drift apart.
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
   the most), one as a start fails (the same way, before the program ends; not yet on Windows) and one for a crash (at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash that waits and the report at quit
-  go at once). With no network they wait on disk, 256 KB at the
+  go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
+  to no sooner than five minutes after the last one, and not while reports already wait for the
+  network. With no network they wait on disk, 256 KB at the
   most, the oldest going first.
+- **A run that ends without quitting.** While reports are on and the person has been told, the
+  next report is also kept on disk as it stands, written again once a minute and within fifteen
+  seconds of a freeze (at once for the first), with a few empty files that say how the run
+  stands: still starting, frozen now, a panic in the last minute, quit. The app deletes them as
+  it quits. A start that finds them takes them away and sends that report, with one more event
+  that says how the run ended (`ended_…`, below), at once; for a run that had kept no report yet
+  it sends one with only that event, the app's version, the system's name and architecture and
+  the number of cores. Each end is sent once at the most. A run that ended so while reports were
+  off, or before the person was told, left nothing and is never told of. Turning reports off, or
+  asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
+  lists the files.)
 - A problem line is sent only from the areas of the log that are about the computer and the
   drawing (`gpu`, `output`, `window`, `video`), and
   only if it holds no quotation, no file name, no path, nothing the log's cleaner would
@@ -147,8 +160,20 @@ A minute row (`at` and `ticks` required):
 | `outputs_on` | how many screens were on |
 
 An event (`t` and `kind` required): `t` seconds since the app started; `kind` a code
-(`slow_pass`, `freeze`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
+(`slow_pass`, `freeze_window`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
 (`media.missing`: codes joined by dots); `n` a count; `ms` a time.
+
+How a run ended that did not quit is one of four events, the first of these that is so:
+
+| Event | What is known |
+|---|---|
+| `ended_panic` | there was a panic in the run's last minute or so; the crash itself is a report of its own |
+| `ended_starting` | its window was not up yet |
+| `ended_frozen` | the window's thread or the screens' was frozen (`freeze_window`, `freeze_screens`) and had not gone on |
+| `ended_unknown` | none of those. The app can't tell a crash in a driver or in the system's own code from a Force Quit, a kill, a shut-down that gave it no time or a power cut, so this is not a count of crashes |
+
+Its `t` is the last time the run was heard of, not the moment it ended. In a report with nothing
+else, `t` is 0 and there is no `session`.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,
 never from the root of a disk), `thread` (40), `backtrace` (16000, ASCII lines, tripwires

@@ -183,6 +183,8 @@ pub fn ended() {
     if let Some((file, path)) = held {
         end(file, &path);
     }
+    // The anonymous reports keep a note of their own, only while they are on.
+    crate::reports::ended();
 }
 
 /// How the start went with the file.

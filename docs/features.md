@@ -2837,7 +2837,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on. Nothing is counted, kept or sent until the step has been passed or the notice shown, and
   nothing in the first minute after. Then one report every fifteen minutes, one as the app
   quits (waited for for two seconds at the most) and one for a crash (at the next start if it
-  could not go); with no network they wait on disk, 256 KB at the most. A choice made (the
+  could not go); a freeze brings the next one forward (five minutes after the last at the
+  soonest). A run that ends without quitting loses at most its last minute or so: the next report is
+  kept on disk as it grows, and the next start sends it with how the run ended (a panic, still
+  starting, frozen, or unknown). With no network they wait on disk, 256 KB at the most. A choice made (the
   key, `sp reports on|off`, or Start Using SoftPresenter on the setup's Ready step) is kept and wins over how reports
   start, wherever the computer is taken. At quit the last report goes from its own thread
   while the library's files are saved, and the window still answers. Settings › About ›

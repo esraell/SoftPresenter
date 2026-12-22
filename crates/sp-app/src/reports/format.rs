@@ -6,7 +6,7 @@
 //! to send, leaving the oldest rows out, and checks it (`check::report`) as the server will.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Write;
+use std::io::{Read, Write};
 
 use serde::Serialize;
 
@@ -577,6 +577,44 @@ pub fn crash(about: &About<'_>, record: &CrashRecord, scrubber: &crate::log_scru
         uptime_s: record.uptime_s.min(100_000_000),
     });
     report
+}
+
+/// A report that says only how the last run ended, for a run that ended before it had kept a report
+/// of its own. It is about that run, so it has neither this run's number nor its time running.
+pub fn only_ended(about: &About<'_>, ended: &'static str) -> Report {
+    let mut report = base("report", about);
+    report.session = None;
+    report.uptime_s = None;
+    report.events = vec![EventRow { t: 0.0, kind: ended, n: None, ms: None }];
+    report
+}
+
+/// The report the last run kept and never sent, with how it ended (`ended`) as its last event.
+/// Nothing when it can't be read or doesn't pass the format's check.
+pub fn left_behind(body: &[u8], ended: Option<&'static str>) -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(body).take(MAX_RAW as u64 + 1).read_to_end(&mut text).ok()?;
+    let mut report: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    // Before anything is changed in it: the file may hold anything.
+    check::report(&report).ok()?;
+    if let Some(ended) = ended {
+        let at = report["uptime_s"].as_u64().unwrap_or(0);
+        let events = report.as_object_mut()?.entry("events").or_insert_with(|| serde_json::json!([]));
+        events.as_array_mut()?.push(serde_json::json!({ "t": at, "kind": ended }));
+    }
+    loop {
+        let events = report["events"].as_array().map_or(0, Vec::len);
+        let text = report.to_string();
+        let body = gzip(text.as_bytes());
+        if events <= check::EVENTS && text.len() <= MAX_RAW && body.len() <= MAX_SENT {
+            return check::report(&report).ok().map(|()| body);
+        }
+        // It was full: the oldest event or minute makes room for the one more.
+        let list = if events > 1 { "events" } else { "minutes" };
+        report[list].as_array_mut().filter(|rows| !rows.is_empty())?.remove(0);
+        let before = report["dropped"][list].as_u64().unwrap_or(0);
+        report["dropped"][list] = (before + 1).into();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
