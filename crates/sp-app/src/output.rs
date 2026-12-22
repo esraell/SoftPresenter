@@ -2662,6 +2662,45 @@ pub(crate) fn said_again(said: &mut Vec<(String, u32, Instant)>, message: &str, 
     }
 }
 
+/// How long the screens stand still before the texture their pictures are drawn from is made
+/// small again, if it has grown (`Output::rest_pictures`). Longer than the pauses inside a song,
+/// a reading or a round of announcement pictures, so it is left alone while those go on.
+const PICTURES_KEPT: Duration = Duration::from_secs(30);
+
+/// Since when the screens have stood still, told from how many pictures the painter has been
+/// asked for, whoever asked: a new slide, a step of a fade, a video's picture, a message.
+struct Stillness {
+    /// How many it had been asked for when this last looked.
+    paints: u64,
+    since: Instant,
+    /// The pictures' texture was made small since they last changed. Once is enough: should the
+    /// stage screens' clock alone need the larger one, it would be made anew every second.
+    rested: bool,
+}
+
+impl Stillness {
+    fn new(now: Instant) -> Stillness {
+        Stillness { paints: 0, since: now, rested: false }
+    }
+
+    /// How long until the pictures' texture may be made small (nothing once it may), or `None`
+    /// when it has been already since the screens last changed.
+    fn due_in(&mut self, now: Instant, paints: u64) -> Option<Duration> {
+        if paints != self.paints {
+            *self = Stillness { paints, since: now, rested: false };
+        }
+        (!self.rested).then(|| PICTURES_KEPT.saturating_sub(now.saturating_duration_since(self.since)))
+    }
+
+    /// The stage screens were drawn for the time alone, which is not a change. Anything drawn
+    /// before that and not looked at yet still is one.
+    fn clock_drawn(&mut self, before: u64, after: u64) {
+        if self.paints == before {
+            self.paints = after;
+        }
+    }
+}
+
 struct Output {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -2841,6 +2880,8 @@ struct Output {
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
+    /// Since when nothing but the stage screens' clock has been drawn (see `rest_pictures`).
+    stillness: Stillness,
     /// When a video (or a box's video or NDI picture) last gave a new picture.
     video_came_at: Option<Instant>,
     ndi_pictures: NdiPictures,
@@ -3563,6 +3604,7 @@ impl Output {
             preview_targets: Vec::new(),
             previewed_at: Instant::now(),
             video_moved_at: Instant::now(),
+            stillness: Stillness::new(Instant::now()),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
@@ -3704,7 +3746,14 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     if output.audience_ticks() {
                         output.draw(false);
                     } else {
+                        let before = output.painter.paints();
                         output.draw_stage();
+                        output.stillness.clock_drawn(before, output.painter.paints());
+                        // Only the stage screens' clock moves: the audience's screens may have
+                        // stood still long enough for the pictures' texture to be made small.
+                        if !output.plays_video() && !output.ndi_waiting() {
+                            output.rest_pictures();
+                        }
                     }
                     continue;
                 }
@@ -3727,9 +3776,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // That never waits here; while the GPU still holds some of it, or a picture it was
             // too slow with is to be drawn again, the thread comes back in a moment to look.
             let resting = Instant::now();
+            let pictures_due = output.rest_pictures();
             let rested = output.painter.rest(&output.device, &output.queue);
             output.held.since(Part::Rest, For::Nothing, resting);
-            match output.look_again_in(rested) {
+            match output.look_again_in(rested).into_iter().chain(pictures_due).min() {
                 None => match output.rest(rx) {
                     Ok(msg) => Some(msg),
                     Err(_) => return,
@@ -6104,6 +6154,10 @@ impl Output {
         if which == Which::All {
             self.panic_aid(PanicPlace::Draw);
         }
+        // The pictures shown until now make room for the new one's in the renderer's texture.
+        if new_picture {
+            self.painter.something_new();
+        }
         // A drawing of the screens a video changes says nothing of the others.
         if which == Which::All {
             self.round.begin();
@@ -7175,6 +7229,47 @@ impl Output {
         }
     }
 
+    /// Makes the renderer's texture of pictures small again when it has outgrown its ordinary
+    /// size and the screens have stood still for [`PICTURES_KEPT`]. Called only from the places
+    /// `serve` waits with nothing fading, building, scrolling or playing. Gives how long until
+    /// that is due, or `None` when there is nothing to wait for.
+    ///
+    /// What is on the screens stays there: their windows have their pictures already, and the
+    /// next fade starts from those (`cache_sides`). The next picture is sent as it always is.
+    fn rest_pictures(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        let due = self.stillness.due_in(now, self.painter.paints())?;
+        if !self.painter.pictures_outgrown() {
+            return None;
+        }
+        // A picture is to be drawn again, or a fade was left standing: that comes first.
+        if self.draw_again_in().is_some()
+            || self.fading.is_some()
+            || self.targets.iter().any(|target| target.fade.is_some())
+        {
+            return Some(PICTURES_KEPT);
+        }
+        if !due.is_zero() {
+            return Some(due);
+        }
+        self.stillness.rested = true;
+        let was = self.painter.pictures_texture_side();
+        let said = match self.painter.shrink_pictures(&self.device, &self.queue) {
+            Ok(_) => {
+                let side = self.painter.pictures_texture_side();
+                format!(
+                    "The screens have stood still for {} s or more: the texture their pictures are drawn from went from {was} \
+                     to {side} pixels a side, in {:.1} ms",
+                    PICTURES_KEPT.as_secs(),
+                    now.elapsed().as_secs_f64() * 1000.0
+                )
+            }
+            Err(e) => format!("The texture the screens' pictures are drawn from could not be made smaller: {e}"),
+        };
+        crate::applog::event("output", &said);
+        None
+    }
+
     /// How long the thread may sleep with nothing to draw before it must look again: not at
     /// all (`None`) unless the GPU still holds memory the painter gave back (`rested` is
     /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window's
@@ -7844,6 +7939,36 @@ mod tests {
             "The window of \"Main\" says it has no size (minimised): its pictures go on being drawn at 1280 x 720, \
              and nothing is set up again"
         );
+    }
+
+    #[test]
+    fn the_screens_stand_still_only_while_nothing_but_the_stage_clock_is_drawn() {
+        let start = Instant::now();
+        let due = |s: &mut Stillness, second, paints| {
+            s.due_in(start + Duration::from_secs(second), paints).map(|due| due.as_secs())
+        };
+        let kept = PICTURES_KEPT.as_secs();
+        let mut screens = Stillness::new(start);
+        // A slide goes on: counted from when it was drawn, and again from the next one.
+        assert_eq!(due(&mut screens, 5, 2), Some(kept));
+        assert_eq!(due(&mut screens, 25, 2), Some(kept - 20));
+        assert_eq!(due(&mut screens, 26, 3), Some(kept));
+        // The stage screens' clock goes on being drawn, and the screens still stand still.
+        for second in 1..=kept {
+            let paints = second + 2;
+            screens.clock_drawn(paints, paints + 1);
+            assert_eq!(due(&mut screens, 26 + second, paints + 1), Some(kept - second));
+        }
+        // Made small once: not again for the clock, only after another change.
+        screens.rested = true;
+        let paints = kept + 3;
+        screens.clock_drawn(paints, paints + 1);
+        assert_eq!(due(&mut screens, 100, paints + 1), None);
+        assert_eq!(due(&mut screens, 101, paints + 2), Some(kept));
+        // A slide drawn just before the clock, and not looked at yet, is a change all the same.
+        screens.clock_drawn(paints + 3, paints + 4);
+        assert_eq!(due(&mut screens, 120, paints + 4), Some(kept));
+        assert!(PICTURES_KEPT > Duration::from_secs(8), "longer than an announcement picture is shown");
     }
 
     #[test]

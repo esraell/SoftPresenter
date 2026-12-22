@@ -10,6 +10,11 @@ use crate::picture::{clear_pixels, rows_hold};
 use crate::yuv::ToColours;
 use crate::{Picture, PixelOrder, YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
 
+/// The side of the renderer's texture of pictures while nothing moves, in pixels: 64 MB, with room
+/// for two 16:9 pictures of 2560 pixels a side, the largest the app reads for screens up to that
+/// size, or for one of 3840, read for a 4K screen. The next size up is 256 MB.
+const PICTURES_AT_REST: u32 = 4096;
+
 /// Paints scenes into GPU textures. One per thread that draws.
 pub struct Painter {
     renderer: Renderer,
@@ -732,6 +737,28 @@ impl Painter {
     /// call it again in a moment (each call looks at the device), until it returns `true`.
     pub fn rest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         self.renderer.rest(device, queue)
+    }
+
+    /// Call before drawing something new (another slide, another picture behind it): pictures
+    /// drawn before and not drawn again now make room for new ones, so the renderer's texture of
+    /// pictures (see [`Painter::pictures_texture_side`]) does not grow for good because three
+    /// large ones came one after another. Sends nothing and lets nothing go.
+    pub fn something_new(&mut self) {
+        self.renderer.age_pictures();
+    }
+
+    /// Whether the renderer's texture of pictures has grown larger than ordinary slides need, so
+    /// that [`Painter::shrink_pictures`] would give some of it back.
+    pub fn pictures_outgrown(&self) -> bool {
+        self.pictures_texture_side() > PICTURES_AT_REST
+    }
+
+    /// Gives back what the renderer's texture of pictures has grown by, if it has outgrown its
+    /// ordinary size: a new one of that size takes its place at once, empty and ready. Call only
+    /// while nothing moves: a picture on screen is sent to the GPU again when it is next drawn.
+    /// Says whether it did; the GPU lets the old one go later, as [`Painter::rest`] says.
+    pub fn shrink_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<bool, PaintError> {
+        self.renderer.shrink_pictures(device, queue, PICTURES_AT_REST).map_err(PaintError::from)
     }
 
     /// How many pictures the painter has been asked for.

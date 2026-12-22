@@ -219,6 +219,18 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   the renderer rests (`Renderer::rest`) and when a stage panics. The same iMac: an empty 1080p
   picture 2.5 ms, a line of words 12 ms (was 53), at 5120 x 2880 28 ms (was 65). Stages on
   the GPU are untouched.
+- **`src/lib.rs`, the size of the picture atlas:** upstream's atlas (in `vello_encoding`, which
+  is not copied here) starts at 1024 pixels a side, doubles up to 8192 (256 MB) and never gets
+  smaller. When it is full it makes room only from pictures the last two frames did not draw,
+  so in an app that draws one frame for a change, the third picture 2560 pixels wide in a row
+  made it grow from 64 MB to 256 MB, for good. `Renderer::age_pictures`, called before
+  something new is drawn, has the resolver count two empty frames, so that everything not
+  drawn again can make room; nothing is let go unless the room is needed.
+  `Renderer::shrink_pictures`, called while nothing moves, puts an empty atlas of a given
+  size, made at once, in the place of a larger one, with a new resolver (one row of clear
+  pixels is sent to it, which is what has the resolver start at that size). The old texture
+  is let go as `Renderer::rest` says (`WgpuEngine::note_destroyed`). Neither changes anything
+  when it is not called.
 - **`src/lib.rs`, wait for the GPU:** see the account of `Renderer::render_to_texture` above
   (a wait for each run, longer for a GPU that is not a Mac's or a discrete one, and
   learnt from a GPU seen to finish what a call gave up on).
