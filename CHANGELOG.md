@@ -5,7 +5,9 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+### Better
+
+- **Audience and Stage ask before switching off on a phone.** On the Remote Control page on a phone, a tap on Audience or Stage asks before it switches those screens off, so a thumb that lands there by mistake no longer leaves the congregation looking at nothing. Switching them on again is one tap, and a keyboard's keys still switch at once.
 
 ## 1.0.0 — 22 December 2026
 

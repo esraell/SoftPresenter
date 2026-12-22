@@ -117,6 +117,18 @@ A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
 const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
+// On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
+// stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
+// one tap (the owner, 22 December). Switch Off sits on the left and Cancel on the right, where Next is, so a tap meant for Next
+// cancels; and it sends off whatever happened meanwhile (someone at the computer may have switched them), never a toggle. A key
+// of a keyboard (⇧⌘1, ⇧⌘2) still switches at once.
+{ const out0 = A.out, ASK = {
+    audience: ['Switch the audience screens off?', 'The congregation sees nothing on them until they are switched on again.'],
+    stage: ['Switch the stage screens off?', 'The people on the stage see nothing on them until they are switched on again.'] };
+  const off = (k, args, el, ev) => { if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteSend([k, 'off']); if (state[k]) out0(args, el, ev); };
+  A.out = (args, el, ev) => { const k = args[0], ask = ASK[k];
+    if (!ask || !el || !state[k] || !document.body.classList.contains('ph2') || !PH_NARROW.matches) return out0(args, el, ev);
+    openSheet({ cls: 'ph-ask-off', title: ask[0], body: html`<p class="ui-p">${ask[1]}</p>`, buttons: [{ t: 'Switch Off', primary: true, f: () => off(k, args, el, ev) }, { t: 'Cancel' }] }); }; }
 { const at0 = A.goAt; A.goAt = (args, el, ev) => { if (!phWordsOn()) return at0(args, el, ev); const d = deckByKey(args[0]); return A.phSlideEdit([args[0], d ? d.seq[+args[1]] : -1]); }; }      // a group sung again is the same slide
 for (const k of ['media', 'playMp']) { const f0 = A[k]; A[k] = (args, el, ev) => phWordsOn() && state.phTab === 'slides' ? refuse('Only a song’s slides have words to change here.') : f0(args, el, ev); }
 const phWordsOff = () => { if (!state.phWords) return; state.phWords = false; document.body.classList.remove('ph-words-edit'); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.remove('on'); k.setAttribute('aria-pressed', 'false'); k.textContent = 'Edit'; } };

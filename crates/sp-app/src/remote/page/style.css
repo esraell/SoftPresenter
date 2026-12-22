@@ -3848,6 +3848,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #sheet .ui-list .rowbtn .meta { font-size: 12px; color: var(--dim); }
   body.ph2 #sheet .field, body.ph2 #sheet input:not([type=checkbox]):not([type=radio]):not([type=range]), body.ph2 #sheet select, body.ph2 #sheet textarea { min-height: 48px; font-size: 16px; }
   body.ph2 #sheet .ui-sf { gap: 8px; padding: 10px 14px 14px; } body.ph2 #sheet .ui-sf .btn { min-height: 48px; padding: 0 20px; font-size: 16px; border-radius: 12px; flex: 1 1 auto; justify-content: center; }
+  /* Audience or Stage switching off (main.js): Switch Off stays in the left half, clear of Next in the bar under it however wide Next is; Cancel takes the rest */
+  body.ph2 #sheet .ph-ask-off .ui-sf .btn.primary { flex: 0 1 40%; min-width: 0; padding: 0 12px; } body.ph2 #sheet .ph-ask-off .ui-sf .btn:not(.primary) { flex: 1 1 0; }
   body.ph2 #sheet .ui-sf > span:empty { display: none; }
 }
 @media (max-width: 720px) {
