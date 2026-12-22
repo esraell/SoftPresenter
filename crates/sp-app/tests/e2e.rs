@@ -15665,6 +15665,52 @@ fn a_timelychurch_playlist_just_come_is_there_after_the_app_is_killed() {
     copy.quit().assert_clean(&run);
 }
 
+/// A new playlist from TimelyChurch whose save fails (here a folder stands where it is written) is
+/// made again at the next start, however the app ended meanwhile: the service isn't noted as
+/// followed until its playlist is in the file, or that start would take it for one the church
+/// deleted, and never make it again. Saved at last, it stays deleted when it is deleted.
+#[test]
+fn a_timelychurch_playlist_that_couldnt_be_saved_comes_again() {
+    for killed in [true, false] {
+        let Some(run) = Run::new("a_timelychurch_playlist_that_couldnt_be_saved_comes_again") else { return };
+        let church = SourceStandIn::serve(church_answer);
+        let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+        let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+        let listed = |copy: &Copy<'_>| copy.ok(&["playlists"]).text.contains("Evening (Demo)");
+        let failures = || run.log().matches("[saving] could not write").count();
+        let mut copy = run.start(&church_at);
+        pair_with_the_church(&run, &copy);
+        let saving = run.data.join("services.json.part");
+        // (The save of the first check's own playlists is done first.)
+        wait_for(&run, "the first playlists were never written", &|| run.data.join("services.json").is_file());
+        wait_for(&run, "a save is under way", &|| std::fs::create_dir(&saving).is_ok());
+        church.change();
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, "the new playlist never came", &|| listed(&copy));
+        wait_for(&run, "its save never failed", &|| failures() > 0);
+        // A second check while it waits, which saves what is known of the church too.
+        copy.ok(&["timelychurch", "check"]);
+        std::thread::sleep(Duration::from_secs(2));
+        if killed {
+            copy.kill();
+        } else {
+            copy.quit().assert_clean(&run);
+        }
+        std::fs::remove_dir(&saving).expect("the folder taken away");
+
+        let copy = run.start(&church_at);
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, &format!("killed {killed}: the playlist is gone for good"), &|| listed(&copy));
+        copy.ok(&["playlist", "delete", "Evening (Demo)"]);
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&church_at);
+        copy.ok(&["timelychurch", "check"]);
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!listed(&copy), "killed {killed}: deleted, it came back{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
 /// The song catalog's update waits the same way.
 #[test]
 fn a_catalog_update_waits_for_words_typed_in_edit_words() {

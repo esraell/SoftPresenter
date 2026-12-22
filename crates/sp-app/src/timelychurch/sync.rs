@@ -286,6 +286,10 @@ pub struct Connection {
     api_off: Option<Instant>,
     /// What the window should say, once each (taken by the app).
     pub said: Vec<Said>,
+    /// The keys of services whose new playlist isn't in the playlists' file yet
+    /// ([`Connection::hold_new_services`]).
+    unwritten: HashSet<String>,
+    unsaved: Unsaved,
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
 }
@@ -300,6 +304,18 @@ pub enum Said {
     /// The connection kept couldn't be read from the system's store (it is kept, and read again
     /// later), in these words.
     NotRead(String),
+    /// What is kept of TimelyChurch couldn't be saved, in these words; it is tried again.
+    NotSaved(String),
+}
+
+/// Which of the connection's own files couldn't be saved, how many tries in a row have failed,
+/// and when the next is due.
+#[derive(Default)]
+struct Unsaved {
+    settings: bool,
+    uses: bool,
+    tries: u32,
+    again: Option<Instant>,
 }
 
 impl Connection {
@@ -348,6 +364,8 @@ impl Connection {
             read_again: None,
             api_off: None,
             said: Vec::new(),
+            unwritten: HashSet::new(),
+            unsaved: Unsaved::default(),
             tx,
             rx,
         };
@@ -670,9 +688,66 @@ impl Connection {
         self.save_settings();
     }
 
-    pub fn save_settings(&self) {
-        if let Some(files) = &self.files {
-            let _ = files.save_settings(&self.settings);
+    /// Saves what is kept of the church, but for the services held back
+    /// ([`Connection::hold_new_services`]). A save that fails is said once and tried again.
+    pub fn save_settings(&mut self) {
+        let Some(files) = &self.files else { return };
+        let saved = if self.unwritten.is_empty() {
+            files.save_settings(&self.settings)
+        } else {
+            let mut settings = self.settings.clone();
+            settings.services.retain(|seen| !self.unwritten.contains(&seen.key));
+            files.save_settings(&settings)
+        };
+        self.unsaved.settings = saved.is_err();
+        self.note_saved(saved);
+    }
+
+    /// Saves the songs shown, as [`Connection::save_settings`] does.
+    fn save_uses(&mut self) {
+        let Some(files) = &self.files else { return };
+        let saved = files.save_uses(&self.uses);
+        self.unsaved.uses = saved.is_err();
+        self.note_saved(saved);
+    }
+
+    fn note_saved(&mut self, saved: Result<(), String>) {
+        match saved {
+            Err(problem) => {
+                crate::applog::problem("timelychurch", &problem);
+                if self.unsaved.tries == 0 {
+                    self.said.push(Said::NotSaved(problem));
+                }
+                self.unsaved.tries += 1;
+                self.unsaved.again = Some(Instant::now() + crate::writer::retry_after(self.unsaved.tries));
+            }
+            Ok(()) if !self.unsaved.settings && !self.unsaved.uses => self.unsaved = Unsaved::default(),
+            Ok(()) => {}
+        }
+    }
+
+    /// Tries again to save what couldn't be saved: once its wait is up, and at quit.
+    pub fn save_again(&mut self) {
+        if self.unsaved.settings {
+            self.save_settings();
+        }
+        if self.unsaved.uses {
+            self.save_uses();
+        }
+    }
+
+    /// These services' playlists are new, and not in the playlists' file yet: until they are
+    /// ([`Connection::playlists_written`]) the settings saved don't say the services are
+    /// followed. A start that found one followed and its playlist missing would take it for one
+    /// the church deleted, and never make it again.
+    pub fn hold_new_services(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.unwritten.extend(keys);
+    }
+
+    /// The playlists' file holds every playlist there is now.
+    pub fn playlists_written(&mut self) {
+        if !std::mem::take(&mut self.unwritten).is_empty() {
+            self.save_settings();
         }
     }
 
@@ -688,9 +763,7 @@ impl Connection {
         if self.church().is_empty() || !self.may_tell_uses() || !self.uses.count(counted_as, used) {
             return false;
         }
-        if let Some(files) = &self.files {
-            let _ = files.save_uses(&self.uses);
-        }
+        self.save_uses();
         self.next_send = Some(Instant::now());
         true
     }
@@ -698,6 +771,9 @@ impl Connection {
     /// Takes in finished threads' answers and starts the song uses' sending when due. Says when
     /// to look again.
     pub fn tick(&mut self) -> Option<Instant> {
+        if self.unsaved.again.is_some_and(|at| at <= Instant::now()) {
+            self.save_again();
+        }
         while let Ok(answer) = self.rx.try_recv() {
             self.take(answer);
         }
@@ -777,7 +853,7 @@ impl Connection {
         let due = due.into_iter().flatten().min().map(|at| self.wait_until.map_or(at, |until| at.max(until)));
         // The card says a wait before another pairing code until it ends.
         let pair_wait = self.pair_wait_until.filter(|until| *until > Instant::now());
-        let due = [due, pair_wait].into_iter().flatten().min();
+        let due = [due, pair_wait, self.unsaved.again].into_iter().flatten().min();
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
     }
 
@@ -847,9 +923,7 @@ impl Connection {
                     // last one's songs shown are never told to this one (its ids are its own).
                     self.settings = Settings::default();
                     self.uses = UseBook::default();
-                    if let Some(files) = &self.files {
-                        let _ = files.save_uses(&self.uses);
-                    }
+                    self.save_uses();
                 }
                 if let Some(files) = &self.files {
                     files.forget_cached();
@@ -976,9 +1050,7 @@ impl Connection {
                 if !keys.is_empty() || !not_found.is_empty() {
                     self.uses.sent(&keys);
                     self.uses.not_found(&not_found);
-                    if let Some(files) = &self.files {
-                        let _ = files.save_uses(&self.uses);
-                    }
+                    self.save_uses();
                 }
                 if !keys.is_empty() {
                     crate::applog::event("timelychurch", &format!("told TimelyChurch of {} song use(s)", keys.len()));

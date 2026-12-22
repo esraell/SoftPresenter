@@ -10323,6 +10323,7 @@ impl App {
                     // The playlists as written, to set beside what the next start reads.
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
                         applog::event("saving", &format!("playlists written: {said}"));
+                        self.timelychurch.playlists_written();
                     }
                     // Saved at last, after saves of it failed: said, as their failure was.
                     if let Some(tries) = self.retries.done(&path) {
@@ -10900,23 +10901,18 @@ impl App {
     }
 
     /// On quitting: the changes held back because their files changed outside the app are
-    /// written to the library's "Not saved" folder (named by title and time), so neither
+    /// written to the library's "Not saved" folder (`keep_in_not_saved`), so neither
     /// version is lost, and the log says where. Each once: quitting looks again after the
     /// library's writer has finished, for a song it held back only then.
     fn keep_held_aside(&mut self) {
-        let Some(folder) = bible_store::data_dir().map(|dir| dir.join("Not saved")) else { return };
-        let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
-        let plain = pack::safe_file_name;
         for index in self.held_songs.clone() {
             if self.kept_aside.0.contains(&index) {
                 continue;
             }
             self.kept_aside.0.push(index);
             let Some(song) = self.show.presentations().get(index) else { continue };
-            let file = folder.join(format!("{} {when}.{}", plain(&song.title), load::SONG_EXTENSION));
-            let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, sp_model::to_json(song)));
-            match kept {
-                Ok(()) => applog::problem(
+            match keep_in_not_saved(&song.title, load::SONG_EXTENSION, sp_model::to_json(song).as_bytes()) {
+                Ok(file) => applog::problem(
                     "outside",
                     &format!(
                         "{}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
@@ -10933,10 +10929,8 @@ impl App {
             }
             self.kept_aside.1.push(index);
             let Some(theme) = self.themes.get(index) else { continue };
-            let file = folder.join(format!("{} {when}.sptheme", plain(&theme.name)));
-            let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, theme.to_json()));
-            match kept {
-                Ok(()) => applog::problem(
+            match keep_in_not_saved(&theme.name, "sptheme", theme.to_json().as_bytes()) {
+                Ok(file) => applog::problem(
                     "outside",
                     &format!(
                         "the theme {}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
@@ -16781,17 +16775,21 @@ impl App {
                 let seq = self.writer.write(save);
                 self.playlists_handed = Some((seq, services.for_log()));
             }
-            Err(problem) => state.notices.trouble(problem),
+            Err(problem) => {
+                self.playlists_handed = None;
+                state.notices.trouble(problem);
+            }
         })
     }
 
-    /// Writes changed playlists now and waits for it: before something saved elsewhere counts on
-    /// their being in the file.
+    /// Writes changed playlists now, waits for it and takes in how it went (`finish_saves`): before
+    /// something saved elsewhere counts on their being in the file.
     fn write_playlists(&mut self) {
         self.hand_over_playlists(Instant::now(), true);
         if let Some(Ok(save)) = self.current_save(writer::Kind::Playlists) {
             self.writer.flush(&save.path);
         }
+        self.finish_saves();
     }
 
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the
@@ -16945,6 +16943,7 @@ impl App {
             self.save_unsaved();
             self.hand_over_lists(true);
         }
+        self.timelychurch.save_again();
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of
         // the audience.

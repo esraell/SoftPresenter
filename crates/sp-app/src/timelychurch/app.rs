@@ -60,6 +60,8 @@ struct Done {
     updated: usize,
     offered: usize,
     new_playlists: Vec<String>,
+    /// The keys of the services they were made from.
+    new_services: Vec<String>,
     playlists_offered: Vec<String>,
     removed: Vec<String>,
 }
@@ -89,6 +91,7 @@ impl crate::App {
                         running.home_state.notices.trouble(words)
                     }
                     Said::NotRead(_) => {}
+                    Said::NotSaved(words) => running.home_state.notices.trouble(words),
                 }
             }
             // Checks that can't reach TimelyChurch: in the card at once, in the notices once an
@@ -366,6 +369,7 @@ impl crate::App {
                     let seen = super::store::ServiceSeen { key: key.clone(), updated_at: None, date };
                     self.timelychurch.settings.services.push(seen);
                     done.new_playlists.push(made.name.clone());
+                    done.new_services.push(key.clone());
                     services.list.push(Service {
                         origin: Some(ServiceOrigin {
                             source: super::SOURCE.to_owned(),
@@ -442,8 +446,10 @@ impl crate::App {
 
     /// A new playlist is in the playlists' file before the settings say its service is followed: if
     /// the app ended between the two, the next start would take it for one the church deleted.
+    /// When the playlists can't be written, the settings leave the service out until they are.
     fn write_new_playlists(&mut self, done: &Done) {
         if !done.new_playlists.is_empty() {
+            self.timelychurch.hold_new_services(done.new_services.iter().cloned());
             self.write_playlists();
         }
     }
