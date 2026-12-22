@@ -210,6 +210,21 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     are already name nothing, nor does Edit Words. As for a song, one whose file changed outside
     SoftPresenter is read again by the real call first.
 
+    `object add`, `set`, `build`, `delete`, `duplicate`, `order`, `rename`, `hide` and `lock` are
+    planned for a slide, a prop, a template and a stage layout alike (all but `object add TARGET
+    media ITEM`: the picture is read and copied as it is added). `data.plan` has `of` and `object`
+    as the reply has them, what is done to the object (`does`), the `song`, `theme` or `layout` it
+    is in as found (with its `rev`), and `on_screen`, what the screens do while it is on them
+    (`now`, `when_shown` or null). `data.changed` names the object, then what it is in with the
+    `rev` it would have (a prop has none and isn't named). An object added or copied has no `id`
+    there, and what it is in no `rev`. A change that is so already names nothing.
+
+    A song made is planned as well: `song new`, in each of its shapes, and `song duplicate`.
+    `data.plan` has its `title`; for a new song how many `slides`, the `library` it goes into, its
+    `theme`, and whether a presentation is called that already (`already_named`); for a copy the
+    `song` copied; and the `playlist` it goes into with its `place`. `data.changed` names the song
+    without the `id` and `rev` it gets as it is made, then the playlist without its `rev`.
+
     Settings are planned too: `settings set` (all but `start_at_login=`, which is the computer's
     own) and `keys set`, `add`, `remove`, `reset`, `layout` and `click`. `data.plan` has each
     setting with its value `now` and the one it would have (`to`). `data.changed` names the main

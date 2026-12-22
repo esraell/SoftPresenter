@@ -145,7 +145,8 @@ its number but not its name, say, or a transition with no direction.
 | `object list` | `object list slide "Amazing Grace" 2` | The objects of a slide, a prop, a template or a stage layout, with their ids. | Computer, Control, Buttons, Room, Read | Nothing |
 | `object info` | `object info prop Welcome Title` | One object and every setting it keeps. | Computer, Control, Buttons, Room, Read | Nothing |
 | `object keys` | `object keys` | The settings object set and object add take. | Computer, Control, Buttons, Room, Read | Nothing |
-| `object add` | `object add slide "Amazing Grace" 2 text "Welcome" size=80` | An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text. | Computer, Control, Room | Something kept; undo takes it back |
+| `object add` | `object add slide "Amazing Grace" 2 text "Welcome" size=80` | An object, as the editor's Add menu makes it: text, a shape, NDI, AirPlay or linked text. | Computer, Control, Room | Something kept; undo takes it back |
+| `object add` | `object add prop Welcome media "Welcome.png"` | A picture of the media bin, copied into the app's pictures. | Computer, Control, Room | Something kept; undo takes it back |
 | `object add` | `object add prop Welcome web example.org` | A live web page box. | Computer | Something kept; undo takes it back |
 | `object set` | `object set prop Welcome Bar fill=#c00000 corners=20 x=100` | An object's settings, as the inspector's tabs have them. | Computer, Control, Room | Something kept; undo takes it back |
 | `object set` | `object set prop Welcome "Web page" url=example.org` | A web page box's address. | Computer | Something kept; undo takes it back |

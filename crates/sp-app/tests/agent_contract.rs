@@ -1043,7 +1043,7 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
     let copy = run.start();
     let tried = copy.sp(&["--dry-run", "song", "new", "River", "--words", "The river flows"]);
     assert!(tried.ok() && tried.exit == Some(0), "§4.5: a dry run answers as the real call would: {tried:?}");
-    assert_eq!(tried.data()["dry_run"], "policy", "§4.5: it says it was a dry run, and which: {}", tried.reply);
+    assert_eq!(tried.data()["dry_run"], "plan", "§4.5: it says it was a dry run, and which: {}", tried.reply);
     assert_eq!(tried.data()["id"], "song.new-words", "§4.5: the command it is: {}", tried.reply);
     assert!(
         tried.data()["access"].is_string() && tried.data()["undo"].is_string() && tried.data()["touches"].is_array(),
@@ -1053,7 +1053,7 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
     assert!(!song_titles(&copy).iter().any(|title| title == "River"), "§4.5: nothing was made");
     // `--dry-run` anywhere among the words, as `--json` is: never sent as one of the command's.
     let after = copy.sp(&["song", "new", "Brook", "--words", "Still waters", "--dry-run"]);
-    assert_eq!((after.ok(), &after.data()["dry_run"]), (true, &json!("policy")), "{after:?}");
+    assert_eq!((after.ok(), &after.data()["dry_run"]), (true, &json!("plan")), "{after:?}");
     assert!(!song_titles(&copy).iter().any(|title| title == "Brook"), "§4.5: nothing was made");
     // What asks first is said (from sp, the real call needs --yes), and nothing is deleted.
     copy.ok(&["song", "new", "Delta", "--words", "Wide and slow"]);
@@ -1367,6 +1367,8 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
         .filter(|row| row["dry_run"] == "plan")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .filter(|id| ["song.", "library.", "catalog."].iter().any(|start| id.starts_with(start)))
+        // A song made: compared with its replies, in `songs_made_and_copied_answer_as_they_did`.
+        .filter(|id| !["song.new", "song.duplicate"].iter().any(|start| id.starts_with(start)))
         .collect();
     assert_eq!(tried, planned, "each song and library row a dry run plans is compared here");
     copy.quit();
@@ -2277,6 +2279,8 @@ fn steady(run: &Run, reply: &Value) -> String {
     }
     let said = said.replace(&*run.root.to_string_lossy(), "FOLDER");
     let is_hex = |c: char| c.is_ascii_hexdigit();
+    // The start of an id, as a refusal that lists several gives it: `(#3f2a9c1d)`.
+    let short = |rest: &str| rest[9..].starts_with(')');
     let mut out = String::new();
     let mut rest = said.as_str();
     while let Some(first) = rest.chars().next() {
@@ -2289,6 +2293,9 @@ fn steady(run: &Run, reply: &Value) -> String {
         } else if rest.get(..69).is_some_and(|word| word.starts_with("spwh_") && word[5..].chars().all(is_hex)) {
             out.push_str("SECRET");
             rest = &rest[69..];
+        } else if rest.get(..9).is_some_and(|id| id.starts_with('#') && id[1..].chars().all(is_hex)) && short(rest) {
+            out.push_str("#ID");
+            rest = &rest[9..];
         } else {
             out.push(first);
             rest = &rest[first.len_utf8()..];
@@ -2836,6 +2843,1063 @@ Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"stre
     ),
 ];
 
+/// The objects of a slide, a prop, a template and a stage layout, added, set, moved in the stack,
+/// renamed, hidden, locked, copied and deleted, on the screens and off them, as
+/// [`VALUE_STEPS`]: held as they were before the rows were on plan and apply.
+const OBJECT_STEPS: &[(&[&str], &str)] = &[
+    (
+        &["object"],
+        r##"usage | object list|info|add|set|delete|duplicate|order|rename|hide|lock|build|builds slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT …, object keys"##,
+    ),
+    (
+        &["object", "zzz"],
+        r##"usage | object list|info|add|set|delete|duplicate|order|rename|hide|lock|build|builds slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT …, object keys"##,
+    ),
+    (
+        &["object", "add"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Nobody"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "set", "prop", "Nobody", "Bar"],
+        r##"usage | object set slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT key=value…   (sp object keys lists them)"##,
+    ),
+    (
+        &["object", "set", "prop", "Nobody", "Bar", "x=1"],
+        r##"not_found | No prop called “Nobody”. | {"param":"prop"}"##,
+    ),
+    (
+        &["object", "order", "prop", "Nobody", "Bar", "sideways"],
+        r##"not_found | No prop called “Nobody”. | {"param":"prop"}"##,
+    ),
+    (
+        &["object", "add", "slide", "River"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "rename", "slide", "Nobody", "1", "Bar", "Line"],
+        r##"not_found | No song called “Nobody”. | {"param":"song"}"##,
+    ),
+    (&["object", "add", "prop", "Nobody", "text"], r##"not_found | No prop called “Nobody”. | {"param":"prop"}"##),
+    (
+        &["object", "add", "prop", "Welcome", "zzz"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "text"],
+        r##"ok | the prop Welcome: Text 2 added (text). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Text 2"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 2","number":2,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "text", "Good morning", "size=80", "name=Title"],
+        r##"ok | the prop Welcome: Title added (text), says "Good morning", named Title, size 80. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":3,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "shape"],
+        r##"ok | the prop Welcome: Rectangle added (shape). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Rectangle"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Rectangle","number":4,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "SHAPE", "star", "fill=#c00000", "x=100", "y=100", "name=Bar"],
+        r##"ok | the prop Welcome: Bar added (shape), fill #c00000, named Bar, at x=100 y=100 w=600 h=400. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":100.0,"y":100.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":5,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["object", "add", "prop", "Welcome", "shape", "blob"], r##"failed | No shape is called blob."##),
+    (&["object", "add", "prop", "Welcome", "shape", "star", "x=nan"], r##"failed | x is a number, not nan."##),
+    (&["object", "add", "prop", "Welcome", "shape", "star", "w=1e39"], r##"failed | w is a number, not 1e39."##),
+    (
+        &["object", "add", "prop", "Welcome", "shape", "star", "w=100001"],
+        r##"failed | w is between -100000 and 100000, not 100001."##,
+    ),
+    (&["object", "add", "prop", "Welcome", "shape", "star", "w=0"], r##"failed | w must be more than 0, not 0."##),
+    (
+        &["object", "add", "prop", "Welcome", "shape", "star", "url=example.org"],
+        r##"failed | url isn't a setting of a shape object. See: sp object keys"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "ndi", "STREAM-PC (Camera 1)", "quality=light"],
+        r##"ok | the prop Welcome: NDI source added (ndi), source STREAM-PC (Camera 1), Light quality. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"NDI source"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "ndi"],
+        r##"ok | the prop Welcome: NDI source 2 added (ndi). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"NDI source 2"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source 2","number":2,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "airplay", "scaling=fill"],
+        r##"ok | the prop Welcome: AirPlay added (airplay), fits Fill. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"AirPlay"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":3,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "linked"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "linked", "Clock"],
+        r##"ok | the prop Welcome: Clock added (linked). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Clock"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":9,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "linked", "nothing"],
+        r##"not_found | No linked text called “nothing”. Linked text shows: Clock, Date, Song Title, Group, Slide Label, Next Slide, Slide Notes, Stage Message, Copyright, Timer: The first one running, Timer: Countdown. | {"param":"linked_text"}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "linked", "Timer: Countdown"],
+        r##"ok | the prop Welcome: Timer: Countdown added (linked). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Timer: Countdown"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["object", "add", "prop", "Welcome", "linked", "Date", "x=nan"], r##"failed | x is a number, not nan."##),
+    (
+        &["object", "add", "prop", "Welcome", "text", "text=Twice"],
+        r##"ok | the prop Welcome: Text 11 added (text), says "Twice". | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Text 11"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 11","number":11,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["object", "add", "prop", "Welcome", "text", "a", "name="], r##"failed | An object's name can't be empty."##),
+    (
+        &["object", "add", "prop", "Welcome", "text", "a", "shows=Clock"],
+        r##"failed | shows isn't a setting slide style knows (see slide style keys)."##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "web"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "web", "example.org", "x=10"],
+        r##"ok | the prop Welcome: Web page added (web), shows the web page https://example.org, at x=10 y=0 w=1920 h=1080. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Web page"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":10.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":4,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "web", "notaweb://x"],
+        r##"failed | notaweb://x isn't an address SoftPresenter shows: it must start with https://."##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "media"],
+        r##"usage | object add slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT text [WORDS] | shape [SHAPE] | media ITEM | web URL | ndi [SOURCE] | airplay | linked WHAT [key=value…]"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "media", "Nowhere.png"],
+        r##"not_found | No media item called “Nowhere.png”. | {"param":"media_item"}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "media", "Sunrise.png", "name=Sky", "fit=fill"],
+        r##"ok | the prop Welcome: Sky added (media), named Sky, fits Fill. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Sky"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sky","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "media", "Sunrise.png", "url=example.org"],
+        r##"failed | url isn't a setting of a media object. See: sp object keys"##,
+    ),
+    (
+        &["object", "add", "prop", "Welcome", "shape", "rectangle", "build_in=dissolve", "name=Built"],
+        r##"ok | the prop Welcome: Built added (shape), build in Dissolve, named Built. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "text", "build_in=dissolve"],
+        r##"failed | This template has no builds: objects come on and go off by builds on slides and props only."##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "text", "Hello"],
+        r##"ok | Evening, Two languages: Text 4 added (text), says "Hello". | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Text 4"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 4","number":4,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "shape", "name=Bar"],
+        r##"ok | Evening, Two languages: Bar added (shape), named Bar. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "linked", "Clock"],
+        r##"ok | Evening, Two languages: Clock added (linked). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Clock"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":2,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Nobody", "shape"],
+        r##"not_found | No template called “Nobody”. Evening has: Two languages, One language, Bible, Blank. | {"param":"template"}"##,
+    ),
+    (
+        &["object", "add", "template", "Nobody", "Blank", "shape"],
+        r##"not_found | No theme called “Nobody”. | {"param":"theme"}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "text", "Hello"],
+        r##"ok | the stage layout Band: Text 7 added (text), says "Hello". | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Text 7"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 7","number":7,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "shape", "name=Bar"],
+        r##"ok | the stage layout Band: Bar added (shape), named Bar. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":8,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "linked", "Clock"],
+        r##"ok | the stage layout Band: Clock added (linked). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Clock"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":9,"role":"clock"},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "linked", "Timer: Countdown"],
+        r##"ok | the stage layout Band: Timer: Countdown added (linked). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Timer: Countdown"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":10,"role":"timer"},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Nobody", "shape"],
+        r##"not_found | No stage layout called “Nobody”. The stage layouts: Words and Next, Band, Words Only, Words and Notes, Clock and Timer. | {"param":"stage_layout"}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "shape", "build_out=fly"],
+        r##"failed | This stage layout has no builds: objects come on and go off by builds on slides and props only."##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "ndi", "CAM"],
+        r##"ok | Evening, Two languages: NDI source added (ndi), source CAM. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"NDI source"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "airplay"],
+        r##"ok | Evening, Two languages: AirPlay added (airplay). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"AirPlay"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":3,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "web", "example.org"],
+        r##"ok | Evening, Two languages: Web page added (web), shows the web page https://example.org. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Web page"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":4,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "template", "Evening", "Two languages", "media", "Sunrise.png"],
+        r##"ok | Evening, Two languages: Sunrise.png added (media). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Sunrise.png"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sunrise.png","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "media", "Sunrise.png", "name=Photo"],
+        r##"ok | the stage layout Band: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "add", "slide", "River", "1", "media", "Sunrise.png", "name=Photo"],
+        r##"ok | River, slide 1: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "add", "stage", "Band", "ndi"],
+        r##"ok | the stage layout Band: NDI source added (ndi). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"NDI source"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "undo"],
+        r##"usage | object list|info|add|set|delete|duplicate|order|rename|hide|lock|build|builds slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT …, object keys"##,
+    ),
+    (
+        &["undo"],
+        r##"ok | Put the objects of the stage layout Band back as they were. The original change was made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"layout","name":"Band","rev":"REV"}]}"##,
+    ),
+    (
+        &["object", "add", "slide", "River", "1", "shape", "name=Bar", "fill=#c00000"],
+        r##"ok | River, slide 1: Bar added (shape), named Bar, fill #c00000. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "add", "slide", "River", "1", "text", "Second box", "name=Second"],
+        r##"ok | River, slide 1: Second added (text), says "Second box", named Second. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "add", "slide", "River", "1", "linked", "Slide Notes", "name=Notes"],
+        r##"ok | River, slide 1: Notes added (linked), named Notes. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (&["object", "add", "slide", "River", "9", "shape"], r##"failed | Slide numbers go from 1 to 2."##),
+    (
+        &["object", "add", "slide", "Nobody", "1", "shape"],
+        r##"not_found | No song called “Nobody”. | {"param":"song"}"##,
+    ),
+    (
+        &["object", "set"],
+        r##"usage | object set slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT key=value…   (sp object keys lists them)"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome"],
+        r##"usage | object set slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT key=value…   (sp object keys lists them)"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar"],
+        r##"usage | object set slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT key=value…   (sp object keys lists them)"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Nothing", "x=1"],
+        r##"not_found | This prop has no object called Nothing. It has: 1 Sky, 2 NDI source, 3 NDI source 2, 4 AirPlay, 5 Web page, 6 Words, 7 Text 2, 8 Title, 9 Rectangle, 10 Bar, 11 Clock, 12 Timer: Countdown, 13 Text 11, 14 Built. | {"param":"object"}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "99", "x=1"],
+        r##"not_found | Object numbers on this prop go from 1 to 14. | {"param":"object"}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "plain"],
+        r##"failed | plain: write each setting as key=value. See: sp object keys"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "fill=#00ff00", "corners=20"],
+        r##"failed | Only a rectangle has corners to round."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "fill=#00ff00", "x=50", "y=60", "w=70", "h=80"],
+        r##"ok | the prop Welcome: Bar fill #00ff00, at x=50 y=60 w=70 h=80. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "fill=#00ff00", "x=50", "y=60", "w=70", "h=80"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["object", "set", "prop", "Welcome", "Bar", "x=inf"], r##"failed | x is a number, not inf."##),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "x=-100001"],
+        r##"failed | x is between -100000 and 100000, not -100001."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "rotation=nan"],
+        r##"failed | rotation goes from -360 to 360, not nan."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "rotation=1e39"],
+        r##"failed | rotation goes from -360 to 360, not 1e39."##,
+    ),
+    (&["object", "set", "prop", "Welcome", "Bar", "opacity=101"], r##"failed | opacity goes from 0 to 100, not 101."##),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "opacity=50", "stroke=3", "stroke_color=#ffffff"],
+        r##"ok | the prop Welcome: Bar opacity 50%, stroke 3, stroke colour #ffffff. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "box_shadow=on", "box_shadow_blur=nan"],
+        r##"failed | box_shadow_blur goes from 0 to 200, not nan."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "gradient=linear", "gradient_to=#000000", "gradient_angle=45"],
+        r##"ok | the prop Welcome: Bar gradient linear, gradient_to #000000, gradient_angle 45. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "shape=ellipse"],
+        r##"ok | the prop Welcome: Bar shape Ellipse. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "corners=20"],
+        r##"failed | Only a rectangle has corners to round."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "flip_h=on", "flip_v=maybe"],
+        r##"failed | flip_v is on or off, not maybe."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "zzz=1"],
+        r##"failed | zzz isn't a setting of a shape object. See: sp object keys"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "text=Hello"],
+        r##"failed | text isn't a setting of a shape object. See: sp object keys"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "text=Hi\\nthere", "size=90", "weight=bold"],
+        r##"ok | the prop Welcome: Title says "Hi / there", size 90, weight bold. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["object", "set", "prop", "Welcome", "Title", "size=nan"], r##"failed | size goes from 1 to 1000, not nan."##),
+    (&["object", "set", "prop", "Welcome", "Title", "size=1001"], r##"failed | size goes from 1 to 1000, not 1001."##),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "reset"],
+        r##"ok | the prop Welcome: Title back to the theme's look. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=Clock"],
+        r##"ok | the prop Welcome: Title shows Clock. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "clock_hours=24", "clock_seconds=off"],
+        r##"ok | the prop Welcome: Title clock hours 24, clock seconds off. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "text=Again"],
+        r##"failed | A linked box shows what it is linked to: it has no words of its own to set."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=own"],
+        r##"ok | the prop Welcome: Title shows its own words. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "timer_format=hms"],
+        r##"failed | timer_format is for a box that shows a timer."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=Timer: Countdown", "timer_format=minutes"],
+        r##"ok | the prop Welcome: Title shows Timer: Countdown, timer format minutes. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=nothing"],
+        r##"not_found | No linked text called “nothing”. Shows: own, Clock, Date, Song Title, Group, Slide Label, Next Slide, Slide Notes, Stage Message, Copyright, Timer: The first one running, Timer: Countdown. | {"param":"linked_text"}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=Clock", "shows=Date", "size=55"],
+        r##"ok | the prop Welcome: Title shows Clock, shows Date, size 55. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "shows=Clock", "size=nan"],
+        r##"failed | size goes from 1 to 1000, not nan."##,
+    ),
+    (&["object", "set", "prop", "Welcome", "Bar", "shows=Clock"], r##"failed | Only a text box shows linked text."##),
+    (
+        &["object", "set", "prop", "Welcome", "Web page", "url=example.com"],
+        r##"ok | the prop Welcome: Web page shows the web page https://example.com. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Web page"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":10.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":5,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Web page", "url=notaweb://x"],
+        r##"failed | notaweb://x isn't an address SoftPresenter shows: it must start with https://."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "url=example.org"],
+        r##"failed | url isn't a setting of a shape object. See: sp object keys"##,
+    ),
+    (&["object", "set", "prop", "Welcome", "Bar", "name="], r##"failed | An object's name can't be empty."##),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "name=Block", "hidden=on", "locked=on"],
+        r##"ok | the prop Welcome: Block named Block, hidden, locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Block"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Block","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Block", "name=Bar", "hidden=off", "locked=off"],
+        r##"ok | the prop Welcome: Bar named Bar, shown, unlocked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "build_in=fly", "build_in_side=left", "build_in_seconds=11"],
+        r##"failed | build_in_seconds goes from 0 to 10, not 11."##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "Main", "size=70", "x=10"],
+        r##"ok | Evening, Two languages: Main at x=10 y=170 w=1680 h=400, size 70. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":1680.0,"x":10.0,"y":170.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":7,"role":"primary"},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "Main", "shows=Clock"],
+        r##"failed | This box holds the slide's words (its Holds row): it shows nothing else."##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "Bar", "build_in=zoom"],
+        r##"failed | This template has no builds: objects come on and go off by builds on slides and props only."##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "Bar", "x=0", "y=0", "w=100", "h=20"],
+        r##"ok | Evening, Two languages: Bar at x=0 y=0 w=100 h=20. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":2,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "Bar", "x=0", "y=0", "w=100", "h=20"],
+        r##"ok | Evening, Two languages: Bar is already so; nothing changed. | {"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":2,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "set", "stage", "Band", "Clock", "opacity=80", "box_shadow=on"],
+        r##"ambiguous | This stage layout has 2 objects called Clock: 2 Clock (#ID), 10 Clock (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"linked","name":"Clock","number":2},{"id":"ID","kind":"linked","name":"Clock","number":10}],"param":"object"}"##,
+    ),
+    (
+        &["object", "set", "stage", "Band", "Clock", "opacity=80", "box_shadow=on"],
+        r##"ambiguous | This stage layout has 2 objects called Clock: 2 Clock (#ID), 10 Clock (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"linked","name":"Clock","number":2},{"id":"ID","kind":"linked","name":"Clock","number":10}],"param":"object"}"##,
+    ),
+    (&["object", "set", "stage", "Band", "1", "shows=Clock"], r##"failed | Only a text box shows linked text."##),
+    (
+        &["object", "set", "stage", "Band", "1", "opacity=80", "box_shadow=on"],
+        r##"ok | the stage layout Band: Photo opacity 80%, box shadow on. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Photo"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "set", "stage", "Band", "1", "opacity=80", "box_shadow=on"],
+        r##"ok | the stage layout Band: Photo is already so; nothing changed. | {"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (&["object", "set", "stage", "Band", "Bar", "x=nan"], r##"failed | x is a number, not nan."##),
+    (
+        &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
+        r##"ok | River, slide 1: Main build in Dissolve, size 90. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "set", "slide", "River", "1", "Bar", "x=10", "y=20", "w=300", "h=40"],
+        r##"ok | River, slide 1: Bar at x=10 y=20 w=300 h=40. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (&["object", "set", "slide", "River", "x", "Bar", "x=10"], r##"failed | Slide numbers go from 1 to 2."##),
+    (
+        &["object", "build"],
+        r##"usage | object build slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT in|out [none|dissolve|fly|zoom] [side=left|right|top|bottom] [seconds=0-10] [delay=0-30] [start=slide|click] [paragraphs=on|off]"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built"],
+        r##"usage | object build slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT in|out [none|dissolve|fly|zoom] [side=left|right|top|bottom] [seconds=0-10] [delay=0-30] [start=slide|click] [paragraphs=on|off]"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in"],
+        r##"usage | object build slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT in|out [none|dissolve|fly|zoom] [side=left|right|top|bottom] [seconds=0-10] [delay=0-30] [start=slide|click] [paragraphs=on|off]"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "fly", "side=left", "seconds=1", "start=click"],
+        r##"ok | the prop Welcome: Built build in Fly In, build in From Left, build in 1 s, build in on a click. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "delay=0.5"],
+        r##"ok | the prop Welcome: Built build in after 0.5 s. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "delay=nan"],
+        r##"failed | build_in_delay goes from 0 to 30, not nan."##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "out", "zoom"],
+        r##"ok | the prop Welcome: Built build out Zoom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "none"],
+        r##"ok | the prop Welcome: Built no build in. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "side=left"],
+        r##"failed | build_in_side: choose its effect first (build_in=dissolve|fly|zoom)."##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "sideways", "fly"],
+        r##"usage | object build slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT in|out [none|dissolve|fly|zoom] [side=left|right|top|bottom] [seconds=0-10] [delay=0-30] [start=slide|click] [paragraphs=on|off]"##,
+    ),
+    (
+        &["object", "build", "prop", "Welcome", "Built", "in", "fly", "side=up"],
+        r##"failed | build_in_side is left, right, top or bottom, not up."##,
+    ),
+    (
+        &["object", "build", "slide", "River", "1", "main", "out", "dissolve"],
+        r##"ok | River, slide 1: Main build out Dissolve. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "build", "stage", "Band", "Bar", "in", "fly"],
+        r##"failed | This stage layout has no builds: objects come on and go off by builds on slides and props only."##,
+    ),
+    (
+        &["object", "build", "template", "Evening", "Two languages", "Bar", "in", "fly"],
+        r##"failed | This template has no builds: objects come on and go off by builds on slides and props only."##,
+    ),
+    (
+        &["object", "order"],
+        r##"usage | object order slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT front|forward|backward|bottom|N"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar"],
+        r##"usage | object order slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT front|forward|backward|bottom|N"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "front"],
+        r##"ok | the prop Welcome: Bar is number 14 of 14 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "front"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":14,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "1"],
+        r##"ok | the prop Welcome: Bar is number 1 of 14 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "forward"],
+        r##"ok | the prop Welcome: Bar is number 2 of 14 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":2,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "backward"],
+        r##"ok | the prop Welcome: Bar is number 1 of 14 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "bottom"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "BACK"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "0"],
+        r##"usage | object order … front|forward|backward|bottom|N (1 to 14)"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "99"],
+        r##"usage | object order … front|forward|backward|bottom|N (1 to 14)"##,
+    ),
+    (
+        &["object", "order", "prop", "Welcome", "Bar", "sideways"],
+        r##"usage | object order … front|forward|backward|bottom|N (1 to 14)"##,
+    ),
+    (
+        &["object", "order", "template", "Evening", "Two languages", "Bar", "front"],
+        r##"ok | Evening, Two languages: Bar is number 10 of 10 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":10,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "order", "template", "Evening", "Two languages", "Bar", "1"],
+        r##"ok | Evening, Two languages: Bar is number 1 of 10 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "order", "stage", "Band", "Bar", "1"],
+        r##"ok | the stage layout Band: Bar is number 1 of 11 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "order", "slide", "River", "1", "Bar", "1"],
+        r##"ok | River, slide 1: Bar is number 1 of 5 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "rename", "prop", "Welcome", "Bar"],
+        r##"usage | object rename slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT NAME"##,
+    ),
+    (
+        &["object", "rename", "prop", "Welcome", "Bar", " "],
+        r##"usage | object rename slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT NAME"##,
+    ),
+    (
+        &["object", "rename", "prop", "Welcome", "Bar", "Block"],
+        r##"ok | the prop Welcome: Block renamed Block. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Block"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Block","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "rename", "prop", "Welcome", "Block", "Block"],
+        r##"ok | the prop Welcome: Block is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Block","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "rename", "prop", "Welcome", "Block", "Bar"],
+        r##"ok | the prop Welcome: Bar renamed Bar. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "rename", "template", "Evening", "Two languages", "Bar", "Rule"],
+        r##"ok | Evening, Two languages: Rule renamed Rule. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Rule","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "rename", "template", "Evening", "Two languages", "Main", "Words"],
+        r##"ok | Evening, Two languages: Words renamed Words. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Words"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":1680.0,"x":10.0,"y":170.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":7,"role":"primary"},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "rename", "stage", "Band", "Bar", "Big bar"],
+        r##"ok | the stage layout Band: Big bar renamed Big bar. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Big bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Big bar","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "rename", "slide", "River", "1", "Bar", "Line"],
+        r##"ok | River, slide 1: Line renamed Line. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "hide", "prop", "Welcome", "Bar"],
+        r##"ok | the prop Welcome: Bar hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "hide", "prop", "Welcome", "Bar"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "hide", "prop", "Welcome", "Bar", "off"],
+        r##"ok | the prop Welcome: Bar shown. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "hide", "prop", "Welcome", "Bar", "maybe"],
+        r##"usage | object hide slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT [on|off]"##,
+    ),
+    (
+        &["object", "hide", "prop", "Welcome", "Bar", "on", "off"],
+        r##"usage | object hide slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT [on|off]"##,
+    ),
+    (
+        &["object", "hide", "template", "Evening", "Two languages", "Rule"],
+        r##"ok | Evening, Two languages: Rule hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Rule","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "hide", "stage", "Band", "Big bar", "ON"],
+        r##"ok | the stage layout Band: Big bar hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Big bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Big bar","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "hide", "slide", "River", "1", "Line"],
+        r##"ok | River, slide 1: Line hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "lock", "prop", "Welcome", "Bar"],
+        r##"ok | the prop Welcome: Bar locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":true,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "lock", "prop", "Welcome", "Bar"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":true,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "lock", "prop", "Welcome", "Bar", "off"],
+        r##"ok | the prop Welcome: Bar unlocked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "lock", "prop", "Welcome", "Bar", "off"],
+        r##"ok | the prop Welcome: Bar is already so; nothing changed. | {"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "lock", "template", "Evening", "Two languages", "Rule"],
+        r##"ok | Evening, Two languages: Rule locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "lock", "stage", "Band", "Big bar"],
+        r##"ok | the stage layout Band: Big bar locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Big bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Big bar","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "lock", "slide", "River", "1", "Line"],
+        r##"ok | River, slide 1: Line locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "duplicate"],
+        r##"usage | object duplicate slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT"##,
+    ),
+    (
+        &["object", "duplicate", "prop", "Welcome", "Bar"],
+        r##"ok | the prop Welcome: Bar duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":90.0,"y":100.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":15,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Bar", "x=5"],
+        r##"ambiguous | This prop has 2 objects called Bar: 1 Bar (#ID), 15 Bar (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"shape","name":"Bar","number":1},{"id":"ID","kind":"shape","name":"Bar","number":15}],"param":"object"}"##,
+    ),
+    (
+        &["object", "duplicate", "prop", "Welcome", "Nothing"],
+        r##"not_found | This prop has no object called Nothing. It has: 1 Bar, 2 Sky, 3 NDI source, 4 NDI source 2, 5 AirPlay, 6 Web page, 7 Words, 8 Text 2, 9 Title, 10 Rectangle, 11 Clock, 12 Timer: Countdown, 13 Text 11, 14 Built, 15 Bar. | {"param":"object"}"##,
+    ),
+    (
+        &["object", "duplicate", "prop", "Welcome", "Web page"],
+        r##"ok | the prop Welcome: Web page duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Web page"}],"object":{"box":{"h":1080.0,"own":true,"w":1920.0,"x":50.0,"y":40.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":16,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "duplicate", "template", "Evening", "Two languages", "Rule"],
+        r##"ok | Evening, Two languages: Rule duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":7,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "duplicate", "template", "Evening", "Two languages", "1"],
+        r##"ok | Evening, Two languages: Rule duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":8,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "duplicate", "stage", "Band", "Clock"],
+        r##"ambiguous | This stage layout has 2 objects called Clock: 3 Clock (#ID), 10 Clock (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"linked","name":"Clock","number":3},{"id":"ID","kind":"linked","name":"Clock","number":10}],"param":"object"}"##,
+    ),
+    (
+        &["object", "duplicate", "slide", "River", "1", "Second"],
+        r##"ok | River, slide 1: Second duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "delete"],
+        r##"usage | object delete slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT"##,
+    ),
+    (
+        &["object", "delete", "prop", "Welcome", "1"],
+        r##"ok | the prop Welcome: Bar deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Bar"}],"object":{"box":{"h":80.0,"own":true,"w":70.0,"x":50.0,"y":60.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "delete", "prop", "Welcome", "Nothing"],
+        r##"not_found | This prop has no object called Nothing. It has: 1 Sky, 2 NDI source, 3 NDI source 2, 4 AirPlay, 5 Web page, 6 Words, 7 Text 2, 8 Title, 9 Rectangle, 10 Clock, 11 Timer: Countdown, 12 Text 11, 13 Built, 14 Bar, 15 Web page. | {"param":"object"}"##,
+    ),
+    (
+        &["object", "delete", "prop", "Welcome", "Nothing", "more"],
+        r##"usage | object delete slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT OBJECT"##,
+    ),
+    (
+        &["object", "delete", "template", "Evening", "Two languages", "Rule"],
+        r##"ambiguous | This template has 3 objects called Rule: 1 Rule (#ID), 7 Rule (#ID), 8 Rule (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"shape","name":"Rule","number":1},{"id":"ID","kind":"shape","name":"Rule","number":7},{"id":"ID","kind":"shape","name":"Rule","number":8}],"param":"object"}"##,
+    ),
+    (
+        &["object", "delete", "template", "Evening", "Two languages", "1"],
+        r##"ok | Evening, Two languages: Rule deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Rule"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":20.0,"own":true,"w":100.0,"x":0.0,"y":0.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "delete", "stage", "Band", "Big bar"],
+        r##"ok | the stage layout Band: Big bar deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Big bar"},{"id":"ID","kind":"layout","name":"Band","rev":"REV"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Big bar","number":1,"role":null},"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "delete", "slide", "River", "1", "Second"],
+        r##"ambiguous | This slide has 2 objects called Second: 4 Second (#ID), 6 Second (#ID). Name one by its number or its #ID. | {"candidates":[{"id":"ID","kind":"text","name":"Second","number":4},{"id":"ID","kind":"text","name":"Second","number":6}],"param":"object"}"##,
+    ),
+    (
+        &["object", "delete", "slide", "River", "1", "Notes"],
+        r##"ok | River, slide 1: Notes deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["undo"],
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+    ),
+    (
+        &["object", "delete", "slide", "River", "1", "main"],
+        r##"ok | River, slide 1: Main deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["undo"],
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+    ),
+    (
+        &["object", "delete", "slide", "River", "1", "2"],
+        r##"ok | River, slide 1: Photo deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["undo"],
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+    ),
+    (
+        &["object", "info", "slide", "River", "1", "Notes"],
+        r##"ok | River, slide 1:
+ 5. Notes (linked) at x=240 y=135 w=1440 h=810  #4f1552fd
+    linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
+    ),
+    (
+        &["object", "keys", "more"],
+        r##"usage | object list|info|add|set|delete|duplicate|order|rename|hide|lock|build|builds slide SONG N | prop PROP | template THEME TEMPLATE | stage LAYOUT …, object keys"##,
+    ),
+    (
+        &["object", "list", "prop", "Welcome"],
+        r##"ok | the prop Welcome, from the bottom up:
+ 1. Sky (media) at x=480 y=270 w=960 h=540  #bca61264
+ 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #541ddf21
+ 3. NDI source 2 (ndi) at x=0 y=0 w=1920 h=1080  #135d23b1
+ 4. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #e30d1855
+ 5. Web page (web) at x=10 y=0 w=1920 h=1080  #8d17d030
+ 6. Words (text) at x=60 y=40 w=700 h=110  #55665a58
+ 7. Text 2 (text) at x=240 y=135 w=1440 h=810  #1f9b4f50
+ 8. Title (linked) at x=240 y=135 w=1440 h=810  #2eae54d9
+ 9. Rectangle (shape) at x=660 y=340 w=600 h=400  #82a58a5b
+10. Clock (linked) at x=240 y=135 w=1440 h=810  #67b72ea1
+11. Timer: Countdown (linked) at x=240 y=135 w=1440 h=810  #1afe52d5
+12. Text 11 (text) at x=240 y=135 w=1440 h=810  #f659adbe
+13. Built (shape) at x=660 y=340 w=600 h=400  #1df9bc61
+14. Bar (shape) at x=90 y=100 w=70 h=80  #27f49b32
+15. Web page (web) at x=50 y=40 w=1920 h=1080  #9ad4de77 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sky","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source 2","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":4,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":10.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":5,"role":null},{"box":{"h":110.0,"own":true,"w":700.0,"x":60.0,"y":40.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":6,"role":"prop"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 2","number":7,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Rectangle","number":9,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":10,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":11,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 11","number":12,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":13,"role":null},{"box":{"h":80.0,"own":true,"w":70.0,"x":90.0,"y":100.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":14,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":50.0,"y":40.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":15,"role":null}],"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (
+        &["object", "list", "template", "Evening", "Two languages"],
+        r##"ok | Evening, Two languages, from the bottom up:
+ 1. Sunrise.png (media) at x=480 y=270 w=960 h=540  #1bdb52dd
+ 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #21703f3e
+ 3. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #6fac570b
+ 4. Web page (web) at x=0 y=0 w=1920 h=1080  #2fcc855d
+ 5. Clock (linked) at x=240 y=135 w=1440 h=810  #9f4e9b2a
+ 6. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ab6051bf
+ 7. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ba154dee
+ 8. Words (text) at x=10 y=170 w=1680 h=400  #a1165023
+ 9. Translation (text) at x=120 y=610 w=1680 h=320  #ca9a2d2c
+10. Reference (text) at x=120 y=950 w=1680 h=80  #6d4b0a9c
+11. Text 4 (text) at x=240 y=135 w=1440 h=810  #2a739a33 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sunrise.png","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":5,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":6,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":7,"role":null},{"box":{"h":400.0,"own":true,"w":1680.0,"x":10.0,"y":170.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":8,"role":"primary"},{"box":{"h":320.0,"own":true,"w":1680.0,"x":120.0,"y":610.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Translation","number":9,"role":"translation"},{"box":{"h":80.0,"own":true,"w":1680.0,"x":120.0,"y":950.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Reference","number":10,"role":"reference"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 4","number":11,"role":null}],"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (
+        &["object", "list", "stage", "Band"],
+        r##"ok | the stage layout Band, from the bottom up:
+ 1. Photo (media) at x=480 y=270 w=960 h=540  #c5e679b1
+ 2. Clock (linked) at x=1360 y=24 w=520 h=90  #75049c05
+ 3. Timer (linked) at x=60 y=24 w=900 h=90  #88eab71a
+ 4. Current Slide (text) at x=60 y=130 w=1800 h=560  #a38a2675
+ 5. Next Label (text) at x=60 y=712 w=600 h=50  #4b8523b2
+ 6. Next Slide (linked) at x=60 y=770 w=1800 h=280  #8951dde1
+ 7. Stage Message (linked) at x=0 y=120 w=1920 h=110  #604810ac
+ 8. Text 7 (text) at x=240 y=135 w=1440 h=810  #ba313c89
+ 9. Clock (linked) at x=560 y=440 w=800 h=200  #dd68295e
+10. Timer: Countdown (linked) at x=560 y=440 w=800 h=200  #7c8d7ab9 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},{"box":{"h":90.0,"own":true,"w":520.0,"x":1360.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":2,"role":"clock"},{"box":{"h":90.0,"own":true,"w":900.0,"x":60.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer","number":3,"role":"timer"},{"box":{"h":560.0,"own":true,"w":1800.0,"x":60.0,"y":130.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Current Slide","number":4,"role":"now"},{"box":{"h":50.0,"own":true,"w":600.0,"x":60.0,"y":712.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Next Label","number":5,"role":"next-label"},{"box":{"h":280.0,"own":true,"w":1800.0,"x":60.0,"y":770.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Next Slide","number":6,"role":"next"},{"box":{"h":110.0,"own":true,"w":1920.0,"x":0.0,"y":120.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Stage Message","number":7,"role":"stage-message"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 7","number":8,"role":null},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":9,"role":"clock"},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":10,"role":"timer"}],"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+    ),
+    (
+        &["object", "list", "slide", "River", "1"],
+        r##"ok | River, slide 1, from the bottom up:
+ 1. Line (shape) at x=10 y=20 w=300 h=40, hidden, locked  #156db14e
+ 2. Photo (media) at x=480 y=270 w=960 h=540  #e917fd2a
+ 3. Main (text) at x=120 y=240 w=1680 h=600  #ab2374c0
+ 4. Second (text) at x=240 y=135 w=1440 h=810  #46a228fe
+ 5. Notes (linked) at x=240 y=135 w=1440 h=810  #4f1552fd
+ 6. Second (text) at x=280 y=175 w=1440 h=810  #440cd55d | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "builds", "prop", "Welcome"],
+        r##"ok | the prop Welcome, the objects with builds:
+13. Built: comes on: shows with the slide, at once; goes off: Zoom, when Next is clicked, over 0.6 s.
+Click order:
+ 1. Built: Zoom (out) | {"clicks":[{"build":"out","effect":"zoom","id":"ID","name":"Built","number":13,"step":1}],"objects":[{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"build_in":null,"build_out":{"delay":0.0,"effect":"zoom","seconds":0.6000000238418579,"start":"click"},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":13,"role":null}],"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["settings", "set", "live_edit=off"], r##"ok | Settings: Live Edit off."##),
+    (&["go", "River", "1"], r##"ok | On screen: River, slide 1 of 2 (Verse 1)."##),
+    (
+        &["object", "set", "slide", "River", "1", "main", "size=60"],
+        r##"ok | River, slide 1: Main size 60. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "set", "slide", "River", "1", "main", "size=60"],
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "rename", "slide", "River", "2", "main", "On two"],
+        r##"ok | River, slide 2: On two renamed On two. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"On two"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"On two","number":1,"role":"primary"},"of":{"at":{"slide":2,"song":7},"kind":"slide","name":"River, slide 2"}}"##,
+    ),
+    (
+        &["object", "add", "slide", "River", "1", "shape", "name=Dot"],
+        r##"ok | River, slide 1: Dot added (shape), named Dot. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "set", "template", "Evening", "Two languages", "1", "x=30"],
+        r##"ok | Evening, Two languages: Sunrise.png at x=30 y=270 w=960 h=540. A slide is on screen: the screens show the change from the next slide shown. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Sunrise.png"},{"id":"ID","kind":"theme","name":"Evening","rev":"REV"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":30.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sunrise.png","number":1,"role":null},"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+    ),
+    (&["settings", "set", "live_edit=on"], r##"ok | Settings: Live Edit on."##),
+    (
+        &["object", "set", "slide", "River", "1", "main", "size=65"],
+        r##"ok | River, slide 1: Main size 65. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (
+        &["object", "delete", "slide", "River", "1", "Dot"],
+        r##"ok | River, slide 1: Dot deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+    ),
+    (&["prop", "show", "Welcome"], r##"ok | Showing the prop Welcome."##),
+    (
+        &["object", "set", "prop", "Welcome", "Built", "opacity=40"],
+        r##"ok | the prop Welcome: Built opacity 40%. It is on screen: it shows the change when it is next shown. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Built"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":13,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+    ),
+    (&["clear", "all"], r##"ok | Cleared all."##),
+];
+
+/// Songs made and copied, as [`VALUE_STEPS`]: held as they were before the rows were on plan and
+/// apply.
+const SONG_MADE_STEPS: &[(&[&str], &str)] = &[
+    (&["song", "new"], r##"usage | song new TITLE [FILE.txt]"##),
+    (&["song", "new", " "], r##"usage | song new TITLE [FILE.txt]"##),
+    (
+        &["song", "new", "Morning"],
+        r##"ok | Made the presentation Morning. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Morning"],
+        r##"ok | Made the presentation Morning. There was already a presentation called Morning; give its number (sp presentations) to tell them apart. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Rock &amp; Roll"],
+        r##"ok | Made the presentation Rock & Roll. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Listen", "(live)"],
+        r##"ok | Made the presentation Listen (live). | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Evening", "Song", "FOLDER/words.txt"],
+        r##"ok | Made the song Evening Song. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (&["song", "new", "Evening", "Song", "FOLDER/nowhere.txt"], r##"failed | There is no file FOLDER/nowhere.txt."##),
+    (&["song", "new", "Evening", "nowhere.txt"], r##"failed | There is no file nowhere.txt."##),
+    (
+        &["song", "new", "Noon", "--words", "[Verse 1]\nWake up\n\n[Chorus]\nWake up, wake up"],
+        r##"ok | Made the song Noon. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (&["song", "new", "Noon", "--words"], r##"failed | --words needs a value after it: song new TITLE --words …"##),
+    (&["song", "new", "Noon", "--words", "a", "--words", "b"], r##"failed | Give --words once."##),
+    (
+        &["song", "new", "Noon", "--words", "a", "--blank"],
+        r##"usage | song new TITLE --blank, or song new TITLE --words TEXT"##,
+    ),
+    (
+        &["song", "new", "Welcome", "--blank"],
+        r##"ok | Made the presentation Welcome. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (&["song", "new", "Welcome", "--blank", "--blank"], r##"failed | Give --blank once."##),
+    (
+        &["song", "new", "Slide", "--blank", "--template", "Blank"],
+        r##"ok | Made the presentation Slide. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Slide", "--blank", "--template", "Nothing"],
+        r##"not_found | No template called “Nothing”. The theme Built-in has: Blank, Two languages, One language, Bible. | {"param":"template"}"##,
+    ),
+    (
+        &["song", "new", "Slide", "--template", "Blank"],
+        r##"failed | --template is for a blank slide: song new TITLE --blank --template TEMPLATE"##,
+    ),
+    (
+        &["song", "new", "Slide", "--blank", "--theme", "Evening", "--template", "Bible"],
+        r##"ok | Made the presentation Slide. There was already a presentation called Slide; give its number (sp presentations) to tell them apart. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Slide", "--theme", "Nothing"],
+        r##"not_found | No theme called “Nothing”. | {"param":"theme"}"##,
+    ),
+    (
+        &["song", "new", "Slide", "--theme", "main", "--words", "Plain"],
+        r##"ok | Made the song Slide. There was already a presentation called Slide; give its number (sp presentations) to tell them apart. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Late", "--words", "Good night", "--theme", "Evening", "--playlist", "Sunday", "at", "2"],
+        r##"ok | Made the song Late. Put it at place 2 in Sunday. | {"changed":[{"id":"ID","kind":"song","rev":"REV"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Late", "--playlist", "Sunday"],
+        r##"ok | Made the presentation Late. There was already a presentation called Late; give its number (sp presentations) to tell them apart. Put it at place 3 in Sunday. | {"changed":[{"id":"ID","kind":"song","rev":"REV"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Late", "--playlist", "Nobody"],
+        r##"not_found | No playlist called “Nobody”. | {"param":"playlist"}"##,
+    ),
+    (
+        &["song", "new", "Late", "--playlist", "Sunday", "at", "99"],
+        r##"failed | Sunday has 3 items; a song can go at 1 to 4."##,
+    ),
+    (
+        &["song", "new", "Late", "--playlist", "Sunday", "at", "0"],
+        r##"failed | Sunday has 3 items; a song can go at 1 to 4."##,
+    ),
+    (
+        &["song", "new", "Late", "--playlist"],
+        r##"failed | --playlist needs a value after it: song new TITLE --playlist …"##,
+    ),
+    (&["song", "new", "Late", "--theme"], r##"failed | --theme needs a value after it: song new TITLE --theme …"##),
+    (
+        &["song", "new", "--library", "Youth", "Young"],
+        r##"ok | Made the presentation Young into the library Youth. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Young", "--library", "none"],
+        r##"ok | Made the presentation Young. There was already a presentation called Young; give its number (sp presentations) to tell them apart. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (
+        &["song", "new", "Young", "--library", "Nobody"],
+        r##"not_found | No library called “Nobody”. | {"param":"library"}"##,
+    ),
+    (&["song", "new", "Young", "--library"], r##"failed | --library NAME, or --library none"##),
+    (
+        &["song", "new", "Young", "--library", "Youth", "--library", "none", "--words", "Sing"],
+        r##"ok | Made the song Young. There was already a presentation called Young; give its number (sp presentations) to tell them apart. | {"changed":[{"id":"ID","kind":"song","rev":"REV"}],"id":"ID"}"##,
+    ),
+    (&["song", "duplicate"], r##"usage | Which song? | {"param":"song"}"##),
+    (&["song", "duplicate", "Nobody"], r##"not_found | No song called “Nobody”. | {"param":"song"}"##),
+    (
+        &["song", "duplicate", "River"],
+        r##"ok | Copied River as River copy. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River copy"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "as", "River (short)"],
+        r##"ok | Copied River as River (short). | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River (short)"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "as", " "],
+        r##"ok | Copied River as River copy. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River copy"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "--playlist", "Sunday"],
+        r##"ok | Copied River as River copy, and put it at place 2 in Sunday. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River copy"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "as", "River again", "--playlist", "Sunday", "at", "1"],
+        r##"ok | Copied River as River again, and put it at place 1 in Sunday. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River again"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "--playlist", "Sunday", "at", "99"],
+        r##"failed | Sunday has 5 items; the copy can go at 1 to 6."##,
+    ),
+    (
+        &["song", "duplicate", "River", "--playlist", "Nobody"],
+        r##"not_found | No playlist called “Nobody”. | {"param":"playlist"}"##,
+    ),
+    (&["song", "duplicate", "River", "--playlist"], r##"failed | --playlist needs a value after it."##),
+    (
+        &["song", "duplicate", "River", "--name", "Other"],
+        r##"usage | song duplicate SONG [as TITLE] [--playlist P [at N]]"##,
+    ),
+    (
+        &["song", "duplicate", "River", "--theme", "Evening"],
+        r##"usage | song duplicate SONG [as TITLE] [--playlist P [at N]]"##,
+    ),
+    (
+        &["song", "duplicate", "Late", "--playlist", "Sunday", "--playlist", "Sunday"],
+        r##"failed | Give --playlist once."##,
+    ),
+    (
+        &["song", "duplicate", "River", "--library", "Youth"],
+        r##"ok | Copied River as River copy. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"River copy"}]}"##,
+    ),
+    (
+        &["song", "duplicate", "River", "--library", "Nobody"],
+        r##"not_found | No library called “Nobody”. | {"param":"library"}"##,
+    ),
+    (
+        &["song", "duplicate", "1", "as", "First"],
+        r##"ok | Copied Sample song as First. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"First"}]}"##,
+    ),
+    (
+        &["playlist", "Sunday"],
+        r##"ok | Sunday
+  1. River again
+  2. River
+  3. River copy
+  4. Late
+  5. Late | [{"id":"ID","item":1,"kind":"song","missing":false,"number":22,"text":"River again","title":"River again","uid":"ID"},{"id":"ID","item":2,"kind":"song","missing":false,"number":2,"text":"River","title":"River","uid":"ID"},{"id":"ID","item":3,"kind":"song","missing":false,"number":21,"text":"River copy","title":"River copy","uid":"ID"},{"id":"ID","item":4,"kind":"song","missing":false,"number":13,"text":"Late","title":"Late","uid":"ID"},{"id":"ID","item":5,"kind":"song","missing":false,"number":14,"text":"Late","title":"Late","uid":"ID"}]"##,
+    ),
+    (
+        &["undo"],
+        r##"ok | Undid a change to Sample song copy, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Sample song copy"}],"number":29,"song":"Sample song copy"}"##,
+    ),
+];
+
 /// The things [`VALUE_STEPS`] change: a song, a prop and a theme of its own, each with an object
 /// a value can be linked to, and a file a source reads.
 fn value_things(run: &Run, copy: &Copy<'_>) {
@@ -2847,6 +3911,19 @@ fn value_things(run: &Run, copy: &Copy<'_>) {
     std::fs::write(run.root.join("feed.json"), "{}").expect("the feed");
 }
 
+/// The things [`OBJECT_STEPS`] and [`SONG_MADE_STEPS`] change, each of its own: a song, a prop, a
+/// theme, a stage layout, a timer and a picture in the media bin.
+fn object_things(run: &Run, copy: &Copy<'_>) {
+    let picture = run.root.join("Sunrise.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([200, 120, 60])).save(&picture).expect("the picture");
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne\n\n[Verse 2]\nTwo"]);
+    copy.ok(&["prop", "new", "Welcome"]);
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    copy.ok(&["stage", "layout", "duplicate", "1", "as", "Band"]);
+    copy.ok(&["timer", "new", "Countdown", "countdown", "5:00"]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+}
+
 /// The words of a step, with the test's folder where it says `FOLDER`.
 fn in_folder(run: &Run, words: &[&str]) -> Vec<String> {
     words.iter().map(|word| word.replace("FOLDER", &run.root.to_string_lossy())).collect()
@@ -2855,6 +3932,21 @@ fn in_folder(run: &Run, words: &[&str]) -> Vec<String> {
 /// What the steps give away of where a source reads and an output sends, of a header and of a
 /// password, which no dry run may say back.
 const KEPT_BACK: &[&str] = &["hidden-1234", "k3y0123456789abcdef", "example.org", "feed.json", "192.168.250.20"];
+
+/// What a real call's `data.changed` named, but for what only it knows, where its dry run
+/// (`planned`) left that out: the id of what it made, and the revision of the thing that is in.
+fn but_for_what_is_made(planned: &Value, real: &Value) -> Value {
+    let mut named = real.clone();
+    for (k, thing) in named.as_array_mut().into_iter().flatten().enumerate() {
+        let Some(fields) = thing.as_object_mut() else { continue };
+        for key in ["id", "rev"] {
+            if planned[k].is_object() && planned[k].get(key).is_none() {
+                fields.remove(key);
+            }
+        }
+    }
+    named
+}
 
 /// Sends each step in turn, and holds its reply to the one pinned. Each is sent as a dry run
 /// first, so every reply after it is also held to nothing having been changed by one. For a row
@@ -2870,7 +3962,8 @@ fn answer_as_pinned(run: &Run, copy: &Copy<'_>, steps: &[(&[&str], &str)]) -> st
         if dry["data"]["dry_run"] == "plan" {
             assert_eq!(dry["ok"], real["ok"], "{words:?}: the dry run {dry} / the real call {real}{}", run.context());
             if real["ok"] == true {
-                assert_eq!(dry["data"]["changed"], real["data"]["changed"], "{words:?}: {dry} / {real}");
+                let named = but_for_what_is_made(&dry["data"]["changed"], &real["data"]["changed"]);
+                assert_eq!(dry["data"]["changed"], named, "{words:?}: {dry} / {real}");
                 tried.insert(dry["data"]["id"].as_str().unwrap_or_default().to_owned());
                 let said = dry.to_string();
                 assert!(!KEPT_BACK.iter().any(|kept| said.contains(kept)), "{words:?}: {said}");
@@ -2964,6 +4057,36 @@ fn live_values_sources_outputs_and_links_answer_as_they_did() {
     assert!(held().contains("1200"), "{}", held());
     let rows = ["value.", "source.", "output.", "slide.link", "prop.link", "theme.link"];
     let planned = rows_planned(&copy, &rows);
+    assert_eq!(tried, planned, "each row a dry run plans is compared here");
+    copy.quit();
+}
+
+#[test]
+fn the_objects_of_a_slide_a_prop_a_template_and_a_stage_layout_answer_as_they_did() {
+    let Some(run) = Run::new("the_objects_of_a_slide_a_prop_a_template_and_a_stage_layout_answer_as_they_did") else {
+        return;
+    };
+    let copy = run.start();
+    object_things(&run, &copy);
+    let tried = answer_as_pinned(&run, &copy, OBJECT_STEPS);
+    let mut planned = rows_planned(&copy, &["object."]);
+    planned.extend(["settings.set", "go", "prop.show", "clear"].map(str::to_owned));
+    assert_eq!(tried, planned, "each row a dry run plans is compared here");
+    copy.quit();
+}
+
+#[test]
+fn songs_made_and_copied_answer_as_they_did() {
+    let Some(run) = Run::new("songs_made_and_copied_answer_as_they_did") else { return };
+    let copy = run.start();
+    object_things(&run, &copy);
+    std::fs::write(run.root.join("words.txt"), "[Verse 1]\nFrom a file\n\n[Chorus]\nAnd its chorus").expect("words");
+    copy.ok(&["library", "new", "Youth"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let tried = answer_as_pinned(&run, &copy, SONG_MADE_STEPS);
+    let planned = rows_planned(&copy, &["song.new", "song.duplicate"]);
     assert_eq!(tried, planned, "each row a dry run plans is compared here");
     copy.quit();
 }

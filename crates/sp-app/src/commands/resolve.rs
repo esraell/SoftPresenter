@@ -383,13 +383,15 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         "remote" => either(on_off(0) && rest.len() == 1, "remote.switch", "remote"),
         "mirror" => either(on_off(0) && rest.len() == 1, "mirror.switch", "mirror"),
         "remote overlays" => either(on_off(0) && rest.len() == 1, "remote.overlays-switch", "remote.overlays"),
-        // A web page box, read as the command reads it: put up at the computer only.
+        // A web page box, read as the command reads it: put up at the computer only. A picture of
+        // the media bin is a row of its own.
         "object add" | "object set" => {
             let whole: Vec<String> =
                 group[0].words.iter().map(|word| (*word).to_owned()).chain(typed.iter().cloned()).collect();
             let web = crate::commands::objects::asks_for_a_web_page(&whole);
             pick(match (group[0].words[1], web) {
                 ("add", true) => "object.add-web",
+                ("add", false) if crate::commands::objects::adds_media(&whole) => "object.add-media",
                 ("add", false) => "object.add",
                 (_, true) => "object.set-url",
                 _ => "object.set",

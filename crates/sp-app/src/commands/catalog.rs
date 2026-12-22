@@ -386,8 +386,13 @@ const PLAYLISTS: super::perform::Run = super::playlists::RUN;
 const SHOW: super::perform::Run = super::show::RUN;
 /// The song and library rows on plan and apply.
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
+/// The rows that make a song, `song new` and `song duplicate`, on plan and apply.
+const SONGS_MADE: super::perform::Run = super::songs_made::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
+/// The rows that change the objects of a slide, a prop, a template or a stage layout on plan and
+/// apply, but `object add … media`.
+const OBJECT_ROWS: super::perform::Run = super::object_rows::RUN;
 /// The settings rows on plan and apply.
 const SETTINGS_ROWS: super::perform::Run = super::settings::RUN;
 /// The media rows on plan and apply.
@@ -539,9 +544,8 @@ const OPT_OBJECT: Param = Param::Optional(&OBJECT);
 /// or `stage LAYOUT`, each name one word (quoted, spaces and all).
 const TARGET: Param = Param::Words { key: "target", most: 3 };
 /// The kinds `object add` makes, as the editors' Add menu has them (a web page box is its own
-/// row: at the computer only).
-const OBJECT_KIND: Param =
-    Param::Choice { key: "kind", values: &["text", "shape", "media", "ndi", "airplay", "linked"] };
+/// row: at the computer only; so is a picture, which is copied into the app's pictures).
+const OBJECT_KIND: Param = Param::Choice { key: "kind", values: &["text", "shape", "ndi", "airplay", "linked"] };
 const LIBRARY: Param = Param::Name { key: "library", of: Kind::Library };
 const THEME: Param = Param::Name { key: "theme", of: Kind::Theme };
 const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
@@ -2655,25 +2659,30 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible remove ASV --yes"]),
     // Songs, libraries and playlists.
     row("song.new", Songs, &["song", "new"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .room()
         .params(&[TITLE])
         .says("A new presentation.")
         .ex(&["song new \"Morning Song\""]),
     row("song.new-file", Songs, &["song", "new"], Prepare, Computer)
+        .runs(&SONGS_MADE)
         .params(&[TITLE, Param::File { key: "file", exists: true }])
         .says("A new presentation, its words from a song text file.")
         .ex(&["song new \"Morning Song\" morning.txt"]),
     row("song.new-words", Songs, &["song", "new"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .room()
         .params(&[TITLE, Param::Flag { word: "--words" }, Param::Words { key: "words", most: 1 }])
         .says("A new presentation, its words given as song text.")
         .ex(&["song new \"Morning Song\" --words \"Wake up, wake up\""]),
     row("song.new-blank", Songs, &["song", "new"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .params(&[TITLE, Param::Flag { word: "--blank" }])
         .says("A new presentation of one blank slide.")
         .ex(&["song new \"Morning Song\" --blank"]),
     // New Presentation in one step: its theme, a blank slide's template, the playlist it goes into.
     row("song.new-into", Songs, &["song", "new"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .params(&[
             TITLE,
             Param::Optional(&Param::Words { key: "--words", most: 1 }),
@@ -2923,6 +2932,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Rename a song.")
         .ex(&["song rename \"Morning Song\" to \"Evening Song\""]),
     row("song.duplicate", Songs, &["song", "duplicate"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .room()
         .params(&[
             SONG,
@@ -3603,15 +3613,22 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&ANY_SETTINGS),
         ])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
-        .says("An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text.")
+        .says("An object, as the editor's Add menu makes it: text, a shape, NDI, AirPlay or linked text.")
         .ex(&[
             "object add slide \"Amazing Grace\" 2 text \"Welcome\" size=80",
             "object add prop Welcome shape star fill=#c00000 x=100 y=100",
-            "object add prop Welcome media \"Welcome.png\"",
             "object add template Evening Lyrics linked Clock",
             "object add stage Band ndi \"STREAM-PC (Camera 1)\"",
         ]),
+    row("object.add-media", Slides, &["object", "add"], Edit, NotButtons)
+        .room()
+        .params(&[TARGET, Param::Flag { word: "media" }, MEDIA, Param::Optional(&ANY_SETTINGS)])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A picture of the media bin, copied into the app's pictures.")
+        .ex(&["object add prop Welcome media \"Welcome.png\""]),
     // A web page runs its own scripts on the screens: put up at the computer only.
     row("object.add-web", Slides, &["object", "add"], Edit, Computer)
         .params(&[
@@ -3621,6 +3638,7 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&ANY_SETTINGS),
         ])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("A live web page box.")
         .ex(&["object add prop Welcome web example.org"]),
@@ -3628,6 +3646,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT, ANY_SETTINGS])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("An object's settings, as the inspector's tabs have them.")
         .ex(&[
@@ -3638,12 +3657,14 @@ pub const CATALOG: &[Spec] = &[
     row("object.set-url", Slides, &["object", "set"], Edit, Computer)
         .params(&[TARGET, OBJECT, Param::Settings { keys: &[Key { key: "url", value: ANY_WORD }] }])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("A web page box's address.")
         .ex(&["object set prop Welcome \"Web page\" url=example.org"]),
     row("object.delete", Slides, &["object", "delete"], Remove, NotButtons)
         .params(&[TARGET, OBJECT])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Delete an object.")
         .ex(&["object delete prop Welcome Bar"]),
@@ -3651,6 +3672,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Make a copy of an object beside it.")
         .ex(&["object duplicate template Evening Lyrics Logo"]),
@@ -3658,6 +3680,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT, Param::Words { key: "place", most: 1 }])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Move an object up or down the stack, or to a place in it.")
         .ex(&["object order prop Welcome Bar front", "object order slide \"Amazing Grace\" 2 \"#3f2a\" 1"]),
@@ -3665,6 +3688,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT, TITLE])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Rename an object.")
         .ex(&["object rename stage Band 3 \"Big clock\""]),
@@ -3672,6 +3696,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Hide an object, or show it again.")
         .ex(&["object hide prop Welcome Bar", "object hide prop Welcome Bar off"]),
@@ -3679,6 +3704,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Lock an object so a click on the slide leaves it, or unlock it.")
         .ex(&["object lock template Evening Lyrics Logo", "object lock template Evening Lyrics Logo off"]),
@@ -3701,6 +3727,7 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&Param::Settings { keys: BUILD_KEYS }),
         ])
         .undo(Undoable)
+        .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("How an object of a slide or a prop comes on or goes off, as the Animation tab sets it.")
         .ex(&[

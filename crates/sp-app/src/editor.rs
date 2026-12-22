@@ -752,6 +752,55 @@ impl EditDraft {
         EditDraft { layered: true, ..EditDraft::of_slide(template.as_slide(sample_words()), which) }
     }
 
+    /// This draft, made again of what a command from outside the editor has just changed, going on
+    /// from `was`, the draft the editor had open on it: words being typed stay the box's that is
+    /// typed in, with the caret and the selection where they were, and so does a name being typed
+    /// in the Objects list, as long as the object is still there. Escape puts back the words as
+    /// they were when typing began, or as the command left them if it changed that box's words.
+    pub fn going_on(mut self, was: &EditDraft) -> EditDraft {
+        let there = |slide: &Slide, id: Uuid| slide.objects.iter().any(|object| object.id == id);
+        if self.at != was.at {
+            return self;
+        }
+        // A template's boxes for words are made anew with each draft of it: each is the box of
+        // its role.
+        if self.layered {
+            let for_words =
+                |object: &Object| object.role.is_some() && object.as_text().is_some() && !object.is_linked_text();
+            for object in self.slide.objects.iter_mut().filter(|object| for_words(object)) {
+                if let Some(old) = was.slide.objects.iter().find(|old| for_words(old) && old.role == object.role) {
+                    object.id = old.id;
+                }
+            }
+        }
+        let typing = was.typing.filter(|id| there(&self.slide, *id));
+        let renaming = was.renaming.clone().filter(|(id, _)| there(&self.slide, *id));
+        if typing.is_none() && renaming.is_none() {
+            return self;
+        }
+        self.selected = was.selected.filter(|id| there(&self.slide, *id));
+        self.also = was.also.iter().copied().filter(|id| there(&self.slide, *id)).collect();
+        self.renaming = renaming;
+        if let Some(id) = typing {
+            let words = |slide: &Slide| {
+                let object = slide.objects.iter().find(|object| object.id == id);
+                object.map(|object| (object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec()))
+            };
+            let (now, before) = (words(&self.slide), words(&was.slide));
+            let same = now.as_ref().map(|(text, _)| text) == before.as_ref().map(|(text, _)| text);
+            self.typing = Some(id);
+            self.typing_started = was.typing_started;
+            self.typing_refocus = was.typing_refocus;
+            self.typing_range = was.typing_range;
+            self.typing_caret = was.typing_caret.clone();
+            if !same {
+                self.typing_caret.composing = None;
+            }
+            self.typing_backup = if now == before { was.typing_backup.clone() } else { now };
+        }
+        self
+    }
+
     pub fn selected_object(&self) -> Option<&Object> {
         let id = self.selected?;
         self.slide.objects.iter().find(|o| o.id == id)
@@ -2822,5 +2871,65 @@ mod tests {
         assert!(d.undo());
         assert_eq!(d.slide, first);
         assert!(!d.undo());
+    }
+
+    /// A command that changes what the editor has open leaves the operator typing: the box, the
+    /// caret, the selection and a name half typed stay, unless what they are of has gone.
+    #[test]
+    fn a_draft_made_again_goes_on_with_what_is_being_typed() {
+        let mut was = draft();
+        let other = Object::shape(sp_model::Shape::Rectangle);
+        was.slide.objects.push(other.clone());
+        let id = was.slide.objects[0].id;
+        was.typing = Some(id);
+        was.selected = Some(id);
+        was.typing_caret = crate::type_on_slide::Caret { anchor: 1, focus: 3, ..Default::default() };
+        was.typing_range = Some((1, 3));
+        was.typing_backup = Some(("Before".to_owned(), Vec::new()));
+        let again = |change: &dyn Fn(&mut Slide)| {
+            let mut now = draft();
+            now.slide = was.slide.clone();
+            change(&mut now.slide);
+            now.going_on(&was)
+        };
+        // Another object changed: typing goes on just as it was.
+        let now = again(&|slide| slide.objects.last_mut().expect("the bar").opacity = 0.5);
+        assert_eq!((now.typing, now.selected, now.typing_range), (Some(id), Some(id), Some((1, 3))));
+        assert_eq!((now.typing_caret.anchor, now.typing_caret.focus), (1, 3));
+        assert_eq!(now.typing_backup, Some(("Before".to_owned(), Vec::new())), "Escape as before");
+        assert_eq!(now.slide.objects.last().expect("the bar").opacity, 0.5);
+        // Its own words changed by the command: Escape goes back to those, not to older ones.
+        let now = again(&|slide| {
+            if let ObjectKind::Text { text, .. } = &mut slide.objects[0].kind {
+                "New".clone_into(text);
+            }
+        });
+        assert_eq!((now.typing, now.typing_backup), (Some(id), Some(("New".to_owned(), Vec::new()))));
+        // The box is gone: nothing is typed in.
+        let now = again(&|slide| slide.objects.retain(|object| object.id != id));
+        assert_eq!((now.typing, now.selected), (None, None));
+        // A name half typed.
+        was.typing = None;
+        was.renaming = Some((other.id, "Half a na".to_owned()));
+        let mut now = draft();
+        now.slide = was.slide.clone();
+        assert_eq!(now.clone().going_on(&was).renaming, was.renaming);
+        // Another slide's draft takes nothing over.
+        now.at.slide += 1;
+        assert_eq!(now.going_on(&was).renaming, None);
+    }
+
+    /// The same in the Theme Editor, whose boxes for words get new ids with each draft.
+    #[test]
+    fn a_templates_box_keeps_the_name_being_typed_for_it() {
+        let theme = Theme::builtin();
+        let template = theme.templates.iter().find(|template| !template.boxes.is_empty()).expect("a box for words");
+        let mut was = EditDraft::of_template(template, 0);
+        let main = was.slide.objects.iter().find(|object| object.role.is_some()).expect("a box").clone();
+        was.renaming = Some((main.id, "Half".to_owned()));
+        let now = EditDraft::of_template(template, 0).going_on(&was);
+        assert_eq!(now.renaming, was.renaming);
+        let kept = now.slide.objects.iter().find(|object| object.id == main.id).expect("the box");
+        assert_eq!(kept.role, main.role);
     }
 }

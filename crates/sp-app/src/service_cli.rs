@@ -493,24 +493,13 @@ impl crate::App {
     }
 
     /// `library new|rename|delete|add|remove …`; `None` for a word that isn't one of them.
-    /// `song duplicate …` and `song info SONG`; `None` for a word that isn't one of them. (`song
-    /// rename|theme|transition|loop|words`, and `song info` with details to set, are carried out
-    /// by plan and apply: `commands::songs`.)
+    /// `song info SONG`; `None` for another word. (`song rename|theme|transition|loop|words`, and
+    /// `song info` with details to set, are carried out by plan and apply: `commands::songs`; so is
+    /// `song duplicate`: `commands::songs_made`.)
     pub(crate) fn ctl_song_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
-            "duplicate" => {
-                let mut words = words.to_vec();
-                match crate::one_step_cli::take_import_options(&mut words) {
-                    Ok(options) if options.name.is_none() && options.theme.is_none() => {
-                        let (song, title) = split_at_word(&words, "as");
-                        self.song_duplicate(&song.join(" "), title.as_deref(), options.playlist.as_deref(), options.at)
-                    }
-                    Ok(_) => Err("song duplicate SONG [as TITLE] [--playlist P [at N]]".to_owned()),
-                    Err(why) => Err(why),
-                }
-            }
             "info" => match words {
                 [song] => self.song_info(song),
                 _ => Err("song info SONG [artist=… author=… publisher=… year=… ccli=…]".to_owned()),
@@ -518,70 +507,6 @@ impl crate::App {
             _ => return None,
         };
         Some(result)
-    }
-
-    /// `song duplicate SONG [as TITLE] [--playlist P [at N]]`: a copy of the song, and with a
-    /// playlist, in it too: at N, else just after the song's item there, as Duplicate on that item
-    /// puts it (with the item's theme version), else at its end.
-    fn song_duplicate(
-        &mut self,
-        song: &str,
-        title: Option<&str>,
-        playlist: Option<&str>,
-        place: Option<usize>,
-    ) -> Result<Reply, String> {
-        let at = self.find_song(song)?;
-        let spot = playlist.map(|typed| self.duplicate_spot(at, typed, place)).transpose()?;
-        let was = self.show.presentations()[at].title.clone();
-        let before = self.show.presentations().len();
-        self.with_state(|state| state.song_request = Some((at, crate::home::SongRequest::Duplicate { item: None })));
-        self.handle_song_request();
-        let copy = (before < self.show.presentations().len()).then_some(self.show.presentations().len() - 1);
-        let copy = copy.ok_or_else(|| format!("{was} could not be copied."))?;
-        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
-            self.with_state(|state| state.pending_title = Some((copy, title.to_owned())));
-            self.handle_songs();
-            self.save_unsaved();
-        }
-        let named = self.show.presentations()[copy].title.clone();
-        let Some((list, place, show_with)) = spot else { return Ok(Reply::done(format!("Copied {was} as {named}."))) };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let key = state.song_keys.get(copy).cloned().ok_or("The copy is gone.")?;
-        let item = crate::service::Item::Song { key, title: named.clone(), show_with };
-        put_without_opening(state, list, place - 1, item);
-        let name = state.services.list[list].name.clone();
-        Ok(Reply::done(format!("Copied {was} as {named}, and put it at place {place} in {name}.")))
-    }
-
-    /// Where `song duplicate … --playlist P [at N]` puts the copy of the song at `song`: the
-    /// playlist's place among the playlists, the place in it (1 first), and the theme version the
-    /// item copied from shows in. Asked before the copy is made, so a place that isn't there
-    /// makes nothing.
-    fn duplicate_spot(
-        &self,
-        song: usize,
-        typed: &str,
-        place: Option<usize>,
-    ) -> Result<(usize, usize, Option<crate::service::ShowWith>), String> {
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.services.list.iter().map(|playlist| playlist.name.clone()).collect();
-        let list = find("playlist", &names, typed)?;
-        let items = &state.services.list[list].items;
-        let count = items.len();
-        if let Some(place) = place {
-            if !(1..=count + 1).contains(&place) {
-                return Err(format!("{} has {count} items; the copy can go at 1 to {}.", names[list], count + 1));
-            }
-            return Ok((list, place, None));
-        }
-        let key = state.song_keys.get(song);
-        let from = items
-            .iter()
-            .position(|item| matches!(item, crate::service::Item::Song { key: have, .. } if Some(have) == key));
-        Ok(match from {
-            Some(from) => (list, from + 2, items[from].show_with()),
-            None => (list, count + 1, None),
-        })
     }
 
     /// `song info SONG`: its details.

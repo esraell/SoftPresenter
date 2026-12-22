@@ -519,7 +519,7 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
         return Ok(Planned { change: Change::Library(shelving), against: Against::Libraries { libraries, songs } });
     }
     if parsed.spec.words.first() == Some(&"song") {
-        library_given(shelf, &parsed.typed)?;
+        library_given(shelf.state(), &parsed.typed)?;
     }
     let change = match id {
         "song.delete" => {
@@ -559,23 +559,27 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
 }
 
 /// `--library NAME` (or `--library none`) among a song command's words, as `song` reads it
-/// before anything else: each must name a library. It changes nothing for these commands (it
-/// says where new and imported songs go), and is taken out of the words (`carried_out`).
-fn library_given(shelf: &impl Shelf, typed: &[String]) -> Result<(), String> {
+/// before anything else: each must name a library, and the last one counts. It says where a new
+/// song goes, which is what this gives (`None`: none was given), changes nothing for the other
+/// commands, and is taken out of the words (`carried_out`).
+pub(crate) fn library_given(state: Option<&HomeState>, typed: &[String]) -> Result<Option<Option<Uuid>>, String> {
     let mut words = typed.iter();
+    let mut given = None;
     while let Some(word) = words.next() {
         if word != "--library" {
             continue;
         }
         let name = words.next().ok_or("--library NAME, or --library none")?;
-        let state = shelf.state().ok_or("The app isn't ready.")?;
-        if !name.eq_ignore_ascii_case("none") {
+        let state = state.ok_or("The app isn't ready.")?;
+        given = Some(if name.eq_ignore_ascii_case("none") {
+            None
+        } else {
             let names: Vec<String> = state.libraries.iter().map(|library| library.name.clone()).collect();
             let ids: Vec<Uuid> = state.libraries.iter().map(|library| library.id).collect();
-            find_by_id("library", &names, &ids, name)?;
-        }
+            Some(ids[find_by_id("library", &names, &ids, name)?])
+        });
     }
-    Ok(())
+    Ok(given)
 }
 
 fn title_of(shelf: &impl Shelf, at: usize) -> String {
@@ -715,6 +719,8 @@ pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed, found: &
         }
         matches!(param, Param::Name { of: Kind::Song, .. })
     });
+    // An object row names its song in its target (`slide SONG N`).
+    let takes_a_song = takes_a_song || parsed.spec.words.first() == Some(&"object");
     let mut read = false;
     for (k, at) in found.iter().enumerate() {
         if takes_a_song && !found[..k].contains(at) {

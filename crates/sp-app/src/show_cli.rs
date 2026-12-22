@@ -577,11 +577,6 @@ impl crate::App {
         crate::stage_editor::layout_named(state, typed)
     }
 
-    /// Puts a changed stage layout in place (`stage_editor::put`).
-    pub(crate) fn put_stage_layout(&mut self, at: usize, layout: sp_model::ThemeTemplate) {
-        self.with_state(|state| crate::stage_editor::put(state, at, layout));
-    }
-
     /// `stage objects LAYOUT`: a stage layout's objects, back first as they are drawn: what each
     /// shows, and where.
     fn stage_objects(&self, words: &[String]) -> Result<Reply, String> {

@@ -506,7 +506,11 @@ impl crate::App {
         {
             edit.theme = theme.clone();
             let (version, template) = show.unwrap_or((edit.version, edit.template));
-            running.home_state.editing = edit.show(version, template);
+            let open = running.home_state.editing.take().filter(|_| show.is_none());
+            running.home_state.editing = edit.show(version, template).map(|draft| match &open {
+                Some(open) => draft.going_on(open),
+                None => draft,
+            });
             running.home_state.renaming_template = None;
             running.canvas_for = None;
         }
