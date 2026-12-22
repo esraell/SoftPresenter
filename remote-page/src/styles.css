@@ -3290,7 +3290,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
-   body.ph2 is on unless ?phone=old. Clear All, Prev and Next keep their place in every one of the four. */
+   body.ph2 is on unless ?phone=old. Prev and Next keep their place in every one of the four; Clear All is first on the Screen tab. */
 .ph-nav { display: none; }
 @media (max-width: 720px) {
   body.ph2 .mobilebar { grid-template-rows: 50px 58px; row-gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -3312,7 +3312,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="live"] .main { grid-template-rows: minmax(0, 1fr); }
   body.ph2[data-ph="live"] .right { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
   body.ph2[data-ph="live"] .layers { display: grid !important; grid-template-columns: repeat(3, 1fr); padding: 12px 0 0; }
-  body.ph2[data-ph="live"] .layers .clearall { display: none; }      /* Clear All is in the bar under it */
+  body.ph2[data-ph="live"] .layers .clearall { grid-column: 1 / -1; order: -1; height: 52px; }      /* Clear All is here, first, not in the bar under it */
   body.ph2[data-ph="live"] .tabs { display: flex !important; }
   body.ph2[data-ph="live"] .tabbody { display: flex !important; overflow: visible; padding-left: 0; padding-right: 0; }
   /* what is on screen: one slim line, a small picture and what it is. A tap on the picture makes it wide, another makes it small again.
@@ -3601,6 +3601,12 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-live .ph-cap { margin: 6px 4px 0; }
   body.ph2 .ph-live .ph-layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
   body.ph2 .ph-live .ph-layers .layer { min-height: 52px; width: auto; }
+  /* Clear All waits on the Screen tab, first, as wide as the column: in the bar under the tabs it sat between Prev and Next,
+     where a thumb in a hurry could hit it and empty the screens in the middle of a song. Prev and Next take the bar's width. */
+  body.ph2 .mobilebar { grid-template-columns: 1fr 1fr; }
+  body.ph2 .ph-live .ph-live-rest { display: contents; }
+  body.ph2 .ph-live .ph-clearall { width: 100%; height: 52px; margin: 0 0 6px; white-space: normal; line-height: 1.1; }
+  body.ph2 .ph-live .ph-clearall[hidden] { display: none; }
   body.ph2 .ph-row .led { background: var(--dim); opacity: .35; box-shadow: none; }
   body.ph2 .ph-row.on .led { opacity: 1; }
 }

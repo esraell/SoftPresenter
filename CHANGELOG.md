@@ -5,7 +5,9 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+### Better
+
+- **Clear All on a phone.** On the Remote Control page on a phone, Clear All has moved from between Prev and Next to the top of the Screen tab, so a thumb aiming for Next can no longer empty the screens by mistake. Prev and Next share the bar under the tabs.
 
 ## 1.0.0 — 22 December 2026
 

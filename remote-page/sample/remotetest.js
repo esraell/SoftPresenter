@@ -60,6 +60,21 @@
     ok('a running timer is stopped by name', sentSince(i).includes('timer stop Countdown'));
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
   });
+  await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const bar = q('#mobilebar');
+    ok('the bar under the tabs holds Prev and Next, and no Clear All a thumb could hit instead', !!bar.querySelector('[data-a="step:-1"]') && !!bar.querySelector('[data-a="step:1"]') && !bar.querySelector('[data-a="clear:all"]'));
+    click('phTab:live'); await wait(60);
+    const k = all('[data-a="clear:all"]').find(seen);
+    ok('the Screen tab shows Clear All first, above the keys that clear one layer', !!k && !!k.closest('#phLive, .layers') && (!k.closest('#phLive') || q('#phLive').firstElementChild === k));
+    if (k) {
+      const i = REMOTE.sent.length; click(k);
+      ok('and a tap on it clears everything', sentSince(i).includes('clear all'));
+      renderRight(); ok('drawn once: the key under the finger stays the same key when the column is drawn again', k.isConnected && k === all('[data-a="clear:all"]').find(seen));
+    }
+    click('phTab:remote'); await wait(30);
+  });
   await run('Every way in, and the server’s limits', async () => {
     const back = async () => { await wait(40); return state.mode === 'show' && !!q('#slides .grid'); };
     let r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '∫', code: 'KeyB', altKey: true, bubbles: true, cancelable: true }));
