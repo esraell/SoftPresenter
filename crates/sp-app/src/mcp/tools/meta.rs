@@ -391,8 +391,10 @@ pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
 /// that doesn't know dry runs only checks it and carries nothing out either. Never asked about,
 /// never carried out by the tool that asks about it; the app's answer, with the row it is, and
 /// which kind of dry run it was (`plan` for a row on plan and apply, `commands::perform`, else
-/// `policy`, or `check` from an app that only checked).
-pub fn dry_run(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
+/// `policy`, or `check` from an app that only checked). `cant_ask` is why the command would be
+/// refused for want of a question, from a client that can't ask one: what the app lets by and
+/// `sp mcp` asks about then answers that.
+pub fn dry_run(tool: &Tool, words: &[String], cant_ask: Option<&str>, app: &dyn App) -> Answer {
     if let Err(problem) = as_the_tools_check(words) {
         let answer = Answer::failed(problem);
         super::keep_refused_answer(app, tool.name, words, &answer);
@@ -403,6 +405,11 @@ pub fn dry_run(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
         Ok(reply) => reply,
         Err(problem) => return Answer::failed(problem),
     };
+    if let Some(why) = cant_ask.filter(|_| reply.ok || reply.code() == Some(Code::NeedsConfirmation))
+        && asks_itself(words)
+    {
+        return Answer::refused(Code::RefusedAssistant, why, json!({"dry_run": "policy"}));
+    }
     if !reply.ok {
         return Answer::of_refusal(&reply);
     }
@@ -517,7 +524,13 @@ fn level(app: &dyn App, tool: &str) -> Result<Level, String> {
 /// Whether the person is asked before a command is carried out even with Full control: `sp mcp`
 /// asks its own question ([`route`]), or SoftPresenter's window asks about what can't be undone.
 fn asked_first(words: &[String]) -> bool {
-    !matches!(route(words.to_vec()), Route::Now(_)) || crate::remote::asks::asks_in_window(words)
+    asks_itself(words) || crate::remote::asks::asks_in_window(words)
+}
+
+/// Whether `sp mcp` asks the person its own question before it sends a command, at every level:
+/// what the app's dry run says of one ("asks first").
+pub fn asks_itself(words: &[String]) -> bool {
+    !matches!(route(words.to_vec()), Route::Now(_))
 }
 
 /// A form of a row open to assistants at a level: its example, what the policy says it is, and

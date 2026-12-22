@@ -164,7 +164,7 @@ impl tools::App for FakeApp {
         if call.dry_run {
             let asked = McpCall { asked: true, ..call.clone() };
             return Ok(match self.decide(args, call) {
-                Ok(_) => Reply::with("Allowed.", json!({"dry_run": "policy", "asks_first": false})),
+                Ok(_) => Reply::with("Allowed.", json!({"dry_run": "policy", "asks_first": tools::asks_itself(args)})),
                 Err(_) if self.decide(args, &asked).is_ok() => {
                     Reply::with("Allowed with a yes.", json!({"dry_run": "policy", "asks_first": true}))
                 }
@@ -1507,6 +1507,32 @@ fn a_dry_run_is_sent_once_as_a_check_and_asks_nothing() {
     let (written, app) = talk(on(), &[run_command(1, json!({"words": ["next"], "dry_run": "yes"}))]);
     assert_eq!(written[0]["result"]["isError"], true);
     assert!(app.sent.borrow().is_empty());
+}
+
+/// From a client that can't ask, a dry run of what `sp mcp` asks about answers as the call would:
+/// it can't be asked, at Full control too. What it asks nothing about is said as ever, and what
+/// the level refuses keeps its own reason.
+#[test]
+fn a_dry_run_from_a_client_that_cant_ask_says_so() {
+    let dry = |app: FakeApp, words: Value| {
+        let mut server = Server::new(app);
+        let mut script = Script::new(&[meta_tool(1, "run_command", json!({"words": words, "dry_run": true}))]);
+        server.run(&mut script);
+        assert!(server.app.carried_out().is_empty());
+        script.written[0]["result"].clone()
+    };
+    for full in [false, true] {
+        let next = dry(FakeApp { full, ..FakeApp::new(on()) }, json!(["next"]));
+        assert_eq!(next["isError"], true, "{next}");
+        assert_eq!(next["structuredContent"]["code"], "refused_assistant");
+        assert_eq!(next["structuredContent"]["data"]["dry_run"], "policy");
+        assert!(text_of(&json!({"result": next})).contains("can't ask questions"));
+        let made = dry(FakeApp { full, ..FakeApp::new(on()) }, json!(["playlist", "new", "Evening"]));
+        assert_eq!(made["isError"], false, "{made}");
+        assert_eq!(made["structuredContent"]["data"]["asks_first"], false);
+    }
+    let shut = dry(FakeApp::new(reading_only()), json!(["next"]));
+    assert!(text_of(&json!({"result": shut})).contains("Prepare and run the screens"));
 }
 
 /// A structured run_command refused is said in English, whatever language the computer speaks.

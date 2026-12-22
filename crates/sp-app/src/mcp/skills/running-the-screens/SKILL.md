@@ -97,6 +97,6 @@ NDI output's name among them.
   the slide); let the person choose. Don't stack more changes on top.
 - **SoftPresenter isn't open:** say so. Never try to start it.
 - **`held`:** the operator has put assistants on hold. Say so and wait to be told it is off; you
-  may go on preparing. (A dry run doesn't tell you of a hold.)
+  may go on preparing. A dry run answers `held` too.
 - **"Not done" or a refusal:** read the reason to the person. Don't retry the same thing in a
   loop, and don't try a different tool to get round it.

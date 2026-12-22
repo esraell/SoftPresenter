@@ -109,7 +109,8 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
   edited, renamed or replaced, the question's words different), the call is refused as `changed`.
   Its time running out, Stop assistants and Revoke end it too, and take the question out of the
   notices.
-- A dry run is told `needs_confirmation` with the question and no token, and nothing is asked.
+- A dry run is told `needs_confirmation` with the question and no token, in words that say it is
+  what would be asked; nobody is asked.
 
 A command the window has no question for (removing a live value's source or a data output,
 recalling a sound desk scene, clearing a Stream Deck's keys) stays refused.
@@ -380,8 +381,12 @@ the tools keep:
   command hasn't, or a value of the wrong kind is refused (`usage`, naming it), and so is a file
   or a secret (`refused_assistant`), before anything is sent.
 - **`dry_run: true`** sends the command only to be told what would happen: the app decides it at
-  the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
-  a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
+  the level the person chose, looks for what it names, and carries nothing out. The answer is what
+  the command would get if it were sent now: `held` while Hold is on, `rate_limited` when the
+  session's rate would refuse it, `changed` for an `if_rev` that has moved on, and, from a client
+  that can't ask questions, the refusal of a command that needs one. Nothing is asked:
+  a command `sp mcp` asks the person about first, with Full control too, is said to ask first
+  (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist, song,
   library, slide, theme, prop, stage, live value or settings change, and most media, timer,
   message, macro, screen, Bible page, updater and Remote Control changes, it is

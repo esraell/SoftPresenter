@@ -17,7 +17,7 @@ mod meta;
 pub(crate) use meta::row_for;
 #[cfg(test)]
 pub(crate) use meta::split_line;
-pub use meta::{Route, command_words, dry_run, dry_run_asked, named_row_words, route, run_now};
+pub use meta::{Route, asks_itself, command_words, dry_run, dry_run_asked, named_row_words, route, run_now};
 
 thread_local! {
     /// The last refusal this side met, by its words: the app's (its code and what an assistant may
@@ -71,6 +71,13 @@ fn seen_of(reply: &Reply) -> Value {
             shown["token"] = json!(token);
         }
         seen.insert("confirm".into(), shown);
+        if let Some(asks) = reply.data.get("asks_first").and_then(Value::as_bool) {
+            seen.insert("asks_first".into(), json!(asks));
+        }
+    }
+    // A dry run's refusal is said to be one: nothing was sent for real.
+    if let Some(kind) = reply.data.get("dry_run").and_then(Value::as_str) {
+        seen.insert("dry_run".into(), json!(kind));
     }
     Value::Object(seen)
 }

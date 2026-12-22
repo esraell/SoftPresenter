@@ -3956,6 +3956,47 @@ fn an_assistant_is_told_what_full_control_opens() {
     copy.quit();
 }
 
+/// An assistant's dry run says what the call would meet now: under Hold it is `held`; with Full
+/// control a change `sp mcp` asks about is said asked first; under Live lock it is told, in words
+/// that say so, the question the window would ask, and nobody is asked.
+#[test]
+fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
+    let Some(run) = Run::new("an_assistants_dry_run_says_what_the_call_would_meet_now") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Verse 2]\nThe river runs"]);
+    copy.ok(&["go", "River", "1"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let dry = |words: &[&str]| {
+        copy.raw(&json!({"v": 4, "args": words, "dry_run": true,
+            "mcp": {"tool": "run_command", "check": true, "dry_run": true, "session": token}}))
+    };
+    let next = dry(&["next"]);
+    assert_eq!((&next["ok"], &next["data"]["asks_first"]), (&json!(true), &json!(true)), "{next}");
+    let style = ["slide", "style", "River", "1", "size=90"];
+    let styled = dry(&style);
+    assert_eq!((&styled["ok"], &styled["data"]["asks_first"]), (&json!(true), &json!(false)), "{styled}");
+    // More dry runs in a second than changes are let by: none of them is counted.
+    for _ in 0..8 {
+        assert_eq!(dry(&["next"])["ok"], true);
+    }
+    copy.ok(&["agents", "hold", "on"]);
+    let held = dry(&["next"]);
+    assert_eq!((&held["code"], &held["data"]["dry_run"]), (&json!("held"), &json!("policy")), "{held}");
+    assert_eq!(assistant(&copy, Some(&token), "run_command", &["next"])["code"], "held", "as the call is");
+    assert_eq!(dry(&style)["ok"], true, "an edit isn't held");
+    copy.ok(&["agents", "hold", "off"]);
+    copy.ok(&["agents", "live-lock", "on"]);
+    let locked = dry(&["next"]);
+    assert_eq!(locked["code"], "needs_confirmation", "{locked}");
+    assert_eq!(locked["data"]["asks_first"], true, "{locked}");
+    assert!(locked["text"].as_str().is_some_and(|text| text.contains("nobody was asked")), "{locked}");
+    let question = locked["data"]["confirm"]["question"].as_str().expect("the question");
+    assert_eq!(asked_in_window(&copy, question), None, "nobody was asked");
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 1, "nothing moved");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

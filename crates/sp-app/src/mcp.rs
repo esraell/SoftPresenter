@@ -302,13 +302,15 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
-        // A dry run (`run_command` with `dry_run`): the decision at the level chosen, then one
-        // that would wait on the person's yes in this window answers `needs_confirmation`, with
-        // the question and no token; any other is the dry run itself (`control::dry`): a playlist
-        // change's plan, or for any other command what needs no change looked at. Nothing is
-        // carried out or asked, and the window shows nothing; a refusal goes in the assistants'
-        // log, as a check's does. A command the decision lets by only with the person's yes is
-        // allowed, said asked first.
+        // A dry run (`run_command` with `dry_run`): what the command would meet if it were sent
+        // now, in the order it meets it: the decision at the level chosen, what it depends on
+        // (`if_rev`), Hold and the session's rate (nothing taken from it), then one that would
+        // wait on the person's yes in this window answers `needs_confirmation`, with the question
+        // and no token; any other is the dry run itself (`control::dry`): a row's plan, or for
+        // any other command what needs no change looked at. Nothing is carried out or asked, and
+        // the window shows nothing; a refusal goes in the assistants' log, as a check's does. A
+        // command `sp mcp` asks about (`tools::asks_itself`, at Full control too), or that the
+        // decision lets by only with the person's yes, is said asked first.
         if request.is_dry_run() {
             let answer = match level {
                 None => Reply::refused(Code::NotReady, "SoftPresenter is still starting; try again in a moment.")
@@ -321,8 +323,9 @@ impl crate::App {
                     let reader = Reader::Assistant { switches, full };
                     // What would wait on the person's yes in this window is said so, with the
                     // question it would ask, and no token: nothing is asked.
-                    let in_window =
-                        |app: &Self, kind| app.dry_run_window_yes(kind, &request.args, session.as_ref(), reader);
+                    let in_window = |app: &Self, kind, asks_first| {
+                        app.dry_run_window_yes(kind, &request.args, session.as_ref(), reader, asks_first)
+                    };
                     // An assistant's `screen set` is carried out by its own rules
                     // (`mcp_screen_setup`), never by its row's plan: it is checked, not planned.
                     let tried = |app: &Self, kind, asks_first| match kind {
@@ -334,10 +337,26 @@ impl crate::App {
                     // An assistant's, while it is planned as while it is carried out: what it may
                     // not change is refused in its plan.
                     self.mcp_call = true;
-                    let answer = match policy::decide_at(switches, full, &request.args, &unasked) {
-                        Ok(kind) => in_window(self, kind).unwrap_or_else(|| tried(self, kind, false)),
+                    let decided = match policy::decide_at(switches, full, &request.args, &unasked) {
+                        Ok(kind) => Ok((kind, tools::asks_itself(&request.args))),
                         Err(_) if let Ok(kind) = policy::decide_at(switches, full, &request.args, &asked) => {
-                            in_window(self, kind).unwrap_or_else(|| tried(self, kind, true))
+                            Ok((kind, true))
+                        }
+                        Err(refused) => Err(refused),
+                    };
+                    let answer = match decided {
+                        Ok((kind, asks_first)) => {
+                            let refused = self
+                                .refused_by_if_rev(request.if_rev.as_ref(), reader)
+                                .or_else(|| {
+                                    let refused =
+                                        self.mcp_refused_now(token.as_deref(), full, kind, &request.args, false, now);
+                                    refused.map(|refused| refused.reply())
+                                })
+                                .map(|refused| crate::control::dry::marked(refused, crate::control::dry::KIND));
+                            refused
+                                .or_else(|| in_window(self, kind, asks_first))
+                                .unwrap_or_else(|| tried(self, kind, asks_first))
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));
@@ -391,15 +410,8 @@ impl crate::App {
         // screen's setup.
         let mut retry_after_ms = None;
         let decided = decided.and_then(|kind| {
-            let live = policy::held(kind, &request.args);
             let full = level.is_some_and(|(_, full)| full);
-            let view = self.running.as_mut().map(|running| &mut running.home_state.mcp);
-            let refused = match (view, token.as_deref()) {
-                (Some(view), Some(token)) if full => view.admit(token, &request.args, live, !call.check, now).err(),
-                (Some(view), _) if live => view.hold_refusal(),
-                _ => None,
-            };
-            match refused {
+            match self.mcp_refused_now(token.as_deref(), full, kind, &request.args, !call.check, now) {
                 Some(refusal) => {
                     retry_after_ms = refusal.retry_after_ms;
                     Err((refusal.code, refusal.text, refusal.code.word()))
@@ -550,6 +562,27 @@ impl crate::App {
                     self.publish_remote_after_command();
                 }
             }
+        }
+    }
+
+    /// Whether Hold or the session's rate refuses a command the decision let by, right before it
+    /// is carried out (or a check or a dry run says it would be: `count` is then false, and
+    /// nothing is taken from the rate).
+    fn mcp_refused_now(
+        &mut self,
+        token: Option<&str>,
+        full: bool,
+        kind: policy::Kind,
+        args: &[String],
+        count: bool,
+        now: std::time::Instant,
+    ) -> Option<grant::Refusal> {
+        let live = policy::held(kind, args);
+        let view = &mut self.running.as_mut()?.home_state.mcp;
+        match token {
+            Some(token) if full => view.admit(token, args, live, count, now).err(),
+            _ if live => view.hold_refusal(),
+            _ => None,
         }
     }
 

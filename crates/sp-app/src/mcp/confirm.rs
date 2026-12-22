@@ -257,18 +257,30 @@ fn lifetime(why: Why) -> Duration {
 }
 
 /// What an assistant is told while its command waits on the person's answer in the window:
-/// `needs_confirmation`, with the question and (but for a dry run) its token, in its data only.
-pub fn needs_confirmation(token: Option<&str>, question: &str) -> Reply {
+/// `needs_confirmation`, with the question and its token, in its data only.
+fn needs_confirmation(token: &str, question: &str) -> Reply {
     let mut reply = Reply::refused(
         Code::NeedsConfirmation,
         format!(
-            "{question} SoftPresenter asks the person at the computer in its own window (Allow or Don't Allow); nothing was done yet. Once they have answered, send the same command again with confirm."
+            "SoftPresenter is asking the person at the computer, in its own window (Allow or Don't Allow): {question} Nothing was done yet. Once they have answered, send the same command again with confirm."
         ),
     );
-    reply.data = match token {
-        Some(token) => json!({"confirm": {"token": token, "question": question}}),
-        None => json!({"confirm": {"question": question}}),
-    };
+    reply.data = json!({"confirm": {"token": token, "question": question}});
+    reply
+}
+
+/// What a dry run of a command that would wait on the person's yes in the window answers: the
+/// same code, with the question it would ask and no token; `asks_first` when `sp mcp` asks its own
+/// question before it is sent too.
+fn would_need_confirmation(question: &str, asks_first: bool) -> Reply {
+    let before = if asks_first { " The person is asked first by this assistant's own question, too." } else { "" };
+    let mut reply = Reply::refused(
+        Code::NeedsConfirmation,
+        format!(
+            "Sent for real, this waits on the person's yes in SoftPresenter's own window (Allow or Don't Allow), which would ask: {question}{before} This was a dry run: nobody was asked, and nothing was done."
+        ),
+    );
+    reply.data = json!({"confirm": {"question": question}, "asks_first": asks_first});
     reply
 }
 
@@ -500,7 +512,7 @@ impl crate::App {
                     state.notices.ask_for_agent(number, question.clone());
                     running.home_window.request_redraw();
                 }
-                Err(needs_confirmation(Some(&token), &question))
+                Err(needs_confirmation(&token, &question))
             }
             Met::Denied => Err(Reply::refused(Code::RefusedAssistant, DENIED)),
             Met::Changed => Err(Reply::refused(Code::Changed, CHANGED)),
@@ -517,10 +529,11 @@ impl crate::App {
         args: &[String],
         who: Option<&Who>,
         reader: Reader,
+        asks_first: bool,
     ) -> Option<Reply> {
         let why = self.window_yes_needed(kind, args)?;
         let reply = match self.window_question(why, args, who, reader) {
-            Ok((question, _, _)) => needs_confirmation(None, &question),
+            Ok((question, _, _)) => would_need_confirmation(&question, asks_first),
             Err(refused) => refused,
         };
         Some(crate::control::dry::marked(reply, crate::control::dry::KIND))
