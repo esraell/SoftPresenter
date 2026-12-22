@@ -427,7 +427,7 @@ impl crate::App {
         // its way (a songbook just installed may not be written yet), so the window never waits
         // for the disk.
         let staging = crate::bible_store::data_dir()
-            .map(|dir| dir.join(format!(".removing-songbook-{}", sp_model::Uuid::new_v4())));
+            .map(|dir| dir.join(format!("{}{}", crate::sweep::REMOVING_SONGBOOK, sp_model::Uuid::new_v4())));
         let folder = staging.as_ref().map(|staging| {
             staging.join(tf("freesongbooks.trash_folder", "{name} (removed songbook)", &[("name", &trash_name(book))]))
         });
