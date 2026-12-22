@@ -80,10 +80,10 @@ behind it, `ph-app`; `data-ph` on the body says which part shows.
 | Part | Where |
 |---|---|
 | The three tabs, Remote, Service and Screen | `PH_TABS` and `phGo()` in `main.js`; drawn in `live.js` (`put('mobilebar', …)`) |
-| Prev, Clear All and Next under them | The same line of `live.js` |
+| Prev and Next under them | The same line of `live.js` |
 | Remote: what is on screen, and the large Next pad | `phRemoteDraw()` in `main.js` (`.phr-now`, `.phr-next`). What the pad says comes next is `nextPeek()` in `core.js`, which knows nothing while the app runs the show, so there the pad says only "Next" |
 | Service: the items, then a song's slides | `renderShowLeft()` and `renderShowCentre()` in `show.js`; the slides as a list or as pictures is `phView()` in `main.js` |
-| Screen: what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js`; each part's own page is in `TAB` in `live.js` |
+| Screen: Clear All first, what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js` (Clear All is drawn once there, then only switched); each part's own page is in `TAB` in `live.js` |
 | What is left out because the app can't take it from a page yet | `phApp()` and `phAtComputer()` in `main.js`; `.ph-app` in `styles.css` |
 | The styles | `styles.css`, in the `@media (max-width: 720px)` blocks. Nearly all come after the comment "the phone has four places", and their rules start with `body.ph2` |
 
