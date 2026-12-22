@@ -107,8 +107,8 @@ Required: `v`, `kind`, `install_id`, `sent_at`, `app` (with `version` and `chann
 | `install_id` | a random number the app made up; says which reports came from the same install, not whose it is; the person can reset it | 32 lowercase hex |
 | `session` | another random number, new each time the app starts | 32 lowercase hex |
 | `sent_at` | when the report was made, unix seconds | whole number |
-| `app.version` | the app's version | 40, letters digits `. + -` |
-| `app.commit` | the commit it was built from | 7 to 40 hex, or `unknown` |
+| `app.version` | the app's version, as Settings › About shows it (a pre-release's too, such as `1.0.1-dev.3`) | 40, letters digits `. + -` |
+| `app.commit` | the commit it was built from, which the packages' scripts find (`scripts/source-commit.sh`) | 7 to 40 hex, or `unknown` |
 | `app.channel` | `release` or `dev` | |
 | `os.name` | `macos`, `windows` or `linux` | |
 | `os.version` | the system's version, as it names itself (`15.1`, `Windows 11 Pro (build 26100)`) | 80, hardware characters |

@@ -19,3 +19,6 @@
 *.sqlite binary
 *.spbible binary
 packaging/macos/dmg/DS_Store binary
+
+# "git archive" and GitHub's source zips write the commit into it (scripts/source-commit.sh).
+packaging/source-commit export-subst

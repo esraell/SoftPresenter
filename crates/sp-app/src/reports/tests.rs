@@ -73,6 +73,80 @@ fn spoiled(fixtures: &Value, case: &Value) -> Value {
 // ---------------------------------------------------------------------------------------------
 // The format
 
+/// A report says the version the app says, a pre-release's too, and the commit the build was given.
+/// (Built with SOFTPRESENTER_RELEASE_VERSION and SOFTPRESENTER_GIT_COMMIT set, it is those it says.)
+#[test]
+fn a_report_says_the_apps_own_version_and_the_commit_it_was_built_from() {
+    let (hardware, gpu, facts) = (info::Hardware::default(), GpuFacts::default(), Facts::default());
+    let mut report = serde_json::to_value(format::base("report", &about(&hardware, &gpu, &facts))).unwrap();
+    assert_eq!(report["app"]["version"], crate::updates::VERSION);
+    let given = option_env!("SOFTPRESENTER_GIT_COMMIT").filter(|commit| check::is_commit(commit));
+    assert_eq!(report["app"]["commit"], given.unwrap_or("unknown"));
+    for version in ["1.0.0", "1.0.1-dev.3", "0.9.0-dev.39"] {
+        report["app"]["version"] = version.into();
+        report["app"]["commit"] = "2c47f79791692a0f870fa21d52ab52dc232898a7".into();
+        assert_eq!(check::report(&report), Ok(()), "{version}");
+    }
+}
+
+/// The packaging scripts' commit: as given, git's, or the one an export carries; and a version to
+/// share isn't built without one.
+#[cfg(unix)]
+#[test]
+fn a_packages_commit_is_found_in_a_checkout_and_in_an_exported_folder() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let outer = folder("source-commit");
+    let copy = outer.join("copy");
+    std::fs::create_dir_all(copy.join("scripts")).unwrap();
+    std::fs::create_dir_all(copy.join("packaging")).unwrap();
+    std::fs::copy(repo.join("scripts/source-commit.sh"), copy.join("scripts/source-commit.sh")).unwrap();
+    // As it is in the repository (in an export, git has filled it in).
+    std::fs::write(copy.join("packaging/source-commit"), "$Format:%H$\n").unwrap();
+    let say = |set: &[(&str, &str)]| {
+        let mut run = std::process::Command::new("sh");
+        run.arg(copy.join("scripts/source-commit.sh"));
+        for name in ["SOFTPRESENTER_GIT_COMMIT", "SOFTPRESENTER_RELEASE_VERSION", "SOFTPRESENTER_DEV_VERSION"] {
+            run.env_remove(name);
+        }
+        let out = run.envs(set.iter().copied()).output().unwrap();
+        out.status.success().then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
+    };
+    let git = |at: &Path, args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8(run.stdout).unwrap().trim().to_owned()
+    };
+    let release = ("SOFTPRESENTER_RELEASE_VERSION", "1.0.1");
+    // A copied folder, inside another repository, whose commit it isn't.
+    git(&outer, &["init", "-q"]);
+    git(&outer, &["commit", "-q", "--allow-empty", "-m", "outer"]);
+    assert_eq!(say(&[]).as_deref(), Some("unknown"));
+    assert_eq!(say(&[release]), None);
+    assert_eq!(say(&[("SOFTPRESENTER_DEV_VERSION", "1.0.1-dev.3")]), None);
+    // As given.
+    assert_eq!(say(&[release, ("SOFTPRESENTER_GIT_COMMIT", "2c47f7979")]).as_deref(), Some("2c47f7979"));
+    assert_eq!(say(&[("SOFTPRESENTER_GIT_COMMIT", "master")]), None);
+    // A checkout, and what git exports from it.
+    std::fs::copy(repo.join(".gitattributes"), copy.join(".gitattributes")).unwrap();
+    git(&copy, &["init", "-q"]);
+    git(&copy, &["add", "."]);
+    git(&copy, &["commit", "-q", "-m", "inner"]);
+    let head = git(&copy, &["rev-parse", "HEAD"]);
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    git(&copy, &["archive", "-o", "../export.tar", "HEAD"]);
+    std::fs::remove_dir_all(copy.join(".git")).unwrap();
+    let unpacked =
+        std::process::Command::new("tar").args(["-xf", "../export.tar"]).current_dir(&copy).status().unwrap();
+    assert!(unpacked.success());
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    std::fs::remove_dir_all(&outer).unwrap();
+}
+
 #[test]
 fn the_check_takes_the_valid_fixtures_and_refuses_every_invalid_one() {
     let fixtures = fixtures();

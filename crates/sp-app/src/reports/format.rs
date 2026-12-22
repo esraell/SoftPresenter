@@ -429,7 +429,8 @@ impl Collector {
 // ---------------------------------------------------------------------------------------------
 // Building a report
 
-/// The commit the build was made from, where the build said (`SOFTPRESENTER_GIT_COMMIT`).
+/// The commit the build was made from, where the build said (`SOFTPRESENTER_GIT_COMMIT`, which
+/// `scripts/source-commit.sh` finds for the packages).
 const COMMIT: &str = match option_env!("SOFTPRESENTER_GIT_COMMIT") {
     Some(commit) => commit,
     None => "unknown",
@@ -472,7 +473,7 @@ fn device_code(kind: &str) -> &'static str {
 /// made from it too (`report_request::attachment`), so the two describe a computer alike.
 pub fn base(kind: &'static str, about: &About<'_>) -> Report {
     let hardware = about.hardware;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::updates::VERSION;
     Report {
         v: 1,
         kind,

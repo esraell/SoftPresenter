@@ -116,12 +116,8 @@ pub fn details(seen: &Seen, hardware: &Hardware, ffmpeg: bool) -> Details {
         now_unix: 0,
     };
     let report = format::base("report", &about);
-    let version = crate::updates::VERSION;
     Details {
-        app: AppInfo {
-            version: if check::is_version(version) { version.to_owned() } else { report.app.version },
-            ..report.app
-        },
+        app: report.app,
         os: report.os,
         cpu: report.cpu,
         ram_gb: report.ram_gb,

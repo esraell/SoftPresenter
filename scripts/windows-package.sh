@@ -27,6 +27,9 @@ cd "$(dirname "$0")/.."
 version=${SOFTPRESENTER_RELEASE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 target=x86_64-pc-windows-gnu
 root=target/windows-package
+# The commit it is built from, which its reports say.
+SOFTPRESENTER_GIT_COMMIT=$(scripts/source-commit.sh)
+export SOFTPRESENTER_GIT_COMMIT
 folder=$root/SoftPresenter-Windows
 
 # FFmpeg first, so a zip that can't be had stops the build in seconds, not after the program.
