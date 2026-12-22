@@ -9,8 +9,9 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, NONCLIENTMETRICSW, PM_REMOVE,
-    PeekMessageW, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SendMessageW, ShowWindow,
+    AdjustWindowRectEx, CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_NOTOPMOST, HWND_TOPMOST, MSG, NONCLIENTMETRICSW, PM_REMOVE,
+    PeekMessageW, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WM_SETFONT, WS_DLGFRAME, WS_EX_APPWINDOW, WS_POPUP,
 };
 
@@ -109,6 +110,10 @@ fn show(words: &[u16], gone: &Receiver<()>) -> bool {
     unsafe {
         SendMessageW(window, WM_SETFONT, font as usize, 0);
         ShowWindow(window, SW_SHOWNOACTIVATE);
+        // Over the window the person is at, which one shown so would open behind; not kept there.
+        for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            SetWindowPos(window, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
     let mut message = MSG::default();
     while matches!(gone.recv_timeout(LOOK_EVERY), Err(RecvTimeoutError::Timeout)) {
