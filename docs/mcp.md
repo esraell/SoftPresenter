@@ -418,7 +418,8 @@ never does, is under it.
   sending a screen over NDI or renaming its NDI output; importing or exporting files, or anything
   that names a file or folder on the computer (an assistant's words are only ever words: the disk
   is never looked at for them); web pages on slides.
-- **Not without Full control:** adding NDI inputs; changing Settings, themes, or a song, slide or
+- **Not without Full control** (refused as "This needs Full control, which isn't the level chosen
+  now", with the level that is): adding NDI inputs; changing Settings, themes, or a song, slide or
   playlist already made;
   adding or deleting screens, switching one back on, choosing a different display or kind of
   output, or changing other screen settings; deleting songs, libraries, playlists, themes or

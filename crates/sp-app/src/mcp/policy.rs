@@ -54,6 +54,18 @@ pub const SCREENS_OFF: &str = "SoftPresenter doesn't let AI assistants change th
 pub const NO_YES: &str =
     "This needs a yes from the person at the computer first, and it wasn't asked; nothing was done.";
 
+/// How the refusal of a command only Full control opens starts, at the levels below it.
+pub const NEEDS_FULL: &str = "This needs Full control, which isn't the level chosen now";
+
+/// Its words: the level chosen now (it may have been Full control a moment ago), and what the
+/// person can do.
+fn needs_full(switches: Switches) -> String {
+    let level = if switches.screens { "Prepare and run the screens" } else { "Prepare" };
+    format!(
+        "{NEEDS_FULL} (that is \u{201c}{level}\u{201d}); nothing was done. If it worked before, the person has taken Full control back since. Only they can choose it, in SoftPresenter's Settings › AI assistants; else it is done at the computer."
+    )
+}
+
 /// What the refusal of a Bible that isn't offered says, after the name the assistant gave.
 const NOT_OFFERED: &str = "isn't one of the Bibles SoftPresenter offers to download";
 
@@ -63,7 +75,9 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
     if !switches.allowed {
         return Err(SWITCHED_OFF.to_owned());
     }
-    let kind = kind_of(args)?;
+    // A shape closed at these levels that Full control opens is refused as that. (`decide_full`
+    // never comes back here: it reads the shapes by `kind_of`.)
+    let kind = kind_of(args).map_err(|why| if decide_full(args).is_ok() { needs_full(switches) } else { why })?;
     match kind {
         Kind::Live | Kind::SetsUp if !switches.screens => Err(SCREENS_OFF.to_owned()),
         Kind::Live | Kind::SetsUp | Kind::Removes if !call.asked => Err(NO_YES.to_owned()),
@@ -241,6 +255,7 @@ pub fn refusal_word(why: &str) -> &'static str {
         SWITCHED_OFF => "assistants switched off",
         SCREENS_OFF => "screens switch off",
         NO_YES => "no yes",
+        _ if why.starts_with(NEEDS_FULL) => "needs full control",
         _ if why.contains(NOT_OFFERED) => "Bible not offered",
         _ => "not open to assistants",
     }
@@ -313,15 +328,13 @@ pub(crate) fn screen_setup(args: &[String]) -> Result<(&str, Vec<ScreenSetting<'
                 "name" => Ok(ScreenSetting::Name(value)),
                 "output" if value == "off" => Ok(ScreenSetting::Off),
                 "output" if value.starts_with("ndi:") => Ok(ScreenSetting::NdiName(text)),
-                "output" => Err("An assistant can only switch an output off or rename one already on NDI.".to_owned()),
+                "output" => Err("An assistant can only switch an output off.".to_owned()),
                 "rate" => crate::screens::NdiRate::parse(value)
                     .map(ScreenSetting::Rate)
                     .ok_or_else(|| "NDI rate is 29.97, 30, 59.94, 60, 25 or 50.".to_owned()),
                 "mode" => Ok(ScreenSetting::Mode(value)),
-                _ => {
-                    Err("An assistant can only set a screen's name, NDI name or rate, DeckLink mode, or switch it off."
-                        .to_owned())
-                }
+                _ => Err("An assistant can only set a screen's name, NDI rate or DeckLink mode, or switch it off."
+                    .to_owned()),
             }
         })
         .collect::<Result<_, _>>()?;
@@ -372,7 +385,7 @@ fn refusal(args: &[String]) -> String {
             )
         }
         _ => format!(
-            "AI assistants can't use \u{201c}{}\u{201d} in SoftPresenter: only the shapes its tools send are open to them.",
+            "AI assistants can't send \u{201c}{}\u{201d} to SoftPresenter in this form: list_commands gives the commands open to them now, and describe_command the forms of each.",
             args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
         ),
     }
@@ -1080,6 +1093,39 @@ mod tests {
         }
     }
 
+    /// Below Full control, what only it opens is refused as that, with the level chosen now, never
+    /// as something no assistant may do; what it doesn't open either keeps its own words.
+    #[test]
+    fn what_full_control_would_open_says_so() {
+        let said = |switches, shape: &[&str]| decide(switches, &words(shape), &yes()).unwrap_err();
+        let prepare = Switches { allowed: true, screens: false };
+        for (switches, level) in
+            [(prepare, "\u{201c}Prepare\u{201d}"), (on(), "\u{201c}Prepare and run the screens\u{201d}")]
+        {
+            for shape in [
+                &["slide", "style", "River", "1", "size=90"][..],
+                &["undo"],
+                &["theme", "rename", "Evening", "to", "Night"],
+                &["song", "delete", "River"],
+            ] {
+                let why = said(switches, shape);
+                assert!(why.starts_with(NEEDS_FULL) && why.contains(level), "{shape:?}: {why}");
+                assert!(!why.contains("never by an AI"), "{shape:?}: {why}");
+                assert_eq!(refusal_word(&why), "needs full control");
+                assert_eq!(refusal_code(&why), crate::commands::codes::Code::RefusedAssistant);
+            }
+            for shape in [&["remote", "password"][..], &["menu", "Quit"], &["song", "import", "x.txt"], &["frobnicate"]]
+            {
+                let why = said(switches, shape);
+                assert!(!why.contains("Full control"), "{shape:?}: {why}");
+            }
+            assert!(said(switches, &["bible", "install", "NIV"]).contains(NOT_OFFERED));
+        }
+        // With the screens switch off, what the tools send there still says that switch.
+        assert_eq!(said(prepare, &["next"]), SCREENS_OFF);
+        assert_eq!(said(Switches::default(), &["undo"]), SWITCHED_OFF);
+    }
+
     #[test]
     fn what_is_never_open_says_why() {
         let said = |shape: &[&str]| kind_of(&words(shape)).unwrap_err();
@@ -1104,7 +1150,7 @@ mod tests {
         assert!(said(&["library", "tidy"]).contains("tidied"));
         assert!(said(&["library", "tidy", "--apply"]).contains("tidied"));
         assert!(said(&["library", "Tidy", "--titles-from", "/Users"]).contains("tidied"));
-        assert!(said(&["undo"]).contains("only the shapes"));
+        assert!(said(&["undo"]).contains("list_commands gives"));
         // Adding SoftPresenter to assistant apps (another program's settings) is the person's,
         // at the computer: `sp` answers it itself, and an assistant's request for it is refused.
         for shape in [&["mcp", "connect", "desktop"][..], &["mcp", "disconnect", "code"], &["mcp", "status"]] {
@@ -1127,7 +1173,7 @@ mod tests {
         assert!(why.chars().count() < 250, "the name is cut short: {why}");
         // With anything more than the name, it is a shape not open, as before.
         let why = kind_of(&words(&["bible", "install", "ASV", "--name", "x"])).unwrap_err();
-        assert!(why.contains("only the shapes"), "{why}");
+        assert!(why.contains("list_commands gives"), "{why}");
         assert_eq!(refusal_word(&why), "not open to assistants");
     }
 
