@@ -1543,6 +1543,28 @@ impl BiblePage {
         crate::bible::build_passage(&lookup, &choices, &options, self.template)
     }
 
+    /// The same, only when every Bible it takes has been read already: reading one for the first
+    /// time holds the window's thread, which nobody asked for here.
+    pub fn passage_if_read(&mut self, saved: &crate::service::SavedPassage) -> Option<sp_model::Presentation> {
+        let (rows, _, _) = self.saved_choices(saved);
+        let rows = if rows.is_empty() { &self.rows } else { &rows };
+        let read = |at: usize| self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some());
+        if !rows.iter().filter_map(|row| row.bible).all(read) {
+            return None;
+        }
+        self.passage_of(saved).ok()
+    }
+
+    /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
+    /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
+    /// and which of them have been read.
+    pub fn passages_made_with(&self) -> String {
+        let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
+            .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
+            .collect();
+        format!("{} {:?} {:?} {bibles:?}", self.choices(), self.boxes, self.template)
+    }
+
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
     /// numbering), made with the page's translations and options as looking it up would make
     /// it, but leaving the page as it is: its slides, the passage as a playlist keeps it (named

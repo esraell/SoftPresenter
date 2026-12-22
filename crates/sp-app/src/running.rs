@@ -278,6 +278,93 @@ pub fn next_up(
     }
 }
 
+/// What Next will do, as a remote page is told it (the `live` part's `next`): for its Next key,
+/// which never guesses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageNext {
+    /// It puts this slide on: the title of its song or passage, its group's name if it has one,
+    /// and the first line of its words.
+    Slide { title: String, group: Option<String>, words: String },
+    /// It sets the next click build of the slide on screen going.
+    Build,
+    /// Nothing: the last slide of the playlist (`service`), or of what is on screen.
+    End { service: bool },
+    /// The app doesn't know, or Next would only say why it does nothing.
+    Unknown,
+}
+
+impl PageNext {
+    /// The slide at `slide` of a song or passage; `Unknown` when it has none there.
+    pub fn slide(song: &sp_model::Presentation, slide: usize) -> PageNext {
+        let Some((group, slide)) = song.slide(slide) else { return PageNext::Unknown };
+        let words = slide
+            .texts()
+            .iter()
+            .flat_map(|(_, text)| text.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        let group = Some(group.name.trim()).filter(|name| !name.is_empty()).map(str::to_owned);
+        PageNext::Slide { title: song.title.clone(), group, words }
+    }
+
+    /// As the page is sent it.
+    pub fn json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            PageNext::Slide { title, group, words } => {
+                json!({"kind": "slide", "title": title, "group": group, "words": words})
+            }
+            PageNext::Build => json!({"kind": "build"}),
+            PageNext::End { service } => json!({"kind": "end", "of": if *service { "service" } else { "item" }}),
+            PageNext::Unknown => serde_json::Value::Null,
+        }
+    }
+}
+
+/// What Next does, as a remote page is told it, from what was decided (`App::next_decided`: with
+/// the next item's start in place of the show's own Next where Continuous goes on into it).
+/// `passage` gives the first slide of the passage at a place in the playlist.
+pub fn page_next(show: &Show, decided: &Do, stops: &[Stop], passage: impl FnOnce(usize) -> PageNext) -> PageNext {
+    let slide_at = |at: SlideRef| {
+        show.presentations().get(at.presentation).map_or(PageNext::Unknown, |song| PageNext::slide(song, at.slide))
+    };
+    match decided {
+        Do::Show(Command::Next) if show.builds_left() => PageNext::Build,
+        // A slide sung twice running goes on to itself: nothing new for the screens
+        // (`Show::next_on_screen`), but not the end.
+        Do::Show(Command::Next) => match show.next_on_screen().or(show.live().and(show.upcoming())) {
+            Some(at) => slide_at(at),
+            // The Bible page and the editors step the show, which stays at the last slide.
+            None if show.live().is_some() => PageNext::End { service: false },
+            None => PageNext::Unknown,
+        },
+        Do::Show(Command::GoTo(at)) => slide_at(*at),
+        Do::Start { item, .. } => match stops.get(*item) {
+            Some(Stop::Song { at, .. }) => show
+                .presentations()
+                .get(*at)
+                .and_then(|song| Some(PageNext::slide(song, *song.order().get(edge_step(song, false)?)?)))
+                .unwrap_or(PageNext::Unknown),
+            Some(Stop::Passage) => passage(*item),
+            // A picture, a video or a media playlist is no slide.
+            _ => PageNext::Unknown,
+        },
+        Do::Stay(End::Playlist { .. }) => PageNext::End { service: true },
+        Do::Stay(End::ContinuousOff { .. } | End::Slide { .. }) => PageNext::End { service: false },
+        Do::Show(_) | Do::Say(_) => PageNext::Unknown,
+    }
+}
+
+/// Where a song started from the playlist begins in the order it is sung: its first slide that
+/// isn't switched off (its last with `last`). `None` when all are.
+pub fn edge_step(song: &sp_model::Presentation, last: bool) -> Option<usize> {
+    let order = song.order();
+    let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
+    if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }
+}
+
 /// Where Next goes on from the end of an item without anyone pressing a key (a slide that
 /// goes on by itself, the command line's `next`): into the next song or passage when
 /// Continuous is on, and nowhere otherwise.
@@ -455,6 +542,113 @@ mod tests {
                 assert_eq!(step(here, false, false, true, false, forward), refused, "{here:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_page_is_told_what_next_will_do_in_the_names_agreed() {
+        use serde_json::json;
+        let mut song = sp_model::parse_song_text("Harbour Lights", "[Chorus]\nSteady ground beneath us\nAnd on\n");
+        let told = |song: &sp_model::Presentation, slide| PageNext::slide(song, slide).json();
+        assert_eq!(
+            told(&song, 0),
+            json!({"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"})
+        );
+        assert_eq!(told(&song, 1), json!(null), "no such slide");
+        song.groups[0].name = " ".to_owned();
+        song.groups[0].slides[0].objects.clear();
+        assert_eq!(told(&song, 0), json!({"kind": "slide", "title": "Harbour Lights", "group": null, "words": ""}));
+        assert_eq!(PageNext::Build.json(), json!({"kind": "build"}));
+        assert_eq!(PageNext::End { service: false }.json(), json!({"kind": "end", "of": "item"}));
+        assert_eq!(PageNext::End { service: true }.json(), json!({"kind": "end", "of": "service"}));
+        assert_eq!(PageNext::Unknown.json(), json!(null));
+    }
+
+    /// Next pressed through a song that sings its chorus twice running and has a click build, and
+    /// then what it says it will do is what the show then does, with the words hidden and at a
+    /// loop's end too.
+    #[test]
+    fn a_page_is_told_the_slide_the_show_then_puts_on() {
+        let at = |presentation, slide| Command::GoTo(SlideRef { presentation, slide });
+        let mut song = sp_model::parse_song_text("Alpha", "[Verse 1]\nOne\n\n[Chorus]\nSing\n\n[Verse 2]\nTwo\n");
+        let groups = [0, 1, 1, 2].map(|group: usize| song.groups[group].id).to_vec();
+        let twice =
+            sp_model::Arrangement { id: sp_model::Uuid::new_v4(), name: "Twice".to_owned(), groups, auto: false };
+        song.arrangement = Some(twice.id);
+        song.arrangements = vec![twice];
+        let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        song.groups[2].slides[0].objects[0].build_in = Some(click);
+        let mut looped = sp_model::parse_song_text("Notices", "First\n\nLast\n");
+        looped.loops = true;
+        let mut show = Show::new([song, looped].map(std::sync::Arc::new).to_vec());
+        let no_passage = |_: usize| -> PageNext { panic!("no passage is next") };
+        let told = |show: &Show| page_next(show, &Do::Show(Command::Next), &[], no_passage);
+        let slide = |title: &str, group: &str, words: &str| PageNext::Slide {
+            title: title.to_owned(),
+            group: Some(group.to_owned()).filter(|group| !group.is_empty()),
+            words: words.to_owned(),
+        };
+        show.apply(at(0, 0));
+        let to_come = [
+            slide("Alpha", "Chorus", "Sing"),
+            slide("Alpha", "Chorus", "Sing"),
+            slide("Alpha", "Verse 2", "Two"),
+            PageNext::Build,
+            PageNext::End { service: false },
+        ];
+        for (press, next) in to_come.iter().enumerate() {
+            assert_eq!(&told(&show), next, "after Next {press} times");
+            let (before, build) = (show.live(), show.build_step());
+            show.apply(Command::Next);
+            let live = show.live().expect("a slide on screen");
+            match next {
+                PageNext::Slide { .. } => assert_eq!(&PageNext::slide(&show.presentations()[0], live.slide), next),
+                PageNext::Build => assert_eq!((show.live(), show.build_step()), (before, build + 1)),
+                _ => assert_eq!((show.live(), show.build_step()), (before, build)),
+            }
+        }
+
+        // The words hidden: the slide after them, which brings words back.
+        show.apply(at(0, 0));
+        show.apply(Command::HideWords);
+        assert_eq!(told(&show), slide("Alpha", "Chorus", "Sing"));
+        show.apply(Command::Next);
+        assert_eq!((show.live(), show.words_hidden()), (Some(SlideRef { presentation: 0, slide: 1 }), false));
+
+        // A loop goes round.
+        show.apply(at(1, 1));
+        let Some((group, _)) = show.presentations()[1].slide(0) else { panic!("a slide") };
+        let round = slide("Notices", group.name.trim(), "First");
+        assert_eq!(told(&show), round);
+        show.apply(Command::Next);
+        assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 0 }));
+    }
+
+    #[test]
+    fn a_page_is_told_the_item_next_starts_and_both_ends() {
+        let mut song = sp_model::parse_song_text("Beta", "Off\n\nOn\n");
+        song.groups[0].slides[0].enabled = false;
+        let show = Show::new(vec![std::sync::Arc::new(song)]);
+        let stops =
+            [Stop::Song { at: 0, slides: true }, Stop::Passage, Stop::Media(Some(0)), Stop::MediaPlaylist(true)];
+        let verse =
+            PageNext::Slide { title: "John 3:16".to_owned(), group: None, words: "For God so loved".to_owned() };
+        let told = |decided: Do| {
+            page_next(&show, &decided, &stops, |item| {
+                assert_eq!(item, 1);
+                verse.clone()
+            })
+        };
+        let start = |item| Do::Start { item, last: false };
+        let PageNext::Slide { title, words, .. } = told(start(0)) else { panic!("a slide") };
+        assert_eq!((title.as_str(), words.as_str()), ("Beta", "On"), "its first slide that isn't switched off");
+        assert_eq!(told(start(1)), verse);
+        assert_eq!(told(start(2)), PageNext::Unknown, "a picture is no slide");
+        assert_eq!(told(start(3)), PageNext::Unknown, "nor is a media playlist");
+        assert_eq!(told(Do::Stay(End::Playlist { last: true })), PageNext::End { service: true });
+        assert_eq!(told(Do::Stay(End::Slide { last: true })), PageNext::End { service: false });
+        let off = End::ContinuousOff { title: "Beta".to_owned(), last: true };
+        assert_eq!(told(Do::Stay(off)), PageNext::End { service: false });
+        assert_eq!(told(Do::Say("Press Enter".to_owned())), PageNext::Unknown);
     }
 
     /// A song sung again at the end: Alpha at 0 and again at 2, Beta between. Each copy is an

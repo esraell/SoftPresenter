@@ -3501,6 +3501,8 @@ struct Running {
     /// What the line under the preview saying what Next will put on screen was last worked out
     /// from (see `refresh_next_line`).
     next_line_from: Option<NextLineFrom>,
+    /// What remote pages were last told Next will do (see `App::page_next`).
+    page_next: Option<PageNextKept>,
     frames: u32,
     /// The GPU instance, which outlives its surfaces and makes the surfaces of new screens,
     /// and which of its devices is in use.
@@ -3579,6 +3581,15 @@ struct NextLineFrom {
     items: Vec<service::Item>,
 }
 
+/// What remote pages were last told Next will do (`App::page_next`), and what it was worked out
+/// from: with which item aimed at, and, when a passage is next, what its slides were made with.
+struct PageNextKept {
+    from: NextLineFrom,
+    aim: Option<usize>,
+    passage: Option<String>,
+    next: running::PageNext,
+}
+
 /// The plain values of [`NextLineFrom`].
 #[derive(Clone, Copy, PartialEq)]
 struct NextLineAt {
@@ -3587,6 +3598,8 @@ struct NextLineAt {
     cursor: Option<sp_engine::SlideRef>,
     place: Option<(usize, usize)>,
     build: usize,
+    // The slide on screen may be taken up again as edited, with other builds.
+    builds_left: bool,
     // What Next puts on screen depends on it too (`Show::next_on_screen`).
     words_hidden: bool,
     selected: usize,
@@ -3646,6 +3659,7 @@ impl NextLineAt {
             cursor: show.cursor(),
             place: show.position(),
             build: show.build_step(),
+            builds_left: show.builds_left(),
             words_hidden: show.words_hidden(),
             selected: show.selected(),
             picked: state.pick(show),
@@ -4592,6 +4606,7 @@ impl App {
             canvas_for: None,
             canvas_look: None,
             next_line_from: None,
+            page_next: None,
             frames: 0,
             context,
             device_id,
@@ -7459,24 +7474,7 @@ impl App {
     /// Continuous takes it (`goes_on_into`, as `apply` does), and the slide the show would put
     /// on (`Show::next_on_screen`). So they never say other than the key does.
     pub(crate) fn next_up(&self) -> running::NextUp {
-        let Some(decided) = self.decide_step(true, None) else { return running::NextUp::Nothing };
-        let decided = match decided {
-            running::Do::Show(Command::Next) => match self.goes_on_into() {
-                Some((item, _)) => running::Do::Start { item, last: false },
-                None => decided,
-            },
-            decided => decided,
-        };
-        let (stops, titles) = match decided {
-            running::Do::Start { .. } => self.playlist_stops(),
-            _ => (Vec::new(), Vec::new()),
-        };
-        // It would only be refused: the key says why, and nothing goes on screen.
-        if let running::Do::Start { item, .. } = decided
-            && self.item_refused(item, &stops)
-        {
-            return running::NextUp::Nothing;
-        }
+        let Some((decided, stops, titles)) = self.next_decided(None) else { return running::NextUp::Nothing };
         running::next_up(&decided, &stops, &titles, |aimed| {
             // The slide Next goes to: the one it was aimed at (a Bible passage's verse looked up),
             // else the one the show would step to.
@@ -7490,6 +7488,78 @@ impl App {
             let name = song.slide(at.slide).map(|(group, _)| group.name.trim()).filter(|name| !name.is_empty());
             running::NextUp::Slide { name: name.map(str::to_owned), number: at.slide + 1 }
         })
+    }
+
+    /// What Next does now, with the item aimed at if one is (`decide_step`), and going on into
+    /// the next item where the show's own Next would with Continuous on; with the playlist as the
+    /// keys see it when an item is started. `None` when it would only be refused.
+    fn next_decided(&self, aim: Option<usize>) -> Option<(running::Do, Vec<running::Stop>, Vec<String>)> {
+        let decided = match self.decide_step(true, aim)? {
+            running::Do::Show(Command::Next) => match self.goes_on_into() {
+                Some((item, _)) => running::Do::Start { item, last: false },
+                None => running::Do::Show(Command::Next),
+            },
+            decided => decided,
+        };
+        let (stops, titles) = match decided {
+            running::Do::Start { .. } => self.playlist_stops(),
+            _ => (Vec::new(), Vec::new()),
+        };
+        // It would only be refused: the key says why, and nothing goes on screen.
+        if let running::Do::Start { item, .. } = decided
+            && self.item_refused(item, &stops)
+        {
+            return None;
+        }
+        Some((decided, stops, titles))
+    }
+
+    /// What Next does for a remote page with nothing lined up on it, for its Next key: aimed at
+    /// the item on screen (`live_item`, counted from 1), or a bare Next with something from
+    /// outside the playlist on screen, or nothing. Worked out again only when something it
+    /// depends on has changed, as the line under the preview is (`refresh_next_line`).
+    pub(crate) fn page_next(&mut self, live_item: Option<usize>) -> running::PageNext {
+        let aim = live_item.and_then(|number| number.checked_sub(1));
+        let Some(running) = self.running.as_ref() else { return running::PageNext::Unknown };
+        let state = &running.home_state;
+        // A passage just made still waits to go into its place: what a bare Next does is known
+        // once it has.
+        if aim.is_none() && state.bible.pending.is_some() {
+            return running::PageNext::Unknown;
+        }
+        if let Some(kept) = &running.page_next
+            && kept.aim == aim
+            && kept.from.holds(&self.show, state)
+            && kept.passage.as_ref().is_none_or(|made_with| *made_with == state.bible.passages_made_with())
+        {
+            return kept.next.clone();
+        }
+        let from = NextLineFrom::of(&self.show, state);
+        let (next, passage) = self.work_out_page_next(aim);
+        if let Some(running) = self.running.as_mut() {
+            running.page_next = Some(PageNextKept { from, aim, passage, next: next.clone() });
+        }
+        next
+    }
+
+    /// [`Self::page_next`], worked out: with what a passage's slides are made with, when one is
+    /// next.
+    fn work_out_page_next(&mut self, aim: Option<usize>) -> (running::PageNext, Option<String>) {
+        let Some((decided, stops, _)) = self.next_decided(aim) else { return (running::PageNext::Unknown, None) };
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else {
+            return (running::PageNext::Unknown, None);
+        };
+        let mut made_with = None;
+        let next = running::page_next(&self.show, &decided, &stops, |item| {
+            let Some(service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
+                return running::PageNext::Unknown;
+            };
+            made_with = Some(state.bible.passages_made_with());
+            // As going into it makes it; not known while a Bible it takes hasn't been read.
+            let passage = state.bible.passage_if_read(&saved);
+            passage.map_or(running::PageNext::Unknown, |passage| running::PageNext::slide(&passage, 0))
+        });
+        (next, made_with)
     }
 
     /// Works out again the line under the preview that says what Next will put on screen
@@ -7779,10 +7849,7 @@ impl App {
     ) -> Option<Vec<Command>> {
         let commands = match stops.get(item)? {
             running::Stop::Song { at, .. } => {
-                let song = self.show.presentations().get(*at)?;
-                let order = song.order();
-                let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
-                let step = if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }?;
+                let step = running::edge_step(self.show.presentations().get(*at)?, last)?;
                 vec![Command::GoToStep { presentation: *at, step }]
             }
             running::Stop::Passage => vec![Command::GoTo(self.open_passage_now(item, last)?)],

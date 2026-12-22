@@ -10021,6 +10021,202 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
     assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
 }
 
+impl AimingPage<'_> {
+    /// Reads on until the page's parts satisfy `ready`.
+    fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) {
+        for _ in 0..500 {
+            if ready(&self.parts) {
+                return;
+            }
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+        }
+        panic!("{what} never came: {}", self.parts["live"]);
+    }
+
+    /// Presses Next as the page does (aimed at the item on screen, bare with none), and checks that
+    /// it does what the `live` part's `next` said it would. Gives what it said.
+    fn next_as_said(&mut self) -> Value {
+        let before = self.parts["live"].clone();
+        let said = before["next"].clone();
+        let mut args = vec!["next".to_owned()];
+        if let Some(item) = before["live_item"].as_u64() {
+            args.extend(["--aim".to_owned(), self.uid(item)]);
+        }
+        self.id += 1;
+        let id = self.id;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+        let mut reply = Value::Null;
+        for _ in 0..500 {
+            let live = &self.parts["live"];
+            let done = match said["kind"].as_str() {
+                Some("slide") => {
+                    let words = live["live"]["words"].as_str().unwrap_or_default();
+                    // A slide sung twice running looks the same: then only `next` differs.
+                    *live != before
+                        && live["live"]["song"] == said["title"]
+                        && words.split(" / ").next().map(str::trim) == said["words"].as_str()
+                }
+                Some("build") => {
+                    live["live"] == before["live"]
+                        && live["build"].as_u64() == before["build"].as_u64().map(|at| at + 1)
+                }
+                Some("end") => live["live"] == before["live"] && reply["data"]["at_end"] == true,
+                _ => panic!("Next said nothing of what it would do: {before}"),
+            };
+            if done && !reply.is_null() {
+                assert_eq!(reply["data"]["at_end"] == true, said["kind"] == "end", "{said}: {reply}");
+                return said;
+            }
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "reply" && message["id"] == id {
+                assert_eq!(message["reply"]["ok"], true, "{args:?}: {message}");
+                reply = message["reply"].clone();
+            } else if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+        }
+        panic!("Next said {said}, and did otherwise: {}", self.parts["live"]);
+    }
+}
+
+/// A whole playlist gone through on a page: before each press the `live` part's `next` says what
+/// Next then does, over a missing picture, a click build, a chorus sung twice running, a Bible
+/// passage and a slide switched off, to the end; and it is sent again when Continuous, the
+/// playlist, an arrangement or a slide's switch changes what Next will do.
+#[test]
+fn a_page_is_told_what_next_will_do_and_next_does_it() {
+    let Some(run) = Run::new("a_page_is_told_what_next_will_do_and_next_does_it") else { return };
+    let copy = run.start(&[]);
+    let words = "Verse 1\nLight on the river\nAnd on the hill\n\nChorus\nSing it home\n\nVerse 2\nEvening is come\n";
+    copy.ok(&["song", "new", "Alpha", "--words", words]);
+    let mut built = sp_model::parse_song_text(
+        "Harbour Lights",
+        "[Verse 1]\nBring the boats home\n\n[Chorus]\nSteady ground beneath us\n",
+    );
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    built.groups[0].slides[0].objects[0].build_in = Some(click);
+    let file = run.file("Harbour Lights.sppres");
+    std::fs::write(&file, sp_model::to_json(&built)).expect("the song");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["song", "arrangement", "Harbour Lights", "set", "Twice", "Verse 1", "Chorus", "Chorus"]);
+    copy.ok(&["song", "new", "Beta", "--words", "Beta one\n\nBeta two\n\nBeta three"]);
+    copy.ok(&["slide", "disable", "Beta", "1"]);
+    let gone = run.file("Gone.png");
+    write_png(&gone, [200, 40, 30]);
+    copy.ok(&["media", "add", &gone.to_string_lossy()]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["playlist", "media", "Gone.png"]);
+    copy.ok(&["playlist", "add", "Harbour Lights", "to", "Evening"]);
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Evening"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Evening"]);
+    copy.quit().assert_clean(&run);
+    std::fs::remove_file(&gone).expect("the picture goes");
+    let copy = run.start(&[]);
+    wait_until(&run, "the picture found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("1 picture or video in the media bin")
+    });
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    // Has the Bible read, as the page does when it is opened.
+    copy.ok(&["bible", "text", "John 3:16"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+
+    let mut said: Vec<String> = Vec::new();
+    while said.last().is_none_or(|last| !last.starts_with("end")) {
+        assert!(said.len() < 20, "Next never came to the end: {said:?}");
+        let next = phone.next_as_said();
+        said.push(match next["kind"].as_str() {
+            Some("slide") if next["title"] == "Alpha" || next["title"] == "Harbour Lights" => format!(
+                "{}, {}: {}",
+                next["title"].as_str().unwrap_or("-"),
+                next["group"].as_str().unwrap_or("-"),
+                next["words"].as_str().unwrap_or("-")
+            ),
+            Some("slide") => next["words"].as_str().unwrap_or("-").chars().take(12).collect(),
+            Some("end") => format!("end of the {}", next["of"].as_str().unwrap_or("-")),
+            _ => next["kind"].as_str().unwrap_or("-").to_owned(),
+        });
+    }
+    assert_eq!(
+        said,
+        [
+            "Alpha, Chorus: Sing it home",
+            "Alpha, Verse 2: Evening is come",
+            "Alpha, Chorus: Sing it home",
+            "Harbour Lights, Verse 1: Bring the boats home",
+            "build",
+            "Harbour Lights, Chorus: Steady ground beneath us",
+            "Harbour Lights, Chorus: Steady ground beneath us",
+            "For God so l",
+            "For God sent",
+            "Beta two",
+            "Beta three",
+            "end of the service",
+        ]
+    );
+
+    // Sent again when something it depends on changes, with the same slide on screen.
+    copy.ok(&["playlist", "go", "3", "1"]);
+    phone.until("Harbour Lights' build", |parts| {
+        parts["live"]["live"]["song"] == "Harbour Lights" && parts["live"]["next"]["kind"] == "build"
+    });
+    let next_is = |words: &'static str| move |parts: &Value| parts["live"]["next"]["words"] == words;
+    copy.ok(&["song", "arrangement", "Alpha", "use", "none"]);
+    copy.ok(&["go", "--aim", "1", "2"]);
+    phone.until("the verse after the chorus", next_is("Evening is come"));
+    copy.ok(&["slide", "disable", "Alpha", "3"]);
+    phone.until("the next song, the verse switched off", next_is("Bring the boats home"));
+    copy.ok(&["continuous", "off"]);
+    let item = serde_json::json!({"kind": "end", "of": "item"});
+    phone.until("the end of the song", |parts| parts["live"]["next"] == item);
+    assert_eq!(phone.next_as_said(), item);
+    copy.ok(&["continuous", "on"]);
+    phone.until("the next song again", next_is("Bring the boats home"));
+    copy.ok(&["playlist", "remove", "3", "from", "Evening"]);
+    phone.until("the passage after it", |parts| {
+        parts["live"]["next"]["words"].as_str().is_some_and(|words| words.starts_with("For God so loved"))
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// With a song from outside the playlist on screen, and none of its items opened, `next` says what
+/// the page's bare Next does.
+#[test]
+fn a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist() {
+    let name = "a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Loose", "--words", "Loose one\n\nLoose two"]);
+    let mut looped = sp_model::parse_song_text("Notices", "First notice\n\nLast notice\n");
+    looped.loops = true;
+    let file = run.file("Notices.sppres");
+    std::fs::write(&file, sp_model::to_json(&looped)).expect("the song");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    copy.ok(&["go", "Loose", "1"]);
+    phone.until("Loose on screen", |parts| parts["live"]["live"]["song"] == "Loose");
+    assert_eq!(phone.parts["live"]["live_item"], Value::Null);
+    assert_eq!(phone.next_as_said()["words"], "Loose two");
+    assert_eq!(phone.next_as_said(), serde_json::json!({"kind": "end", "of": "item"}));
+    copy.ok(&["go", "Notices", "2"]);
+    phone.until("Notices on screen", |parts| parts["live"]["live"]["song"] == "Notices");
+    assert_eq!(phone.next_as_said()["words"], "First notice", "a loop goes round");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };

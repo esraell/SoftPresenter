@@ -735,6 +735,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "version": {"name": "Offering", "kept": false, "waiting": false},
      "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
      "live_item": 3, "advance_at": 1795370004000,
+     "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
      "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
      "version_id": "<uuid>"}
@@ -754,6 +755,24 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.
 
+- `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
+  `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
+  same for every page; for a page with another item opened, that item is what its Next starts.
+  Only in this part: `sp status --json` has no `next`. One of:
+
+      {"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"}
+      {"kind": "build"}
+      {"kind": "end", "of": "item"}
+      {"kind": "end", "of": "service"}
+      null
+
+  `slide`: this slide goes on screen, of what is on now or the first of the next item. `title` is
+  its song's or passage's, `group` its group's name (null when it has none) and `words` the first
+  line of its words (`""` on a slide with none). `build`: the slide on screen goes on to its next
+  click build. `end`: nothing changes; `item` is the end of the song or passage on screen (with
+  Continuous off, or from outside the playlist), `service` the end of the playlist. `null`: not
+  known, or no slide: Next would be refused, would start a picture, a video or a media playlist,
+  or would go into a passage whose Bible hasn't been read since the app started.
 - `live.backdrop` is the configured backdrop's display name and whether its picture is missing,
   or `null` when no backdrop is set.
 - `live.media_ndi_source` is the live media input's source name (a short name for a local
