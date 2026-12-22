@@ -765,10 +765,8 @@ impl EditDraft {
         // A template's boxes for words are made anew with each draft of it: each is the box of
         // its role.
         if self.layered {
-            let for_words =
-                |object: &Object| object.role.is_some() && object.as_text().is_some() && !object.is_linked_text();
-            for object in self.slide.objects.iter_mut().filter(|object| for_words(object)) {
-                if let Some(old) = was.slide.objects.iter().find(|old| for_words(old) && old.role == object.role) {
+            for object in self.slide.objects.iter_mut().filter(|object| is_words_box(object)) {
+                if let Some(old) = was.slide.objects.iter().find(|old| is_words_box(old) && old.role == object.role) {
                     object.id = old.id;
                 }
             }
