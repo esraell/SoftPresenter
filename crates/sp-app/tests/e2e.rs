@@ -10330,9 +10330,18 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     assert_eq!(phone.next_as_said()["words"], "Alpha one", "the item open, not the one after the playlist's copy");
     copy.assert_live("Alpha", 1);
 
+    // Only a verse of the passage open: it is not that item, and Next does what was said all the same.
     copy.ok(&["playlist", "go", "2"]);
     phone.send(&["bible", "Psalm 117:2", "--show"]);
+    assert_eq!(phone.parts["live"]["live_item"], Value::Null);
+    phone.next_as_said();
+
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+    copy.assert_live("Alpha", 1);
+    copy.ok(&["playlist", "go", "2"]);
+    phone.send(&["bible", "Psalm 117", "--show"]);
     phone.until("the passage taken as the item open", |parts| parts["live"]["live_item"] == 2);
+    phone.next_as_said();
     copy.assert_live("Psalms 117:1-2", 2);
     let next = phone.next_as_said();
     assert!(next["title"].as_str().is_some_and(|title| title.starts_with("John 3:16")), "the item after it: {next}");
