@@ -3457,6 +3457,7 @@ impl crate::App {
             }
             _ => self.start_item_as(item, false, false)?,
         }
+        self.with_state(|state| state.shown_by_command = None);
         Ok(Reply::done(self.live_words()))
     }
 

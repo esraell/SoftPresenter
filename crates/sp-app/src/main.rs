@@ -7470,8 +7470,13 @@ impl App {
             running::Do::Start { item, last } => {
                 let beside = aim.is_none() && self.goes_on_beside_the_window(&self.playlist_stops().0);
                 self.start_item_as(item, last, aim.is_none() && !beside)?;
-                if beside && let (Some(live), Some(running)) = (self.show.live(), self.running.as_mut()) {
-                    running.home_state.show_by_command(live.presentation);
+                // A page's own item leads nothing here: the page aims each step itself.
+                let live = self.show.live().filter(|_| beside);
+                if let Some(running) = self.running.as_mut() {
+                    running.home_state.shown_by_command = None;
+                    if let Some(live) = live {
+                        running.home_state.show_by_command(live.presentation);
+                    }
                 }
             }
             running::Do::Say(words) => {
