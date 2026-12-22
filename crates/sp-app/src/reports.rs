@@ -19,6 +19,10 @@
 //! and the report at quit go at once). Turning them off stops at once and deletes what was
 //! waiting. A test copy never sends (`environment`).
 //!
+//! **Off holds:** the choice is followed in memory at once, and kept on disk by a thread of its own
+//! (`keeper`), which waits for no network and tries again until it is kept. A choice that is on disk
+//! and can't be read counts as off, everywhere (`read_saved`).
+//!
 //! All of it is done on a thread of its own. The threads that draw only add to a few numbers
 //! (`stats`); the reporter reads them every five seconds. Nothing waits on the network except
 //! that thread; at quit the app gives it two seconds at the most, from its event loop.
@@ -58,6 +62,12 @@ const EVERY: Duration = Duration::from_secs(15 * 60);
 /// that turning reports off in the first minute means nothing ever left.
 const NOT_BEFORE: Duration = Duration::from_secs(60);
 const QUIT_BUDGET: Duration = Duration::from_secs(2);
+/// How long a choice waits for its save, at the most, so that ending the app right after it can't
+/// lose it. It takes a few milliseconds; a slow disk holds the window no longer than this.
+const KEEP_WAIT: Duration = Duration::from_millis(50);
+/// How soon a save that failed is tried again; and while the app quits.
+const KEEP_AGAIN: Duration = Duration::from_secs(5);
+const KEEP_AGAIN_QUITTING: Duration = Duration::from_millis(200);
 /// How many reports one round sends at the most (the server takes six a minute from an install).
 const A_ROUND: usize = 4;
 
@@ -121,7 +131,19 @@ struct State {
     seen: bool,
     config_changed: bool,
     install_id: String,
-    new_id_asked: bool,
+    /// Changes to what is kept between runs: how many were made, and how many of them are on disk.
+    asked: u64,
+    kept: u64,
+    /// The person made one of those changes, and the last try to keep it failed.
+    unsaved: bool,
+    by_person: bool,
+    /// What waits to be sent is to be deleted, and hasn't been yet.
+    clear: bool,
+    /// Goes up when reports are turned off and when the number is reset: what was gathered before
+    /// is never kept or sent after, even when reports are on again by the reporter's next round.
+    epoch: u64,
+    /// The app is quitting: a save that failed is tried again sooner.
+    leaving: bool,
     facts: Option<Facts>,
     gpu: Option<GpuFacts>,
     /// See what's sent: asked for, and the report as JSON once the thread has made it.
@@ -143,6 +165,25 @@ struct Shared {
     /// Where reports go; nowhere in a test copy.
     target: Option<Target>,
     folder: PathBuf,
+    /// Held while a file that waits is written, and while those that wait are deleted. Taken
+    /// before `state`, never while holding it, and never by the window.
+    files: Mutex<()>,
+}
+
+impl Shared {
+    fn new(state: State, target: Option<Target>, folder: PathBuf) -> Shared {
+        Shared { state: Mutex::new(state), wake: Condvar::new(), target, folder, files: Mutex::new(()) }
+    }
+
+    fn files(&self) -> MutexGuard<'_, ()> {
+        self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits, at most `most`, until every change is on disk, or a try to keep it has failed.
+    fn wait_kept(&self, most: Duration) {
+        let kept = self.wake.wait_timeout_while(lock(self), most, |state| state.asked != state.kept && !state.unsaved);
+        drop(kept);
+    }
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -152,6 +193,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Reports were switched on or off (in Settings, the setup or `sp reports`): the one-time
 /// notice's question, if it still waits, has been answered there.
 static CHOSEN: AtomicBool = AtomicBool::new(false);
+/// A change couldn't be kept, and the person hasn't been told yet (`unsaved_since`).
+static UNSAVED: AtomicBool = AtomicBool::new(false);
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -183,24 +226,45 @@ impl Default for Saved {
     }
 }
 
-/// The settings as they were left. A file that is missing or can't be read means no choice
-/// made and not yet told, so the person is told (again) before anything is sent.
+/// The settings as they were left. No file means no choice made and not yet told, so the person
+/// is told before anything is sent. A file that is there and can't be read, or was only half
+/// written, may have held Off: it counts as Off wherever the computer is, until the person turns
+/// reports on.
 pub fn read_saved(folder: &Path) -> Saved {
-    let found: Option<Saved> =
-        std::fs::read_to_string(folder.join("settings.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
-    let mut saved = found.unwrap_or_default();
+    let mut saved = match std::fs::read(folder.join("settings.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Saved::default()),
+        Err(_) => None,
+    }
+    .unwrap_or_else(|| Saved { enabled: Some(false), seen: true, install_id: String::new() });
     if !check::is_hex32(&saved.install_id) {
         saved.install_id = random_hex();
     }
     saved
 }
 
-pub fn write_saved(folder: &Path, saved: &Saved) {
-    let _ = std::fs::create_dir_all(folder);
-    let part = folder.join("settings.json.part");
-    if std::fs::write(&part, serde_json::to_string_pretty(saved).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(part, folder.join("settings.json"));
+/// Keeps the settings, whole or not at all. Off is kept even on a disk with no room for the new
+/// file: the old one is emptied instead, and an empty file counts as off (`read_saved`).
+/// When neither can be done (a disk that can't be written to at all) and the app then ends, the
+/// next start reads the old file, and if that says on, reports are on again: nothing is left to
+/// tell it otherwise. The person has been told that by then (`unsaved_since`).
+pub fn write_saved(folder: &Path, saved: &Saved) -> std::io::Result<()> {
+    use std::io::Write;
+    let (path, part) = (folder.join("settings.json"), folder.join("settings.json.part"));
+    let whole = || {
+        std::fs::create_dir_all(folder)?;
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(serde_json::to_string_pretty(saved)?.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, &path)
+    };
+    let Err(error) = whole() else { return Ok(()) };
+    let _ = std::fs::remove_file(&part);
+    if saved.enabled == Some(false) && std::fs::File::create(&path).is_ok() {
+        return Ok(());
     }
+    Err(error)
 }
 
 /// A random number as 32 hex digits: made from nothing about the computer or the person.
@@ -217,22 +281,23 @@ pub fn start(quiet_run: bool) {
     let Some(folder) = reports_folder() else { return };
     let target = environment(quiet_run, |name| std::env::var(name).ok());
     let saved = read_saved(&folder);
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
+    let shared = Arc::new(Shared::new(
+        State {
             // With no choice made, off until the reporter's thread has asked where the computer is.
             enabled: saved.enabled.unwrap_or(false),
             chosen: saved.enabled,
             seen: saved.seen,
             install_id: saved.install_id.clone(),
             ..State::default()
-        }),
-        wake: Condvar::new(),
+        },
         target,
         folder,
-    });
+    ));
     if SHARED.set(shared.clone()).is_err() {
         return;
     }
+    let keeping = shared.clone();
+    let _ = std::thread::Builder::new().name("reports keeper".to_owned()).spawn(move || keeper(&keeping));
     let reporter = Reporter::new(shared, saved);
     let _ = std::thread::Builder::new().name("reports".to_owned()).spawn(move || reporter.run());
     let _ = std::thread::Builder::new().name("reports watchdog".to_owned()).spawn(watchdog);
@@ -298,6 +363,8 @@ pub struct Standing {
     pub install_id: String,
     pub sent: u64,
     pub last_error: Option<String>,
+    /// The last change (on, off, a new number) couldn't be kept on disk yet: it is tried again.
+    pub unsaved: bool,
 }
 
 /// How reporting stands; nothing where there is no reporter (or it holds the lock this moment).
@@ -312,28 +379,39 @@ pub fn standing() -> Option<Standing> {
         install_id: state.install_id.clone(),
         sent: state.sent,
         last_error: state.last_error.clone(),
+        unsaved: state.unsaved,
     })
 }
 
-/// Turns reports on or off, as the person chose (which also means they have been told). Off
-/// stops sending at once and deletes what was waiting; the reporter's thread does both.
+/// Turns reports on or off, as the person chose (which also means they have been told). Off stops
+/// at once, here: nothing more is counted, written down or sent, and a report on its way is given
+/// up unless its last byte has left. The `keeper` then keeps the choice and deletes what waited,
+/// and is waited for a moment (`KEEP_WAIT`).
 pub fn set_enabled(enabled: bool) {
     if let Some(shared) = SHARED.get() {
-        let mut state = lock(shared);
         CHOSEN.store(true, Ordering::Relaxed);
-        if state.enabled != enabled || !state.seen || state.chosen != Some(enabled) {
-            state.enabled = enabled;
-            state.chosen = Some(enabled);
-            state.seen = true;
-            state.config_changed = true;
-            if !enabled {
-                // At once: the panic hook and the counters stop here, not at the thread's next round.
-                ACTIVE.store(false, Ordering::Relaxed);
-                stats::switch_off();
-            }
-            shared.wake.notify_all();
-        }
+        choose(shared, enabled);
     }
+}
+
+fn choose(shared: &Shared, enabled: bool) {
+    let mut state = lock(shared);
+    if state.enabled == enabled && state.seen && state.chosen == Some(enabled) {
+        return;
+    }
+    state.enabled = enabled;
+    state.chosen = Some(enabled);
+    state.seen = true;
+    if !enabled {
+        ACTIVE.store(false, Ordering::Relaxed);
+        stats::switch_off();
+        state.start_anew();
+    }
+    state.by_person = true;
+    state.changed();
+    drop(state);
+    shared.wake.notify_all();
+    shared.wait_kept(KEEP_WAIT);
 }
 
 /// The person has been told that reports are on: the setup's step was passed, or the notice
@@ -343,7 +421,7 @@ pub fn mark_seen() {
         let mut state = lock(shared);
         if !state.seen {
             state.seen = true;
-            state.config_changed = true;
+            state.changed();
             shared.wake.notify_all();
         }
     }
@@ -369,9 +447,80 @@ impl State {
         }
         self.chosen = Some(self.enabled);
         self.seen = true;
-        self.config_changed = true;
+        self.changed();
         true
     }
+
+    /// What is kept between runs changed: the keeper and the reporter have something to do.
+    fn changed(&mut self) {
+        self.config_changed = true;
+        self.asked += 1;
+    }
+
+    /// Nothing gathered until now may be kept or sent any more.
+    fn start_anew(&mut self) {
+        self.epoch += 1;
+        self.clear = true;
+    }
+}
+
+/// Keeps the changes on disk and deletes what waited, for as long as the app runs. On a thread of
+/// its own, so that neither waits for a report that is being sent.
+fn keeper(shared: &Shared) {
+    loop {
+        drop(shared.wake.wait_while(lock(shared), |state| state.asked == state.kept));
+        let tried = keep(shared);
+        let state = lock(shared);
+        if state.asked != state.kept && state.asked == tried {
+            let leaving = state.leaving;
+            let again = if leaving { KEEP_AGAIN_QUITTING } else { KEEP_AGAIN };
+            let waiting = |state: &mut State| state.asked == tried && state.leaving == leaving;
+            drop(shared.wake.wait_timeout_while(state, again, waiting));
+        }
+    }
+}
+
+/// One try to keep what changed, and to delete what is to go. Returns which change it was.
+fn keep(shared: &Shared) -> u64 {
+    let _files = shared.files();
+    let (saved, clear, asked) = {
+        let mut state = lock(shared);
+        let saved = Saved { enabled: state.chosen, seen: state.seen, install_id: state.install_id.clone() };
+        (saved, std::mem::take(&mut state.clear), state.asked)
+    };
+    let delete = || !clear || clear_waiting(&shared.folder);
+    // Ended between the two: Off is on disk already, and the next start deletes the rest; under a
+    // new number nothing is left of the old one.
+    let (written, deleted) = if saved.enabled == Some(false) {
+        let written = write_saved(&shared.folder, &saved);
+        (written, delete())
+    } else {
+        let deleted = delete();
+        (write_saved(&shared.folder, &saved), deleted)
+    };
+    let mut state = lock(shared);
+    state.clear |= !deleted;
+    let unsaved = written.is_err() && state.by_person;
+    let first = unsaved && !state.unsaved;
+    state.unsaved = unsaved;
+    if written.is_ok() && deleted {
+        state.kept = asked;
+        state.by_person = state.asked != asked;
+    }
+    drop(state);
+    shared.wake.notify_all();
+    if first {
+        UNSAVED.store(true, Ordering::Relaxed);
+    }
+    if let (true, Err(error)) = (first, written) {
+        crate::applog::event("reports", &format!("the choice couldn't be saved, and is tried again: {error}"));
+    }
+    asked
+}
+
+/// True once after a change couldn't be kept: the person is told.
+pub fn unsaved_since() -> bool {
+    UNSAVED.swap(false, Ordering::Relaxed)
 }
 
 /// True once after reports were switched on or off: the notice's question, if it waits, goes.
@@ -392,9 +541,19 @@ pub fn should_tell() -> bool {
 /// Asks for a new random install number. What was waiting to be sent under the old one goes.
 pub fn new_install_id() {
     if let Some(shared) = SHARED.get() {
-        lock(shared).new_id_asked = true;
-        shared.wake.notify_all();
+        reset_id(shared);
     }
+}
+
+fn reset_id(shared: &Shared) {
+    let mut state = lock(shared);
+    state.install_id = random_hex();
+    state.start_anew();
+    state.by_person = true;
+    state.changed();
+    drop(state);
+    shared.wake.notify_all();
+    shared.wait_kept(KEEP_WAIT);
 }
 
 /// See what's sent: asks the reporter's thread for the next report as it stands now.
@@ -447,6 +606,10 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
         if let Some(why) = &standing.last_error {
             text.push_str(&format!(" The last try did not go: {why}."));
         }
+        if standing.unsaved {
+            text.push(' ');
+            text.push_str(ui::unsaved_words());
+        }
         let data = serde_json::json!({
             "on": standing.enabled,
             "starts_on": standing.starts_on,
@@ -454,6 +617,7 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             "may_send": standing.may_send,
             "anonymous_id": standing.install_id,
             "sent": standing.sent,
+            "saved": !standing.unsaved,
         });
         Reply::with(text, data)
     };
@@ -471,13 +635,18 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
         }
         Some("reset-id") if args.len() == 2 => {
             new_install_id();
-            Ok(Reply::done("The anonymous id is a new random number. What waited under the old one was deleted."))
+            let mut text =
+                "The anonymous id is a new random number. What waited under the old one was deleted.".to_owned();
+            if lock(SHARED.get().ok_or("The reports aren't ready; try again.")?).unsaved {
+                text = format!("The anonymous id is a new random number. {}", ui::unsaved_words());
+            }
+            Ok(Reply::done(text))
         }
         _ => Err(format!("Usage: {usage}")),
     }
 }
 
-/// When the app began to quit, if reports were on then.
+/// When the app began to quit, if reports were on then or a change wasn't on disk yet.
 static QUIT_BEGAN: OnceLock<Instant> = OnceLock::new();
 
 /// The app begins to quit (its screens have closed): the reporter sends its last report now, on
@@ -485,19 +654,36 @@ static QUIT_BEGAN: OnceLock<Instant> = OnceLock::new();
 /// it holds). Never waits.
 pub fn quit_begin() {
     let Some(shared) = SHARED.get() else { return };
-    if !ACTIVE.load(Ordering::Relaxed) || QUIT_BEGAN.set(Instant::now()).is_err() {
+    let mut state = lock(shared);
+    let active = ACTIVE.load(Ordering::Relaxed);
+    if !(active || state.asked != state.kept) || QUIT_BEGAN.set(Instant::now()).is_err() {
         return;
     }
-    lock(shared).quit = true;
+    state.quit = active;
+    state.leaving = true;
+    drop(state);
     shared.wake.notify_all();
 }
 
-/// Whether the app may go: the last report has gone (or been kept on disk for the next start),
-/// or two seconds have passed since the app began to quit, or reports were not on. Never
+/// Whether the app may go: the last report has gone (or been kept on disk for the next start,
+/// or reports are not on) and the person's choice is on disk, or two seconds have passed since the
+/// app began to quit. A report on its way when reports were turned off is not waited for. Never
 /// waits: the event loop asks again while it is not so, so the window still answers.
 pub fn quit_done() -> bool {
     let (Some(shared), Some(began)) = (SHARED.get(), QUIT_BEGAN.get()) else { return true };
-    began.elapsed() >= QUIT_BUDGET || shared.state.try_lock().is_ok_and(|state| state.quit_done)
+    began.elapsed() >= QUIT_BUDGET
+        || shared.state.try_lock().is_ok_and(|state| {
+            let reported = !state.quit || state.quit_done || !ACTIVE.load(Ordering::Relaxed);
+            reported && state.asked == state.kept
+        })
+}
+
+/// The system is ending the app, with no more turns of its event loop: a choice made just before
+/// gets its save, waited for here for what is left of the two seconds.
+pub fn wait_saved() {
+    let (Some(shared), Some(began)) = (SHARED.get(), QUIT_BEGAN.get()) else { return };
+    let left = QUIT_BUDGET.saturating_sub(began.elapsed());
+    drop(shared.wake.wait_timeout_while(lock(shared), left, |state| state.asked != state.kept));
 }
 
 /// How long a start that failed waits for the reporter to know whether reports are on: it asks
@@ -560,7 +746,11 @@ pub fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     let name = format!("crash-{}.json", jiff::Timestamp::now().as_millisecond());
     let part = folder.join(format!("{name}.part"));
     if write_private(&part, serde_json::to_string(&record).unwrap_or_default().as_bytes()).is_ok() {
-        let _ = std::fs::rename(part, folder.join(name));
+        let _ = std::fs::rename(part, folder.join(&name));
+        // Turned off while it was being written: it goes again.
+        if !ACTIVE.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(folder.join(name));
+        }
     }
 }
 
@@ -614,7 +804,9 @@ fn watchdog() {
 
 struct Reporter {
     shared: Arc<Shared>,
-    saved: Saved,
+    /// The number the reports carry, and the epoch (`State::epoch`) it and the rows are of.
+    install_id: String,
+    epoch: u64,
     session: String,
     scrubber: Scrubber,
     hardware: Option<info::Hardware>,
@@ -625,6 +817,8 @@ struct Reporter {
     began: Instant,
     /// Whether reports were on, told of and allowed at the last round.
     active: bool,
+    /// What an earlier run left waiting has been looked at.
+    looked: bool,
     /// No report of how the app runs goes before then: `grace` after the person was told, or
     /// after the app started.
     not_before: Instant,
@@ -646,7 +840,8 @@ impl Reporter {
         Reporter {
             shared,
             told_before: saved.seen,
-            saved,
+            install_id: saved.install_id,
+            epoch: 0,
             session: random_hex(),
             scrubber: Scrubber::from_env(),
             hardware: None,
@@ -655,6 +850,7 @@ impl Reporter {
             collector: format::Collector::default(),
             began: Instant::now(),
             active: false,
+            looked: false,
             not_before: Instant::now() + NOT_BEFORE,
             grace: NOT_BEFORE,
             last_report: None,
@@ -685,8 +881,7 @@ impl Reporter {
         loop {
             let quit = {
                 let mut state = lock(&self.shared);
-                let asked =
-                    |state: &State| state.quit || state.config_changed || state.preview_asked || state.new_id_asked;
+                let asked = |state: &State| state.quit || state.config_changed || state.preview_asked;
                 if !std::mem::take(&mut first) && !asked(&state) {
                     state = if self.active {
                         self.shared.wake.wait_timeout(state, TICK).map_or_else(|e| e.into_inner().0, |(state, _)| state)
@@ -712,43 +907,41 @@ impl Reporter {
 
     /// One round: what the window asked for, the readings, and a report if one is due.
     fn round(&mut self, quit: bool) {
-        let (enabled, chosen, seen, facts, changed, new_id, preview) = {
+        let (facts, preview, active, anew, may) = {
             let mut state = lock(&self.shared);
-            (
-                state.enabled,
-                state.chosen,
-                state.seen,
-                state.facts.clone(),
-                std::mem::take(&mut state.config_changed),
-                std::mem::take(&mut state.new_id_asked),
-                std::mem::take(&mut state.preview_asked),
-            )
+            state.config_changed = false;
+            let may = state.enabled && state.seen;
+            let active = may && self.shared.target.is_some();
+            // Off and on again since the last round, or a new number: all that was gathered goes.
+            let anew = std::mem::replace(&mut self.epoch, state.epoch) != state.epoch;
+            if anew || active != self.active {
+                // Under the lock, as `choose` does it: Off can't come between the look and this.
+                if anew || !active {
+                    stats::switch_off();
+                }
+                if active {
+                    stats::switch_on();
+                }
+                ACTIVE.store(active, Ordering::Relaxed);
+            }
+            self.install_id.clone_from(&state.install_id);
+            (state.facts.clone(), std::mem::take(&mut state.preview_asked), active, anew, may)
         };
-        if changed || new_id {
-            self.saved.enabled = chosen;
-            self.saved.seen = seen;
-            if new_id {
-                self.saved.install_id = random_hex();
-                // What waited was made under the old number: it goes, so that number is never sent again.
-                clear_waiting(&self.shared.folder);
-                lock(&self.shared).install_id = self.saved.install_id.clone();
-            }
-            write_saved(&self.shared.folder, &self.saved);
+        let was = std::mem::replace(&mut self.active, active);
+        if anew || (was && !active) {
+            self.collector = format::Collector::default();
+            self.last_tick = None;
+            // A new one, so that nothing ties later reports to those under an earlier number.
+            self.session = random_hex();
         }
-        let active = enabled && seen && self.shared.target.is_some();
-        if active != self.active {
-            self.active = active;
-            ACTIVE.store(active, Ordering::Relaxed);
-            if active {
-                stats::switch_on();
-                self.not_before = Instant::now() + self.grace;
-            } else {
-                // Off: nothing is counted, and everything that waited is deleted.
-                stats::switch_off();
-                self.collector = format::Collector::default();
-                self.last_tick = None;
-                clear_waiting(&self.shared.folder);
-            }
+        if active && (anew || !was) {
+            self.not_before = Instant::now() + self.grace;
+        }
+        // Off, or the person not told: whatever an earlier run left waiting is never sent.
+        let first = !std::mem::replace(&mut self.looked, true);
+        if !may && (first || was) {
+            let _files = self.shared.files();
+            clear_waiting(&self.shared.folder);
         }
         let mut facts = facts.unwrap_or_default();
         if active {
@@ -829,7 +1022,7 @@ impl Reporter {
         facts: &'a Facts,
     ) -> format::About<'a> {
         format::About {
-            install_id: &self.saved.install_id,
+            install_id: &self.install_id,
             session: &self.session,
             hardware,
             gpu,
@@ -874,6 +1067,12 @@ impl Reporter {
             crate::applog::event("reports", "a report did not pass its own check and was not kept");
             return;
         };
+        // Turned off, or a new number, since it was made: it is dropped. Looked at with the files
+        // held, so what is written before that change is there for the keeper to delete.
+        let _files = self.shared.files();
+        if !self.still() {
+            return;
+        }
         let folder = queue_folder(&self.shared.folder);
         if std::fs::create_dir_all(&folder).is_err() {
             return;
@@ -884,6 +1083,12 @@ impl Reporter {
             let _ = std::fs::rename(part, folder.join(name));
         }
         trim_queue(&folder, QUEUE_LIMIT);
+    }
+
+    /// Whether reports are on and nothing was turned off or reset since this round began.
+    fn still(&self) -> bool {
+        let state = lock(&self.shared);
+        state.enabled && state.epoch == self.epoch
     }
 
     /// Sends what waits, oldest first, within the time given. How many went; an error says why
@@ -901,12 +1106,12 @@ impl Reporter {
             if left.is_zero() {
                 break;
             }
-            // Turned off since the round began: nothing more goes.
-            if !lock(&self.shared).enabled {
+            let Ok(body) = std::fs::read(&file) else { continue };
+            // Turned off (or a new number) since the round began: nothing more goes.
+            if !self.still() {
                 break;
             }
-            let Ok(body) = std::fs::read(&file) else { continue };
-            match post(&target, &body, left.min(Duration::from_secs(20))) {
+            match post(&target, &body, left.min(Duration::from_secs(20)), &|| self.still()) {
                 Outcome::Sent => {
                     let _ = std::fs::remove_file(&file);
                     self.backoff = None;
@@ -918,6 +1123,11 @@ impl Reporter {
                     let _ = std::fs::remove_file(&file);
                     crate::applog::event("reports", &format!("a report was refused and dropped: {why}"));
                     refused = Some(why);
+                }
+                // Given up because reports were turned off, or failed after that: never tried again.
+                Outcome::Failed(_) if !self.still() => {
+                    let _ = std::fs::remove_file(&file);
+                    break;
                 }
                 Outcome::Failed(why) => {
                     let step = self
@@ -965,14 +1175,17 @@ pub fn crash_files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Deletes everything that waits to be sent: the queue, and any crash written down.
-pub fn clear_waiting(folder: &Path) {
-    let _ = std::fs::remove_dir_all(queue_folder(folder));
+/// Deletes everything that waits to be sent: the queue, and any crash written down. Whether
+/// nothing is left.
+pub fn clear_waiting(folder: &Path) -> bool {
+    let queue = queue_folder(folder);
+    let mut all = !queue.exists() || std::fs::remove_dir_all(queue).is_ok();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("crash-") {
-            let _ = std::fs::remove_file(entry.path());
+            all &= std::fs::remove_file(entry.path()).is_ok();
         }
     }
+    all
 }
 
 /// The files of the queue, oldest first.
@@ -1027,10 +1240,25 @@ pub fn outcome_of(status: u16) -> Outcome {
     }
 }
 
+/// A report as it leaves: it stops where it is once `still` says no.
+struct Leaving<'a> {
+    left: &'a [u8],
+    still: &'a dyn Fn() -> bool,
+}
+
+impl std::io::Read for Leaving<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.still)() {
+            return Err(std::io::Error::other("reports were turned off"));
+        }
+        self.left.read(into)
+    }
+}
+
 /// Sends one report: the compressed JSON and two headers saying so, and nothing else (no key,
 /// no cookie, no install header). Connecting may take five seconds and the whole exchange
-/// `total`, at the most.
-pub fn post(target: &Target, body: &[u8], total: Duration) -> Outcome {
+/// `total`, at the most. The report itself leaves only if `still` says so then, after connecting.
+pub fn post(target: &Target, body: &[u8], total: Duration, still: &dyn Fn() -> bool) -> Outcome {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(5).min(total)))
         .timeout_global(Some(total.min(Duration::from_secs(20))))
@@ -1044,7 +1272,8 @@ pub fn post(target: &Target, body: &[u8], total: Duration) -> Outcome {
         .post(&target.url)
         .header("Content-Type", "application/json")
         .header("Content-Encoding", "gzip")
-        .send(body);
+        .header("Content-Length", body.len().to_string())
+        .send(ureq::SendBody::from_reader(&mut Leaving { left: body, still }));
     match response {
         Ok(response) => outcome_of(response.status().as_u16()),
         Err(_) => Outcome::Failed("no network".to_owned()),

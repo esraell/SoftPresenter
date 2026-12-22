@@ -532,12 +532,15 @@ fn no_choice_is_kept_until_one_is_made_and_nobody_has_been_told_yet() {
     assert!(first.enabled.is_none() && !first.seen && check::is_hex32(&first.install_id));
     // The id is random each time until it is kept, and never made from the computer.
     assert_ne!(first.install_id, read_saved(&root).install_id);
-    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: first.install_id.clone() });
+    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: first.install_id.clone() }).unwrap();
     assert_eq!(read_saved(&root), Saved { enabled: Some(false), seen: true, install_id: first.install_id });
-    // A file that can't be read: no choice, and not told, so the person is told again first.
-    std::fs::write(root.join("settings.json"), "{ not json").unwrap();
-    let broken = read_saved(&root);
-    assert!(broken.enabled.is_none() && !broken.seen);
+    // A file that can't be read, or was half written, may have said Off: it is Off, wherever the
+    // computer is, and nothing is announced.
+    for broken in ["{ not json", "", "{\"enabled\": tr"] {
+        std::fs::write(root.join("settings.json"), broken).unwrap();
+        let read = read_saved(&root);
+        assert!(read.enabled == Some(false) && read.seen && check::is_hex32(&read.install_id), "{broken:?}");
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -585,19 +588,18 @@ fn serve(replies: Vec<u16>) -> (String, Arc<Mutex<Vec<Received>>>) {
 
 fn reporter(url: Option<&str>, root: &Path, enabled: bool, seen: bool) -> Reporter {
     let saved = Saved { enabled: Some(enabled), seen, install_id: random_hex() };
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
+    let shared = Arc::new(Shared::new(
+        State {
             enabled,
             chosen: Some(enabled),
             starts_on: Some(true),
             seen,
             install_id: saved.install_id.clone(),
             ..State::default()
-        }),
-        wake: Condvar::new(),
-        target: url.map(|url| Target { url: url.to_owned(), local: true }),
-        folder: root.to_path_buf(),
-    });
+        },
+        url.map(|url| Target { url: url.to_owned(), local: true }),
+        root.to_path_buf(),
+    ));
     let mut reporter = Reporter::new(shared, saved);
     // The tests don't wait out the first minute.
     reporter.grace = Duration::ZERO;
@@ -645,7 +647,7 @@ fn nothing_is_counted_written_or_sent_before_the_person_has_been_told() {
     let report = gunzip(&received[0].body);
     assert_eq!(check::report(&report), Ok(()), "{report:#}");
     assert_eq!(report["kind"], json!("report"));
-    assert_eq!(report["install_id"], json!(reporter.saved.install_id));
+    assert_eq!(report["install_id"], json!(reporter.install_id));
     assert_eq!(waiting(&root), 0, "what was sent no longer waits");
     drop(received);
     ACTIVE.store(false, Ordering::Relaxed);
@@ -694,12 +696,11 @@ fn an_install_told_in_an_earlier_run_starts_counting_with_nothing_asked() {
 /// A reporter for someone who has made no choice, on a computer where reports start on or off,
 /// run on its own thread until it has taken its first round; then asked to quit.
 fn with_no_choice(starts_on: bool, seen: bool, root: &Path, then: impl FnOnce(&Arc<Shared>)) -> Saved {
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State { starts_on: Some(starts_on), seen, install_id: random_hex(), ..State::default() }),
-        wake: Condvar::new(),
-        target: Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
-        folder: root.to_path_buf(),
-    });
+    let shared = Arc::new(Shared::new(
+        State { starts_on: Some(starts_on), seen, install_id: random_hex(), ..State::default() },
+        Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
+        root.to_path_buf(),
+    ));
     let saved = Saved { enabled: None, seen, install_id: lock(&shared).install_id.clone() };
     let reporter = Reporter::new(shared.clone(), saved);
     let thread = std::thread::spawn(move || reporter.run());
@@ -755,20 +756,19 @@ fn where_reports_start_off_nothing_is_on_until_the_person_turns_it_on() {
     assert!(!State::default().confirm());
     // A choice made always wins over how reports start: On chosen where they start off...
     let root = folder("chosen");
-    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() });
+    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() }).unwrap();
     let saved = read_saved(&root);
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
+    let shared = Arc::new(Shared::new(
+        State {
             enabled: saved.enabled.unwrap_or(false),
             chosen: saved.enabled,
             starts_on: Some(false),
             seen: saved.seen,
             ..State::default()
-        }),
-        wake: Condvar::new(),
-        target: Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
-        folder: root.clone(),
-    });
+        },
+        Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
+        root.clone(),
+    ));
     let mut reporter = Reporter::new(shared, saved);
     reporter.round(false);
     assert!(reporter.active && stats::is_on(), "On, chosen, is on wherever the computer is");
@@ -804,6 +804,80 @@ fn off_stops_at_once_and_deletes_what_waited() {
     reporter.round(true);
     assert_eq!((got.lock().unwrap().len(), waiting(&root)), (0, 0));
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Off and On again before the reporter's next round: what waited is gone, what it still held is
+/// neither kept nor sent, and counting goes on.
+#[test]
+fn off_and_on_within_one_round_deletes_what_waited_and_counts_on() {
+    let _guard = counting();
+    let root = folder("off-on");
+    let mut reporter = reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, true, true);
+    reporter.round(false);
+    assert!(waiting(&root) >= 1, "a report waits");
+    let held = reporter.running_report(&Facts::default(), true);
+    choose(&reporter.shared, false);
+    assert!(!stats::is_on() && !ACTIVE.load(Ordering::Relaxed), "off at once");
+    choose(&reporter.shared, true);
+    keep(&reporter.shared);
+    assert_eq!(waiting(&root), 0);
+    reporter.enqueue(held);
+    assert_eq!(waiting(&root), 0, "made before Off: not kept");
+    reporter.round(false);
+    assert!(stats::is_on() && ACTIVE.load(Ordering::Relaxed), "on again");
+    assert_eq!(read_saved(&root).enabled, Some(true));
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A report whose sending was begun is given up when reports go off before it leaves.
+#[test]
+fn a_report_is_given_up_if_reports_go_off_before_it_leaves() {
+    let (url, got) = serve(vec![201]);
+    let target = Target { url, local: true };
+    assert!(matches!(post(&target, &[7; 900], Duration::from_secs(5), &|| false), Outcome::Failed(_)));
+    assert!(got.lock().unwrap().is_empty(), "nothing of it arrived whole");
+}
+
+/// The disk can't be written to: the choice is followed, said to be unsaved, and kept once it can.
+#[test]
+fn a_choice_that_cant_be_saved_is_tried_again_and_said() {
+    let _guard = counting();
+    let root = folder("unwritable");
+    let place = root.join("in-the-way");
+    std::fs::write(&place, "a file where the folder should be").unwrap();
+    let reporter = reporter(None, &place, true, true);
+    choose(&reporter.shared, false);
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).unsaved && unsaved_since() && !unsaved_since(), "said once");
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).unsaved && !unsaved_since(), "and not at every try");
+    std::fs::remove_file(&place).unwrap();
+    keep(&reporter.shared);
+    let state = lock(&reporter.shared);
+    assert!(!state.unsaved && state.asked == state.kept);
+    assert_eq!(read_saved(&place).enabled, Some(false));
+    drop(state);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Whatever an earlier run left waiting goes when reports are off, or their setting can't be read.
+#[test]
+fn what_waited_is_deleted_at_a_start_with_reports_off_or_unreadable() {
+    let _guard = counting();
+    for left in [r#"{"enabled": false, "seen": true}"#, "{ half"] {
+        let root = folder("left");
+        std::fs::write(root.join("settings.json"), left).unwrap();
+        std::fs::write(root.join("crash-1.json"), "{}").unwrap();
+        std::fs::create_dir_all(queue_folder(&root)).unwrap();
+        std::fs::write(queue_folder(&root).join("1.json.gz"), "x").unwrap();
+        let saved = read_saved(&root);
+        let mut reporter =
+            self::reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, saved.enabled.unwrap(), saved.seen);
+        reporter.round(false);
+        assert_eq!(waiting(&root), 0, "{left}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[test]
@@ -908,17 +982,17 @@ fn see_whats_sent_shows_the_next_report_without_taking_it() {
     let shown = lock(&reporter.shared).preview.clone().expect("the report was made");
     let report: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(check::report(&report), Ok(()), "{report:#}");
-    assert_eq!(report["install_id"], json!(reporter.saved.install_id));
+    assert_eq!(report["install_id"], json!(reporter.install_id));
     // A new id on request, kept, and the old one gone from what is shown.
-    let before = reporter.saved.install_id.clone();
-    {
-        let mut state = lock(&reporter.shared);
-        state.new_id_asked = true;
-        state.preview_asked = true;
-    }
+    let before = reporter.install_id.clone();
+    let session = reporter.session.clone();
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    lock(&reporter.shared).preview_asked = true;
     reporter.round(false);
-    assert_ne!(reporter.saved.install_id, before);
-    assert_eq!(read_saved(&root).install_id, reporter.saved.install_id);
+    assert_ne!(reporter.session, session, "nothing ties later reports to earlier ones");
+    assert_ne!(reporter.install_id, before);
+    assert_eq!(read_saved(&root).install_id, reporter.install_id);
     assert!(!lock(&reporter.shared).preview.clone().unwrap().contains(&before));
     let _ = std::fs::remove_dir_all(root);
 }

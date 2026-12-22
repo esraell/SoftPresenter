@@ -16892,6 +16892,7 @@ impl App {
         self.remove_replaced_canva_videos();
         self.mirror.quit();
         self.remote.stop_announcing();
+        reports::wait_saved();
         wait_for_videos_let_go();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]

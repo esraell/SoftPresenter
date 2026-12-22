@@ -2841,7 +2841,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   key, `sp reports on|off`, or Start Using SoftPresenter on the setup's Ready step) is kept and wins over how reports
   start, wherever the computer is taken. At quit the last report goes from its own thread
   while the library's files are saved, and the window still answers. Settings › About ›
-  Anonymous reports has the On/Off key (off stops at once and deletes what waited), Reset my
+  Anonymous reports has the On/Off key (off stops at once and deletes what waited; a choice that can't be saved is said, and tried again), Reset my
   anonymous id (a new random number, made from nothing about the computer) and See what's
   sent: the next report exactly as it would go, with Copy. `sp reports`, `reports show`,
   `reports on|off` and `reports reset-id` do the same; a remote page and an AI assistant can't.

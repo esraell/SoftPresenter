@@ -3,6 +3,7 @@
   "reports.about": "SoftPresenter envía informes anónimos de cómo funciona y de lo que falla: el tipo de ordenador, la velocidad, los cierres inesperados. Nunca tus canciones, el texto de la Biblia, los nombres de tus archivos ni nada sobre ti.",
   "reports.about.off": "SoftPresenter puede enviar informes anónimos de cómo funciona y de lo que falla: el tipo de ordenador, la velocidad, los cierres inesperados. Nunca tus canciones, el texto de la Biblia, los nombres de tus archivos ni nada sobre ti.",
   "reports.notice": "Los informes anónimos están activados. SoftPresenter envía cómo funciona y lo que falla, para que los problemas se arreglen; nunca tus canciones, el texto de la Biblia, los nombres de tus archivos ni nada sobre ti. Puedes ver lo que se envía, y desactivarlos, en Ajustes › Acerca de.",
+  "reports.unsaved": "Tu cambio en los informes anónimos no se pudo guardar en este ordenador. SoftPresenter lo respeta desde ahora y sigue intentando guardarlo. Si no lo consigue antes de que salgas, la próxima vez que abras SoftPresenter volverá el ajuste anterior.",
   "reports.test_copy": "Esta es una copia de prueba: nunca envía informes, se elija lo que se elija aquí.",
   "reports.switch": "Enviar informes anónimos",
   "reports.see": "Ver lo que se envía",

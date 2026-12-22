@@ -3,6 +3,7 @@
   "reports.about": "SoftPresenter sendet anonyme Berichte darüber, wie es läuft und was schiefgeht: die Art des Computers, Geschwindigkeiten, Abstürze. Nie deine Lieder, den Bibeltext, Dateinamen oder irgendetwas über dich.",
   "reports.about.off": "SoftPresenter kann anonyme Berichte darüber senden, wie es läuft und was schiefgeht: die Art des Computers, Geschwindigkeiten, Abstürze. Nie deine Lieder, den Bibeltext, Dateinamen oder irgendetwas über dich.",
   "reports.notice": "Anonyme Berichte sind eingeschaltet. SoftPresenter sendet, wie es läuft und was schiefgeht, damit Probleme behoben werden; nie deine Lieder, den Bibeltext, Dateinamen oder irgendetwas über dich. Unter Einstellungen › Info kannst du sehen, was gesendet wird, und die Berichte ausschalten.",
+  "reports.unsaved": "Deine Änderung bei den anonymen Berichten konnte auf diesem Computer nicht gespeichert werden. SoftPresenter hält sich jetzt daran und versucht weiter, sie zu speichern. Gelingt das nicht, bevor du es beendest, gilt beim nächsten Öffnen wieder die alte Einstellung.",
   "reports.test_copy": "Das ist eine Testkopie, die nie Berichte sendet – egal, was hier gewählt ist.",
   "reports.switch": "Anonyme Berichte senden",
   "reports.see": "Ansehen, was gesendet wird",

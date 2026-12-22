@@ -1866,16 +1866,16 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
 }
 
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
-/// what each said, unpacked. (Only the failed-start test, not run on Windows yet, uses it.)
-#[cfg(not(windows))]
+/// what each said, unpacked.
 struct ReportsStandIn {
     port: u16,
     reports: std::sync::Arc<Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// While true, a report that has come isn't answered: its sending goes on.
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(not(windows))]
 impl ReportsStandIn {
     fn serve() -> ReportsStandIn {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
@@ -1883,7 +1883,8 @@ impl ReportsStandIn {
         let port = listener.local_addr().expect("its port").port();
         let reports = std::sync::Arc::new(Mutex::new(Vec::new()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (kept, stopping) = (reports.clone(), stop.clone());
+        let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, stopping, holding) = (reports.clone(), stop.clone(), slow.clone());
         let thread = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -1912,10 +1913,13 @@ impl ReportsStandIn {
                         reports.push(text);
                     }
                 }
+                while holding.load(Ordering::Relaxed) && !stopping.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let _ = write!(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
             }
         });
-        ReportsStandIn { port, reports, stop, thread: Some(thread) }
+        ReportsStandIn { port, reports, stop, slow, thread: Some(thread) }
     }
 
     fn reports(&self) -> Vec<String> {
@@ -1923,7 +1927,6 @@ impl ReportsStandIn {
     }
 }
 
-#[cfg(not(windows))]
 impl Drop for ReportsStandIn {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -1931,6 +1934,162 @@ impl Drop for ReportsStandIn {
             let _ = thread.join();
         }
     }
+}
+
+/// A copy whose reports go to a stand-in for their server, with reports on and the person told in an
+/// earlier run, and two crashes of that run waiting, which go as soon as it starts.
+struct Choosing {
+    run: Run,
+    server: ReportsStandIn,
+    address: String,
+    kept: PathBuf,
+}
+
+impl Choosing {
+    fn new(name: &'static str) -> Option<Choosing> {
+        let run = Run::new(name)?;
+        let kept = run.data.join("anonymous-reports");
+        std::fs::create_dir_all(&kept).expect("the reports' folder");
+        let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+        std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+        for at in [1, 2] {
+            let crash = r#"{"message": "", "location": "crates/sp-app/src/deck.rs:1:1", "thread": "main",
+                "backtrace": "", "uptime_s": 1}"#;
+            std::fs::write(kept.join(format!("crash-{at}.json")), crash).expect("a crash that waits");
+        }
+        let server = ReportsStandIn::serve();
+        let address = format!("http://127.0.0.1:{}", server.port);
+        Some(Choosing { run, server, address, kept })
+    }
+
+    fn start(&self) -> Copy<'_> {
+        self.run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", self.address.as_str())])
+    }
+
+    /// A copy whose first report has reached the server and isn't answered.
+    fn start_sending(&self) -> Copy<'_> {
+        self.server.slow.store(true, Ordering::Relaxed);
+        let copy = self.start();
+        self.wait("the first report is on its way", || self.server.reports().len() == 1);
+        copy
+    }
+
+    fn wait(&self, what: &str, so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !so() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}, within 20 s{}", self.run.context());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The choice as the file holds it.
+    fn on_disk(&self) -> Option<bool> {
+        let text = std::fs::read_to_string(self.kept.join("settings.json")).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?["enabled"].as_bool()
+    }
+
+    fn waits(&self) -> usize {
+        let files = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().count();
+        let crashes = std::fs::read_dir(&self.kept).into_iter().flatten().flatten();
+        let crashes = crashes.filter(|entry| entry.file_name().to_string_lossy().starts_with("crash-")).count();
+        files(&self.kept.join("queue")) + crashes
+    }
+
+    /// The next start has reports off, and it sends nothing more than the `came` that had come.
+    fn assert_off_at_the_next_start(&self, came: usize) {
+        self.server.slow.store(false, Ordering::Relaxed);
+        let copy = self.start();
+        assert_eq!(copy.ok(&["reports"]).data["on"], false, "off at the next start{}", self.run.context());
+        std::thread::sleep(Duration::from_secs(1));
+        copy.quit().assert_clean(&self.run);
+        assert_eq!(self.server.reports().len(), came, "nothing more came");
+        assert_eq!(self.waits(), 0, "nothing waits{}", self.run.context());
+    }
+}
+
+/// Off while a report is being sent, then Quit at once: the quit waits for the choice and not for
+/// the report, what waited is deleted, and the next start has reports off and sends nothing.
+#[test]
+fn reports_turned_off_while_one_is_sent_stay_off_after_a_quit() {
+    let Some(it) = Choosing::new("reports_turned_off_while_one_is_sent_stay_off_after_a_quit") else { return };
+    let copy = it.start_sending();
+    assert_eq!(copy.ok(&["reports", "off"]).data["on"], false);
+    copy.quit().assert_clean(&it.run);
+    assert_eq!((it.on_disk(), it.waits()), (Some(false), 0), "{}", it.run.context());
+    it.assert_off_at_the_next_start(1);
+}
+
+/// The same, with the app killed as soon as Off is answered.
+#[test]
+fn reports_turned_off_while_one_is_sent_stay_off_after_a_kill() {
+    let Some(it) = Choosing::new("reports_turned_off_while_one_is_sent_stay_off_after_a_kill") else { return };
+    let mut copy = it.start_sending();
+    copy.ok(&["reports", "off"]);
+    copy.kill();
+    assert_eq!(it.on_disk(), Some(false), "{}", it.run.context());
+    it.assert_off_at_the_next_start(1);
+}
+
+/// Off and On again while a report is being sent: the other report that waited never goes, and the
+/// app counts and reports on, as its report at quit shows.
+#[test]
+fn reports_turned_off_and_on_while_one_is_sent_drop_what_waited_and_go_on() {
+    let name = "reports_turned_off_and_on_while_one_is_sent_drop_what_waited_and_go_on";
+    let Some(it) = Choosing::new(name) else { return };
+    let copy = it.start_sending();
+    copy.ok(&["reports", "off"]);
+    copy.ok(&["reports", "on"]);
+    it.wait("what waited is deleted", || it.waits() == 0);
+    it.server.slow.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    copy.quit().assert_clean(&it.run);
+    let kinds: Vec<String> = it
+        .server
+        .reports()
+        .iter()
+        .map(|text| serde_json::from_str::<Value>(text).expect("JSON")["kind"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(kinds, ["crash", "report"], "{}", it.run.context());
+}
+
+/// Off where the settings can't be written: reports are off, the reply says that it couldn't be
+/// saved, and it is saved once it can be.
+#[test]
+fn reports_turned_off_where_nothing_can_be_saved_say_so_and_are_saved_later() {
+    let name = "reports_turned_off_where_nothing_can_be_saved_say_so_and_are_saved_later";
+    let Some(it) = Choosing::new(name) else { return };
+    let copy = it.start_sending();
+    // Neither a new file nor the old one can be written: a folder has the new one's name, and the
+    // old one is for reading only.
+    let (settings, part) = (it.kept.join("settings.json"), it.kept.join("settings.json.part"));
+    std::fs::create_dir(&part).expect("a folder in the way");
+    let writable = std::fs::metadata(&settings).expect("the settings").permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&settings, readonly).expect("for reading only");
+    let reply = copy.ok(&["reports", "off"]);
+    assert!(reply.text.contains("couldn\u{2019}t be saved") && reply.data["saved"] == false, "{reply:?}");
+    assert_eq!(it.on_disk(), Some(true), "it couldn't be written");
+    it.server.slow.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(it.server.reports().len(), 1, "off all the same");
+    std::fs::set_permissions(&settings, writable).expect("writable again");
+    std::fs::remove_dir(&part).expect("out of the way");
+    it.wait("the choice is saved", || it.on_disk() == Some(false));
+    assert_eq!(copy.ok(&["reports"]).data["saved"], true);
+    copy.quit().assert_clean(&it.run);
+    it.assert_off_at_the_next_start(1);
+}
+
+/// Off where no new file can be made (a full disk) holds at the next start all the same.
+#[test]
+fn reports_turned_off_with_no_room_for_a_new_file_stay_off() {
+    let Some(it) = Choosing::new("reports_turned_off_with_no_room_for_a_new_file_stay_off") else { return };
+    let copy = it.start_sending();
+    std::fs::create_dir(it.kept.join("settings.json.part")).expect("a folder in the way");
+    copy.ok(&["reports", "off"]);
+    copy.quit().assert_clean(&it.run);
+    it.assert_off_at_the_next_start(1);
 }
 
 /// A start that fails is sent as an anonymous report where reports are on and the person was
