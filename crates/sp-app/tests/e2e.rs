@@ -10363,11 +10363,18 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     assert_eq!(phone.next_as_said()["words"], "Alpha one", "the item open, not the one after the playlist's copy");
     copy.assert_live("Alpha", 1);
 
-    // Only a verse of the passage open: it is not that item, and Next does what was said all the same.
+    // Only a verse of the passage open: it is not that item. The window is on the Bible page, where
+    // Next stays at the end of a reading: the page is told so, and the computer's Next does the same.
     copy.ok(&["playlist", "go", "2"]);
     phone.send(&["bible", "Psalm 117:2", "--show"]);
-    assert_eq!(phone.parts["live"]["live_item"], Value::Null);
-    phone.next_as_said();
+    copy.assert_live("Psalms 117:1-2", 2);
+    phone.until("the verse, from no item", |parts| {
+        parts["live"]["live"]["slide"] == 2 && parts["live"]["live_item"].is_null()
+    });
+    assert_eq!(phone.next_as_said(), serde_json::json!({"kind": "end", "of": "item"}));
+    copy.sp(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    assert_eq!(copy.status()["live"]["item"], Value::Null);
 
     phone.send(&["go", "--aim", &phone.uid(1), "1"]);
     copy.assert_live("Alpha", 1);
