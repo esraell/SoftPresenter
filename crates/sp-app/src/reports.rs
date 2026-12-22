@@ -816,12 +816,14 @@ pub fn ended() {
 }
 
 /// Waits, at most `most`, for the report a failed start began sending ([`start_failed`]) to have
-/// gone (or to be kept on disk for the next start). Nothing waits when none was begun.
+/// gone (or to be kept on disk for the next start). Nothing waits when none was begun. That report
+/// says how this run ended, so nothing is left for the next start to say it again.
 pub fn wait_sent(most: Duration) {
     let began = Instant::now();
     while !quit_done() && began.elapsed() < most {
         std::thread::sleep(Duration::from_millis(20));
     }
+    ended();
 }
 
 /// A panic: writes what a crash report needs to a file in the app's own folder, which the

@@ -21,6 +21,7 @@ pub fn counting() -> std::sync::MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     let guard = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     stats::switch_on();
+    this_run::another_program();
     guard
 }
 
@@ -707,6 +708,7 @@ fn reporter(url: Option<&str>, root: &Path, enabled: bool, seen: bool) -> Report
         url.map(|url| Target { url: url.to_owned(), local: true }),
         root.to_path_buf(),
     ));
+    this_run::another_program();
     let mut reporter = Reporter::new(shared, saved);
     // The tests don't wait out the first minute.
     reporter.grace = Duration::ZERO;
@@ -1461,15 +1463,18 @@ fn how_a_run_ended_is_told_apart_and_told_once() {
     this_run::quit(&root, true);
     assert!(!this_run::folder(&root).exists());
     // Nor its report, where reports were turned off just before and it is still there.
+    this_run::another_program();
     this_run::begin(&root, false);
     this_run::keep(&root, b"a report");
     this_run::quit(&root, false);
     assert!(!this_run::folder(&root).exists());
+    this_run::another_program();
     this_run::begin(&root, false);
     this_run::keep(&root, b"a report");
     this_run::quit(&root, true);
     assert_eq!(this_run::take(&root), Some(this_run::Left { report: Some(b"a report".to_vec()), ended: None }));
     // A run that ended before it kept a report: one with only that, about no session.
+    this_run::another_program();
     this_run::begin(&root, true);
     told_before(&root).round(false);
     assert_eq!(queued(&root), [["ended_starting"]]);
@@ -1757,4 +1762,23 @@ fn only_a_report_that_lacks_the_computer_is_given_it() {
     (filled["sent_at"], same["sent_at"]) = (json!(0), json!(0));
     assert_eq!(filled, same, "as if it had been known");
     assert_eq!(format::with_computer(b"cut short", &whole), None);
+}
+
+/// A new number (or On) just before the app quits: the reporter, which is slower, begins nothing after
+/// the quit that the next start would take for a run that ended without quitting.
+#[test]
+fn nothing_is_begun_of_a_run_that_has_quit() {
+    let _guard = counting();
+    let root = folder("quit-first");
+    let mut reporter = told_before(&root);
+    reporter.round(false);
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    assert!(!this_run::folder(&root).exists());
+    this_run::quit(&root, true);
+    reporter.round(false);
+    assert!(reporter.begun && !this_run::folder(&root).exists());
+    told_before(&root).round(false);
+    assert!(queued(&root).is_empty(), "no end is said");
+    done(&root);
 }

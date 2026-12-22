@@ -65,6 +65,9 @@ impl Mark {
 /// The folder is this program's own: made by [`begin`]. Another copy that couldn't be kept off
 /// this one's folder writes nothing in it.
 static OURS: AtomicBool = AtomicBool::new(false);
+/// This program has quit: a reporter still at work then begins no folder, which would look like that
+/// of a run that ended without quitting.
+static ENDED: AtomicBool = AtomicBool::new(false);
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
@@ -121,6 +124,9 @@ pub fn read_report(file: &Path) -> Option<Vec<u8>> {
 /// (one that couldn't be taken), nothing is kept of this run rather than mixed with it.
 pub fn begin(reports: &Path, starting: bool) {
     let _held = lock();
+    if ENDED.load(Relaxed) {
+        return;
+    }
     let folder = folder(reports);
     let _ = std::fs::create_dir_all(reports);
     let made = std::fs::create_dir(&folder).is_ok();
@@ -187,6 +193,7 @@ pub fn let_go(reports: &Path) {
 /// still be sent (`stays`), it stays with the mark of a quit, for the next start to queue it.
 pub fn quit(reports: &Path, stays: bool) {
     let _held = lock();
+    ENDED.store(true, Relaxed);
     if !OURS.load(Relaxed) {
         return;
     }
@@ -222,4 +229,10 @@ fn clear_taken(reports: &Path) -> bool {
         }
     }
     all
+}
+
+/// The tests' programs start one after another in one.
+#[cfg(test)]
+pub fn another_program() {
+    ENDED.store(false, Relaxed);
 }

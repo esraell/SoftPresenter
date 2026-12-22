@@ -2212,37 +2212,34 @@ fn reports_turned_off_with_no_room_for_a_new_file_stay_off() {
 }
 
 /// A start that fails is sent as an anonymous report where reports are on and the person was
-/// told in an earlier run, before the program ends: an event with its code, and its line from
-/// the log. (Testing aids: SOFTPRESENTER_SHADER_FAILS, and SOFTPRESENTER_REPORTS_TEST_URL for a
-/// stand-in for the reports server.)
-// Not on Windows yet: there no report came (GitHub's runner, 37843453), most likely because the
-// failure there comes before the reporter has started (`reports::start_failed` finds no `SHARED`).
-#[cfg(not(windows))]
+/// told in an earlier run, once: before the program ends, or where the computer takes longer to say what
+/// it is (Windows), from the next start. It has an event with its code, and its line from the log.
+/// (Testing aids: SOFTPRESENTER_SHADER_FAILS, and SOFTPRESENTER_REPORTS_TEST_URL for a stand-in for
+/// the reports server.)
 #[test]
 fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
-    let Some(run) = Run::new("a_start_that_fails_is_sent_in_a_report_where_reports_are_on") else { return };
-    // Reports on, and the person told in an earlier run, as the reporter keeps it beside the log.
-    let kept = run.data.join("anonymous-reports");
-    std::fs::create_dir_all(&kept).expect("the reports' folder");
-    let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
-    std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
-    let server = ReportsStandIn::serve();
-    let address = format!("http://127.0.0.1:{}", server.port);
+    let Some(it) = Reporting::new("a_start_that_fails_is_sent_in_a_report_where_reports_are_on", true) else { return };
+    let run = &it.run;
     let mut start =
-        run.launch(&[("SOFTPRESENTER_SHADER_FAILS", "1"), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
+        run.launch(&[("SOFTPRESENTER_SHADER_FAILS", "1"), ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
     let status = start
         .ended_within(Duration::from_secs(30))
         .unwrap_or_else(|| panic!("the start was still running 30 s later{}", run.context()));
     assert!(!status.success(), "a start that couldn't draw ended with {status}{}", run.context());
-    let reports = server.reports();
+    assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
+    println!("reports sent as the start failed: {}", it.server.reports().len());
+    let copy = it.start();
+    let said = |it: &Reporting| it.events().iter().filter(|kind| *kind == "start_failed_shader").count();
+    it.wait("the failed start's report comes", || said(&it) > 0);
+    copy.quit().assert_clean(run);
+    assert_eq!((said(&it), it.ends()), (1, Vec::new()), "said once, and not as an end too{}", run.context());
+    let reports = it.server.reports();
     let report = reports
         .iter()
         .filter_map(|text| serde_json::from_str::<Value>(text).ok())
-        .find(|report| report["kind"] == "report")
-        .unwrap_or_else(|| panic!("no report came: {reports:?}{}", run.context()));
-    let events: Vec<&str> =
-        report["events"].as_array().into_iter().flatten().filter_map(|event| event["kind"].as_str()).collect();
-    assert!(events.contains(&"start_failed_shader"), "its event: {events:?}");
+        .find(|report| report["events"].to_string().contains("start_failed_shader"))
+        .expect("counted above");
+    assert_eq!(report["kind"], "report");
     let problems: Vec<&str> = report["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     assert!(
         problems.contains(
@@ -2250,7 +2247,6 @@ fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
         ),
         "its line: {problems:?}"
     );
-    assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
 }
 
 /// The reports of a copy that is killed and started again, against the stand-in for their server.

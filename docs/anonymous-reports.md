@@ -65,17 +65,18 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (the same way, before the program ends; not yet on Windows) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (the same way, before the program ends, or from the next start) and one for a crash (at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash or a report that waits and the report at quit
   go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
   to no sooner than five minutes after the last one, and not while reports already wait for the
   network. With no network they wait on disk, 256 KB at the
-  most, the oldest going first.
+  most, the oldest going first. A crash is first written down as it is (`crash-<time>.json`, readable only by
+  the person's own account on a Mac and Linux), and its report is made, and cleaned, by the reporter.
 - **What the computer is** (the system's version, the processor's name, the memory) is asked once in a
   run, on a thread of its own when the first report needs it, as the answer takes seconds on Windows.
   At quit a report is written to the queue first and waits at most one of the two seconds for the
   answer. Without it, that report waits for the next start, which adds those three (`os.version`,
-  `cpu.model`, `ram_gb`) and sends it; if that start ends too before the answer, it goes without them.
+  `cpu.model`, `ram_gb`; they are of the computer as it is then) and sends it; if that start ends too before the answer, it goes without them.
 - **A run that ends without quitting.** While reports are on and the person has been told, the
   next report is also kept on disk as it stands, written again once a minute and within fifteen
   seconds of a freeze (at once for the first), with the number the system gave the program (never

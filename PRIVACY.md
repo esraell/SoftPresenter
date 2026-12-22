@@ -52,17 +52,23 @@ choice is kept and always wins, wherever the computer is taken.
   and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
   `video_1080p30`, `prop`.
 - Things that happened, as codes with a number: a slow frame and how long it took, a freeze, a
-  display plugged in, that a notice was shown (never its words), and that the app ended last time
-  without quitting: after a crash of its own, while it was starting, while it was frozen, or in a
-  way it can't tell (Force Quit and a power cut look the same to it).
+  display plugged in, that a notice was shown (never its words).
+- That the app stopped last time without quitting, and how: after a crash, while it was starting,
+  while it was frozen, or unknown. Unknown can be Force Quit, a crash in a driver, a shut-down or a
+  power cut. The app can't tell these apart.
 - How many times each view and menu command was used: `view_bible: 7`.
 - Lines from the log that report a problem with the graphics, the screens or video playing,
   and only those that can't hold a name: a line with a quotation, a file name, a folder or
   anything not in plain English letters is left out whole.
-- A crash: where in the program it happened, and the program's own steps that led there.
+- A crash: where in the program it happened, the program's own steps that led there, and the
+  crash's message, but only if it can't hold a name.
 - A random number made up for this install, so reports from the same install can be read
   together. It is not made from anything about you or your computer, it says nothing about who
   you are, and you can reset it.
+- A second random number, new each time the app starts, so reports from the same run can be read
+  together.
+- When the report was made, how long the app had been running, and whether the app is a finished
+  release or a development build.
 
 ### What is never sent
 
@@ -90,18 +96,35 @@ To have an install's reports deleted sooner, open an
 
 ### When
 
-One report every fifteen minutes while the app runs (sooner after a freeze, but not within five
-minutes of the last), one as it quits or fails to start, one after a crash, and, when the app ended
-without quitting, one at the next start with what had not been sent.
-For that last one, a few files are kept on your computer while the app runs: the next report,
-written again about once a minute; empty files that say the app is starting, is frozen, had a crash
-or has quit; and the number your system gave the program while it runs, which is never sent. They are
-deleted as the app quits.
-If the app quits before your computer has said what it is (its system, processor and memory, which
-can take a few seconds on Windows), the report waits on disk and the next start sends it.
-With no network reports wait on disk too (a quarter of a megabyte at the most) and go later.
-Turning reports off, or resetting your anonymous id, deletes all of these. Sending never holds up
-the screens or the window.
+While reports are on, SoftPresenter sends one:
+
+- about a minute after it starts, and then every fifteen minutes. After a freeze the next one can go
+  sooner, but not within five minutes of the last, and not while other reports wait;
+- when it quits, or can't start;
+- after a crash;
+- at the next start, if it stopped without quitting. That report has what was noted up to about the
+  last minute, and how the app ended.
+
+For this, SoftPresenter keeps a few small files on your computer while reports are on:
+
+- the next report, saved about once a minute, and sooner after a freeze;
+- empty files that mark that the app is starting, is frozen, had a crash or has quit;
+- the number your system gives the running app, which is never sent;
+- after a crash, its message and steps, until the report is made from them. The message could quote
+  something that was open in the app. It is checked when the report is made, and left out if it could
+  hold a name.
+
+They are deleted when the app quits, except a report or a crash that had no time to go. The next start
+sends that, if reports are still on.
+
+A report can also wait on your computer:
+
+- when there is no network. At most a quarter of a megabyte waits; the oldest are deleted first;
+- when the app quits in its first minute or so, before your computer has said what it is (its
+  system, processor and memory). The next start adds that and sends it, if reports are still on.
+
+Turning reports off, or resetting your anonymous id, deletes all of these files. Sending never holds
+up the screens or the window.
 
 ## Reporting a problem or asking for something
 
