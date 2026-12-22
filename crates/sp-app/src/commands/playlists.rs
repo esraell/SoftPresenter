@@ -760,6 +760,34 @@ pub(crate) fn item_named(parsed: &Parsed) -> Option<ItemNamed> {
     Some(ItemNamed { item, playlist, rev: None })
 }
 
+/// The words that may name a playlist in a command whose words don't read as its row's, for each
+/// of its `keys` that takes one: after the key (`in`, `from`, `to`, `--playlist`), to the end or
+/// to a place (`at N`); and, for the one named first (`playlist rename 3 to Good Friday`), each run
+/// from the start to a `to`, or the whole.
+pub(crate) fn named_loosely(parsed: &Parsed, keys: &[&str]) -> Vec<String> {
+    let words = parsed.rest();
+    let is = |at: usize, word: &str| words[at].eq_ignore_ascii_case(word);
+    let runs = |from: usize, until: &str| {
+        let ends = (from..words.len()).filter(|at| is(*at, until)).chain([words.len()]);
+        ends.map(|to| words[from..to].join(" ")).collect::<Vec<_>>()
+    };
+    let mut named = Vec::new();
+    for key in keys {
+        if *key == "playlist" {
+            named.extend(runs(0, "to"));
+            named.extend(words.first().cloned());
+            continue;
+        }
+        for at in (0..words.len()).filter(|at| is(*at, key)) {
+            named.extend(runs(at + 1, "at"));
+            if key.starts_with("--") {
+                named.extend(words.get(at + 1).cloned());
+            }
+        }
+    }
+    named
+}
+
 /// Whether the words name any item by its place, as [`items`] and [`item_in`] read them: a number
 /// that is no item's own title, or one or a range among several.
 pub(crate) fn named_by_place(titles: &[String], item: &[String]) -> bool {

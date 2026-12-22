@@ -4131,23 +4131,44 @@ fn an_assistants_undo_and_its_dry_run_say_which_change() {
 fn an_assistants_playlist_number_needs_the_order_it_was_read_in() {
     let Some(run) = Run::new("an_assistants_playlist_number_needs_the_order_it_was_read_in") else { return };
     assistants_let_in(&run);
-    let copy = run.start();
+    // Renaming one is Full control's.
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
     copy.ok(&["playlist", "new", "Morning"]);
     copy.ok(&["playlist", "new", "Evening"]);
     let place = |name: &str| (names(&copy, "playlists").iter().position(|n| n == name).unwrap() + 1).to_string();
     let read = copy.ok(&["playlists", "--rev"]);
     let rev = read.data()["rev"].as_str().expect("the order's rev").to_owned();
     let evening = place("Evening");
-    let sent = |words: &[&str]| assistant(&copy, None, "run_command", words);
+    let sent = |words: &[&str]| assistant(&copy, Some(&token), "run_command", words);
     let bare = sent(&["playlist", "header", "Welcome", "in", &evening]);
     assert_eq!((&bare["ok"], &bare["code"]), (&json!(false), &json!("bad_request")), "{bare}");
     let dry = copy.raw(&json!({"v": 4, "args": ["playlist", "header", "Welcome", "in", evening], "dry_run": true,
-        "mcp": {"tool": "run_command", "check": true, "dry_run": true}}));
+        "mcp": {"tool": "run_command", "check": true, "dry_run": true, "session": token}}));
     assert_eq!((&dry["ok"], &dry["code"]), (&json!(false), &json!("bad_request")), "{dry}");
     let pinned = sent(&["playlist", "header", "Welcome", "in", &evening, "--rev", &rev]);
     assert_eq!(pinned["ok"], true, "{pinned}{}", run.context());
     assert_eq!(sent(&["playlist", "header", "Prayer", "in", "Evening"])["ok"], true);
     assert_eq!(sent(&["playlist", &evening])["ok"], true, "reading one");
+    // A name of two words, not quoted, hides no number: nor does one given to `to`.
+    let before = names(&copy, "playlists");
+    for words in [
+        &["playlist", "rename", &evening, "to", "Good", "Friday"][..],
+        &["playlist", "header", "Welcome", "everyone", "in", &evening],
+        &["playlist", "header", "Welcome", "everyone", "at", "1", "in", &evening],
+        &["playlist", "add", "Good", "River", "to", &evening],
+    ] {
+        let hidden = sent(words);
+        assert_eq!((&hidden["ok"], &hidden["code"]), (&json!(false), &json!("bad_request")), "{words:?}: {hidden}");
+        assert!(hidden["text"].as_str().is_some_and(|text| text.contains("list_playlists")), "{words:?}: {hidden}");
+    }
+    assert_eq!(names(&copy, "playlists"), before);
+    // Named by its name, one of two words goes on, quoted or not, and so do its numbers elsewhere.
+    copy.ok(&["playlist", "new", "Palm Sunday"]);
+    assert_eq!(sent(&["playlist", "header", "Psalm", "23", "in", "Palm", "Sunday"])["ok"], true);
+    assert_eq!(sent(&["playlist", "rename", "Palm", "Sunday", "to", "Good", "Friday"])["ok"], true);
+    assert!(names(&copy, "playlists").contains(&"Good Friday".to_owned()));
+    let rev = copy.ok(&["playlists", "--rev"]).data()["rev"].as_str().expect("the order's rev").to_owned();
     copy.ok(&["playlist", "header", "Closing", "in", &evening]);
     // The number it read is another playlist's now.
     copy.ok(&["playlist", "move", "Evening", if evening == "1" { "2" } else { "1" }]);
@@ -4244,6 +4265,10 @@ fn an_assistants_item_number_needs_the_playlist_as_it_was_read() {
         &["playlist", "fill", "5", "with", "media", "1", "in", "Evening"],
         &["playlist", "item", "2", "show-with", "usual", "in", "Evening"],
         &["playlist", "go", "2", "in", "Evening"],
+        // With no playlist named: the one in front, which is Evening.
+        &["playlist", "remove", "2"],
+        &["playlist", "move", "2", "to", "1"],
+        &["playlist", "go", "2"],
         &["go", "--aim", "2"],
         &["next", "--aim", "2"],
     ] {

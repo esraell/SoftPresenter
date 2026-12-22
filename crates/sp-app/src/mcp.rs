@@ -636,8 +636,9 @@ impl crate::App {
                 .iter()
                 .filter_map(|key| params.get(*key))
                 .any(|given| place(&given.as_str().map_or_else(|| given.to_string(), str::to_owned))),
-            // Words that don't read as the row's: by the last, where a playlist is named.
-            Err(_) => parsed.words.last().is_some_and(|last| place(last)),
+            // Words that don't read as the row's (a name of two words, not quoted): any number
+            // where a playlist may be named.
+            Err(_) => crate::commands::playlists::named_loosely(&parsed, &keys).iter().any(|typed| place(typed)),
         };
         if by_place {
             return Some(Reply::refused(Code::BadRequest, crate::control::PLACE_WITHOUT_REV));
