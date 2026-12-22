@@ -2500,9 +2500,7 @@ fn item_bar(
             if name.clicked() && item.is_some() {
                 state.services.chosen = item;
                 state.opened_here();
-                if song.is_some() {
-                    state.song_chosen();
-                }
+                state.song_chosen();
             }
             // A right-click on the name opens the bar's menu, as anywhere else on the bar.
             name_response = Some(name);
