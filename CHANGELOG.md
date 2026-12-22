@@ -5,7 +5,9 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+### Better
+
+- **Tap, not click, on a phone.** On the Remote Control page on a phone or a tablet, a picture or a media playlist opened in Service says "Tap to show it" (and "tap to play them round"), not "Click". A computer still says Click.
 
 ## 1.0.0 — 22 December 2026
 

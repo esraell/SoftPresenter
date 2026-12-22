@@ -136,6 +136,17 @@
       ok('a message for the stage goes to the app as its stage message', sentSince(i).includes('stage message Two minutes')); click('msgTo:screens'); }
     click('tab:Timers');
   });
+  await run('The phone: a picture in Service says Tap, not Click', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && matchMedia('(hover: none)').matches)) return;      // a phone, touched
+    click('phTab:playlist'); await wait();
+    const pic = [...document.querySelectorAll('#left [data-a^="openItem:"]')].find(e => (deckByKey(e.dataset.a.split(':')[1]) || {}).media);
+    if (!pic) return ok('the sample has a picture in Service', false);
+    const i = REMOTE.sent.length; click(pic); await wait();
+    const say = q('.grid .slide .lbl.say');
+    ok('opening it sends nothing', REMOTE.sent.length === i);
+    ok('its key says Tap to show it', !!say && say.textContent.trim() === 'Tap to show it');
+    click('phTab:remote'); await wait();
+  });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
