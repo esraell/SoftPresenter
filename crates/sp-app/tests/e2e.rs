@@ -1897,6 +1897,26 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
     quitted.assert_clean(&run);
 }
 
+/// The two painters made at the same moment, with the window's first pipeline holding the context
+/// for 8 s: the screens' thread waits its 6 s in vain and panics with some of its pipelines made.
+/// They are let go as it unwinds, and each asked for the same context again: a second panic, which
+/// ended the whole program with nothing on the screen. Now the thread unwinds, and the painter is
+/// made again once the context is free.
+#[cfg(windows)]
+#[test]
+fn a_wait_for_opengl_that_runs_out_does_not_end_the_program() {
+    let name = "a_wait_for_opengl_that_runs_out_does_not_end_the_program";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_PAINTERS_TOGETHER", "1"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "8000:1@main")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    assert!(quitted.log.contains("Could not lock adapter context"), "the wait ran out{}", run.context());
+    assert!(quitted.log.contains("The painter of the screens stopped on an error; it is made again"), "it says so");
+    assert!(!quitted.log.contains("The screens could not be started"), "the second try made it{}", run.context());
+    assert!(quitted.log.contains("The screens' painter was made in"), "the screens draw{}", run.context());
+}
+
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
 /// what each said, unpacked.
 struct ReportsStandIn {

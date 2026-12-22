@@ -88,6 +88,15 @@ the changes add none.
   (`long_context_wait` in `crates/sp-app/src/main.rs`). The function is called with the
   context held, so the waiting thread's log line holds it a little longer. Nothing is told before it is asked, and a wait of a second or
   less costs nothing more than the published crate's.
+- **`src/gles` (`wgl.rs`, `egl.rs`, `web.rs`, `mod.rs`, `device.rs`), nothing let go while a
+  thread unwinds panics again:** what deletes a pipeline, buffer, texture, sampler, query set,
+  fence, surface set-up, device or queue takes the context with `AdapterContext::lock_to_destroy`.
+  On a thread that isn't unwinding it is `lock`, as in the published crate. On one that is, a
+  second panic would abort the program (the crash of 18 December 2026 above), so it waits up to
+  6 s, and after one wait in vain only tries, and gives up without a panic: what was to be
+  deleted stays until the context goes, and a pipeline's program stays in the cache. Letting go
+  of the context doesn't panic then either. Not covered: `Queue::wait_for_idle` and `Device::wait`,
+  which wgpu-core calls as its queue is let go, at the end of the program.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made
   through OpenGL (or only the first that many; only those made on the thread named, with one;

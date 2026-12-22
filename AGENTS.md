@@ -325,8 +325,8 @@ process, and nextest gives each test a process of its own). One test alone:
   `third_party/naga` and `third_party/wgpu-hal` (two crates of wgpu, the graphics library, so
   that Intel's graphics on a Mac are sent compute shaders their compiler takes, and, in
   wgpu-hal, so that a thread drawing through OpenGL on Windows waits 6 seconds for the one
-  context the threads share, not 1, as a slow driver's compile needs, and tells the app of
-  each wait over a second for the log) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
+  context the threads share, not 1, as a slow driver's compile needs, tells the app of
+  each wait over a second for the log, and never panics again while a panic unwinds it) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
   into the systems' graphics), and changes made to them here add none. The owner agreed to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue

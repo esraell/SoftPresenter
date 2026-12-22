@@ -3032,7 +3032,26 @@ fn run(
     // The operator's window makes a painter of its own as the app starts, which fails the same
     // way and ends the start with a message; here the log has been told. (The window's thread,
     // waiting on OpenGL, is told so as `hand_off` is let go with nothing sent.)
-    let Some(painter) = screens_painter(&device, &queue) else { return };
+    let make = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| screens_painter(&device, &queue)));
+    // A panic in the making is caught, as one in `serve` is below: on OpenGL a wait for the context
+    // over 6 s is one, and by the time it is let go the driver may be done. So it is tried once more.
+    let painter = make().or_else(|_| {
+        crate::applog::problem("output", "The painter of the screens stopped on an error; it is made again");
+        make()
+    });
+    let painter = match painter {
+        Ok(Some(painter)) => painter,
+        Ok(None) => return,
+        Err(_) => {
+            // The window goes on without screens, and says so in the preview's place.
+            crate::applog::problem("output", "The screens could not be started; restart SoftPresenter");
+            live_preview.stopped.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(wake) = &waker {
+                wake();
+            }
+            return;
+        }
+    };
     let mut output = Output::new(device, queue, painter, theme, from_ndi, statuses, live_preview, waker);
     let _ = hand_off.painter_made.send(());
     if hand_off.one_at_a_time {
