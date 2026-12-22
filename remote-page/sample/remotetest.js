@@ -33,6 +33,13 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  await run('The sample’s other answers', async () => {
+    const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
+    ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);
+    const r = await remoteSend(['bible', 'text', 'Johannes 3,16-18'], true), d = r.data || {};
+    ok('a passage looked up comes verse by verse, in both translations', r.ok && d.passage === 'Johannes 3,16-18' && (d.bibles || []).join() === 'syn,kjv' && (d.slides || []).length === 3 && d.slides[0].group === 'От Иоанна 3:16' && /For God so loved/.test(d.slides[0].words));
+    ok('one the sample doesn’t have is refused', !(await remoteSend(['bible', 'text', 'John 99'], true)).ok);
+  });
   await run('Running the show', async () => {
     let i = REMOTE.sent.length; key('ArrowRight');
     ok('Next goes to the app, aimed at this page’s open item', sentSince(i).includes(`next ${aimText(null, REMOTE.parts.playlist.rev)}`));
@@ -442,6 +449,16 @@
     ok('and one that reconnects after the show moved on opens what is on screen now', state.openItem === kid(7));
 
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
+  });
+  await run('The phone: long words fit their keys in every language', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    // a name is cut when its words run past the key it is on (German, Spanish, Russian and Ukrainian are longer than English)
+    const cut = () => all('#phLive .layer .nm, #phLive .ph-open .nm, .ph-nav button').filter(e => e.getClientRects().length).filter(e => {
+      const b = (e.closest('button') || e).getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect();
+      return t.width > 0 && (t.right > b.right + 1 || t.left < b.left - 1 || e.scrollWidth > e.clientWidth + 1); }).map(e => e.textContent.trim());
+    click('phTab:live'); await wait(60);
+    for (const l of ['de', 'es', 'ru', 'uk']) { UI.set(l); await wait(60); const bad = cut(); ok(`in ${l}, every name on the Screen tab and in the tabs is whole` + (bad.length ? ` (cut: ${bad.join(', ')})` : ''), !bad.length); }
+    UI.set('en'); await wait(30); click('phTab:remote'); await wait(30);
   });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)

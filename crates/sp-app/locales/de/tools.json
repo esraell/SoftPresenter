@@ -3,6 +3,7 @@
   "tools.announce.no_slide": "Diese Präsentation hat keine aktive Folie.",
   "tools.announce.media_gone": "Dieses Bild oder Video ist nicht mehr in der Mediathek.",
   "tools.announce.playlist_empty": "Diese Medienliste enthält nichts zum Abspielen.",
+  "tools.announce.input": "{name} ist ein Videoeingang und kann nicht auf der Ankündigungsebene laufen.",
   "tools.announce.off": "Ankündigungen sind aus, solange eine Folie live ist. Die Ebenentaste „Ankündigungen“ startet sie wieder.",
   "tools.stage.item.now": "Aktuelle Folie",
   "tools.stage.item.next": "Nächste Folie",

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use sp_engine::Show;
 use sp_model::{ThemeTemplate, ThemeVersion, Uuid};
 
+use crate::announcements::Announce;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::service::{Item, Service, Services};
@@ -33,6 +34,17 @@ fn kind_shown(kind: &'static str) -> &'static str {
         "backdrop" => t("notices.undo.kind.backdrop", "backdrop"),
         _ => kind,
     }
+}
+
+/// What Undo says of something it leaves as it is, changed since.
+pub fn changed(name: &str) -> String {
+    tf("notices.undo.changed", "{name} has changed since, so that can't be undone.", &[("name", name)])
+}
+
+/// What Undo of an import says of its songs that stayed (`App::import_songs_staying`), by their
+/// titles.
+pub fn stayed_words(titles: &[String]) -> String {
+    titles.iter().map(|title| changed(&crate::i18n::quoted(title))).collect::<Vec<_>>().join(" ")
 }
 
 /// Items taken out of a playlist: the playlist (by its place, and its name, so that a playlist
@@ -186,6 +198,37 @@ pub fn out_of_playlists(show: &Show, state: &HomeState, songs: &[usize]) -> Opti
             &[],
         ),
     })
+}
+
+/// What the question asked before songs are deleted says of the screens, as the songs come off
+/// them: the slide on screen, and the song on the Announcements layer. `None` when none is up.
+pub fn off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
+    off_the_screens_said(show, state, songs, songs.len() == 1)
+}
+
+/// The same where `songs` are some of the many that go (a songbook's).
+pub fn some_off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
+    off_the_screens_said(show, state, songs, false)
+}
+
+fn off_the_screens_said(show: &Show, state: &HomeState, songs: &[usize], one: bool) -> Option<String> {
+    let slide = show.live().is_some_and(|live| songs.contains(&live.presentation)).then(|| {
+        if one {
+            t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.")
+        } else {
+            t("dialogs.delete_songs.live", "One of them is on the screens now; it comes off.")
+        }
+    });
+    let announces = |what: &Announce| matches!(what, Announce::Song(song) if songs.contains(song));
+    let announced = state.announcement_live.as_ref().is_some_and(|(what, _)| announces(what)).then(|| {
+        if one {
+            t("dialogs.delete_song.announced", "It\u{2019}s playing on the Announcements layer; that stops.")
+        } else {
+            t("dialogs.delete_songs.announced", "One of them is playing on the Announcements layer; that stops.")
+        }
+    });
+    let said: Vec<&str> = [slide, announced].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Something deleted, as it was, with its place in its list.
@@ -449,9 +492,7 @@ impl Removed {
     pub fn changed_since(&self) -> String {
         let (kind, name) = self.named();
         match self {
-            Removed::Items(_) | Removed::MediaPlaylistFiles { .. } => {
-                tf("notices.undo.changed", "{name} has changed since, so that can't be undone.", &[("name", name)])
-            }
+            Removed::Items(_) | Removed::MediaPlaylistFiles { .. } => changed(name),
             Removed::Import(_) => t(
                 "notices.undo.import_changed",
                 "The playlist or library the import went into has changed since, so that can't be done.",
@@ -1087,6 +1128,29 @@ mod tests {
         });
         assert_eq!((opens, show.presentations().get(show.selected()).is_none()), (None, true));
         assert_eq!(crate::studio::listed_songs(&show, &mut state).shown, [0], "the library there is, listed");
+    }
+
+    /// A song taken off the screens as it goes (`App::take_off_screens`, then
+    /// [`HomeState::take_songs_away`]) is brought back by neither Show Again nor Next.
+    #[test]
+    fn a_song_gone_from_the_screens_is_not_shown_again() {
+        use sp_engine::{Command, Layer, SlideRef};
+        let songs =
+            ["Alpha", "Beta"].map(|title| sp_model::parse_song_text(title, "[Verse 1]\nWords\n\n[Verse 2]\nMore\n"));
+        let mut show = Show::new(songs.map(std::sync::Arc::new).to_vec());
+        let mut state = HomeState { song_keys: ["a", "b"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        show.apply(Command::Select(1));
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        // While it is in the library, Show Again brings it back.
+        show.apply(Command::Clear(Layer::Slides));
+        show.apply(Command::ShowAgain);
+        assert_eq!(show.live().map(|at| at.presentation), Some(1));
+        show.apply(Command::Clear(Layer::Slides));
+        state.take_songs_away(&mut show, &[1], |_, state| state.removed_songs.push(1));
+        for key in [Command::ShowAgain, Command::Next] {
+            show.apply(key);
+            assert!(show.live().is_none_or(|at| at.presentation != 1), "{:?}", show.live());
+        }
     }
 
     #[test]

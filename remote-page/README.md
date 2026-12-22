@@ -21,7 +21,9 @@ Run them from the repository's root. On Windows, type `py` in place of `python3`
 
 `run.py` packs the page again each time you load it, so save a file in `src/` and reload. Only your
 own computer can open it. A small stand-in plays the app from recorded answers, and it knows only a
-few: Next shows the second slide of "Harbour Lights" and then stays there. Some addresses to try:
+few: Next shows the second slide of "Harbour Lights" and then stays there. "Morning Hills" and the
+passage in the playlist have slides too, and `bible text` answers for John 3:16 and John 3:16-18,
+typed in any of the five languages (`sample/answers.js`). Some addresses to try:
 
 - `/?fixture=es`: the page in Spanish. For German, Russian or Ukrainian, type `UI.set('de')`, `'ru'`
   or `'uk'` in the browser's console.
@@ -64,7 +66,7 @@ Try 390 × 844 and 430 × 932 (iPhones), 375 × 667 (a small iPhone), and 360 ×
 | `src/remote-lang.js`, `src/remote-words.js` | The page in the app's language |
 | `src/settings.js`, `src/bible.js`, `src/edit.js`, `src/setup.js`, `src/logos.js`, `src/drag.js`, `src/files.js`, `src/data.js` | The rest of the window. Much of it waits for the app to take changes from a page |
 | `src/login.html`, `src/login.js` | The sign-in page |
-| `sample/` | The recorded answers and the checks. None of it goes into the app |
+| `sample/` | The recorded answers, those written by hand (`answers.js`), and the checks. None of it goes into the app |
 
 A control carries its action in `data-a="name:value"`, and `A.name` does it. To find the code
 behind a key, look up its `data-a` in the browser's inspector and search for `A.` and that name.

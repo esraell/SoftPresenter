@@ -73,7 +73,7 @@ impl crate::App {
             if slide == Some(1)
                 && let Some((what, from)) = self.announced_item(at, &self.playlist_stops().0)
             {
-                self.announce_clicked(what, from);
+                self.announce_clicked(what, from)?;
                 return Ok(Reply::done(format!("Playing {title} on the Announcements layer.")));
             }
             // A picture, video or media playlist has one thing to show: 1 shows it (or plays it).
@@ -89,15 +89,18 @@ impl crate::App {
                         .iter()
                         .position(|media| media.id == *id)
                         .ok_or_else(|| format!("{title} is no longer in the media bin."))?;
+                    let state = self.running.as_ref().map(|running| &running.home_state);
+                    let refused = state.and_then(|state| crate::media_refusal(state, &self.show.media()[at]));
+                    // `apply` leaves out what is refused, and says why in the window.
                     self.apply(vec![Command::ShowMedia(at)]);
-                    Ok(Reply::done(format!("Showing {title}.")))
+                    refused.map_or_else(|| Ok(Reply::done(format!("Showing {title}."))), Err)
                 }
                 (crate::service::Item::MediaPlaylist { id, .. }, Some(1)) => {
                     let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                     if !state.media_playlists.iter().any(|playlist| playlist.id == *id) {
                         return Err(format!("The media playlist {title} has been deleted."));
                     }
-                    self.play_media_playlist(*id);
+                    self.play_media_playlist(*id)?;
                     Ok(Reply::done(format!("Playing the media playlist {title}, round and round.")))
                 }
                 (crate::service::Item::Placeholder { .. }, Some(_)) => Err(format!(
