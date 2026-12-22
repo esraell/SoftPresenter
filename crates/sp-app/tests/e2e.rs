@@ -2254,7 +2254,6 @@ fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
 }
 
 /// The reports of a copy that is killed and started again, against the stand-in for their server.
-#[cfg(not(windows))]
 struct Reporting {
     run: Run,
     server: ReportsStandIn,
@@ -2263,7 +2262,6 @@ struct Reporting {
     this_run: PathBuf,
 }
 
-#[cfg(not(windows))]
 impl Reporting {
     /// Reports on or off, as chosen in an earlier run.
     fn new(name: &'static str, on: bool) -> Option<Reporting> {
@@ -2309,7 +2307,6 @@ impl Reporting {
 
 /// A frozen window ended with Force Quit: the next start's report has the freeze, and says once that
 /// the run ended frozen. (Testing aid: SOFTPRESENTER_SLOW_DRAWING holds each drawing 10 s.)
-#[cfg(not(windows))]
 #[test]
 fn a_freeze_ended_from_outside_is_in_the_next_starts_report() {
     let Some(it) = Reporting::new("a_freeze_ended_from_outside_is_in_the_next_starts_report", true) else { return };
@@ -2336,7 +2333,6 @@ fn a_freeze_ended_from_outside_is_in_the_next_starts_report() {
 }
 
 /// Killed with nothing wrong: a report says a run ended without quitting, and no more than that.
-#[cfg(not(windows))]
 #[test]
 fn a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash() {
     let name = "a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash";
@@ -2352,7 +2348,6 @@ fn a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash() {
     assert_eq!(it.ends(), ["ended_unknown"], "{}", it.run.context());
 }
 
-#[cfg(not(windows))]
 #[test]
 fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
     let Some(it) = Reporting::new("a_run_that_quits_is_never_reported_as_ended_without_quitting", true) else { return };
@@ -2371,22 +2366,56 @@ fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
     assert_eq!(it.ends(), [""; 0], "{}", it.run.context());
 }
 
-#[cfg(not(windows))]
+/// Killed while it is starting, by the mark its reporter makes before the window is up.
 #[test]
-fn with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing() {
-    let Some(it) = Reporting::new("with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing", false) else {
+fn a_run_killed_while_it_starts_is_reported_as_ended_while_starting() {
+    let Some(it) = Reporting::new("a_run_killed_while_it_starts_is_reported_as_ended_while_starting", true) else {
         return;
     };
+    let starting = it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
+    let began = Instant::now();
+    while !it.this_run.join("starting").exists() {
+        assert!(began.elapsed() < START_WITHIN, "it said that it is starting{}", it.run.context());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(starting);
+    let copy = it.start();
+    it.wait("the report of the start that ended comes", || !it.ends().is_empty());
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_starting"], "{}", it.run.context());
+}
+
+/// Two runs killed and one that quits leave only the choice on disk, and send nothing.
+fn nothing_is_kept_or_sent(it: &Reporting, more: &[(&str, &str)]) {
+    let mut switches = vec![("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())];
+    switches.extend_from_slice(more);
     for _ in 0..2 {
-        let mut copy = it.start();
+        let mut copy = it.run.start(&switches);
         std::thread::sleep(Duration::from_secs(3));
         copy.kill();
         let kept = std::fs::read_dir(it.this_run.parent().expect("the reports' folder")).expect("it is there");
         let kept: Vec<_> = kept.flatten().map(|entry| entry.file_name()).collect();
         assert_eq!(kept, ["settings.json"], "only the choice is kept");
     }
-    it.start().quit().assert_clean(&it.run);
+    it.run.start(&switches).quit().assert_clean(&it.run);
     assert!(it.server.reports().is_empty());
+}
+
+#[test]
+fn with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing() {
+    let name = "with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing";
+    let Some(it) = Reporting::new(name, false) else { return };
+    nothing_is_kept_or_sent(&it, &[]);
+}
+
+/// Where reports start off and no choice was made. (Testing aid: SOFTPRESENTER_REGION.)
+#[test]
+fn where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing() {
+    let name = "where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let settings = r#"{"seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+    std::fs::write(it.this_run.with_file_name("settings.json"), settings).expect("the reports' settings");
+    nothing_is_kept_or_sent(&it, &[("SOFTPRESENTER_REGION", "DE")]);
 }
 
 #[test]
