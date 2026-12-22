@@ -223,21 +223,23 @@ pub fn route(words: Vec<String>) -> Route {
 pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
     let (words, rev) = crate::control::playlist_order_words(all);
     let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
+    // A row's own words are read in any case, as the command reads them; what it is given is kept.
+    let own = |at: usize| word(at).to_lowercase();
     let count = words.len();
     let mut args = Args::new();
     let mut put = |key: &str, value: Value| {
         args.insert(key.to_owned(), value);
     };
-    let tool = match (word(0), count) {
+    let tool = match (own(0).as_str(), count) {
         ("next", 1) => "next_slide",
         ("previous", 1) => "previous_slide",
         ("show-picked", 1) => "show_picked",
         ("clear", 2) => {
-            put("layer", json!(word(1)));
+            put("layer", json!(own(1)));
             "clear_screens"
         }
-        ("words", 2) if word(1) == "hide" => "hide_words",
-        ("words", 2) if word(1) == "show" => "show_words",
+        ("words", 2) if own(1) == "hide" => "hide_words",
+        ("words", 2) if own(1) == "show" => "show_words",
         ("pick", 2) => {
             put("slide", json!(word(1)));
             "pick_slide"
@@ -249,7 +251,7 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
             }
             "show_song"
         }
-        ("playlist", 5 | 6) if word(1) == "go" && word(count - 2) == "in" => {
+        ("playlist", 5 | 6) if own(1) == "go" && own(count - 2) == "in" => {
             put("item", json!(word(2)));
             if count == 6 {
                 put("slide", json!(word(3)));
@@ -257,7 +259,7 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
             put("playlist", json!(word(count - 1)));
             "show_playlist_item"
         }
-        ("playlist", 5) if word(1) == "remove" && word(3) == "from" => {
+        ("playlist", 5) if own(1) == "remove" && own(3) == "from" => {
             put("item", json!(word(2)));
             put("playlist", json!(word(4)));
             "remove_from_playlist"
@@ -266,24 +268,24 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
             put("reference", json!(word(1)));
             "show_bible_passage"
         }
-        ("value", 3) if word(1) == "clear" => {
+        ("value", 3) if own(1) == "clear" => {
             put("name", json!(word(2)));
             "clear_live_value"
         }
-        ("value", 4..) if word(1) == "set" => {
+        ("value", 4..) if own(1) == "set" => {
             put("name", json!(word(2)));
             put("value", json!(words[3..].join(" ")));
             "set_live_value"
         }
-        ("message", 3) if word(1) == "show" => {
+        ("message", 3) if own(1) == "show" => {
             put("message", json!(word(2)));
             "show_message"
         }
-        ("message", 4) if word(1) == "show" && word(2) == "--text" => {
+        ("message", 4) if own(1) == "show" && word(2) == "--text" => {
             put("text", json!(word(3)));
             "show_message"
         }
-        ("screen", 4..) if word(1) == "set" => {
+        ("screen", 4..) if own(1) == "set" => {
             put("screen", json!(word(2)));
             for setting in &words[3..] {
                 let (key, value) = setting.split_once('=')?;
@@ -302,7 +304,8 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
                 [rest @ .., flag, layer] if flag == "--layer" => (rest, Some(layer.as_str())),
                 all => (all, None),
             };
-            let verb = rest.get(1).map(String::as_str).unwrap_or_default();
+            let verb = own(1);
+            let verb = verb.as_str();
             let tool = match (verb, rest.len()) {
                 ("play" | "pause" | "restart", 2) => {
                     put("action", json!(verb));
@@ -314,7 +317,7 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
                     "control_video"
                 }
                 ("mute", 3) => {
-                    put("action", json!(if rest[2] == "on" { "mute" } else { "unmute" }));
+                    put("action", json!(if rest[2].eq_ignore_ascii_case("on") { "mute" } else { "unmute" }));
                     "control_video"
                 }
                 ("level", 3) if layer.is_none() => {
@@ -997,6 +1000,12 @@ mod tests {
             Value::Object(args),
             json!({"item": "x", "slide": "2", "playlist": "Sunday", "rev": "0123456789abcdef"})
         );
+        // The row's own words in any case, as the command reads them; what it is given is kept.
+        let (tool, args) = curated(&words(&["Playlist", "GO", "X", "2", "IN", "Sunday"])).expect("a tool");
+        assert_eq!(tool, "show_playlist_item");
+        assert_eq!(Value::Object(args), json!({"item": "X", "slide": "2", "playlist": "Sunday"}));
+        assert_eq!(curated(&words(&["CLEAR", "Slide"])).expect("a tool").0, "clear_screens");
+        assert_eq!(curated(&words(&["Message", "Show", "Welcome"])).expect("a tool").0, "show_message");
         let (tool, args) = curated(&words(&["screen", "set", "NDI", "rate=30"])).unwrap();
         assert_eq!(tool, "set_screen");
         assert_eq!(Value::Object(args), json!({"screen": "NDI", "rate": "30"}));
