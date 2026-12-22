@@ -825,7 +825,8 @@ mod tests {
     fn every_change_to_a_playlists_item_is_known() {
         use crate::commands::catalog::{Access, Kind as Of};
         let mut seen = Vec::new();
-        for spec in CATALOG.iter().filter(|spec| spec.access != Access::Read) {
+        // (`value current NAME N`: an item of the value's own list.)
+        for spec in CATALOG.iter().filter(|spec| spec.access != Access::Read && spec.id != "value.current") {
             let takes_item = spec.params.iter().any(|param| match crate::control::dry::bare(param) {
                 Param::Name { of: Of::Item, .. } => true,
                 Param::Number { key, .. } => *key == "item",

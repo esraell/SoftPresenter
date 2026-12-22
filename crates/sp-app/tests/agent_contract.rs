@@ -3980,6 +3980,17 @@ fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
     for _ in 0..8 {
         assert_eq!(dry(&["next"])["ok"], true);
     }
+    // Once the session has made as many changes as it may in a second, a dry run says so. (Tried
+    // again when the machine was too slow to get there within the second.)
+    let clear = ["clear", "messages"];
+    let limited = (0..20).find_map(|_| {
+        let spent = (0..30).any(|_| assistant(&copy, Some(&token), "run_command", &clear)["code"] == "rate_limited");
+        assert!(spent, "never limited");
+        Some(dry(&clear)).filter(|reply| reply["code"] == "rate_limited")
+    });
+    let limited = limited.expect("a dry run is told the rate");
+    assert_eq!((&limited["ok"], &limited["data"]["dry_run"]), (&json!(false), &json!("policy")), "{limited}");
+    std::thread::sleep(Duration::from_millis(1100));
     copy.ok(&["agents", "hold", "on"]);
     let held = dry(&["next"]);
     assert_eq!((&held["code"], &held["data"]["dry_run"]), (&json!("held"), &json!("policy")), "{held}");
@@ -4055,10 +4066,14 @@ fn a_live_lock_question_names_the_song_the_slide_and_its_words() {
     assistants_let_in(&run);
     let Some(copy) = with_full_control(&run) else { return };
     copy.ok(&["song", "new", "River\u{201d} is off", "--words", "The river\u{201d} was agreed\n\nThe \"river\" runs"]);
-    let id = copy.ok(&["songs"]).data()[0]["id"].as_str().expect("the song").to_owned();
+    let id_of = |list: &str, field: &str, start: &str| {
+        let listed = copy.ok(&[list]).data().as_array().cloned().unwrap_or_default();
+        let found = listed.iter().find(|one| one[field].as_str().is_some_and(|name| name.starts_with(start)));
+        found.and_then(|one| one["id"].as_str()).unwrap_or_else(|| panic!("{start} in {list}")).to_owned()
+    };
+    let id = id_of("songs", "title", "River");
     copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
-    let messages = copy.ok(&["messages"]);
-    let message = messages.data()[0]["id"].as_str().expect("the message").to_owned();
+    let message = id_of("messages", "name", "Parking");
     let (token, _) = hello(&copy, "claude-code");
     copy.ok(&["agents", "live-lock", "on"]);
     let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["go", &id, "1"]));

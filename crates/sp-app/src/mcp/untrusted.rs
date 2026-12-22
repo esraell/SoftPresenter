@@ -29,8 +29,31 @@ pub const META_KEY: &str = "com.softpresenter/untrusted";
 /// The keys whose text is only ever the app's own: ids, revisions, codes and kinds, and the
 /// catalog's words for its commands. Never a key that may hold a name or words people typed.
 const APP_MADE: &[&str] = &[
-    "access", "checked", "code", "does", "dry_run", "finishes", "forms", "id", "ids", "kind", "layer", "level",
-    "param", "reach", "rev", "role", "since", "summary", "token", "touches", "uid", "uids", "undo", "usage",
+    "access",
+    "checked",
+    "code",
+    "does",
+    "dry_run",
+    "finishes",
+    "forms",
+    "id",
+    "ids",
+    "items_rev",
+    "kind",
+    "layer",
+    "level",
+    "param",
+    "reach",
+    "rev",
+    "role",
+    "since",
+    "summary",
+    "token",
+    "touches",
+    "uid",
+    "uids",
+    "undo",
+    "usage",
 ];
 
 /// The facts, with the keys that hold words from the library or people put in `_untrusted`
