@@ -36,6 +36,7 @@ pub mod region;
 pub mod sample;
 pub mod scrub;
 pub mod stats;
+pub mod this_run;
 pub mod ui;
 
 use std::path::{Path, PathBuf};
