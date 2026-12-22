@@ -5,7 +5,9 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+### Better
+
+- **Long words on a phone.** On the Remote Control page on a phone, a long name on the Screen tab (Ankündigungen, Оголошення, Diapositiva) goes onto a second line, hyphenated, instead of being cut off, and names such as Nachrichten no longer run into the Clear key beside them.
 
 ## 1.0.0 — 22 December 2026
 
