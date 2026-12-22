@@ -346,8 +346,12 @@ A tool's words (each `content` text block), which quote those names, are marked 
 playlists, whose facts carry `_untrusted` inside too, and the live slide). The skills,
 SoftPresenter's own words, are not marked.
 
-When you name a playlist by its number, pass the `rev` from `list_playlists` so an old order is
-refused. This applies to `read_playlist`, `add_to_playlist`, `remove_from_playlist` and `show_playlist_item`.
+A playlist's number changes when the playlists are reordered. `add_to_playlist`,
+`remove_from_playlist` and `show_playlist_item` take a number only with the `rev` from
+`list_playlists`, and refuse an old order; a number alone is `bad_request`. So is one in a change
+sent by `run_command`, whose words take the order last (`--rev REV`; its `cmd` and `params` form
+takes the name). A name needs none, nor does `read_playlist`, whose answer says which playlist it
+read. `sp` and the phone page are as they were.
 
 Songs, items and messages are found by name as `sp` finds them (in part, any case; a name that
 fits several is never guessed), and better by the ids the lists give. Before asking, the server

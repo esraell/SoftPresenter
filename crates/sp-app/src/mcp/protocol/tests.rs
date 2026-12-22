@@ -1212,6 +1212,36 @@ fn an_assistant_cannot_use_a_playlist_number_from_an_old_order() {
     assert!(!app.sent_any("playlist"));
 }
 
+/// A number with no order it was read in: refused by every tool that changes something, as after
+/// a reorder it is another playlist's; reading by it goes on.
+#[test]
+fn a_playlist_number_without_its_rev_is_refused_for_a_change() {
+    let called = |name: &str, arguments: Value| {
+        let call = modern(1, "tools/call", json!({"name": name, "arguments": arguments}), elicits());
+        let mut server = Server::new(FakeApp::new(on()));
+        let mut script = Script::new(&[call]);
+        server.run(&mut script);
+        let changes = ["add", "header", "remove", "go"];
+        let changed =
+            server.app.sent.borrow().iter().any(|(args, _)| {
+                args[0] == "playlist" && args.get(1).is_some_and(|word| changes.contains(&word.as_str()))
+            });
+        assert!(!changed, "{name}");
+        script.written[0]["result"].clone()
+    };
+    for (name, arguments) in [
+        ("add_to_playlist", json!({"playlist": "1", "items": [{"header": "Morning"}]})),
+        ("remove_from_playlist", json!({"playlist": "1", "item": "1"})),
+        ("show_playlist_item", json!({"playlist": "1", "item": "1"})),
+    ] {
+        let refused = called(name, arguments);
+        assert_eq!(refused["isError"], true, "{name}: {refused}");
+        assert!(refused.to_string().contains("a number alone may be another playlist now"), "{name}: {refused}");
+    }
+    let read = called("read_playlist", json!({"playlist": "1"}));
+    assert_eq!(read["isError"], false, "{read}");
+}
+
 #[test]
 fn a_playlist_whose_name_gets_in_the_way_is_not_read_as_another() {
     let mut server = Server::new(FakeApp { listing_name: "1", ..FakeApp::new(on()) });

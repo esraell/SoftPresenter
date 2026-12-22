@@ -271,7 +271,7 @@ pub(crate) fn wants_yes(args: &[String]) -> bool {
     resolve(args).is_some_and(|parsed| takes_yes(parsed.spec)) && !args.iter().any(|word| word == "--yes")
 }
 
-fn bare(param: &Param) -> &Param {
+pub(crate) fn bare(param: &Param) -> &Param {
     match param {
         Param::Optional(inner) | Param::AfterKey(inner) => bare(inner),
         other => other,

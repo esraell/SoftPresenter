@@ -3123,6 +3123,16 @@ pub(crate) fn playlist_order_words(args: &[String]) -> (&[String], Option<&str>)
     }
 }
 
+/// Whether what was typed names a playlist by its place in the list, as [`find`] reads it: a
+/// number that is no playlist's own name.
+pub(crate) fn names_a_place(names: &[String], typed: &str) -> bool {
+    let typed = typed.trim();
+    typed.parse::<usize>().is_ok() && !names.iter().any(|name| name.to_lowercase() == typed.to_lowercase())
+}
+
+/// Why an assistant's playlist number is refused when it comes without the order it was read in.
+pub(crate) const PLACE_WITHOUT_REV: &str = "A playlist's number changes when the playlists are reordered, so a number alone may be another playlist now. Give the playlist's name, or give the rev that list_playlists gives together with the number (in run_command's words: --rev REV, last).";
+
 pub(crate) fn check_playlist_order(given: &str, current: &str) -> Result<(), String> {
     if given == current {
         Ok(())

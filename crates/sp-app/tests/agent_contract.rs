@@ -4124,6 +4124,38 @@ fn an_assistants_undo_and_its_dry_run_say_which_change() {
     copy.quit();
 }
 
+/// An assistant's change that names a playlist by its number alone is refused, since a reorder
+/// makes the number another playlist's; with the order it was read in, or by name, it goes on,
+/// and so does `sp`'s with the number alone.
+#[test]
+fn an_assistants_playlist_number_needs_the_order_it_was_read_in() {
+    let Some(run) = Run::new("an_assistants_playlist_number_needs_the_order_it_was_read_in") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    copy.ok(&["playlist", "new", "Morning"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    let place = |name: &str| (names(&copy, "playlists").iter().position(|n| n == name).unwrap() + 1).to_string();
+    let read = copy.ok(&["playlists", "--rev"]);
+    let rev = read.data()["rev"].as_str().expect("the order's rev").to_owned();
+    let evening = place("Evening");
+    let sent = |words: &[&str]| assistant(&copy, None, "run_command", words);
+    let bare = sent(&["playlist", "header", "Welcome", "in", &evening]);
+    assert_eq!((&bare["ok"], &bare["code"]), (&json!(false), &json!("bad_request")), "{bare}");
+    let dry = copy.raw(&json!({"v": 4, "args": ["playlist", "header", "Welcome", "in", evening], "dry_run": true,
+        "mcp": {"tool": "run_command", "check": true, "dry_run": true}}));
+    assert_eq!((&dry["ok"], &dry["code"]), (&json!(false), &json!("bad_request")), "{dry}");
+    let pinned = sent(&["playlist", "header", "Welcome", "in", &evening, "--rev", &rev]);
+    assert_eq!(pinned["ok"], true, "{pinned}{}", run.context());
+    assert_eq!(sent(&["playlist", "header", "Prayer", "in", "Evening"])["ok"], true);
+    assert_eq!(sent(&["playlist", &evening])["ok"], true, "reading one");
+    copy.ok(&["playlist", "header", "Closing", "in", &evening]);
+    // The number it read is another playlist's now.
+    copy.ok(&["playlist", "move", "Evening", if evening == "1" { "2" } else { "1" }]);
+    let late = sent(&["playlist", "header", "Late", "in", &evening, "--rev", &rev]);
+    assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{late}");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);
