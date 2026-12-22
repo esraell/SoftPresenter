@@ -6194,15 +6194,138 @@ fn a_window_whose_pictures_come_late_never_holds_up_the_pictures_sent_over_ndi()
     }
 }
 
+/// How long the slowest of something done over and over took ([`Strain`]), the one still being
+/// done counted as far as it has got.
+#[derive(Default)]
+struct Slowest(Mutex<(Duration, Option<Instant>)>);
+
+impl Slowest {
+    fn time(&self, work: impl FnOnce()) {
+        self.0.lock().expect("the slowest").1 = Some(Instant::now());
+        work();
+        let mut slowest = self.0.lock().expect("the slowest");
+        let took = slowest.1.take().map_or(Duration::ZERO, |began| began.elapsed());
+        slowest.0 = slowest.0.max(took);
+    }
+
+    /// The slowest since this was last asked.
+    fn take(&self) -> Duration {
+        let mut slowest = self.0.lock().expect("the slowest");
+        let under_way = slowest.1.map_or(Duration::ZERO, |began| began.elapsed());
+        std::mem::take(&mut slowest.0).max(under_way)
+    }
+}
+
+/// How held up this computer is by other work, measured in this process and not in the app: how
+/// late a sleep of 5 ms ends, and how long the graphics take to clear a small picture and hand it
+/// back.
+struct Strain {
+    sleep: Slowest,
+    graphics: Slowest,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Strain {
+    const SLEEP: Duration = Duration::from_millis(5);
+
+    /// Measures until the last of it is let go.
+    fn watch() -> std::sync::Arc<Strain> {
+        let strain = std::sync::Arc::new(Strain {
+            sleep: Slowest::default(),
+            graphics: Slowest::default(),
+            done: std::sync::atomic::AtomicBool::new(false),
+        });
+        let theirs = strain.clone();
+        std::thread::spawn(move || {
+            while !theirs.done.load(Ordering::Relaxed) {
+                theirs.sleep.time(|| std::thread::sleep(Strain::SLEEP));
+            }
+        });
+        let theirs = strain.clone();
+        std::thread::spawn(move || {
+            let Some(hand_back) = small_picture_handed_back() else { return };
+            while !theirs.done.load(Ordering::Relaxed) {
+                theirs.graphics.time(&hand_back);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        strain
+    }
+
+    /// The longest since this was last asked: how late a sleep ended, and a small picture's way
+    /// back from the graphics.
+    fn take(&self) -> (Duration, Duration) {
+        (self.sleep.take().saturating_sub(Strain::SLEEP), self.graphics.take())
+    }
+}
+
+/// Clears a small picture on this computer's graphics and waits until it can be read; none where
+/// there are none.
+fn small_picture_handed_back() -> Option<impl Fn()> {
+    use egui_wgpu::wgpu;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+    let size = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64 * 64 * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    Some(move || {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        }));
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(64 * 4), rows_per_image: None },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        buffer.unmap();
+    })
+}
+
 /// A 30 fps video on a screen sent over NDI at 59.94 a second goes out evenly: each new picture
 /// two of the source's picture times after the one before, sent again once in between, and none
 /// counted late. As it was, a picture handed over a moment late found the one before it being
 /// sent again and went a whole picture's time later: with the stand-in for NDI, which takes a
 /// picture in no time, one in five or so was late. Told from the source's own lines, every two
 /// seconds.
+///
+/// If it doesn't at first, only the spells in which this computer wasn't held up by other work
+/// are judged ([`Strain`]): with other programs on the graphics, a picture can take a second to
+/// come back from them, whoever drew it. With too few such spells it says so and judges nothing,
+/// unless the computer is held up only while the app runs, which is the app's own doing.
 #[test]
 fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second() {
     let name = "a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second";
+    /// How many spells of two seconds are waited for, at most, to have enough to judge by.
+    const SPELLS: usize = 24;
     // Pictures are timed to a few hundredths of a second here: not on the shared, slow
     // computers the automatic checks run on, where anything may come late.
     if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("CI").is_some() {
@@ -6214,10 +6337,10 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
         say_skipped(name, "FFmpeg isn't on this computer");
         return;
     };
-    // Twenty seconds of a moving test picture at 30 a second, which FFmpeg plays on every system.
+    // A minute of a moving test picture at 30 a second, which FFmpeg plays on every system.
     let video = run.file("Moving.mkv");
     let made = Command::new(ffmpeg)
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=20", "-c:v", "ffv1"])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=60", "-c:v", "ffv1"])
         .arg(&video)
         .stdin(Stdio::null())
         .status();
@@ -6225,100 +6348,165 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
         say_skipped(name, "this computer's FFmpeg can't make a test video");
         return;
     }
-    if let Err(slept) = even_ndi_video_attempt(&run, &video) {
-        say(&format!("{name}: a 5 ms sleep took {slept:.0?}; retrying with a fresh quiet copy"));
-        let retry = run.beside();
-        if let Err(slept_again) = even_ndi_video_attempt(&retry, &video) {
-            let why = format!(
-                "the scheduler missed a 59.94 fps turn in both tries (5 ms sleeps took up to {slept:.0?} and {slept_again:.0?})"
-            );
-            say_skipped(name, &why);
-        }
-    }
-}
-
-fn even_ndi_video_attempt(run: &Run, video: &Path) -> Result<(), Duration> {
     // A stand-in for NDI that somebody is always watching, which says how its pictures went out
     // every two seconds. Measure this output on its own, with no operator preview or audience
     // window drawing. The test above measures NDI beside an audience window.
     let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_STOP_DRAWING_AFTER", "0")]);
     if draws_in_software(&copy) {
-        say_skipped(run.name, "this computer draws in software, too slowly to time pictures by");
-        copy.quit().assert_clean(run);
-        return Ok(());
+        say_skipped(name, "this computer draws in software, too slowly to time pictures by");
+        copy.quit().assert_clean(&run);
+        return;
     }
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     copy.ok(&["screen", "set", "Screen 1", "output=ndi:Even video", "rate=59.94"]);
-    // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here.
-    const PROBE_SLEEP: Duration = Duration::from_millis(5);
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let theirs = done.clone();
-    let busy = std::thread::spawn(move || {
-        let mut longest = Duration::ZERO;
-        while !theirs.load(Ordering::Relaxed) {
-            let began = Instant::now();
-            std::thread::sleep(PROBE_SLEEP);
-            longest = longest.max(began.elapsed());
-        }
-        longest
-    });
-    copy.ok(&["media", "show", "Moving.mkv"]);
-    std::thread::sleep(Duration::from_millis(12_500));
-    done.store(true, Ordering::Relaxed);
-    let slept = busy.join().unwrap_or_default();
-    let quitted = copy.quit();
-    quitted.assert_clean(run);
-    // The lines of the spells the video played right through: some sixty new pictures each.
-    // (Its first moments, while the pictures' pace is being found, are in the line before.)
-    let figure = |line: &str, before: &str| -> Option<u32> {
-        let upto = &line[..line.find(before)?];
-        upto.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    let strain = Strain::watch();
+    // Held up: the source wakes a turn late, or a picture's way back takes one more.
+    let turn = sp_ndi::Rate::R59_94.frame();
+    let held_up = |(sleep, graphics): (Duration, Duration)| sleep >= turn || graphics >= turn;
+    let source_lines = || -> Vec<String> {
+        let log = run.log();
+        let lines = log.lines().filter(|line| line.contains("NDI \"Even video\" at ") && line.contains("59.94fps"));
+        lines.map(str::to_owned).collect()
     };
-    let source_lines: Vec<_> = quitted
-        .log
-        .lines()
-        .filter(|line| line.contains("NDI \"Even video\" at ") && line.contains("59.94fps"))
-        .collect();
-    let lines: Vec<(u32, u32, u32, u32)> = source_lines
-        .iter()
-        .filter_map(|line| {
-            Some((
-                figure(line, " pictures sent")?,
-                figure(line, " repeated")?,
-                figure(line, " late,")?,
-                figure(line, " skipped")?,
-            ))
-        })
-        .filter(|(sent, ..)| *sent >= 55)
-        .skip(1)
-        .collect();
-    let total = |of: fn(&(u32, u32, u32, u32)) -> u32| lines.iter().map(of).sum::<u32>();
-    let (sent, again, late, skipped) =
-        (total(|line| line.0), total(|line| line.1), total(|line| line.2), total(|line| line.3));
-    say(&format!(
-        "a 30 fps video over NDI at 59.94: in {} spells of two seconds, {sent} new pictures, {again} sent again, \
-         {late} late, {skipped} passed over (a sleep of 5 ms took up to {slept:.0?})",
-        lines.len()
-    ));
-    let timing = || source_lines.join("\n");
-    assert!(lines.len() >= 3, "the video played for too few of the source's lines\n{}{}", timing(), run.context());
-    // The source must wake within one of its own turns to send the repeat in between new
-    // pictures. If an independent sleep overshot by a whole turn, retry a failing sample on
-    // a machine that may now be able to wake on time.
-    if slept.saturating_sub(PROBE_SLEEP) >= sp_ndi::Rate::R59_94.frame()
-        && (late > 3 || again * 10 < sent * 9 || skipped > 3)
-    {
-        return Err(slept);
+    let shown = source_lines().len();
+    copy.ok(&["media", "show", "Moving.mkv"]);
+    // Each spell's line, with whether the computer was held up in it.
+    let mut spells: Vec<(String, bool)> = Vec::new();
+    while !enough_spells(&spells) && spells.len() < SPELLS {
+        let next = shown + spells.len();
+        wait_until(&run, "the source's next line", Duration::from_secs(20), || source_lines().len() > next);
+        let line = source_lines().swap_remove(next);
+        let (sleep, graphics) = strain.take();
+        say(&format!("a sleep ended {sleep:.1?} late, the graphics took {graphics:.1?}: {line}"));
+        spells.push((line, held_up((sleep, graphics))));
     }
-    assert!(
-        late <= 3,
-        "{late} of {sent} pictures went out late ({again} repeated, {skipped} skipped, longest 5 ms sleep {slept:.0?})\n{}{}",
-        timing(),
-        run.context()
+    copy.quit().assert_clean(&run);
+    // Held up by the app itself, it isn't any more: watched a while longer, if that matters.
+    let alone = if !enough_spells(&spells) {
+        strain.take();
+        let watched = (0..5).map(|_| {
+            std::thread::sleep(Duration::from_secs(2));
+            held_up(strain.take())
+        });
+        watched.filter(|held| *held).count()
+    } else {
+        0
+    };
+    strain.done.store(true, Ordering::Relaxed);
+    match judge_even_video(&spells, alone) {
+        Ok(EvenVideo::Even(said)) => say(&said),
+        Ok(EvenVideo::NotJudged(why)) => say_skipped(name, &why),
+        Err(wrong) => panic!("{wrong}{}", run.context()),
+    }
+}
+
+/// How many spells of the source's (two seconds each) a video's pictures are judged by.
+const SPELLS_JUDGED: usize = 4;
+
+/// What the source's lines say of a 30 fps video at 59.94.
+#[derive(Debug, PartialEq)]
+enum EvenVideo {
+    /// It went out evenly: the figures.
+    Even(String),
+    /// The computer was too busy to tell: why.
+    NotJudged(String),
+}
+
+/// The lines of the spells in which the computer wasn't held up, nor just before: what held it up
+/// may still be made up for. (In the first two, the pictures' pace is still being found.)
+fn calm_spells(spells: &[(String, bool)]) -> Vec<&str> {
+    let calm = spells.windows(2).skip(1).filter(|pair| !pair[0].1 && !pair[1].1);
+    calm.map(|pair| pair[1].0.as_str()).take(SPELLS_JUDGED).collect()
+}
+
+/// The first spells after the start's two, whether or not the computer was held up in them.
+fn first_spells(spells: &[(String, bool)]) -> Vec<&str> {
+    spells.iter().skip(2).map(|(line, _)| line.as_str()).take(SPELLS_JUDGED).collect()
+}
+
+/// Whether enough spells are known to judge by: the first were even, or enough were calm.
+fn enough_spells(spells: &[(String, bool)]) -> bool {
+    even_video(&first_spells(spells)).is_ok() || calm_spells(spells).len() == SPELLS_JUDGED
+}
+
+/// Judges a 30 fps video sent at 59.94 by the source's own lines (`spells`, each with whether the
+/// computer was held up in it), and by how many of the spells after the app had gone the computer
+/// was held up in (`alone`). What is wrong, if anything. A video that went out evenly on a busy
+/// computer went out evenly; one that didn't is judged by the calm spells.
+fn judge_even_video(spells: &[(String, bool)], alone: usize) -> Result<EvenVideo, String> {
+    if let Ok(said) = even_video(&first_spells(spells)) {
+        return Ok(EvenVideo::Even(said));
+    }
+    let calm = calm_spells(spells);
+    if calm.len() == SPELLS_JUDGED {
+        return even_video(&calm).map(EvenVideo::Even);
+    }
+    let held = spells.iter().filter(|(_, held)| *held).count();
+    let why = format!("the computer was held up in {held} of {} spells of two seconds", spells.len());
+    if alone == 0 {
+        Err(format!("{why}, and in none once the app had gone"))
+    } else {
+        Ok(EvenVideo::NotJudged(format!("{why}, and in {alone} of 5 once the app had gone")))
+    }
+}
+
+/// Whether the pictures in these lines of the source's went out evenly, with the figures.
+fn even_video(lines: &[&str]) -> Result<String, String> {
+    let figure = |line: &str, before: &str| -> u32 {
+        let digits = line.find(before).and_then(|at| line[..at].rsplit(|c: char| !c.is_ascii_digit()).next());
+        let figure = digits.and_then(|digits| digits.parse().ok());
+        figure.unwrap_or_else(|| panic!("no figure before {before:?} in {line}"))
+    };
+    let total = |before: &str| lines.iter().map(|line| figure(line, before)).sum::<u32>();
+    let [sent, again, late, skipped] = [" pictures sent", " repeated", " late,", " skipped"].map(total);
+    let said = format!(
+        "a 30 fps video over NDI at 59.94: in {} spells of two seconds, {sent} new pictures, {again} sent again, \
+         {late} late, {skipped} passed over",
+        lines.len()
     );
-    assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures\n{}{}", timing(), run.context());
-    assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over\n{}{}", timing(), run.context());
-    Ok(())
+    let too_few = lines.len() < SPELLS_JUDGED || lines.iter().any(|line| figure(line, " pictures sent") < 55);
+    if too_few || late > 3 || again * 10 < sent * 9 || skipped > 3 {
+        return Err(format!("{said}: not evenly\n{}", lines.join("\n")));
+    }
+    Ok(said)
+}
+
+/// An uneven video is told whenever the computer was calm for long enough, whatever it was
+/// before; nothing is judged by a spell it was held up in; and a computer held up only while the
+/// app runs is the app's fault, not a reason to skip.
+#[test]
+fn a_video_is_judged_even_by_the_spells_the_computer_was_calm_in() {
+    let line = |sent: u32, again: u32, late: u32, skipped: u32| {
+        format!(
+            "[ndi] NDI \"Even video\" at 1920x1080 59.94fps: {sent} pictures sent (29.9/s), {again} repeated, {late} \
+             late, {skipped} skipped, longest gap 39.0 ms"
+        )
+    };
+    let (even, late, few) = (line(60, 60, 0, 0), line(60, 48, 6, 0), line(28, 77, 8, 23));
+    let spells = |of: &[(&String, bool)]| of.iter().map(|(line, held)| ((*line).clone(), *held)).collect::<Vec<_>>();
+    // The first two are the start's, however they went.
+    let start = [(&few, false), (&late, false)];
+    let with = |rest: &[(&String, bool)]| spells(&[&start[..], rest].concat());
+    let calm = with(&[(&even, false); 4]);
+    assert!(matches!(judge_even_video(&calm, 0), Ok(EvenVideo::Even(_))));
+    for wrong in [&late, &few, &line(60, 40, 0, 0), &line(60, 60, 0, 5)] {
+        let one = with(&[(&even, false), (wrong, false), (&even, false), (&even, false)]);
+        let all = with(&[(wrong, false); 4]);
+        // Two pictures late are let pass, not a spell of six; the repeats are told by them all.
+        assert!(judge_even_video(&all, 5).is_err(), "{wrong}");
+        assert_eq!(judge_even_video(&one, 5).is_err(), !wrong.contains(" 40 repeated"), "{wrong}");
+    }
+    // Held up, or just after it, nothing is judged by a spell; the calm ones after it are.
+    let after = [(&few, true), (&late, false), (&even, false), (&even, false), (&even, false), (&even, false)];
+    assert!(matches!(judge_even_video(&with(&after), 5), Ok(EvenVideo::Even(_))));
+    let after = [(&few, true), (&even, false), (&late, false), (&late, false), (&late, false), (&late, false)];
+    assert!(judge_even_video(&with(&after), 5).is_err());
+    // Too few calm ones: skipped, unless it was the app that held the computer up.
+    let held = with(&[(&few, true); 22]);
+    assert!(matches!(judge_even_video(&held, 2), Ok(EvenVideo::NotJudged(_))));
+    assert!(judge_even_video(&held, 0).is_err());
+    // Even all the same, it is even.
+    assert!(matches!(judge_even_video(&with(&[(&even, true); 4]), 0), Ok(EvenVideo::Even(_))));
 }
 
 /// Slides changed over a playing video dissolve from textures of the two slides laid over the
