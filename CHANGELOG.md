@@ -5,7 +5,9 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+### New
+
+- **The Bible on a phone.** On the Remote Control page on a phone, Service has a Bible key: type a passage in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16), read its verses in the translations chosen at the computer, and tap Show to put it on screen. Nothing reaches the screens before Show, the Bible page at the computer is left as it is while you look, and Next and Prev then go verse by verse.
 
 ## 1.0.0 — 22 December 2026
 
