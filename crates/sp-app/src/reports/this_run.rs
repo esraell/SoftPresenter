@@ -110,8 +110,8 @@ pub fn take(reports: &Path) -> Option<Left> {
     Some(left)
 }
 
-/// A kept report, if it is no longer than one that is sent may be: a longer file isn't one.
-fn read_report(file: &Path) -> Option<Vec<u8>> {
+/// A report that was kept or waits, if it is no longer than one that is sent may be: a longer file isn't one.
+pub fn read_report(file: &Path) -> Option<Vec<u8>> {
     let mut report = Vec::new();
     std::fs::File::open(file).ok()?.take(MAX_SENT as u64 + 1).read_to_end(&mut report).ok()?;
     (report.len() <= MAX_SENT).then_some(report)

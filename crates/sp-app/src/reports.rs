@@ -73,6 +73,11 @@ const KEEP_FROZEN: Duration = Duration::from_secs(15);
 /// computer that freezes time after time sends one in five minutes.
 const EARLY: Duration = Duration::from_secs(5 * 60);
 const QUIT_BUDGET: Duration = Duration::from_secs(2);
+/// How long of those two seconds the last report waits for what is asked of the computer
+/// (`Reporter::computer_known`), once it is on disk; without the answer the next start sends it.
+const QUIT_ASK: Duration = Duration::from_secs(1);
+/// A computer that hasn't said what it is by then is reported without.
+const ASKED_ENOUGH: Duration = Duration::from_secs(60);
 /// How long a choice waits for its save, at the most, so that it is most often on disk before
 /// anything else can happen. A slow disk holds the window no longer than this.
 const KEEP_WAIT: Duration = Duration::from_millis(50);
@@ -951,6 +956,8 @@ struct Reporter {
     session: String,
     scrubber: Scrubber,
     hardware: Option<info::Hardware>,
+    /// The answer to that, while it is being asked on a thread of its own, and since when.
+    asking: Option<(std::sync::mpsc::Receiver<info::Hardware>, Instant)>,
     /// Whether FFmpeg is on this computer, looked for once.
     ffmpeg: Option<bool>,
     sampler: sample::Sampler,
@@ -979,8 +986,12 @@ struct Reporter {
     /// A freeze was noted that is not on disk yet, and one that no report has taken yet.
     freeze_unkept: bool,
     freeze_waits: bool,
-    /// What the last run left was queued, and goes without waiting for the next report.
+    /// Reports of an earlier run wait, and go without waiting for the next report.
     left_waits: bool,
+    /// Some that wait may say little of the computer: made before it had answered.
+    unfilled: bool,
+    /// See what's sent was asked for, and waits for that answer.
+    preview_waits: bool,
     last_report: Option<Instant>,
     last_tick: Option<Instant>,
     last_footprint: Option<Instant>,
@@ -999,6 +1010,7 @@ impl Reporter {
             session: random_hex(),
             scrubber: Scrubber::from_env(),
             hardware: None,
+            asking: None,
             ffmpeg: None,
             sampler: sample::Sampler::new(),
             collector: format::Collector::default(),
@@ -1014,6 +1026,8 @@ impl Reporter {
             freeze_unkept: false,
             freeze_waits: false,
             left_waits: false,
+            unfilled: false,
+            preview_waits: false,
             last_report: None,
             last_tick: None,
             last_footprint: None,
@@ -1120,6 +1134,9 @@ impl Reporter {
             }
             drop(files);
         }
+        if active && first && self.told_before && !queue_files(&queue_folder(&self.shared.folder)).is_empty() {
+            (self.left_waits, self.unfilled) = (true, true);
+        }
         if active && self.alone && !self.begun {
             self.begin_run();
         }
@@ -1128,12 +1145,14 @@ impl Reporter {
             let froze = FROZE.swap(false, Ordering::Relaxed);
             self.freeze_unkept |= froze;
             self.freeze_waits |= froze;
-            self.gather(&mut facts);
+            self.gather(&mut facts, quit);
             if !quit && self.keep_due() {
                 self.keep(&facts);
             }
         }
-        if preview {
+        self.preview_waits |= preview;
+        if self.preview_waits && self.computer_known() {
+            self.preview_waits = false;
             let report = self.running_report(&facts, false);
             let text = serde_json::to_string_pretty(&report).unwrap_or_default();
             let mut state = lock(&self.shared);
@@ -1150,10 +1169,19 @@ impl Reporter {
         if !(quit || due || !crashed.is_empty() || self.left_waits) {
             return;
         }
+        // Asking the computer what it is takes seconds on Windows. No report waits for it in the
+        // memory of a run that may end: at quit it is on disk first, and until then `keep` has it.
+        // The answer wakes the next round.
+        let mut known = self.computer_known();
+        if !known && !quit {
+            return;
+        }
         self.left_waits = false;
         let started = Instant::now();
-        for file in crashed {
-            self.queue_crash(&file, &facts);
+        let queue = queue_folder(&self.shared.folder);
+        let earlier = queue_files(&queue);
+        if known {
+            self.queue_crashes(&crashed, &facts);
         }
         if quit || due {
             self.last_report = Some(Instant::now());
@@ -1164,14 +1192,29 @@ impl Reporter {
             let files = self.shared.files();
             this_run::let_go(&self.shared.folder);
             drop(files);
+            self.unfilled |= !known;
             self.enqueue(report);
             (self.freeze_unkept, self.freeze_waits) = (false, false);
             if !quit {
                 self.keep(&facts);
             }
         }
+        if !known {
+            known = self.computer_answers(QUIT_ASK);
+            if known {
+                self.queue_crashes(&crashed, &facts);
+            }
+        }
+        // Without an answer this run's own report, and a crash's file, wait for the next start, which
+        // has the time to ask. What an earlier run left goes as it is: it has waited once already.
+        let files = if known {
+            self.fill();
+            queue_files(&queue)
+        } else {
+            earlier
+        };
         let budget = if quit { QUIT_BUDGET } else { Duration::from_secs(20) };
-        let result = self.drain(budget.saturating_sub(started.elapsed()));
+        let result = self.drain(files, budget.saturating_sub(started.elapsed()));
         let mut state = lock(&self.shared);
         match result {
             Ok(sent) => {
@@ -1237,19 +1280,19 @@ impl Reporter {
     fn queue_left(&mut self, left: this_run::Left) {
         let kept = left.report.and_then(|body| format::left_behind(&body, left.ended));
         let body = kept.or_else(|| {
-            let hardware = self.hardware.clone().unwrap_or_else(info::Hardware::of_the_build);
+            let hardware = self.hardware();
             let nothing = Facts::default();
             let about = format::About { facts: None, ..self.about(&hardware, None, &nothing) };
             format::fit(format::only_ended(&about, left.ended?))
         });
         if let Some(body) = body {
             self.queue(&body);
-            self.left_waits = true;
+            (self.left_waits, self.unfilled) = (true, true);
         }
     }
 
     /// The readings of this round, into the rows that wait for the next report.
-    fn gather(&mut self, facts: &mut Facts) {
+    fn gather(&mut self, facts: &mut Facts, quit: bool) {
         // A round woken between two readings (the window asked for something) takes none.
         let tick = self.last_tick.is_none_or(|at| at.elapsed() >= TICK - Duration::from_millis(500));
         // Five seconds became half a minute or more: the computer slept, or the app was stopped.
@@ -1258,8 +1301,8 @@ impl Reporter {
         }
         if let Some(file) = facts.video_file.clone() {
             // Not asked just after a freeze: what froze the window may be this very file (on a
-            // network folder that went away), and the freeze is to be on disk first.
-            facts.video_size = if self.freeze_unkept {
+            // network folder that went away), and the freeze is to be on disk first. Nor at quit.
+            facts.video_size = if self.freeze_unkept || quit {
                 self.video_sizes.get(&file).copied().flatten()
             } else {
                 *self.video_sizes.entry(file.clone()).or_insert_with(|| sp_video::video_summary(&file))
@@ -1301,9 +1344,64 @@ impl Reporter {
         }
     }
 
+    /// The computer, as far as it is known yet. Asks nothing.
     fn hardware(&mut self) -> info::Hardware {
         self.ffmpeg.get_or_insert_with(sp_video::ffmpeg_found);
-        self.hardware.get_or_insert_with(info::Hardware::read).clone()
+        self.hardware.clone().unwrap_or_else(info::Hardware::of_the_build)
+    }
+
+    /// Whether the computer has said what it is (`info::Hardware::read`). The first call asks, on a
+    /// thread of its own, as the answer may take seconds; it wakes the reporter.
+    fn computer_known(&mut self) -> bool {
+        if self.hardware.is_none() && self.asking.is_none() {
+            let (answer, asking) = std::sync::mpsc::channel();
+            let shared = self.shared.clone();
+            let ask = move || {
+                let _ = answer.send(info::Hardware::read());
+                // For a round to be taken.
+                lock(&shared).config_changed = true;
+                shared.wake.notify_all();
+            };
+            let _ = std::thread::Builder::new().name("reports computer".to_owned()).spawn(ask);
+            self.asking = Some((asking, Instant::now()));
+        }
+        self.computer_answers(Duration::ZERO)
+    }
+
+    /// The same, with at most `most` waited for the answer.
+    fn computer_answers(&mut self, most: Duration) -> bool {
+        if let Some((asking, since)) = &self.asking {
+            match asking.recv_timeout(most) {
+                Ok(hardware) => self.hardware = Some(hardware),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if since.elapsed() < ASKED_ENOUGH => return false,
+                Err(_) => self.hardware = Some(info::Hardware::of_the_build()),
+            }
+            self.asking = None;
+        }
+        self.hardware.is_some()
+    }
+
+    /// Reports that wait and were made before the computer had said what it is get that now.
+    fn fill(&mut self) {
+        let Some(hardware) = self.hardware.clone().filter(|_| std::mem::take(&mut self.unfilled)) else { return };
+        for file in queue_files(&queue_folder(&self.shared.folder)) {
+            let filled = this_run::read_report(&file).and_then(|body| format::with_computer(&body, &hardware));
+            let Some(filled) = filled else { continue };
+            let _files = self.shared.files();
+            if !self.still() {
+                return;
+            }
+            let part = file.with_extension("part");
+            if std::fs::write(&part, filled).is_ok() {
+                let _ = std::fs::rename(part, file);
+            }
+        }
+    }
+
+    fn queue_crashes(&mut self, files: &[PathBuf], facts: &Facts) {
+        for file in files {
+            self.queue_crash(file, facts);
+        }
     }
 
     /// The report of how the app has been running. `taking` empties the rows (it is being
@@ -1367,12 +1465,12 @@ impl Reporter {
 
     /// Sends what waits, oldest first, within the time given. How many went; an error says why
     /// the first that did not.
-    fn drain(&mut self, budget: Duration) -> Result<usize, String> {
+    fn drain(&mut self, files: Vec<PathBuf>, budget: Duration) -> Result<usize, String> {
         let Some(target) = self.shared.target.clone() else { return Ok(0) };
         let started = Instant::now();
         let mut sent = 0;
         let mut refused = None;
-        for file in queue_files(&queue_folder(&self.shared.folder)).into_iter().take(A_ROUND) {
+        for file in files.into_iter().take(A_ROUND) {
             if self.backoff.is_some_and(|(until, _)| Instant::now() < until) {
                 return if sent > 0 { Ok(sent) } else { Err("waiting to try again".to_owned()) };
             }

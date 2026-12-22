@@ -499,7 +499,7 @@ pub fn base(kind: &'static str, about: &About<'_>) -> Report {
             }),
         },
         cpu: Some(Cpu { model: scrub::hardware_name(&hardware.cpu_model), cores: hardware.cores.min(4096) as u32 }),
-        ram_gb: (hardware.ram_mb > 0).then(|| ((hardware.ram_mb + 512) / 1024).min(65_536) as u32),
+        ram_gb: ram_gb(hardware),
         gpu: about.gpu.map(|gpu| Gpu {
             name: scrub::hardware_name(&gpu.name),
             driver: scrub::hardware_name(&gpu.driver),
@@ -589,14 +589,45 @@ pub fn only_ended(about: &About<'_>, ended: &'static str) -> Report {
     report
 }
 
+/// A report as it is on disk, unpacked. Nothing when it doesn't pass the format's check: the file may
+/// hold anything, so it is looked at before anything in it is changed.
+fn unpacked(body: &[u8]) -> Option<serde_json::Value> {
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(body).take(MAX_RAW as u64 + 1).read_to_end(&mut text).ok()?;
+    let report = serde_json::from_slice(&text).ok()?;
+    check::report(&report).ok().map(|()| report)
+}
+
+/// A report made before the computer had said what it is (it has no version of the system), with
+/// what it said since. Nothing when there is nothing to add.
+pub fn with_computer(body: &[u8], hardware: &Hardware) -> Option<Vec<u8>> {
+    let mut report = unpacked(body)?;
+    if report["os"].get("version").is_some() {
+        return None;
+    }
+    report["os"]["version"] = scrub::hardware_name(&hardware.os_version)?.into();
+    if let Some(cpu) = report.get_mut("cpu")
+        && let Some(model) = scrub::hardware_name(&hardware.cpu_model)
+    {
+        cpu["model"] = model.into();
+    }
+    if let Some(ram) = ram_gb(hardware) {
+        report["ram_gb"] = ram.into();
+    }
+    let text = report.to_string();
+    let body = gzip(text.as_bytes());
+    let fits = text.len() <= MAX_RAW && body.len() <= MAX_SENT;
+    (fits && check::report(&report).is_ok()).then_some(body)
+}
+
+fn ram_gb(hardware: &Hardware) -> Option<u32> {
+    (hardware.ram_mb > 0).then(|| ((hardware.ram_mb + 512) / 1024).min(65_536) as u32)
+}
+
 /// The report the last run kept and never sent, with how it ended (`ended`) as its last event.
 /// Nothing when it can't be read or doesn't pass the format's check.
 pub fn left_behind(body: &[u8], ended: Option<&'static str>) -> Option<Vec<u8>> {
-    let mut text = Vec::new();
-    flate2::read::GzDecoder::new(body).take(MAX_RAW as u64 + 1).read_to_end(&mut text).ok()?;
-    let mut report: serde_json::Value = serde_json::from_slice(&text).ok()?;
-    // Before anything is changed in it: the file may hold anything.
-    check::report(&report).ok()?;
+    let mut report = unpacked(body)?;
     if let Some(ended) = ended {
         let at = report["uptime_s"].as_u64().unwrap_or(0);
         let events = report.as_object_mut()?.entry("events").or_insert_with(|| serde_json::json!([]));

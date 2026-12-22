@@ -66,20 +66,26 @@ file, so the two can't drift apart.
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
   the most), one as a start fails (the same way, before the program ends; not yet on Windows) and one for a crash (at the next start if it could not go), none sooner than a
-  minute after the person was told (in a later run, a crash that waits and the report at quit
+  minute after the person was told (in a later run, a crash or a report that waits and the report at quit
   go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
   to no sooner than five minutes after the last one, and not while reports already wait for the
   network. With no network they wait on disk, 256 KB at the
   most, the oldest going first.
+- **What the computer is** (the system's version, the processor's name, the memory) is asked once in a
+  run, on a thread of its own when the first report needs it, as the answer takes seconds on Windows.
+  At quit a report is written to the queue first and waits at most one of the two seconds for the
+  answer. Without it, that report waits for the next start, which adds those three (`os.version`,
+  `cpu.model`, `ram_gb`) and sends it; if that start ends too before the answer, it goes without them.
 - **A run that ends without quitting.** While reports are on and the person has been told, the
   next report is also kept on disk as it stands, written again once a minute and within fifteen
-  seconds of a freeze (at once for the first), with a few empty files that say how the run
+  seconds of a freeze (at once for the first), with the number the system gave the program (never
+  sent) and a few empty files that say how the run
   stands: still starting, frozen now, a panic in the last minute, quit. The app deletes them as
   it quits; a kept report that the quit left no time to queue stays, and the next start sends it
   with no such event. A start that finds them takes them away and sends that report, with one more event
   that says how the run ended (`ended_…`, below), at once; for a run that had kept no report yet
   it sends one with only that event, the app's version, the system's name and architecture and
-  the number of cores. Each end is sent once at the most. A run that ended so while reports were
+  the number of cores, and what the computer is once it has answered. Each end is sent once at the most. A run that ended so while reports were
   off, or before the person was told, left nothing and is never told of. Turning reports off, or
   asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
   lists the files.)

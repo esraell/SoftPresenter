@@ -2366,6 +2366,24 @@ fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
     assert_eq!(it.ends(), [""; 0], "{}", it.run.context());
 }
 
+/// A run of a few seconds, which on Windows ends before the computer has said what it is: its report
+/// comes by the next start, once, with what the computer is.
+#[test]
+fn a_run_of_a_few_seconds_is_reported_once_by_the_next_start() {
+    let Some(it) = Reporting::new("a_run_of_a_few_seconds_is_reported_once_by_the_next_start", true) else { return };
+    it.start().quit().assert_clean(&it.run);
+    println!("reports sent as the short run quit: {}", it.server.reports().len());
+    let copy = it.start();
+    it.wait("the short run's report comes", || !it.server.reports().is_empty());
+    let first: Value = serde_json::from_str(&it.server.reports()[0]).expect("a report is JSON");
+    assert!(first["os"]["version"].is_string() && first["session"].is_string(), "{first:#}");
+    copy.quit().assert_clean(&it.run);
+    it.start().quit().assert_clean(&it.run);
+    let session = first["session"].as_str().expect("its run's number");
+    assert_eq!(it.server.reports().iter().filter(|text| text.contains(session)).count(), 1, "sent once");
+    assert_eq!(it.ends(), [""; 0], "it quit{}", it.run.context());
+}
+
 /// Killed while it is starting, by the mark its reporter makes before the window is up.
 #[test]
 fn a_run_killed_while_it_starts_is_reported_as_ended_while_starting() {

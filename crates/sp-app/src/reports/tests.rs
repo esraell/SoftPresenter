@@ -1168,11 +1168,15 @@ fn what_waited_is_deleted_at_a_start_with_reports_off_or_unreadable() {
         std::fs::write(root.join("crash-1.json"), "{}").unwrap();
         std::fs::create_dir_all(queue_folder(&root)).unwrap();
         std::fs::write(queue_folder(&root).join("1.json.gz"), "x").unwrap();
+        // A run that ended without quitting, and one that was being taken as that program ended.
+        this_run::begin(&root, true);
+        this_run::keep(&root, b"a report");
+        std::fs::create_dir(root.join("this-run-taken-1")).unwrap();
         let saved = read_saved(&root);
         let mut reporter =
             self::reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, saved.enabled.unwrap(), saved.seen);
         reporter.round(false);
-        assert_eq!(waiting(&root), 0, "{left}");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "only the settings: {left}");
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -1454,11 +1458,16 @@ fn how_a_run_ended_is_told_apart_and_told_once() {
     }
     // A run that quits leaves nothing, or its last report where that wasn't queued.
     this_run::begin(&root, false);
-    this_run::quit(&root);
+    this_run::quit(&root, true);
+    assert!(!this_run::folder(&root).exists());
+    // Nor its report, where reports were turned off just before and it is still there.
+    this_run::begin(&root, false);
+    this_run::keep(&root, b"a report");
+    this_run::quit(&root, false);
     assert!(!this_run::folder(&root).exists());
     this_run::begin(&root, false);
     this_run::keep(&root, b"a report");
-    this_run::quit(&root);
+    this_run::quit(&root, true);
     assert_eq!(this_run::take(&root), Some(this_run::Left { report: Some(b"a report".to_vec()), ended: None }));
     // A run that ended before it kept a report: one with only that, about no session.
     this_run::begin(&root, true);
@@ -1540,7 +1549,7 @@ fn a_freeze_brings_the_next_report_forward_but_many_freezes_do_not_flood() {
     assert_eq!((sent(), waiting(&root)), (1, 0), "none goes within five minutes of the last");
     assert_eq!(reporter.last_kept, written, "nor is it written down again within fifteen seconds");
     // Fifteen seconds later it is written, and five minutes later one report has them all.
-    reporter.last_kept = Instant::now().checked_sub(KEEP_AGAIN);
+    reporter.last_kept = Instant::now().checked_sub(KEEP_FROZEN);
     reporter.round(false);
     let kept = std::fs::read(this_run::folder(&root).join("report.json.gz")).unwrap();
     assert_eq!(codes(&kept).iter().filter(|kind| *kind == "freeze_window").count(), 20);
@@ -1586,12 +1595,18 @@ fn nothing_is_kept_of_a_run_while_reports_are_off_or_before_the_person_is_told()
     freeze(&mut reporter);
     assert!(here.join("frozen").exists() && here.join("report.json.gz").exists());
     // A new number: the kept report had the old one.
-    let old = reporter.saved.install_id.clone();
-    lock(&reporter.shared).new_id_asked = true;
+    let old = reporter.install_id.clone();
+    reset_id(&reporter.shared);
     reporter.round(false);
-    if let Ok(body) = std::fs::read(here.join("report.json.gz")) {
-        assert_ne!(gunzip(&body)["install_id"], json!(old));
-    }
+    assert!(!reporter.begun, "nothing is kept until the old is gone");
+    keep(&reporter.shared);
+    assert!(!here.exists());
+    reporter.round(false);
+    freeze(&mut reporter);
+    let kept = gunzip(&std::fs::read(here.join("report.json.gz")).unwrap());
+    assert_eq!(kept["install_id"], json!(reporter.install_id));
+    assert_ne!(kept["install_id"], json!(old));
+    assert!(here.join("frozen").exists(), "a freeze that goes on is marked on the new one too");
     lock(&reporter.shared).enabled = false;
     reporter.round(false);
     freeze(&mut reporter);
@@ -1633,4 +1648,113 @@ fn a_full_report_left_behind_makes_room_for_how_it_ended() {
     assert_eq!(format::left_behind(b"cut short", Some("ended_unknown")), None);
     let named = format::gzip(br#"{"v": 1, "kind": "report", "song": "Grace"}"#);
     assert_eq!(format::left_behind(&named, None), None);
+}
+
+#[test]
+fn what_is_left_behind_is_looked_at_before_it_is_changed_and_never_read_whole_if_too_long() {
+    let _guard = counting();
+    let root = folder("odd");
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let report = format::running(&about(&hardware, &gpu, &facts), &mut full_collector(40), true);
+    let mut odd = gunzip(&format::fit(report).unwrap());
+    odd["dropped"] = json!([1]);
+    assert_eq!(format::left_behind(&format::gzip(odd.to_string().as_bytes()), Some("ended_unknown")), None);
+    // Longer than any that is sent: it isn't read, and how the run ended is said all the same.
+    this_run::begin(&root, false);
+    this_run::keep(&root, &vec![7; format::MAX_SENT + 1]);
+    // One that was being taken when that program was killed goes too, and is not counted.
+    std::fs::create_dir(root.join("this-run-taken-1")).unwrap();
+    assert_eq!(this_run::take(&root), Some(this_run::Left { report: None, ended: Some("ended_unknown") }));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    done(&root);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A computer that takes seconds to say what it is
+
+/// A reporter told of reports in an earlier run, whose computer answers when the test says so.
+fn asking(url: &str, root: &Path) -> (Reporter, std::sync::mpsc::Sender<info::Hardware>) {
+    let mut reporter = reporter(Some(url), root, true, true);
+    reporter.grace = NOT_BEFORE;
+    reporter.told_before = true;
+    reporter.hardware = None;
+    let (answer, asking) = std::sync::mpsc::channel();
+    reporter.asking = Some((asking, Instant::now()));
+    (reporter, answer)
+}
+
+/// A run of a few seconds on a computer that hasn't answered as the app quits: its report, and a
+/// crash's file, are on disk by then, and go at the next start with what the computer says there.
+#[test]
+fn a_run_shorter_than_the_computers_answer_is_sent_at_the_next_start() {
+    let _guard = counting();
+    let root = folder("short");
+    let (url, got) = serve(vec![201; 4]);
+    let (mut short, _unanswered) = asking(&url, &root);
+    short.round(false);
+    stats::event("test_short");
+    std::fs::write(root.join("crash-1.json"), serde_json::to_string(&CrashRecord::default()).unwrap()).unwrap();
+    let began = Instant::now();
+    short.round(true);
+    assert!(began.elapsed() < QUIT_BUDGET, "a quit is no longer for it");
+    this_run::quit(&root, true);
+    assert!(!this_run::folder(&root).exists(), "the queue has it");
+    assert_eq!((got.lock().unwrap().len(), waiting(&root)), (0, 2));
+    let bare = gunzip(&std::fs::read(&queue_files(&queue_folder(&root))[0]).unwrap());
+    assert!(bare["os"].get("version").is_none() && bare["cpu"].get("model").is_none(), "{bare:#}");
+    // The next start: at once, but for the answer.
+    let (mut next, answer) = asking(&url, &root);
+    next.round(false);
+    assert_eq!(got.lock().unwrap().len(), 0);
+    answer.send(hardware()).unwrap();
+    next.round(false);
+    let sent: Vec<Value> = got.lock().unwrap().iter().map(|sent| gunzip(&sent.body)).collect();
+    assert_eq!((sent.len(), waiting(&root)), (2, 0));
+    let version = scrub::hardware_name(&hardware().os_version).unwrap();
+    for report in &sent {
+        assert_eq!(check::report(report), Ok(()));
+        assert_eq!((&report["os"]["version"], &report["ram_gb"]), (&json!(version), &json!(16)), "{report:#}");
+        assert!(report["cpu"]["model"].as_str().unwrap().starts_with("Intel"));
+    }
+    let report = sent.iter().find(|report| report["kind"] == json!("report")).expect("the short run's report");
+    assert_eq!(report["session"], json!(short.session), "it is about that run");
+    assert!(report["events"].to_string().contains("test_short"));
+    done(&root);
+}
+
+/// Every run is too short: each report goes at the start after its own, without those facts.
+#[test]
+fn runs_that_are_all_too_short_are_still_sent_each_at_the_next() {
+    let _guard = counting();
+    let root = folder("all-short");
+    let (url, got) = serve(vec![201; 4]);
+    let mut sessions = Vec::new();
+    for run in 0..3 {
+        let (mut short, _unanswered) = asking(&url, &root);
+        short.round(false);
+        short.round(true);
+        this_run::quit(&root, true);
+        sessions.push(json!(short.session));
+        let sent: Vec<Value> = got.lock().unwrap().iter().map(|sent| gunzip(&sent.body)["session"].clone()).collect();
+        assert_eq!(sent, sessions[..run], "all but its own");
+        assert_eq!(waiting(&root), 1);
+    }
+    done(&root);
+}
+
+#[test]
+fn only_a_report_that_lacks_the_computer_is_given_it() {
+    let _guard = counting();
+    let (whole, gpu, facts) = (hardware(), gpu(), facts());
+    let report = |hardware: &info::Hardware| {
+        format::fit(format::running(&about(hardware, &gpu, &facts), &mut Collector::default(), true)).unwrap()
+    };
+    assert_eq!(format::with_computer(&report(&whole), &whole), None, "it has it");
+    let bare = info::Hardware { os_version: String::new(), cpu_model: String::new(), ram_mb: 0, ..whole.clone() };
+    assert_eq!(format::with_computer(&report(&bare), &bare), None, "nothing to give");
+    let filled = format::with_computer(&report(&bare), &whole).unwrap();
+    let (mut filled, mut same) = (gunzip(&filled), gunzip(&report(&whole)));
+    (filled["sent_at"], same["sent_at"]) = (json!(0), json!(0));
+    assert_eq!(filled, same, "as if it had been known");
+    assert_eq!(format::with_computer(b"cut short", &whole), None);
 }

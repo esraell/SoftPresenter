@@ -93,11 +93,15 @@ To have an install's reports deleted sooner, open an
 One report every fifteen minutes while the app runs (sooner after a freeze, but not within five
 minutes of the last), one as it quits or fails to start, one after a crash, and, when the app ended
 without quitting, one at the next start with what had not been sent.
-For that last one, the next report is kept on your computer while the app runs, written again about
-once a minute; it is deleted as the app quits (or once the next start has sent it, if quitting left
-no time), and when you turn reports off.
-With no network reports wait on disk (a quarter of a megabyte at the most) and go later. Sending
-never holds up the screens or the window.
+For that last one, a few files are kept on your computer while the app runs: the next report,
+written again about once a minute; empty files that say the app is starting, is frozen, had a crash
+or has quit; and the number your system gave the program while it runs, which is never sent. They are
+deleted as the app quits.
+If the app quits before your computer has said what it is (its system, processor and memory, which
+can take a few seconds on Windows), the report waits on disk and the next start sends it.
+With no network reports wait on disk too (a quarter of a megabyte at the most) and go later.
+Turning reports off, or resetting your anonymous id, deletes all of these. Sending never holds up
+the screens or the window.
 
 ## Reporting a problem or asking for something
 
