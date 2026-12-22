@@ -2019,14 +2019,14 @@ fn reports_turned_off_while_one_is_sent_stay_off_after_a_quit() {
     it.assert_off_at_the_next_start(1);
 }
 
-/// The same, with the app killed as soon as Off is answered.
+/// The same, with the app killed once Off is saved, while the report is still being sent.
 #[test]
 fn reports_turned_off_while_one_is_sent_stay_off_after_a_kill() {
     let Some(it) = Choosing::new("reports_turned_off_while_one_is_sent_stay_off_after_a_kill") else { return };
     let mut copy = it.start_sending();
     copy.ok(&["reports", "off"]);
+    it.wait("the choice is saved", || it.on_disk() == Some(false));
     copy.kill();
-    assert_eq!(it.on_disk(), Some(false), "{}", it.run.context());
     it.assert_off_at_the_next_start(1);
 }
 
@@ -2089,6 +2089,7 @@ fn reports_turned_off_with_no_room_for_a_new_file_stay_off() {
     std::fs::create_dir(it.kept.join("settings.json.part")).expect("a folder in the way");
     copy.ok(&["reports", "off"]);
     copy.quit().assert_clean(&it.run);
+    assert_eq!(it.on_disk(), Some(false), "written over the old choice{}", it.run.context());
     it.assert_off_at_the_next_start(1);
 }
 

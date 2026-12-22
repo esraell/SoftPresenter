@@ -848,6 +848,75 @@ fn off_and_on_within_one_round_deletes_what_waited_and_counts_on() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A new number while what waited under the old one can't be deleted yet: nothing is sent, at quit
+/// either. Once it is gone reports go on, and count from the reset, not from the app's start.
+#[test]
+fn after_a_reset_nothing_old_is_sent_and_the_count_starts_again() {
+    let _guard = counting();
+    let root = folder("reset");
+    let (url, got) = serve(vec![201; 3]);
+    let mut reporter = reporter(Some(&url), &root, true, true);
+    // It has run for a minute.
+    reporter.began = Instant::now().checked_sub(Duration::from_secs(60)).expect("a computer on for a minute");
+    std::thread::sleep(Duration::from_millis(30));
+    let before = stats::reported_ms();
+    assert!(before >= 30);
+    reporter.round(false);
+    let sent = |at: usize| gunzip(&got.lock().unwrap()[at].body);
+    assert!(sent(0)["uptime_s"].as_u64().unwrap() >= 60);
+    std::fs::create_dir_all(queue_folder(&root)).unwrap();
+    std::fs::write(queue_folder(&root).join("1.json.gz"), "made under the old number").unwrap();
+    // A crash's file that can't be deleted: a folder has its name.
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    reset_id(&reporter.shared);
+    assert!(stats::reported_ms() < before + 30, "events count from the reset");
+    reporter.last_report = None;
+    // Not deleted yet, and then not wholly: nothing goes.
+    reporter.round(false);
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).clear);
+    std::fs::create_dir_all(queue_folder(&root)).unwrap();
+    std::fs::write(queue_folder(&root).join("1.json.gz"), "made under the old number").unwrap();
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 1, "nothing goes while something old is there");
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert!(!lock(&reporter.shared).clear && waiting(&root) == 0);
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 2);
+    assert_eq!(sent(1)["install_id"], json!(reporter.install_id));
+    assert_ne!(sent(0)["install_id"], sent(1)["install_id"]);
+    assert_ne!(sent(0)["session"], sent(1)["session"]);
+    assert!(sent(1)["uptime_s"].as_u64().unwrap() < 30, "not the app's start: {}", sent(1)["uptime_s"]);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// No new file can be made: Off is written over the old one, as every version reads it. A file half
+/// written over counts as off.
+#[test]
+fn off_is_written_over_the_old_settings_where_no_new_file_fits() {
+    let root = folder("over");
+    let (path, part) = (root.join("settings.json"), root.join("settings.json.part"));
+    let on = Saved { enabled: Some(true), seen: true, install_id: random_hex() };
+    write_saved(&root, &on).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    std::fs::create_dir(&part).unwrap();
+    let off = Saved { enabled: Some(false), ..on.clone() };
+    write_saved(&root, &off).unwrap();
+    let new = std::fs::read(&path).unwrap();
+    assert_eq!(new.len(), old.len());
+    assert_eq!(serde_json::from_slice::<Saved>(&new).unwrap(), off, "plain JSON, as 1.0.0 reads it");
+    for at in 0..=new.len() {
+        std::fs::write(&path, [&new[..at], &old[at..]].concat()).unwrap();
+        let same = std::fs::read(&path).unwrap() == old;
+        assert!(same || read_saved(&root).enabled == Some(false), "stopped after {at} bytes");
+    }
+    // On isn't written that way: it says that it couldn't be kept.
+    assert!(write_saved(&root, &on).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// A report whose sending was begun is given up when reports go off before it leaves.
 #[test]
 fn a_report_is_given_up_if_reports_go_off_before_it_leaves() {

@@ -48,15 +48,17 @@ file, so the two can't drift apart.
   never sent and is not kept; a region that can't be read counts as one where reports start
   on. A choice the person has made is kept and always wins over either starting point.
 - Turning reports off stops sending at once and deletes the queue. A report on its way is given
-  up unless its last byte has left, and is never tried again. The choice is saved at once and not
+  up unless it has already been handed to the system, and is never tried again. The choice is saved at once and not
   after what is being sent; a quit waits for that save, two seconds at the most. A save that fails
   is tried again every five seconds and as the app quits, and the person is told. On a disk with
-  no room, off is kept all the same. On one that can't be written to at all, the old setting is
+  no room, off is written over the old choice. On one that can't be written to at all, the old setting is
   back at the next start.
 - A choice that is on disk and **can't be read, or was only half written, counts as off**, in every
   region, until the person turns reports on, and what waited is deleted.
-- A new anonymous id deletes the queue and what was gathered, and starts a new `session`, so
-  nothing in later reports matches earlier ones.
+- A new anonymous id deletes the queue and what was gathered, and starts a new `session` and a new
+  count (`uptime_s`, `up_s` and `t` start from 0 again), and nothing is sent until that is deleted.
+  The rest of a report still describes the same computer. Turning reports off and on again does
+  the same, with the id kept.
 - A test copy never sends: one run with `SOFTPRESENTER_QUIET`, with a data folder of its own
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)

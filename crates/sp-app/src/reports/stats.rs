@@ -46,6 +46,21 @@ pub fn since_start_ms() -> u64 {
     START.get().map_or(0, |start| start.elapsed().as_millis() as u64)
 }
 
+/// When what is reported counts from, on that clock: 0, or when reports were last turned off or
+/// given a new number.
+static REPORTED_FROM: AtomicU64 = AtomicU64::new(0);
+
+/// Times in later reports count from now. Only those: the watchdog and the counters measure how long
+/// things take on the clock that never restarts.
+pub fn restart_reported() {
+    REPORTED_FROM.store(since_start_ms(), Relaxed);
+}
+
+/// Milliseconds as a report gives them.
+pub fn reported_ms() -> u64 {
+    since_start_ms().saturating_sub(REPORTED_FROM.load(Relaxed))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Counters
 
@@ -417,7 +432,7 @@ fn note(kind: &'static str, n: Option<f64>, ms: Option<f64>) {
         if events.len() >= EVENTS_KEPT {
             events.remove(0);
         }
-        events.push(Event { t: since_start_ms() as f64 / 1000.0, kind, n, ms });
+        events.push(Event { t: reported_ms() as f64 / 1000.0, kind, n, ms });
     }
 }
 
