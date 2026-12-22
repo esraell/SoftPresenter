@@ -126,7 +126,7 @@ impl crate::App {
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
                 } else {
-                    self.control(el, &request.args)
+                    self.command_from_outside(el, &request.args)
                 };
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.

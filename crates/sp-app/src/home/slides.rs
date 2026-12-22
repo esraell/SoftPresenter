@@ -587,6 +587,7 @@ impl SlideDeck {
                 // Only if the passage was made: a slide kept waiting would go on screen with
                 // the next passage anyone looks up.
                 state.bible.go_live = state.bible.pending.is_some().then_some(slide);
+                state.chosen_here();
             }
             (None, None) => {}
         }
@@ -1217,9 +1218,7 @@ pub fn slide_scroll(
                 // window on the item it has open, and the slides where they are.
                 let by_command = live_now.is_some_and(|(live, _)| state.up_by_command == Some(live.presentation));
                 let item = decks[at].item();
-                if by_command && state.live_menu.is_none() && item.is_some() && item != open {
-                    return;
-                }
+                let beside = by_command && item.is_some() && item != open;
                 if changed
                     && !by_command
                     && let Some(item) = item
@@ -1237,7 +1236,10 @@ pub fn slide_scroll(
                 };
                 let rect = sheet.slide(&places[at], &shapes[at].body, index);
                 let range = egui::Rangef::new(rect.min.y - origin.y, rect.max.y - origin.y);
-                if !search_jump && let Some(to) = follow_offset(viewport.min.y, viewport.height(), range) {
+                if !search_jump
+                    && (!beside || state.live_menu.is_some())
+                    && let Some(to) = follow_offset(viewport.min.y, viewport.height(), range)
+                {
                     ui.scroll_with_delta_animation(vec2(0.0, viewport.min.y - to), ScrollAnimation::none());
                 }
             }
@@ -1318,6 +1320,7 @@ pub fn slide_scroll(
                         && response.hint(t("slides.media.show_hint", "Show it on the screens")).clicked()
                     {
                         state.services.chosen = Some(*item);
+                        state.chosen_here();
                         crate::studio::show_media_item(show, state, *at, commands);
                     }
                 }
@@ -1353,6 +1356,7 @@ pub fn slide_scroll(
                             .clicked()
                     {
                         state.services.chosen = Some(*item);
+                        state.chosen_here();
                         crate::studio::play_media_playlist(state, *id);
                     }
                 }
@@ -2495,6 +2499,7 @@ fn item_bar(
             }
             if name.clicked() && item.is_some() {
                 state.services.chosen = item;
+                state.chosen_here();
             }
             // A right-click on the name opens the bar's menu, as anywhere else on the bar.
             name_response = Some(name);
@@ -2674,6 +2679,7 @@ fn item_bar(
     }
     if response.clicked() && item.is_some() {
         state.services.chosen = item;
+        state.chosen_here();
     }
     response.context_menu(|ui| menu(ui, state));
     if let Some(name) = name_response {
@@ -4127,9 +4133,11 @@ mod tests {
         state.editing = None;
         assert_eq!(state.services.chosen, Some(0), "neither opened Beta");
         // The picture itself: the slide goes on screen and its item becomes the open one.
+        state.show_by_command(1);
         let asked = click(&ctx, &show, &mut state, tile.center() - vec2(0.0, STRIP), &mut time);
         assert!(asked.contains(&Command::GoTo(SlideRef { presentation: 1, slide: 1 })), "{asked:?}");
         assert_eq!(state.services.chosen, Some(1));
+        assert_eq!((state.up_by_command, state.shown_by_command), (None, None), "no longer a command's");
     }
 
     /// One frame at `time`, then what it asked for carried out, as the app does. Returns what it
@@ -4514,9 +4522,9 @@ mod tests {
     fn a_song_a_command_puts_up_leaves_the_open_item_and_the_slides_where_they_are() {
         let (mut show, mut state) = playlist(&[("Alpha", 50), ("Beta", 2)]);
         let (ctx, mut time) = (egui::Context::default(), 0.0);
-        let mut draw = |show: &mut Show, state: &mut HomeState| {
+        let draw = |show: &mut Show, state: &mut HomeState, time: &mut f64| {
             for _ in 0..3 {
-                for command in run(&ctx, show, state, Vec::new(), &mut time) {
+                for command in run(&ctx, show, state, Vec::new(), time) {
                     show.apply(command);
                     if matches!(command, Command::Select(_)) {
                         state.shown_by_command = None;
@@ -4524,13 +4532,32 @@ mod tests {
                 }
             }
         };
-        draw(&mut show, &mut state);
+        draw(&mut show, &mut state, &mut time);
         let first = rect_of(&state, 0, 0);
         for slide in 0..2 {
             state.show_by_command(1);
             show.apply(Command::GoTo(SlideRef { presentation: 1, slide }));
             state.went_up(1, true);
-            draw(&mut show, &mut state);
+            // Every tile is painted in the very next frame, as in the one after it.
+            let painted = [(); 2].map(|()| {
+                time += 0.1;
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                    time: Some(time),
+                    ..RawInput::default()
+                };
+                let output = ctx.run_ui(raw, |ui| {
+                    home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                });
+                let middle = Rect::from_min_max(pos2(first.min.x, 0.0), pos2(first.max.x, 800.0));
+                let shapes =
+                    output.shapes.iter().filter(|shape| middle.contains(shape.shape.visual_bounding_rect().center()));
+                let count = shapes.count();
+                output.drop_without_applying_deltas();
+                count
+            });
+            assert!(painted[0] > 5 && painted[0] == painted[1], "{painted:?}");
+            draw(&mut show, &mut state, &mut time);
             assert_eq!(state.drawn_live, Some(show.live()), "drawn");
             assert_eq!((state.services.chosen, state.live_item, show.selected()), (Some(0), None, 0));
             assert!(state.command_leads(1), "Next still goes on from it");
@@ -4539,13 +4566,13 @@ mod tests {
         // Next at the computer, on in the same song, is still beside the window.
         show.apply(Command::Previous);
         state.went_up(1, false);
-        draw(&mut show, &mut state);
+        draw(&mut show, &mut state, &mut time);
         assert_eq!(state.services.chosen, Some(0));
         // In the window: another song, then Beta again.
         for song in [0, 1] {
             show.apply(Command::GoTo(SlideRef { presentation: song, slide: 0 }));
             state.went_up(song, false);
-            draw(&mut show, &mut state);
+            draw(&mut show, &mut state, &mut time);
             assert_eq!((state.services.chosen, show.selected()), (Some(song), song));
         }
         assert_ne!(rect_of(&state, 0, 0), first, "and its slides come into view");

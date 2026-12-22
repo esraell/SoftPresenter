@@ -11325,11 +11325,18 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
 /// What the window has open and holds unfinished (`SOFTPRESENTER_STATUS_WINDOW`), once its own
 /// frames have settled: it has drawn what is on screen now (kept in view with
 /// `SOFTPRESENTER_HOME_ON_TOP`, as a window covered is not drawn), and said the same for a second.
+/// Only a Mac keeps it in view: elsewhere a window not drawn within five seconds is taken as covered,
+/// and said to be, and only what the commands themselves changed is checked. `drawn` is left out of
+/// what is returned.
 fn settled_window(copy: &Copy<'_>) -> Value {
     let window = || copy.status()["window"].clone();
     let (began, mut since, mut said) = (Instant::now(), Instant::now(), window());
     assert!(!said.is_null(), "a copy started without SOFTPRESENTER_STATUS_WINDOW");
-    while said["drawn"] != true || since.elapsed() < Duration::from_secs(1) {
+    loop {
+        let covered = !cfg!(target_os = "macos") && began.elapsed() > Duration::from_secs(5);
+        if since.elapsed() >= Duration::from_secs(1) && (said["drawn"] == true || covered) {
+            break;
+        }
         assert!(began.elapsed() < Duration::from_secs(20), "the window never settled: {said}{}", copy.run.context());
         std::thread::sleep(Duration::from_millis(100));
         let now = window();
@@ -11337,6 +11344,10 @@ fn settled_window(copy: &Copy<'_>) -> Value {
             (since, said) = (Instant::now(), now);
         }
     }
+    if said["drawn"] != true {
+        eprintln!("the window is covered: what drawing it would change is not checked");
+    }
+    said.as_object_mut().expect("what the window has open").remove("drawn");
     said
 }
 
@@ -11693,6 +11704,41 @@ fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page aims at an item (`go --aim`), or steps on into one (`next --aim`), with another open in
+/// the window: Next at the computer goes on in it, a song or a passage, and never starts the open
+/// item halfway through.
+#[test]
+fn next_at_the_computer_goes_on_in_an_item_a_page_aimed_at() {
+    let Some(run) = Run::new("next_at_the_computer_goes_on_in_an_item_a_page_aimed_at") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["continuous", "on"]);
+    let before = settled_window(&copy);
+    for (sent, item) in [
+        (&[&["go", "--aim", "3", "1"][..]][..], 3),
+        (&[&["go", "--aim", "3"]], 3),
+        (&[&["go", "--aim", "4", "1"]], 4),
+        (&[&["go", "--aim", "4"]], 4),
+        (&[&["go", "--aim", "2", "1"], &["next", "--aim", "2"]], 3),
+        (&[&["go", "--aim", "3", "2"], &["next", "--aim", "3"]], 4),
+    ] {
+        for args in sent {
+            copy.ok(args);
+        }
+        for slide in [1, 2] {
+            if slide == 2 {
+                copy.ok(&["menu", "NextSlide"]);
+            }
+            let live = copy.status()["live"].clone();
+            assert_eq!((&live["item"], &live["slide"]), (&item.into(), &slide.into()), "{sent:?}: {live}");
+            assert_eq!(settled_window(&copy), before, "{sent:?}: the window at slide {slide}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Next after a song a command put on screen: on in that song and, with Continuous on, into the
 /// item after it in the playlist, the window's own open item staying open; after a song of the
 /// library, the window's open item starts. An item opened in the window since is what comes next.
@@ -11753,6 +11799,12 @@ fn next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window() {
     copy.assert_live("Beta", 1);
     copy.ok(&["menu", "NextSlide"]);
     copy.assert_live("Beta", 2);
+    // Nor does it make the song on screen lead: the item opened since is still what Next starts.
+    copy.ok(&["playlist", "go", "Beta", "1"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "--aim", "4"]);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("Alpha", 1);
     copy.quit().assert_clean(&run);
 }
 

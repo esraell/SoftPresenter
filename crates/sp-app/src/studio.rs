@@ -5677,7 +5677,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
             state.services.chosen = Some(index);
             // Opened again, it counts as chosen too: Next goes by it, not by what a command put up.
-            state.shown_by_command = None;
+            state.chosen_here();
             // Delete then takes it (or the items picked with it) out of the playlist.
             state.picking = crate::home::Picking::Items;
             // The slides scroll to it, even if it was the one last scrolled to.
@@ -5702,7 +5702,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Bible(index) => {
             if let Some(Item::Passage(saved)) = state.services.front().items.get(index).cloned() {
                 state.services.chosen = Some(index);
-                state.shown_by_command = None;
+                state.chosen_here();
                 state.bible_open = true;
                 state.bible.open_saved(&saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Page);
             }

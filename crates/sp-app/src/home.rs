@@ -810,13 +810,10 @@ pub struct HomeState {
     /// Give the open macro's name field the keyboard on the next drawing.
     pub macro_name_focus: bool,
     /// Actions to carry out, from a macro that was clicked. The app does them.
-    pub actions_to_run: Vec<sp_model::ShowAction>,
+    pub actions_to_run: Vec<ToRun>,
     /// How far along a chain of slides' actions the waiting actions are: 0 for a macro or a
     /// slide the operator put on screen.
     pub actions_depth: u8,
-    /// They were set going by a command (a page, a button, an assistant or `sp`), not in the
-    /// window: a song they go to isn't chosen there.
-    pub actions_by_command: bool,
     /// The audio tracks, and true when the list has changed and is to be saved.
     pub audio: crate::audio::Library,
     pub audio_changed: bool,
@@ -2406,6 +2403,15 @@ pub fn not_opened(remote: bool, begun: Option<&str>) -> String {
     })
 }
 
+/// An action waiting to be carried out ([`HomeState::actions_to_run`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToRun {
+    pub action: sp_model::ShowAction,
+    /// Set going by a command (a page, a button, an assistant or `sp`), not in the window: a song
+    /// it goes to isn't chosen there.
+    pub by_command: bool,
+}
+
 /// What a command put on screen, the window staying on what it has open
 /// ([`HomeState::shown_by_command`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2801,7 +2807,6 @@ impl Default for HomeState {
             macro_name_focus: false,
             actions_to_run: Vec::new(),
             actions_depth: 0,
-            actions_by_command: false,
             props_live: Vec::new(),
             prop_open: None,
             prop_name_focus: false,
@@ -3033,6 +3038,18 @@ impl HomeState {
     pub fn show_by_command(&mut self, presentation: usize) {
         self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid() });
         self.up_by_command = Some(presentation);
+    }
+
+    /// The operator shows a slide or opens an item in the window: Next, the slide on screen and
+    /// what it does are the window's again, not those of a command before it.
+    pub fn chosen_here(&mut self) {
+        self.shown_by_command = None;
+        self.up_by_command = None;
+    }
+
+    /// Actions to be carried out after those waiting already, set going by a command or not.
+    pub fn run_later(&mut self, actions: impl IntoIterator<Item = sp_model::ShowAction>, by_command: bool) {
+        self.actions_to_run.extend(actions.into_iter().map(|action| ToRun { action, by_command }));
     }
 
     /// The slide on screen is now this one: put there by a command (`by_command`), or some other
@@ -4345,6 +4362,10 @@ pub fn home_ui(
     state.ndi_media_discovery = false;
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
     state.drawn_live = Some(show.live());
+    // Only a click puts a slide on screen from here.
+    if commands.iter().any(|command| matches!(command, Command::GoTo(_) | Command::GoToStep { .. })) {
+        state.chosen_here();
+    }
     // Pictures or videos carried from the media strip and let go where nothing takes them
     // (whatever takes them takes them off the pointer): said in the log, with where, so that a
     // drop that seemed to do nothing can be told from one that went somewhere else.

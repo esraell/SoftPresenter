@@ -179,11 +179,7 @@ impl crate::App {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let title = item.title().to_owned();
         if list == state.services.front_at() {
-            let said = self.go_aimed(at, &[number.to_string()])?.text;
-            if let (Item::Song { .. } | Item::Passage(_), Some(live)) = (item, self.show.live()) {
-                self.with_state(|state| state.show_by_command(live.presentation));
-            }
-            return Ok(said);
+            return Ok(self.go_aimed(at, &[number.to_string()])?.text);
         }
         let (presentation, count) = match item {
             Item::Song { .. } => {

@@ -4830,9 +4830,8 @@ impl App {
             let by_command = set_going_by_command(self.commanding, self.by_itself, theirs);
             let finished = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.finished(now));
             let does = macros::slide_does(slide, &state.macros, self.by_itself, finished);
-            running.home_state.actions_to_run.extend(does);
+            running.home_state.run_later(does, by_command);
             running.home_state.actions_depth = depth;
-            running.home_state.actions_by_command = by_command;
         }
         if any && let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
@@ -7354,7 +7353,6 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         let actions = std::mem::take(&mut running.home_state.actions_to_run);
         let depth = std::mem::take(&mut running.home_state.actions_depth);
-        let by_command = std::mem::take(&mut running.home_state.actions_by_command);
         // Two slides whose actions go to each other's songs would send the show back and forth
         // for ever; a chain of slides' actions stops after a few steps.
         if actions.is_empty() {
@@ -7366,10 +7364,11 @@ impl App {
             return;
         }
         self.action_depth = Some(depth);
-        let commanding = std::mem::replace(&mut self.commanding, by_command);
+        let commanding = self.commanding;
         // Each action is done in its turn, so a later one sees what an earlier one did:
         // Clear All, then Show Prop, leaves the prop on screen.
-        for action in actions {
+        for home::ToRun { action, by_command } in actions {
+            self.commanding = by_command;
             let Some(running) = self.running.as_mut() else { break };
             match action_commands(&self.show, &running.home_state, &action) {
                 // Started in the window, it chooses the song it goes to there.
@@ -7534,13 +7533,14 @@ impl App {
                 let beside = aim.is_none() && self.goes_on_beside_the_window(&stops);
                 let before = self.show.live();
                 let started = self.start_item_as(item, last, aim.is_none() && !beside);
-                // A page's own item leads nothing here: the page aims each step itself. (A picture
-                // started leaves the song on screen, and what leads, as they are.)
+                // An item a page aims at leads Next at the computer too, as what any command puts
+                // up does: it is never left halfway. (A picture started leaves the song on screen,
+                // and what leads, as they are.)
                 let live = self.show.live();
                 let went_up = stops.get(item).is_some_and(|stop| stop.went_up(before, live));
                 if let Some(running) = self.running.as_mut().filter(|_| went_up) {
                     running.home_state.shown_by_command = None;
-                    if let Some(live) = live.filter(|_| beside) {
+                    if let Some(live) = live.filter(|_| beside || aim.is_some()) {
                         running.home_state.show_by_command(live.presentation);
                     }
                 }
@@ -7779,6 +7779,7 @@ impl App {
                     } else if listed == running::Listed::Library {
                         running.home_state.show_from_item(None);
                     }
+                    running.home_state.chosen_here();
                 }
                 self.apply(vec![picked_command.unwrap_or(command)]);
             }
@@ -7857,7 +7858,7 @@ impl App {
         }
         self.keep_removed();
         self.history.by = by;
-        let reply = self.control(el, args);
+        let reply = self.command_from_outside(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         self.history.by = By::Computer;
@@ -17181,7 +17182,7 @@ impl ApplicationHandler<AppEvent> for App {
                     .filter(|m| m.on_startup)
                     .flat_map(|m| m.actions.iter().cloned())
                     .collect();
-                running.home_state.actions_to_run.extend(startup);
+                running.home_state.run_later(startup, false);
                 // A display asked for on the command line takes the first screen, this run only.
                 if let Some(index) = self.options.output_display
                     && let Some(display) = display_list(el.available_monitors(), el.primary_monitor())
@@ -22272,6 +22273,19 @@ mod tests {
         keyboard.state.bible.slots.map(|slots| slots[keyboard.state.bible.showing])
     }
 
+    /// A macro clicked and a command's slide wait together: each action keeps whose it is.
+    #[test]
+    fn actions_waiting_together_keep_who_set_them_going() {
+        let mut state = home::HomeState::default();
+        let song = |key: &str| sp_model::ShowAction::Song { key: key.to_owned() };
+        state.run_later([song("clicked")], false);
+        state.run_later([song("sent"), song("sent after")], true);
+        state.run_later([song("clicked again")], false);
+        let whose: Vec<bool> = state.actions_to_run.iter().map(|waiting| waiting.by_command).collect();
+        assert_eq!(whose, [false, true, true, false]);
+        assert_eq!(state.actions_to_run[1].action, song("sent"));
+    }
+
     /// `group` with no song named, as `first` and `last`: a command's song, cleared too, until a
     /// song is chosen or an item opened in the window, were it the one open already.
     #[test]
@@ -22298,6 +22312,7 @@ mod tests {
                 studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut Vec::new(), ask);
                 assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "opened again");
                 assert!(!keyboard.state.command_leads(1));
+                assert_eq!(keyboard.state.up_by_command, None, "a timed slide's macro is the operator's");
             }
         }
     }
