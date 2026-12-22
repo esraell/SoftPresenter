@@ -139,6 +139,8 @@ struct State {
     by_person: bool,
     /// What waits to be sent is to be deleted, and hasn't been yet.
     clear: bool,
+    /// The last try to delete it failed.
+    undeleted: bool,
     /// Goes up when reports are turned off and when the number is reset: what was gathered before
     /// is never kept or sent after, even when reports are on again by the reporter's next round.
     epoch: u64,
@@ -388,6 +390,8 @@ pub struct Standing {
     pub last_error: Option<String>,
     /// The last change (on, off, a new number) couldn't be kept on disk yet: it is tried again.
     pub unsaved: bool,
+    /// What waited before an Off or a new number couldn't be deleted yet: nothing is sent until it is.
+    pub undeleted: bool,
 }
 
 /// How reporting stands; nothing where there is no reporter (or it holds the lock this moment).
@@ -403,6 +407,7 @@ pub fn standing() -> Option<Standing> {
         sent: state.sent,
         last_error: state.last_error.clone(),
         unsaved: state.unsaved,
+        undeleted: state.undeleted,
     })
 }
 
@@ -538,6 +543,8 @@ fn keep(shared: &Shared) -> u64 {
     if deleted && state.epoch == epoch {
         state.clear = false;
     }
+    let stuck = !deleted && !state.undeleted;
+    state.undeleted = !deleted;
     let unsaved = written.is_err() && state.by_person;
     let first = unsaved && !state.unsaved;
     state.unsaved = unsaved;
@@ -549,6 +556,10 @@ fn keep(shared: &Shared) -> u64 {
     shared.wake.notify_all();
     if first {
         UNSAVED.store(true, Ordering::Relaxed);
+    }
+    if stuck {
+        let line = "what waited to be sent couldn't be deleted, and is tried again: nothing is sent until it is";
+        crate::applog::event("reports", line);
     }
     if let (true, Err(error)) = (first, written) {
         crate::applog::event("reports", &format!("the choice couldn't be saved, and is tried again: {error}"));
@@ -648,6 +659,9 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             text.push(' ');
             text.push_str(ui::unsaved_words());
         }
+        if standing.undeleted {
+            text.push_str(" What waited to be sent couldn't be deleted yet: nothing is sent until it is.");
+        }
         let data = serde_json::json!({
             "on": standing.enabled,
             "starts_on": standing.starts_on,
@@ -656,6 +670,7 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             "anonymous_id": standing.install_id,
             "sent": standing.sent,
             "saved": !standing.unsaved,
+            "deleted": !standing.undeleted,
         });
         Reply::with(text, data)
     };

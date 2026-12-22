@@ -900,18 +900,42 @@ fn a_new_number_is_kept_only_once_what_waited_is_deleted() {
     let root = folder("reset-then-end");
     let old = random_hex();
     write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: old.clone() }).unwrap();
-    let reporter = reporter(None, &root, true, true);
+    let (url, got) = serve(vec![201; 2]);
+    let mut reporter = self::reporter(Some(&url), &root, true, true);
     // A folder with a crash's name: it can't be deleted as a file.
     std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
     let _ = unsaved_since();
     reset_id(&reporter.shared);
     keep(&reporter.shared);
-    assert!(lock(&reporter.shared).unsaved && unsaved_since(), "said");
-    assert_eq!(read_saved(&root).install_id, old, "the next start has the old number with its reports");
+    {
+        let state = lock(&reporter.shared);
+        assert!(state.unsaved && state.undeleted && unsaved_since(), "said");
+        assert_ne!(state.install_id, old);
+    }
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 0, "nothing under either number until it is gone");
+    // The app ends, and starts again: with the old number, never the new one beside old reports.
+    let saved = read_saved(&root);
+    assert_eq!((saved.install_id.as_str(), saved.enabled), (old.as_str(), Some(true)));
+    let mut next = Reporter::new(
+        Arc::new(Shared::new(
+            State { enabled: true, chosen: saved.enabled, seen: true, install_id: old.clone(), ..State::default() },
+            Some(Target { url: url.clone(), local: true }),
+            root.clone(),
+        )),
+        saved,
+    );
+    next.hardware = Some(hardware());
+    next.round(true);
+    assert!(!got.lock().unwrap().is_empty());
+    for sent in got.lock().unwrap().iter() {
+        assert_eq!(gunzip(&sent.body)["install_id"], json!(old));
+    }
     std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
     keep(&reporter.shared);
     assert_eq!(read_saved(&root).install_id, lock(&reporter.shared).install_id);
-    assert!(!lock(&reporter.shared).unsaved);
+    assert!(!lock(&reporter.shared).unsaved && !lock(&reporter.shared).undeleted);
+    ACTIVE.store(false, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(root);
 }
 
