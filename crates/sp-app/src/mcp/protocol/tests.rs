@@ -260,7 +260,8 @@ impl tools::App for FakeApp {
             ("go", _) => Reply::done("On screen: River Song, slide 1 of 3 (Verse 1)."),
             ("playlists", "--rev") => Reply::with(
                 "  1. Sunday\n  2. Friday",
-                json!({"names": ["Sunday", "Friday"], "rev": "0123456789abcdef"}),
+                json!({"names": ["Sunday", "Friday"], "rev": "0123456789abcdef",
+                    "playlists": [{"name": "Sunday", "rev": "aaaa000011112222"}, {"name": "Friday", "rev": "bbbb000011112222"}]}),
             ),
             ("playlists", _) => Reply::with("  1. Sunday\n  2. Friday", json!(["Sunday", "Friday"])),
             ("playlist", "1") | ("playlist", "Sunday") | ("playlist", "") => Reply::with(
@@ -812,7 +813,8 @@ fn with_the_screens_switch_off_nothing_is_asked_and_the_app_says_how_to_allow_it
 #[test]
 fn removing_asks_too_but_needs_no_screens_switch() {
     let remove = |id: u64, extra: Value| {
-        let mut params = json!({"name": "remove_from_playlist", "arguments": {"playlist": "Sunday", "item": "1"}});
+        let mut params = json!({"name": "remove_from_playlist",
+            "arguments": {"playlist": "Sunday", "item": "1", "items_rev": "aaaa000011112222"}});
         if let Value::Object(extra) = extra {
             for (key, value) in extra {
                 params[key] = value;
@@ -842,7 +844,7 @@ fn a_tool_that_asks_first_carries_the_windows_token_onto_what_it_does() {
     const TOKEN: &str = "tok-123_abc";
     for (name, arguments, first) in [
         ("set_screen", json!({"screen": "HDMI", "off": true, "confirm": TOKEN}), "screen"),
-        ("remove_from_playlist", json!({"playlist": "Sunday", "item": "1", "confirm": TOKEN}), "playlist"),
+        ("remove_from_playlist", json!({"playlist": "Sunday", "item": ITEM_UID, "confirm": TOKEN}), "playlist"),
     ] {
         let call = |id, state: Option<&str>| {
             let mut params = json!({"name": name, "arguments": arguments});
@@ -1253,6 +1255,44 @@ fn a_playlist_number_without_its_rev_is_refused_for_a_change() {
     }
     let read = called("read_playlist", json!({"playlist": "1"}));
     assert_eq!(read["isError"], false, "{read}");
+}
+
+/// An item's number with no revision of the playlist it was read at, or an old one, is refused by
+/// the tools and by run_command alike, and nobody is asked; with it, or by uid, the person is.
+#[test]
+fn an_items_number_needs_the_playlists_items_rev() {
+    let asked = |name: &str, arguments: Value| {
+        let mut server = Server::new(FakeApp::new(on()));
+        let mut script =
+            Script::new(&[modern(1, "tools/call", json!({"name": name, "arguments": arguments}), elicits())]);
+        server.run(&mut script);
+        script.written[0]["result"].clone()
+    };
+    for name in ["remove_from_playlist", "show_playlist_item"] {
+        let bare = asked(name, json!({"playlist": "Sunday", "item": "1"}));
+        assert_eq!(
+            (&bare["isError"], &bare["structuredContent"]["code"]),
+            (&json!(true), &json!("bad_request")),
+            "{bare}"
+        );
+        assert!(bare.to_string().contains("items_rev"), "{bare}");
+        let old = asked(name, json!({"playlist": "Sunday", "item": "1", "items_rev": "0000000000000000"}));
+        assert_eq!((&old["isError"], &old["structuredContent"]["code"]), (&json!(true), &json!("changed")), "{old}");
+        for good in [
+            json!({"playlist": "Sunday", "item": "1", "items_rev": "aaaa000011112222"}),
+            json!({"playlist": "Sunday", "item": ITEM_UID}),
+            json!({"playlist": "Sunday", "item": "River Song"}),
+        ] {
+            assert_eq!(asked(name, good.clone())["resultType"], "input_required", "{name}: {good}");
+        }
+    }
+    let words = json!(["playlist", "remove", "1", "from", "Sunday"]);
+    let bare = asked("run_command", json!({"words": words}));
+    assert_eq!(bare["structuredContent"]["code"], "bad_request", "{bare}");
+    let good = asked("run_command", json!({"words": words, "items_rev": "aaaa000011112222"}));
+    assert_eq!(good["resultType"], "input_required", "{good}");
+    let read = asked("read_playlist", json!({"playlist": "Sunday"}));
+    assert_eq!(read["structuredContent"]["items_rev"], "aaaa000011112222", "{read}");
 }
 
 #[test]

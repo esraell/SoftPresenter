@@ -4200,6 +4200,77 @@ fn a_closed_assistants_session_ends() {
     copy.quit();
 }
 
+/// An assistant's change to an item of a playlist by its number needs the revision the playlist
+/// was read at, for every command that takes one; once the playlist has changed it is refused. By
+/// the item's uid it goes on, wherever the item went, and `sp`'s number is taken as it was.
+#[test]
+fn an_assistants_item_number_needs_the_playlist_as_it_was_read() {
+    let Some(run) = Run::new("an_assistants_item_number_needs_the_playlist_as_it_was_read") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["playlist", "new", "Evening"]);
+    for header in ["One", "Two", "Three", "Four"] {
+        copy.ok(&["playlist", "header", header, "in", "Evening"]);
+    }
+    copy.ok(&["playlist", "placeholder", "Sermon", "in", "Evening"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let titles = || -> Vec<String> {
+        let read = copy.ok(&["playlist", "Evening"]);
+        let items = read.data().as_array().cloned().unwrap_or_default();
+        items.iter().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let rev = || -> String {
+        let read = copy.ok(&["playlists", "--rev"]);
+        let lists = read.data()["playlists"].as_array().cloned().unwrap_or_default();
+        let evening = lists.iter().find(|one| one["name"] == "Evening").expect("Evening");
+        evening["rev"].as_str().expect("its rev").to_owned()
+    };
+    let sent = |words: &[&str], items_rev: Option<&str>| {
+        std::thread::sleep(Duration::from_millis(250));
+        let mut mcp = json!({"tool": "run_command", "asked": true, "session": token});
+        if let Some(rev) = items_rev {
+            mcp["items_rev"] = json!(rev);
+        }
+        copy.raw(&json!({"v": 3, "id": "i", "args": words, "mcp": mcp}))
+    };
+    let before = titles();
+    for words in [
+        &["playlist", "remove", "2", "from", "Evening"][..],
+        &["playlist", "remove", "+2", "from", "Evening"],
+        &["playlist", "remove", "1,3", "FROM", "Evening"],
+        &["playlist", "remove", "1", "3", "from", "Evening"],
+        &["playlist", "remove", "2-3", "from", "Evening"],
+        &["playlist", "move", "2", "to", "1", "in", "Evening"],
+        &["playlist", "fill", "5", "with", "media", "1", "in", "Evening"],
+        &["playlist", "item", "2", "show-with", "usual", "in", "Evening"],
+        &["playlist", "go", "2", "in", "Evening"],
+        &["go", "--aim", "2"],
+        &["next", "--aim", "2"],
+    ] {
+        let bare = sent(words, None);
+        assert_eq!((&bare["ok"], &bare["code"]), (&json!(false), &json!("bad_request")), "{words:?}: {bare}");
+        assert!(bare["text"].as_str().is_some_and(|text| text.contains("items_rev")), "{words:?}: {bare}");
+    }
+    assert_eq!(titles(), before, "nothing changed");
+    let read_at = rev();
+    let moved = sent(&["playlist", "move", "2", "to", "1", "in", "Evening"], Some(&read_at));
+    assert_eq!(moved["ok"], true, "{moved}{}", run.context());
+    assert_eq!(titles()[..2], ["Two", "One"]);
+    // The playlist is not as it was read: number 2 is another item now.
+    let late = sent(&["playlist", "move", "2", "to", "4", "in", "Evening"], Some(&read_at));
+    assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{late}");
+    // By its uid, and by its title, with no revision.
+    let items = copy.ok(&["playlist", "Evening"]).data().as_array().cloned().unwrap_or_default();
+    let uid = items[1]["uid"].as_str().expect("a uid").to_owned();
+    assert_eq!(sent(&["playlist", "move", &uid, "to", "1", "in", "Evening"], None)["ok"], true);
+    assert_eq!(sent(&["playlist", "move", "Three", "to", "1", "in", "Evening"], None)["ok"], true);
+    assert_eq!(titles()[..3], ["Three", "One", "Two"]);
+    // At the computer, a number is what the person sees.
+    copy.ok(&["playlist", "remove", "1", "from", "Evening"]);
+    assert_eq!(titles()[0], "One");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

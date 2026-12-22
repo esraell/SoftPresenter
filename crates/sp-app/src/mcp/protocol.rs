@@ -476,6 +476,7 @@ impl<A: App> Server<A> {
             Err(problem) => return Some(Ok(Answer::failed(problem).result())),
         };
         let _confirm = tools::confirming(confirm);
+        let _items_rev = tools::as_read_at(&arguments);
         // A retry carrying an answer is part of the call already counted.
         // Every call counts, an answer's too, so questions can't be made without end.
         if let Err(wait) = self.within_limit() {
@@ -534,7 +535,11 @@ impl<A: App> Server<A> {
         }
         match tools::route(words) {
             tools::Route::Now(words) => Some(tools::run_now(tool, &words, &self.app).result()),
-            tools::Route::Ask(delegate, delegated) => {
+            tools::Route::Ask(delegate, mut delegated) => {
+                // The tool that names an item checks its number as its own call does.
+                if let Some(rev) = arguments.get("items_rev").filter(|_| delegated.contains_key("item")) {
+                    delegated.insert("items_rev".to_owned(), rev.clone());
+                }
                 let _via = tools::via(tool.name);
                 self.ask_first(id, delegate, &delegated, params, context, wire)
             }

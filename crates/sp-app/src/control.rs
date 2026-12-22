@@ -366,6 +366,10 @@ pub struct McpCall {
     /// (`mcp::confirm`). Good once, for that session and those words. Never logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// The revision of the playlist whose item the command names, as `read_playlist` gave it
+    /// (`items_rev`): the command is refused as `changed` when the playlist is at another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_rev: Option<String>,
 }
 
 /// Shown without its session's token or a confirmation's, wherever it is printed.
@@ -381,6 +385,7 @@ impl std::fmt::Debug for McpCall {
             .field("session", &self.session.as_ref().map(|_| "…"))
             .field("refusal", &self.refusal)
             .field("confirm", &self.confirm.as_ref().map(|_| "…"))
+            .field("items_rev", &self.items_rev)
             .finish()
     }
 }
@@ -3132,6 +3137,13 @@ pub(crate) fn names_a_place(names: &[String], typed: &str) -> bool {
 
 /// Why an assistant's playlist number is refused when it comes without the order it was read in.
 pub(crate) const PLACE_WITHOUT_REV: &str = "A playlist's number changes when the playlists are reordered, so a number alone may be another playlist now. Give the playlist's name, or give the rev that list_playlists gives together with the number (in run_command's words: --rev REV, last).";
+
+/// Why an assistant's item number is refused when it comes without the revision of the playlist it
+/// was read in.
+pub(crate) const ITEM_PLACE_WITHOUT_REV: &str = "An item's number changes when its playlist does, so a number alone may be another item now. Give the item's uid from read_playlist, or give items_rev, which read_playlist gives too, together with the number.";
+
+/// Why an assistant's change to an item is refused when its playlist is not as it was read.
+pub(crate) const ITEMS_MOVED: &str = "The playlist has changed since that items_rev was read, so nothing was done. Read it again with read_playlist, then try once more.";
 
 pub(crate) fn check_playlist_order(given: &str, current: &str) -> Result<(), String> {
     if given == current {

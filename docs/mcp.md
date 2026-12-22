@@ -355,6 +355,14 @@ sent by `run_command`, whose words take the order last (`--rev REV`; its `cmd` a
 takes the name). A name needs none, nor does `read_playlist`, whose answer says which playlist it
 read. `sp` and the phone page are as they were.
 
+An item's number changes with its playlist in the same way. A change to an item (showing it,
+taking it out, moving it, filling a placeholder, its theme version) names it by its `uid` from
+`read_playlist`, or by its title. By its number it needs `items_rev`, the playlist's revision, which
+`read_playlist` gives: `remove_from_playlist`, `show_playlist_item` and `run_command` take it, in
+every form. A number alone is `bad_request`, and an `items_rev` the playlist is no longer at is
+`changed`; `describe_command` says so for each command (`numbers`). The place something is put at
+(`at 3`, `move … to 1`) needs none: it names no item.
+
 Songs, items and messages are found by name as `sp` finds them (in part, any case; a name that
 fits several is never guessed), and better by the ids the lists give. Before asking, the server
 finds exactly what will happen (the song's id, the playlist item's own id, the slide on screen

@@ -64,7 +64,7 @@ pub(crate) fn split_line(line: &str) -> Result<Vec<String>, String> {
 
 /// The keys `run_command` takes: the command as `words`, as one line (`command`), or in the
 /// structured form, `cmd` (or `id`) with `params`; and `dry_run`.
-const KEYS: [&str; 6] = ["words", "command", "cmd", "id", "params", "dry_run"];
+const KEYS: [&str; 7] = ["words", "command", "cmd", "id", "params", "dry_run", "items_rev"];
 
 /// The command `run_command` was given, as its words: `words`, `command` (one line), or `cmd`
 /// (`id` the same) with `params`, the structured form, exactly one of them. The structured form
@@ -73,12 +73,15 @@ const KEYS: [&str; 6] = ["words", "command", "cmd", "id", "params", "dry_run"];
 pub fn command_words(args: &Args) -> Result<Vec<String>, String> {
     if let Some(key) = args.keys().find(|key| !KEYS.contains(&key.as_str())) {
         return Err(bad(format!(
-            "run_command takes words, command, or cmd and params (and dry_run), not {}.",
+            "run_command takes words, command, or cmd and params (and dry_run, items_rev), not {}.",
             quoted_name(key, 40)
         )));
     }
     if args.get("dry_run").is_some_and(|value| !value.is_null() && !value.is_boolean()) {
         return Err(bad("dry_run is true or false.".to_owned()));
+    }
+    if args.get("items_rev").is_some_and(|value| !value.is_null() && !value.is_string()) {
+        return Err(bad("items_rev is the word read_playlist gave.".to_owned()));
     }
     let given: Vec<&str> =
         KEYS[..4].iter().copied().filter(|key| args.get(*key).is_some_and(|value| !value.is_null())).collect();
@@ -762,6 +765,11 @@ pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result
     facts["undo_says"] = json!(undo_words(spec.undo));
     facts["who_may"] = json!(who_may_words(spec.reach));
     facts["assistants"] = assistants;
+    // How a change's playlist or item is named so that it is the one read.
+    let numbers = numbers_words(spec);
+    if let Some(numbers) = &numbers {
+        facts["numbers"] = json!(numbers);
+    }
     let params: Vec<String> = spec.params.iter().map(param_words).collect();
     let text = [
         format!("{}: {}", spec.id, spec.summary.en),
@@ -773,13 +781,65 @@ pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result
         format!("Who may: {}", who_may_words(spec.reach)),
         says,
     ]
+    .into_iter()
+    .chain(numbers.map(|numbers| format!("Numbers: {numbers}")))
+    .collect::<Vec<_>>()
     .join("\n");
     Ok(Answer::with(text, facts))
+}
+
+/// What a number needs in a change that names a playlist or an item of one, as the app refuses it
+/// without (`App::refused_place`); `None` for a row it asks nothing of.
+fn numbers_words(spec: &Spec) -> Option<String> {
+    use crate::commands::catalog::{Access, Kind as Of};
+    use crate::commands::playlists::item_named;
+    if spec.access == Access::Read {
+        return None;
+    }
+    let of_playlist = spec
+        .params
+        .iter()
+        .any(|param| matches!(crate::control::dry::bare(param), Param::Name { of: Of::Playlist, .. }));
+    let of_item = spec.examples.iter().any(|example| {
+        let words = split_line(example).unwrap_or_default();
+        crate::commands::resolve::resolve(&words).and_then(|parsed| item_named(&parsed)).is_some()
+    });
+    let item = "name the item by its uid from read_playlist; a number needs items_rev, which read_playlist gives.";
+    let playlist =
+        "Name the playlist by its name; a number needs --rev REV as the last words, REV from list_playlists.";
+    match (of_item, of_playlist) {
+        (true, true) => Some(format!("{playlist} And {item}")),
+        (true, false) => Some(format!("Name{}", item.trim_start_matches("name"))),
+        (false, true) => Some(playlist.to_owned()),
+        (false, false) => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every row that changes something and takes an item of a playlist is one whose item number is
+    /// held to its playlist's revision (`item_named`), so a new one can't be left out.
+    #[test]
+    fn every_change_to_a_playlists_item_is_known() {
+        use crate::commands::catalog::{Access, Kind as Of};
+        let mut seen = Vec::new();
+        for spec in CATALOG.iter().filter(|spec| spec.access != Access::Read) {
+            let takes_item = spec.params.iter().any(|param| match crate::control::dry::bare(param) {
+                Param::Name { of: Of::Item, .. } => true,
+                Param::Number { key, .. } => *key == "item",
+                _ => false,
+            });
+            if takes_item {
+                assert!(numbers_words(spec).is_some_and(|said| said.contains("items_rev")), "{}", spec.id);
+                seen.push(spec.id);
+            }
+        }
+        for id in ["playlist.go", "playlist.remove", "playlist.move", "playlist.fill", "playlist.item-show-with"] {
+            assert!(seen.contains(&id), "{id}: {seen:?}");
+        }
+    }
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| (*word).to_owned()).collect()

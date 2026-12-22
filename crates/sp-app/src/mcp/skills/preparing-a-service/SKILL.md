@@ -39,6 +39,8 @@ finished, tell the operator to open the item the service begins with.)
    - `{"media": "Countdown.mp4"}` for a picture or video already in the media bin
      (`list_media` lists them).
    - `{"placeholder": "Sermon slides"}` keeps a place for something that comes later.
+   To take out, move or show an item later, name it by its **uid** from `read_playlist`. Its
+   number changes when the playlist does, and is taken only with the `items_rev` read with it.
 5. **Check it.** `read_playlist` and read it back to the person in a short list. Point out
    anything missing (a song you couldn't find, a reading not yet chosen).
 

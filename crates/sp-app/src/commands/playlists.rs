@@ -715,6 +715,63 @@ fn delete(desk: &impl Desk, words: &[String]) -> Result<Change, String> {
     Ok(Change::Delete { at, name: title })
 }
 
+/// The words by which a command names items of a playlist, the playlist it names (`None`: the one
+/// in front), and the playlist's rev sent with an `--aim`.
+pub(crate) struct ItemNamed {
+    pub item: Vec<String>,
+    pub playlist: Option<String>,
+    pub rev: Option<String>,
+}
+
+/// How a command that acts on an item of a playlist names it, read with the splits its handler
+/// makes; `None` for any other row (or a shape its handler refuses).
+pub(crate) fn item_named(parsed: &Parsed) -> Option<ItemNamed> {
+    let words = parsed.words.get(2..).unwrap_or_default();
+    let (item, playlist) = match parsed.spec.id {
+        "playlist.remove" => {
+            let (item, list) = split_at_word(words, "from");
+            (item.to_vec(), list)
+        }
+        "playlist.move" | "playlist.move-in-list" => {
+            let (head, list) = split_at_word(words, "in");
+            let (item, to) = split_at_word(head, "to");
+            to?;
+            (item.to_vec(), list)
+        }
+        "playlist.fill" => {
+            let (head, list) = split_at_word(words, "in");
+            (split_at_word(head, "with").0.to_vec(), list)
+        }
+        "playlist.item-show-with" => {
+            let words: Vec<String> = words.iter().filter(|word| *word != "--keep").cloned().collect();
+            let (head, list) = crate::versions::split_at(&words, "in");
+            (crate::versions::split_at(head, "show-with").0.to_vec(), list.map(|words| words.join(" ")))
+        }
+        "playlist.go" => {
+            let (item, _, list) = crate::show_cli::playlist_go_words(words).ok()?;
+            (vec![item], list)
+        }
+        "go.aim" | "next.aim" | "previous.aim" => {
+            let aim = crate::control::aim_words(parsed.words.get(1..)?).ok()?.1?;
+            return Some(ItemNamed { item: vec![aim.item], playlist: None, rev: aim.rev });
+        }
+        _ => return None,
+    };
+    Some(ItemNamed { item, playlist, rev: None })
+}
+
+/// Whether the words name any item by its place, as [`items`] and [`item_in`] read them: a number
+/// that is no item's own title, or one or a range among several.
+pub(crate) fn named_by_place(titles: &[String], item: &[String]) -> bool {
+    use super::ids::Pick;
+    if crate::control::names_a_place(titles, &item.join(" ")) {
+        return true;
+    }
+    super::ids::picks(item)
+        .filter(|picks| super::ids::names_several(picks))
+        .is_some_and(|picks| picks.iter().any(|pick| matches!(pick, Pick::Number(_) | Pick::Range(..))))
+}
+
 /// The places of the items the words name in a playlist: several (`1,3,5`, `2-4`, `#ID`s),
 /// each found before anything changes, so one that isn't there refuses them all; or one, by its
 /// number, title or id, as [`item_in`] finds it. In the playlist's order, each once.

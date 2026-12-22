@@ -359,7 +359,7 @@ impl crate::App {
                     let answer = match decided {
                         Ok((kind, asks_first)) => {
                             let refused = self
-                                .refused_place(kind, &request.args)
+                                .refused_place(kind, &request.args, call.items_rev.as_deref())
                                 .or_else(|| self.refused_by_if_rev(request.if_rev.as_ref(), reader))
                                 .or_else(|| {
                                     let refused =
@@ -421,11 +421,11 @@ impl crate::App {
         {
             self.assistant_heard(who);
         }
-        // A playlist named by its place, with nothing that says which order it was read in.
+        // A playlist or an item of one named by its place, with nothing that says as of when.
         if let Ok(kind) = &decided
-            && let Some(refused) = self.refused_place(*kind, &request.args)
+            && let Some(refused) = self.refused_place(*kind, &request.args, call.items_rev.as_deref())
         {
-            crate::applog::event("mcp", &format!("{tool}: not done (a playlist's number without its rev)"));
+            crate::applog::event("mcp", &format!("{tool}: not done (a number that may have moved)"));
             audit::keep(&audit::record(&call, &request.args, &tool, &refused));
             let _ = reply.send(refused);
             return;
@@ -609,21 +609,24 @@ impl crate::App {
     /// The refusal of an assistant's command that changes something and names a playlist by its
     /// place in the list without the order it was read in (`--rev`): after a reorder the place is
     /// another playlist's. Reading one goes on: its answer says which it is. `sp` and pages, whose
-    /// person sees the list, are not asked for it.
-    fn refused_place(&self, kind: policy::Kind, args: &[String]) -> Option<Reply> {
+    /// person sees the list, are not asked for it. An item is refused so too ([`Self::refused_item`]).
+    fn refused_place(&self, kind: policy::Kind, args: &[String], items_rev: Option<&str>) -> Option<Reply> {
         use crate::commands::{catalog, resolve, structured};
         let (args, rev) = crate::control::playlist_order_words(args);
-        if kind == policy::Kind::Reads || rev.is_some() {
+        if kind == policy::Kind::Reads {
             return None;
         }
         let parsed = resolve::resolve(args)?;
+        if rev.is_some() {
+            return self.refused_item(&parsed, items_rev);
+        }
         let named = |param: &catalog::Param| match crate::control::dry::bare(param) {
             catalog::Param::Name { key, of: catalog::Kind::Playlist } => Some(*key),
             _ => None,
         };
         let keys: Vec<&str> = parsed.spec.params.iter().filter_map(named).collect();
         if keys.is_empty() {
-            return None;
+            return self.refused_item(&parsed, items_rev);
         }
         let list = &self.running.as_ref()?.home_state.services.list;
         let names: Vec<String> = list.iter().map(|playlist| playlist.name.clone()).collect();
@@ -636,7 +639,40 @@ impl crate::App {
             // Words that don't read as the row's: by the last, where a playlist is named.
             Err(_) => parsed.words.last().is_some_and(|last| place(last)),
         };
-        by_place.then(|| Reply::refused(Code::BadRequest, crate::control::PLACE_WITHOUT_REV))
+        if by_place {
+            return Some(Reply::refused(Code::BadRequest, crate::control::PLACE_WITHOUT_REV));
+        }
+        self.refused_item(&parsed, items_rev)
+    }
+
+    /// The refusal of an assistant's command on an item of a playlist: named by its number with no
+    /// revision of the playlist it was read at (`items_rev`, or `--rev` with an `--aim`), or with
+    /// one the playlist is no longer at. By its uid or title it needs none.
+    fn refused_item(&self, parsed: &crate::commands::resolve::Parsed, items_rev: Option<&str>) -> Option<Reply> {
+        use crate::commands::playlists;
+        let named = playlists::item_named(parsed)?;
+        let services = &self.running.as_ref()?.home_state.services;
+        let at = match &named.playlist {
+            None => services.front_at(),
+            Some(typed) => {
+                let names: Vec<String> = services.list.iter().map(|playlist| playlist.name.clone()).collect();
+                let found = crate::control::find("playlist", &names, typed);
+                crate::control::forget_noted();
+                // One that isn't there is the command's own to refuse.
+                found.ok()?
+            }
+        };
+        let playlist = services.list.get(at)?;
+        if let Some(given) = items_rev.or(named.rev.as_deref()) {
+            return (given != playlist.rev()).then(|| {
+                let mut reply = Reply::refused(Code::Changed, crate::control::ITEMS_MOVED);
+                reply.put("moved", serde_json::json!(["playlists"]));
+                reply
+            });
+        }
+        let titles: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
+        playlists::named_by_place(&titles, &named.item)
+            .then(|| Reply::refused(Code::BadRequest, crate::control::ITEM_PLACE_WITHOUT_REV))
     }
 
     /// Whether Hold or the session's rate refuses a command the decision let by, right before it
