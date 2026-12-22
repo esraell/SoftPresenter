@@ -641,6 +641,16 @@ pub(crate) fn style_words(
     to: usize,
     settings: &[String],
 ) -> Result<Vec<String>, String> {
+    styled_words(length, spans, from, to, settings).inspect_err(|said| bad_setting(said))
+}
+
+fn styled_words(
+    length: usize,
+    spans: &mut Vec<sp_model::TextSpan>,
+    from: usize,
+    to: usize,
+    settings: &[String],
+) -> Result<Vec<String>, String> {
     let to = to.min(length);
     if from >= to {
         return Err(format!("The words have {length} characters; --chars {from}-{to} is past them."));
@@ -711,6 +721,15 @@ pub(crate) fn style_words(
 /// Changes a text object's own look by settings written key=value (see [`STYLE_KEYS`]), or
 /// `reset` for the theme's look. Returns each change in words, or what is wrong.
 pub fn apply_settings(style: &mut TextStyle, settings: &[String]) -> Result<Vec<String>, String> {
+    settings_applied(style, settings).inspect_err(|said| bad_setting(said))
+}
+
+/// What is wrong with a look's settings is in what was sent: `bad_request`, not `failed`.
+fn bad_setting(said: &str) {
+    crate::control::note_refusal(said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+}
+
+fn settings_applied(style: &mut TextStyle, settings: &[String]) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut fields = serde_json::to_value(&*style).map_err(|e| e.to_string())?;
     for setting in settings {

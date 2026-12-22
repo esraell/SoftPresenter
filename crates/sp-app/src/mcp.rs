@@ -303,6 +303,17 @@ impl crate::App {
             let _ = reply.send(answer);
             return;
         }
+        // `agent goodbye`, which `sp mcp` sends as it ends (the tool `goodbye`, which no tool an
+        // assistant calls is): the session its token names is over, and no other. It only takes a
+        // session away, so no level is asked.
+        if call.tool == "goodbye" && request.args == tools::GOODBYE {
+            if let (Some(who), Some(running)) = (&session, self.running.as_mut()) {
+                running.home_state.mcp.goodbye(who);
+                running.home_window.request_redraw();
+            }
+            let _ = reply.send(Reply::done("Goodbye."));
+            return;
+        }
         // A dry run (`run_command` with `dry_run`): what the command would meet if it were sent
         // now, in the order it meets it: the decision at the level chosen, what it depends on
         // (`if_rev`), Hold and the session's rate (nothing taken from it), then one that would

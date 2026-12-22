@@ -575,7 +575,6 @@ impl Grants {
 
     /// Takes one session or grant back, by its id (as [`Who::id`] gives it): its next request is
     /// refused. Whether there was one.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn revoke(&mut self, id: &str) -> bool {
         let before = self.held.len();
         self.held.retain(|grant| grant.who.id != id);

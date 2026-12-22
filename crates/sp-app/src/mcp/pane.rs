@@ -373,6 +373,13 @@ impl View {
         self.grants.grant_session(name, super::grant::LONGEST_GRANT, now)
     }
 
+    /// A session's own goodbye, as its `sp mcp` ends: its token is good no more, and the questions
+    /// it asked in the window end with it.
+    pub fn goodbye(&mut self, who: &Who) {
+        self.grants.revoke(&who.id);
+        self.asks.end_session(&who.id);
+    }
+
     /// The session a request's token names, at any level: who sent it. Never what the request
     /// says of itself.
     pub fn session(&mut self, token: Option<&str>, now: Instant) -> Option<Who> {

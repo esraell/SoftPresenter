@@ -299,6 +299,7 @@ fn change(state: &mut HomeState, change: Change) -> Result<(Option<ShowAction>, 
             }
             let mut message = Message::new(name.clone());
             message.text = text.replace("\\n", "\n");
+            let made = Named::of(&message).json();
             state.messages.push(message);
             state.messages_changed = true;
             let words = if text.trim().is_empty() {
@@ -306,7 +307,8 @@ fn change(state: &mut HomeState, change: Change) -> Result<(Option<ShowAction>, 
             } else {
                 format!("\u{201c}{}\u{201d}", text.trim())
             };
-            (None, Reply::done(format!("Made the message {name}: {words}.")))
+            // Its id, to name it by from now on.
+            (None, Reply::with(format!("Made the message {name}: {words}."), json!({"message": made})))
         }
         Change::Delete(message) => {
             let at = state.messages.iter().position(|have| *have == *message);

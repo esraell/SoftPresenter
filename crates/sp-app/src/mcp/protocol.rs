@@ -96,6 +96,8 @@ pub fn serve() -> std::process::ExitCode {
     }
     let mut server = Server::new(tools::Socket);
     server.run(&mut wire);
+    // The client is gone, and its session with it.
+    tools::say_goodbye(&tools::Socket);
     std::process::ExitCode::SUCCESS
 }
 
@@ -434,17 +436,18 @@ impl<A: App> Server<A> {
         }
     }
 
-    /// Whether another tool call is within the limit, counting it.
-    fn within_limit(&mut self) -> bool {
+    /// Counts another tool call; `Err` with how long until there is room for one, past the limit.
+    fn within_limit(&mut self) -> Result<(), Duration> {
         let now = Instant::now();
-        while self.calls.front().is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60)) {
+        const MINUTE: Duration = Duration::from_secs(60);
+        while self.calls.front().is_some_and(|at| now.duration_since(*at) >= MINUTE) {
             self.calls.pop_front();
         }
-        if self.calls.len() >= CALLS_A_MINUTE {
-            return false;
+        if let Some(oldest) = self.calls.front().filter(|_| self.calls.len() >= CALLS_A_MINUTE) {
+            return Err(MINUTE.saturating_sub(now.duration_since(*oldest)));
         }
         self.calls.push_back(now);
-        true
+        Ok(())
     }
 
     /// `tools/call`. `None` when the client cancelled it while the person was asked.
@@ -475,11 +478,14 @@ impl<A: App> Server<A> {
         let _confirm = tools::confirming(confirm);
         // A retry carrying an answer is part of the call already counted.
         // Every call counts, an answer's too, so questions can't be made without end.
-        if !self.within_limit() {
+        if let Err(wait) = self.within_limit() {
+            // Rounded up, so a call sent then has room.
+            let wait = u64::try_from(wait.as_millis()).unwrap_or(60_000) + 1;
+            let seconds = wait.div_ceil(1000);
             let refused = Answer::refused(
                 crate::commands::codes::Code::RateLimited,
-                "Too many requests from the assistant; wait a minute.",
-                json!({"retry_after_ms": 60_000}),
+                format!("Too many requests from the assistant; send no more for {seconds} s."),
+                json!({"retry_after_ms": wait}),
             );
             return Some(Ok(refused.result()));
         }

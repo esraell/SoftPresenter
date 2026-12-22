@@ -1179,6 +1179,19 @@ fn too_many_calls_in_a_minute_are_refused_for_a_while() {
     assert!(text_of(&written[CALLS_A_MINUTE]).contains("Too many"));
 }
 
+/// The refusal says how long until there is room: when the oldest call is a minute old.
+#[test]
+fn a_refused_call_says_how_long_until_there_is_room() {
+    let mut server = Server::new(FakeApp::new(on()));
+    let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(50)) else { return };
+    server.calls = std::iter::repeat_n(earlier, CALLS_A_MINUTE).collect();
+    let mut script = Script::new(&[modern(1, "tools/call", json!({"name": "list_playlists"}), json!({}))]);
+    server.run(&mut script);
+    let refused = &script.written[0]["result"];
+    let wait = refused["structuredContent"]["data"]["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("{refused}"));
+    assert!((1..=10_001).contains(&wait), "{refused}");
+}
+
 #[test]
 fn a_seal_is_good_once_for_what_it_was_made_for() {
     let mut seal = Seal::new();

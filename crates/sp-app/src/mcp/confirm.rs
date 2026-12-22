@@ -238,6 +238,18 @@ impl Asks {
         self.ended.extend(self.list.drain(..).map(|ask| ask.number));
     }
 
+    /// Ends the questions a session asked: it is over, so nothing would come of a yes.
+    pub fn end_session(&mut self, session: &str) {
+        let ended = &mut self.ended;
+        self.list.retain(|ask| {
+            let its = ask.session == session;
+            if its {
+                ended.push(ask.number);
+            }
+            !its
+        });
+    }
+
     /// Ends the questions Live lock asked (turned off: they ask about nothing any more).
     pub fn end_live(&mut self) {
         let ended = &mut self.ended;
@@ -786,6 +798,12 @@ mod tests {
         asks.end_all();
         assert_eq!(asks.take_ended(now), [5]);
         assert!(asks.list.is_empty());
+        // A session's goodbye ends its own, and leaves another's.
+        asks.meet("s1", &delete, "seal", "q", Why::Irreversible, None, now).unwrap();
+        asks.meet("s2", &delete, "seal", "q", Why::Irreversible, None, now).unwrap();
+        asks.end_session("s1");
+        assert_eq!(asks.take_ended(now), [6]);
+        assert_eq!(asks.list.len(), 1);
     }
 
     /// A session has at most a few questions open: a new one takes its oldest's place.

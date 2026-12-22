@@ -264,6 +264,20 @@ pub fn hello_call() -> McpCall {
     McpCall { tool: "hello".to_owned(), ..McpCall::default() }
 }
 
+/// The words this process says once its client has closed it: `agent goodbye`, taken by the app
+/// only from the tool `goodbye`, which no tool an assistant calls has, and only for the session
+/// whose token comes with it.
+pub const GOODBYE: [&str; 2] = ["agent", "goodbye"];
+
+/// Ends this process's session in the app, if it was given one: whatever comes of it, the
+/// process ends. (One killed says nothing; its session then ends by its time.)
+pub fn say_goodbye(app: &dyn App) {
+    if STAMP.with(|stamp| stamp.borrow().session.is_some()) {
+        let call = McpCall { tool: "goodbye".to_owned(), ..McpCall::default() };
+        let _ = app.send(&GOODBYE.map(str::to_owned), &call);
+    }
+}
+
 /// Keeps the token a hello's reply carries, for every request from now on: whether it carried
 /// one. It stays in this process, sent only to the app.
 pub fn take_session(reply: &Reply) -> bool {
@@ -285,7 +299,7 @@ pub(crate) fn with_session(
     call: &McpCall,
 ) -> Result<Reply, String> {
     let first = send(args, &stamped(call))?;
-    if !super::grant::says_no_session(&first) || call.tool == "hello" {
+    if !super::grant::says_no_session(&first) || matches!(call.tool.as_str(), "hello" | "goodbye") {
         return Ok(first);
     }
     let name = STAMP.with(|stamp| stamp.borrow().client.clone());

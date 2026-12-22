@@ -4156,6 +4156,50 @@ fn an_assistants_playlist_number_needs_the_order_it_was_read_in() {
     copy.quit();
 }
 
+/// A new message's reply names it by its id, which finds it again; a look's setting that can't be
+/// is `bad_request` (what was sent is wrong), not `failed`.
+#[test]
+fn a_new_message_says_its_id_and_a_wrong_look_is_a_bad_request() {
+    let Some(run) = Run::new("a_new_message_says_its_id_and_a_wrong_look_is_a_bad_request") else { return };
+    let copy = run.start();
+    let made = copy.ok(&["message", "new", "Welcome", "Hello"]);
+    let id = made.data()["message"]["id"].as_str().unwrap_or_else(|| panic!("an id: {made:?}")).to_owned();
+    assert_eq!(made.data()["message"]["name"], "Welcome");
+    copy.ok(&["message", "delete", &format!("#{id}")]);
+    assert!(!names(&copy, "messages").contains(&"Welcome".to_owned()), "deleted by its id");
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    for setting in [&["size=0"][..], &["colour=orangish"], &["sise=90"], &["align=left", "--chars", "0-3"]] {
+        let mut words = vec!["slide", "style", "River", "1"];
+        words.extend(setting);
+        let refused = copy.raw(&json!({"v": 3, "args": words}));
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("bad_request")), "{words:?}: {refused}");
+    }
+    copy.quit();
+}
+
+/// When its client closes it, `sp mcp` ends its own session in the app, and no other's.
+#[test]
+fn a_closed_assistants_session_ends() {
+    let Some(run) = Run::new("a_closed_assistants_session_ends") else { return };
+    assistants_let_in(&run);
+    let copy = run.start();
+    let (token, id) = hello(&copy, "claude-code");
+    let [greeting, ready] = mcp_greeting();
+    let written = through_mcp(&run, &[greeting, ready, tool_call(1, "list_playlists", json!({}))]);
+    assert_eq!(answer_to(&written, 1)["result"]["isError"], false, "{written:?}");
+    let held = || -> Vec<String> {
+        let status = copy.ok(&["agents"]);
+        let sessions = status.data()["sessions"].as_array().cloned().unwrap_or_default();
+        sessions.iter().filter_map(|one| one["id"].as_str().map(str::to_owned)).collect()
+    };
+    assert_eq!(held(), [id], "only the one still open");
+    // Said through a tool an assistant calls, it is no goodbye.
+    let posing = assistant(&copy, Some(&token), "run_command", &["agent", "goodbye"]);
+    assert_eq!(posing["ok"], false, "{posing}");
+    assert_eq!(held().len(), 1);
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

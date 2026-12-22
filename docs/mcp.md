@@ -64,7 +64,9 @@ names, never what the request says of itself: the log, Undo and the notices name
 While Full control is the choice a request needs a session; at any level a token that names none
 (it ran out after 12 hours, was ended by Stop assistants or by choosing a level, Full control
 included, or came from before the app was last opened) is refused, and `sp mcp` says hello again
-for a new one.
+for a new one. When the assistant app closes it, `sp mcp` says goodbye (`agent goodbye`): its
+session ends, with any question it left in the window. One that is killed says nothing, and its
+session ends by its time.
 
 **Hold** (`sp agents hold on|off`, at the computer): while on, every assistant's command that
 puts something on the screens, moves on or takes something off (go to a slide, next, clear, show
@@ -564,7 +566,8 @@ answered by the app within a second or two.
   words `mcp refusal`, which no handler takes (an app that doesn't know the note refuses it and
   does nothing), and a `refusal` field the app only turns into one refusal line. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
   still running refuses the server's requests rather than carrying them out unchecked.
-- At most 120 tool calls a minute; more are refused for a moment.
+- At most 120 tool calls a minute; more are refused with `rate_limited`, and `retry_after_ms` is
+  the time until there is room for one.
 - The server's own words (questions, refusals) are in English, as `sp`'s are.
 
 ## Security
