@@ -4417,10 +4417,10 @@ fn a_missing_picture_of_a_playlist_not_in_front_is_refused_too() {
     copy.ok(&["bible", "rows", "KJV"]);
     copy.ok(&["playlist", "new", "Sunday"]);
     for picture in ["Gone.png", "Here.png", "Plain.png"] {
-        copy.ok(&["playlist", "media", picture]);
+        copy.ok(&["playlist", "media", picture, "in", "Sunday"]);
     }
     for name in ["Lost", "Empty"] {
-        copy.ok(&["playlist", "media-playlist", name]);
+        copy.ok(&["playlist", "media-playlist", name, "in", "Sunday"]);
     }
     copy.ok(&["playlist", "new", "Evening"]);
     copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
@@ -7559,6 +7559,8 @@ fn a_free_songbook_removed_comes_off_the_screens() {
     assert!(has("Two") && !has("One"));
 
     // One open in the editor stays, and on the screens; nothing is said of it.
+    // (Chosen first: `go` leaves the song the window has chosen, which the editor opens.)
+    copy.ok(&["select", "Four"]);
     copy.ok(&["go", "Four"]);
     copy.ok(&["menu", "EditView"]);
     copy.refused(&["songbook", "remove", "vanoce"], "library uses. Add --yes");
@@ -10437,7 +10439,11 @@ fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
     phone.until("the verse, from no item", |parts| {
         parts["live"]["live"]["slide"] == 2 && parts["live"]["live_item"].is_null()
     });
-    assert_eq!(phone.next_as_said(), serde_json::json!({"kind": "end", "of": "item"}));
+    assert_eq!(phone.parts["live"]["next"], serde_json::json!({"kind": "end", "of": "item"}));
+    // (Not `next_as_said`: the Bible page's Next steps the show, and its reply has no `at_end`.)
+    let said = phone.page.command(&mut phone.socket, 900, &["next"]);
+    assert_eq!(said["ok"], true, "{said}");
+    copy.assert_live("Psalms 117:1-2", 2);
     copy.sp(&["next"]);
     copy.assert_live("Psalms 117:1-2", 2);
     assert_eq!(copy.status()["live"]["item"], Value::Null);
