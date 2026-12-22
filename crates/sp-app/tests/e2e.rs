@@ -8645,24 +8645,60 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     let usual = copy.ok(&["status"]).took;
     let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
     // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
-    // many times `status` was answered while it waited, and the slowest of those.
+    // many times `status` was answered while it waited, and the slowest of those. And how
+    // long after the play the last of them was asked that said the sound output was waited for
+    // (as it is for a few milliseconds where the output starts at once).
+    let output_waited = std::cell::Cell::new(Duration::ZERO);
     let play = |track: &str| {
         std::thread::scope(|scope| {
             let playing = scope.spawn(|| copy.sp(&["audio", "play", track]));
             let (mut asked, mut longest) = (0, Duration::ZERO);
+            let began = Instant::now();
             while !playing.is_finished() {
+                let at = began.elapsed();
                 let status = copy.ok(&["status"]);
                 asked += 1;
                 longest = longest.max(status.took);
+                if status.data["audio"]["waiting_for_sound_output"] == true {
+                    output_waited.set(at);
+                }
             }
             (playing.join().expect("audio play"), asked, longest)
         })
     };
-    let (played, asked, longest) = play("tone");
+    let (mut played, mut asked, mut longest) = play("tone");
     if !played.ok && played.text.contains("sound output") {
         say_skipped(name, &format!("this computer has no sound output ({})", played.text));
         copy.quit().assert_clean(&run);
         return;
+    }
+    // Where the computer's sound output itself is slow to start (GitHub's Macs, now and then),
+    // the first play says that, in these words, once it has waited for it half a second
+    // (`audio::REPLY_WAITING_AFTER`). That is taken only where the output was waited for, and
+    // is no word on the track: it is played again once the output runs, and all below holds.
+    let output_slow =
+        played.ok && played.text == "Tone is waiting for the sound output to start. It plays once the output starts.";
+    if output_slow {
+        say(&format!("{name}: the sound output was slow to start; audio play said so in {:?}", played.took));
+        assert!(
+            output_waited.get() >= Duration::from_millis(200),
+            "said, but no status asked later than {:?} says the sound output was waited for{}",
+            output_waited.get(),
+            run.context()
+        );
+        assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
+        assert!(longest < held_up, "a status waited {longest:?} while the output started{}", run.context());
+        let began = Instant::now();
+        while copy.status()["audio"]["waiting_for_sound_output"] == true {
+            if began.elapsed() > Duration::from_secs(30) {
+                say_skipped(name, "this computer's sound output didn't start within 30 s");
+                copy.quit().assert_clean(&run);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        copy.wait_for("the track plays once the output runs", SLOW * 3, |status| status["audio"]["track"] == "Tone");
+        (played, asked, longest) = play("tone");
     }
     say(&format!(
         "{name}: audio play answered in {:?}; status answered {asked} times meanwhile, the slowest in {longest:?}",
@@ -8721,8 +8757,10 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     // read and when its held reply was written, the hold apart from the main thread's own work.
     let timed: Vec<&str> =
         log.lines().filter(|line| line.contains(r#"[control] timing of ["audio", "play", "#)).collect();
-    assert_eq!(timed.len(), 2, "the log times both plays: {timed:?}{}", run.context());
-    for line in timed {
+    // One more where the output was slow: its reply waited for the output, not for the track.
+    let output_slow = usize::from(output_slow);
+    assert_eq!(timed.len(), 2 + output_slow, "the log times every play: {timed:?}{}", run.context());
+    for line in &timed[output_slow..] {
         assert!(line.contains("its reply, held to hear whether the track plays, was handed back"), "{line}");
         let whole = ms_before(line, "from the request read to the reply written").unwrap_or_default();
         assert!(whole >= (SLOW - Duration::from_millis(100)).as_secs_f64() * 1000.0, "{line}");
