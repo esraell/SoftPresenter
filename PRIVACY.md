@@ -39,7 +39,8 @@ choice is kept and always wins, wherever the computer is taken.
 
 ### What is sent
 
-- The app's version, and the system (macOS, Windows or Linux, and its version).
+- The app's version and which exact build it is (the commit it was made from, the same for everyone
+  with that build), and the system (macOS, Windows or Linux, and its version).
 - The kind of computer: the processor's name and number of cores, the memory in gigabytes, the
   graphics card and its driver, and each display's size, scale and refresh rate.
 - How many screens are set up and on, and whether they go to a display, a window, NDI or a
