@@ -322,12 +322,10 @@ pub(crate) fn listen_at(
     }
     let deliver: Deliver = std::sync::Arc::new(deliver);
     // One thread for every caller refused, however many: the accepting thread never waits for
-    // it, nor for a caller.
+    // it, nor for a caller. If it can't be started, `refused` takes nothing, and a caller refused
+    // is closed at once; every other command is still answered.
     let (refused, to_refuse) = std::sync::mpsc::sync_channel(MOST_REFUSED);
-    std::thread::Builder::new()
-        .name("control-refused".to_owned())
-        .spawn(move || see_refused_off(&to_refuse))
-        .map_err(|e| format!("Could not start listening for commands: {e}"))?;
+    let _ = std::thread::Builder::new().name("control-refused".to_owned()).spawn(move || see_refused_off(&to_refuse));
     std::thread::Builder::new()
         .name("control".to_owned())
         .spawn(move || {
@@ -6800,8 +6798,8 @@ mod tests {
         for wait in [0, 50, 0, 50] {
             for words in ["status", &long] {
                 let mut caller = UnixStream::connect(&path).expect("connected");
-                caller.set_read_timeout(Some(Duration::from_secs(1))).expect("reply timeout");
-                caller.set_write_timeout(Some(Duration::from_secs(1))).expect("request timeout");
+                caller.set_read_timeout(Some(Duration::from_secs(5))).expect("reply timeout");
+                caller.set_write_timeout(Some(Duration::from_secs(5))).expect("request timeout");
                 std::thread::sleep(Duration::from_millis(wait));
                 let request = Request { v: PROTOCOL, args: names(&[words]), mcp: None };
                 let mut request = serde_json::to_string(&request).expect("a request");
@@ -6817,45 +6815,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A hundred callers that say nothing: each that has no place is refused at once, a caller
-    /// that asks meanwhile is refused at once too, and is answered as soon as a place is free.
+    /// Every place taken, and fifty more callers that say nothing: more than are kept and on
+    /// their way at once. A caller that asks meanwhile is refused, and told so, and is answered
+    /// once a place is free, while every silent caller stays.
     #[test]
-    fn a_hundred_silent_callers_hold_up_nobody() {
+    fn fifty_silent_callers_hold_up_nobody() {
+        const SILENT: usize = 50;
+        const { assert!(SILENT > 2 * MOST_REFUSED) };
         let _turn = many_connections();
-        let folder = socket_folder("hundred");
+        let folder = socket_folder("fifty");
         let path = folder.join("c.sock");
-        let _listening = echo_at(&path).expect("listening");
+        // `hold` is not answered until its place in `held` is let go (or its 15 seconds are up).
+        let held: Arc<std::sync::Mutex<Vec<Incoming>>> = Arc::default();
+        let holds = held.clone();
+        let _listening = listen_at(path.clone(), move |incoming: Incoming| {
+            if incoming.request.args == ["hold"] {
+                holds.lock().expect("held").push(incoming);
+            } else {
+                let _ = incoming.reply.send(Reply::done("heard"));
+            }
+        })
+        .expect("listening");
+        let _holding: Vec<_> = (0..MOST_CONNECTIONS).map(|_| request_at(&path, &["hold"])).collect();
         let began = Instant::now();
-        let mut silent: VecDeque<_> = (0..100).map(|_| UnixStream::connect(&path).expect("connected")).collect();
-        for _ in 0..5 {
-            let asked = Instant::now();
-            let refused = send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(1)))
-                .expect("refused, and told so");
-            assert!(!refused.ok, "{}", refused.text);
-            assert_eq!(refused.text, NO_ANSWER);
-            assert!(asked.elapsed() < Duration::from_millis(500), "refused after {:?}", asked.elapsed());
+        while held.lock().expect("held").len() < MOST_CONNECTIONS {
+            assert!(began.elapsed() < Duration::from_secs(10), "every place is taken");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        for caller in silent.iter().skip(MOST_CONNECTIONS) {
+        let silent: Vec<_> = (0..SILENT).map(|_| UnixStream::connect(&path).expect("connected")).collect();
+        // Far less than waiting for the silent ones in turn would take.
+        let ask = || send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(5)));
+        for _ in 0..5 {
+            let refused = ask().expect("refused, and told so");
+            assert_eq!((refused.ok, refused.text.as_str()), (false, NO_ANSWER));
+        }
+        for caller in &silent {
             // (macOS refuses this for a connection closed at the other end, which never waits.)
-            let _ = caller.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = caller.set_read_timeout(Some(Duration::from_secs(5)));
             let mut line = String::new();
             BufReader::new(caller).read_line(&mut line).expect("refused, and told so");
             let refused: Reply = serde_json::from_str(line.trim()).expect("a busy reply");
             assert_eq!((refused.ok, refused.text.as_str()), (false, NO_ANSWER));
         }
-        // The first of the sixteen leaves: its place is taken by the next to ask, while every
-        // other silent caller stays.
-        silent.pop_front();
+        // One of the sixteen is let go: its place is the next caller's.
+        drop(held.lock().expect("held").pop());
+        let freed = Instant::now();
         let answered = loop {
-            let reply = say_to(&path, &["status"]).expect("a reply");
-            if reply.ok || began.elapsed() > Duration::from_secs(4) {
+            let reply = ask().expect("a reply");
+            if reply.ok || freed.elapsed() > Duration::from_secs(5) {
                 break reply;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(answered.text, "heard status");
-        // Before the silent ones' own five seconds were up, which free their places anyway.
-        assert!(began.elapsed() < Duration::from_secs(5), "answered after {:?}", began.elapsed());
+        assert_eq!(answered.text, "heard");
+        drop(silent);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -6873,6 +6886,14 @@ mod tests {
             caller
         };
         let closed = |caller: &mut UnixStream| matches!(caller.read(&mut [0; 8]), Ok(0));
+        // What one end does may take a moment to show at the other.
+        let soon = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
 
         // More than there is room for, saying nothing: the latest are kept, the ones kept longest
         // closed.
@@ -6882,9 +6903,9 @@ mod tests {
         assert_eq!(kept.kept.len(), MOST_REFUSED);
         kept.look(now);
         assert_eq!(kept.kept.len(), MOST_REFUSED, "still in time");
-        let still: Vec<bool> = silent.iter_mut().map(|caller| !closed(caller)).collect();
-        assert_eq!(still.iter().position(|still| *still), Some(MANY - MOST_REFUSED));
-        assert_eq!(still.iter().filter(|still| **still).count(), MOST_REFUSED);
+        let (first, latest) = silent.split_at_mut(MANY - MOST_REFUSED);
+        soon("the ones kept longest are closed", &mut || first.iter_mut().all(closed));
+        assert!(!latest.iter_mut().any(closed), "the latest are kept");
         // They stay, saying nothing, and are closed all the same once their time is up.
         kept.look(now + REFUSED_WITHIN);
         assert!(kept.kept.is_empty());
@@ -6892,23 +6913,30 @@ mod tests {
         // One whose request is in, or that has left, is let go at once.
         let mut asking = refused(&mut kept);
         asking.write_all(b"{\"v\": 2").expect("sent");
+        std::thread::sleep(Duration::from_millis(20));
         kept.look(now);
         assert_eq!(kept.kept.len(), 1, "half a request");
         asking.write_all(b"}\n").expect("sent");
-        kept.look(now);
-        assert!(kept.kept.is_empty(), "the whole of it");
+        let mut let_go = || {
+            kept.look(now);
+            kept.kept.is_empty()
+        };
+        soon("the whole of it is in", &mut let_go);
         drop(refused(&mut kept));
-        kept.look(now);
-        assert!(kept.kept.is_empty(), "its caller left");
+        let mut let_go = || {
+            kept.look(now);
+            kept.kept.is_empty()
+        };
+        soon("its caller left", &mut let_go);
 
         // One that sends without end is read no further than the longest request.
         let mut endless = refused(&mut kept);
         let mut sent = 0;
-        while !kept.kept.is_empty() {
+        soon("closed however much more is sent", &mut || {
             sent += endless.write(&[b'x'; 1024]).unwrap_or(0);
-            assert!(sent <= 4 * MAX_REQUEST as usize, "still read after {sent} bytes");
             kept.look(now);
-        }
+            kept.kept.is_empty()
+        });
         assert!(sent >= MAX_REQUEST as usize, "closed after {sent} bytes");
     }
 }

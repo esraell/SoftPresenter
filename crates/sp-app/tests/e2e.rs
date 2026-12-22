@@ -8645,22 +8645,23 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     let usual = copy.ok(&["status"]).took;
     let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
     // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
-    // many times `status` was answered while it waited, and the slowest of those. And how
-    // long after the play the last of them was asked that said the sound output was waited for
-    // (as it is for a few milliseconds where the output starts at once).
-    let output_waited = std::cell::Cell::new(Duration::ZERO);
+    // many times `status` was answered while it waited, and the slowest of those. And whether any
+    // said the sound output was waited for (as it is for a few milliseconds where the output
+    // starts at once), and how long after the play one first said that it no longer was.
+    let (output_waited, output_ran) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
     let play = |track: &str| {
         std::thread::scope(|scope| {
             let playing = scope.spawn(|| copy.sp(&["audio", "play", track]));
             let (mut asked, mut longest) = (0, Duration::ZERO);
             let began = Instant::now();
             while !playing.is_finished() {
-                let at = began.elapsed();
                 let status = copy.ok(&["status"]);
                 asked += 1;
                 longest = longest.max(status.took);
                 if status.data["audio"]["waiting_for_sound_output"] == true {
-                    output_waited.set(at);
+                    output_waited.set(true);
+                } else if output_waited.get() && output_ran.get().is_none() {
+                    output_ran.set(Some(began.elapsed()));
                 }
             }
             (playing.join().expect("audio play"), asked, longest)
@@ -8680,10 +8681,16 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         played.ok && played.text == "Tone is waiting for the sound output to start. It plays once the output starts.";
     if output_slow {
         say(&format!("{name}: the sound output was slow to start; audio play said so in {:?}", played.took));
+        // Every status answered in that half second agrees; a slow computer answers few, or none.
         assert!(
-            output_waited.get() >= Duration::from_millis(200),
-            "said, but no status asked later than {:?} says the sound output was waited for{}",
-            output_waited.get(),
+            output_waited.get() || asked < 4,
+            "said, but none of {asked} statuses says the sound output was waited for{}",
+            run.context()
+        );
+        assert!(
+            output_ran.get().is_none_or(|ran| ran >= Duration::from_millis(500)),
+            "said, but the sound output ran already after {:?}{}",
+            output_ran.get(),
             run.context()
         );
         assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
@@ -8697,7 +8704,11 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        copy.wait_for("the track plays once the output runs", SLOW * 3, |status| status["audio"]["track"] == "Tone");
+        // It plays, as it was said to: heard for a second, not only named (a track is as soon as
+        // it is asked for).
+        copy.wait_for("the track plays once the output runs", Duration::from_secs(20), |status| {
+            status["audio"]["track"] == "Tone" && status["audio"]["seconds"].as_u64() >= Some(1)
+        });
         (played, asked, longest) = play("tone");
     }
     say(&format!(
