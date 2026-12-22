@@ -2855,6 +2855,13 @@ impl HomeState {
             || self.words_left.iter().any(|left| left.song == song)
     }
 
+    /// Whether words typed for this song in Edit Words wait there, open or left (`words_left`).
+    /// Edit Words open on it with nothing typed doesn't count.
+    pub fn words_wait(&self, song: usize) -> bool {
+        self.reflow.as_ref().is_some_and(|(open, typed)| *open == song && self.reflow_from.as_ref() != Some(typed))
+            || self.words_left.iter().any(|left| left.song == song)
+    }
+
     /// For a quit: the words typed in Edit Words, open (`close_words`) or left there for other
     /// songs (`leave_words`), all taken.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
@@ -23431,9 +23438,12 @@ mod tests {
         let mut state = HomeState::default();
         state.open_words(1, || "its saved words".to_owned());
         assert!(state.update_waits(1) && !state.update_waits(2), "open");
+        assert!(!state.words_wait(1), "nothing typed");
         state.reflow = typed();
+        assert!(state.words_wait(1) && !state.words_wait(2), "typed, and open");
         state.open_words(2, || "the other song's words".to_owned());
         assert!(state.update_waits(1) && state.update_waits(2), "left, and the other open");
+        assert!(state.words_wait(1) && !state.words_wait(2), "left; nothing typed for the other");
         state.leave_words();
         assert!(state.update_waits(1) && !state.update_waits(2), "the other left with nothing typed");
         state.open_words(1, || "its saved words".to_owned());

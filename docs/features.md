@@ -1487,7 +1487,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song itself after asking. The question says "It's on the screens now; it comes off." when the
   song is on screen ("One of them is on the screens now; it comes off." for several), and "It's
   playing on the Announcements layer; that stops." when it plays there. An import undone takes its
-  songs off both the same way.
+  songs off both the same way; one with words typed in Edit Words and not yet put in stays, in the
+  library and on the screens, and the app says so.
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in
   two rows (four, then three, each row as wide as the column): Timers, Messages, Props, Macros,

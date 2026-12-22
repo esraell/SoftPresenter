@@ -36,6 +36,17 @@ fn kind_shown(kind: &'static str) -> &'static str {
     }
 }
 
+/// What Undo says of something it leaves as it is, changed since.
+pub fn changed(name: &str) -> String {
+    tf("notices.undo.changed", "{name} has changed since, so that can't be undone.", &[("name", name)])
+}
+
+/// What Undo of an import says of its songs that stayed (`App::import_songs_staying`), by their
+/// titles.
+pub fn stayed_words(titles: &[String]) -> String {
+    titles.iter().map(|title| changed(&crate::i18n::quoted(title))).collect::<Vec<_>>().join(" ")
+}
+
 /// Items taken out of a playlist: the playlist (by its place, and its name, so that a playlist
 /// since renamed or deleted is left alone), and each item with the place it had.
 #[derive(Clone, Debug, PartialEq)]
@@ -481,9 +492,7 @@ impl Removed {
     pub fn changed_since(&self) -> String {
         let (kind, name) = self.named();
         match self {
-            Removed::Items(_) | Removed::MediaPlaylistFiles { .. } => {
-                tf("notices.undo.changed", "{name} has changed since, so that can't be undone.", &[("name", name)])
-            }
+            Removed::Items(_) | Removed::MediaPlaylistFiles { .. } => changed(name),
             Removed::Import(_) => t(
                 "notices.undo.import_changed",
                 "The playlist or library the import went into has changed since, so that can't be done.",

@@ -5063,12 +5063,16 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(|removed| {
+            return done.map(|(removed, stayed)| {
                 let text = with_language(language, || {
+                    let mut change = removed.said(!redo);
+                    if !stayed.is_empty() {
+                        change = format!("{change} {}", crate::removed::stayed_words(&stayed));
+                    }
                     tf(
                         "control.undo.original_change",
                         "{change} The original change was made {by}.",
-                        &[("change", &removed.said(!redo)), ("by", &by)],
+                        &[("change", &change), ("by", &by)],
                     )
                 });
                 Reply::with(text, serde_json::json!({"by": by}))

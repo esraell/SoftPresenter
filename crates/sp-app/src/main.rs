@@ -9033,8 +9033,13 @@ impl App {
         if self.history.removed_next(redo) {
             let done = self.undo_removed(redo);
             if let Some(running) = self.running.as_mut() {
-                if let Some(Err(why)) = done {
-                    running.home_state.notices.refuse(why);
+                match done {
+                    Some(Err(why)) => running.home_state.notices.refuse(why),
+                    // Songs of an import undone that stayed.
+                    Some(Ok((_, stayed))) if !stayed.is_empty() => {
+                        running.home_state.notices.refuse(removed::stayed_words(&stayed));
+                    }
+                    _ => {}
                 }
                 running.home_window.request_redraw();
             }
@@ -9076,8 +9081,9 @@ impl App {
     }
 
     /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
-    /// or why it couldn't be taken back; `None` when the next step isn't a delete.
-    fn undo_removed(&mut self, redo: bool) -> Option<Result<removed::Removed, String>> {
+    /// (with the titles of an import's songs that stayed, words typed for them waiting in Edit
+    /// Words) or why it couldn't be taken back; `None` when the next step isn't a delete.
+    fn undo_removed(&mut self, redo: bool) -> Option<Result<(removed::Removed, Vec<String>), String>> {
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
@@ -9085,6 +9091,19 @@ impl App {
             && let Some(why) = self.import_undo_refused(added, redo)
         {
             return Some(Err(why));
+        }
+        let mut stayed = Vec::new();
+        if let removed::Removed::Import(added) = &removed {
+            let songs = self.show.presentations();
+            stayed = self
+                .import_songs_staying(added, redo)
+                .into_iter()
+                .filter_map(|at| songs.get(at).map(|song| song.title.clone()))
+                .collect();
+            // All of them stay: nothing is undone, which is said as any refused step is.
+            if matches!(&**added, file_import::Added::AllSongs(all) if !all.is_empty() && all.len() == stayed.len()) {
+                return Some(Err(removed::stayed_words(&stayed)));
+            }
         }
         let done = if removed.in_a_theme() {
             self.redo_theme_removed(&removed, !redo)
@@ -9096,7 +9115,7 @@ impl App {
         } else {
             removed.redo(&mut self.running.as_mut()?.home_state, !redo)
         };
-        Some(if done { Ok(removed) } else { Err(removed.changed_since()) })
+        Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
     }
 
     /// Turns a song's looping on or off, from its menu.

@@ -7295,6 +7295,79 @@ fn undo_of_an_import_takes_its_songs_off_the_screens() {
     copy.quit().assert_clean(&run);
 }
 
+/// An import undone leaves a song of it that words are typed for in Edit Words, open or left
+/// there: in the library, on the screens, and with its words, which are in it after a quit. The
+/// others go. Done again, those come back, and the one that stayed is there once.
+#[test]
+fn undo_of_an_import_leaves_a_song_with_words_typed_in_edit_words() {
+    for left in [true, false] {
+        let name = "undo_of_an_import_leaves_a_song_with_words_typed_in_edit_words";
+        let Some(run) = Run::new(name) else { return };
+        let paths = ["Harbour", "Lantern"].map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+            file
+        });
+        let paths = std::env::join_paths(paths).unwrap();
+        let copy = run.start(&[
+            ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
+            ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+        ]);
+        copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["menu", "Import"]);
+        copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+        copy.ok(&["go", "Harbour"]);
+        copy.ok(&["view", "words", "Harbour"]);
+        if left {
+            // Left there for another song's.
+            copy.ok(&["view", "words", "Alpha"]);
+        }
+        let count = |title: &str| titles(&copy).iter().filter(|have| *have == title).count();
+        let undone = copy.ok(&["undo"]).text;
+        assert!(
+            undone.contains("Undid the import.") && undone.contains("Harbour\u{201d} has changed since"),
+            "{undone}"
+        );
+        copy.assert_live("Harbour", 1);
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 0));
+        copy.ok(&["redo"]);
+        copy.assert_live("Harbour", 1);
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 1), "each once");
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[]);
+        let have = titles(&copy);
+        let count = |title: &str| have.iter().filter(|have| *have == title).count();
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 1), "each once after a restart: {have:?}");
+        let words = copy.ok(&["song", "text", "Harbour"]).text;
+        assert!(words.contains("Harbour words") && words.contains(TYPED), "{words}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// When every song of an import has words typed for it, Undo says it can't take it back, and what
+/// came before the import can still be undone.
+#[test]
+fn undo_of_an_import_is_refused_when_all_its_songs_have_words_typed() {
+    let name = "undo_of_an_import_is_refused_when_all_its_songs_have_words_typed";
+    let Some(run) = Run::new(name) else { return };
+    let file = run.file("Harbour.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Harbour words")])).expect("the song's file");
+    let copy = run
+        .start(&[("SOFTPRESENTER_IMPORT_FILES", file.to_str().unwrap()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    copy.ok(&["playlist", "new", "Earlier"]);
+    copy.ok(&["playlist", "delete", "Earlier"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    copy.ok(&["view", "words", "Harbour"]);
+    copy.refused(&["undo"], "has changed since, so that can't be undone.");
+    assert!(titles(&copy).iter().any(|have| have == "Harbour"));
+    copy.ok(&["undo"]);
+    assert!(copy.ok(&["playlists"]).text.contains("Earlier"), "the playlist deleted before is back");
+    copy.quit().assert_clean(&run);
+}
+
 /// A song as a free songbook brings it, nobody having changed it, in the Songs folder of a copy yet
 /// to start: its mark holds the fingerprint of the song with its ids numbered in order
 /// (`catalog::fingerprint`). Its file.
