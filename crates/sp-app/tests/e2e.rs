@@ -10256,6 +10256,60 @@ fn a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// With an item open at the computer, `next` says what a bare Next does with a song or a passage a
+/// command put up that is none of the playlist's: in the middle of it, at its end, and once it is
+/// cleared. And with a song of the playlist put up and cleared, it says the song's next slide until
+/// the item open is clicked again, which changes nothing else: then that item's first.
+#[test]
+fn a_page_is_told_what_next_will_do_with_an_item_open_and_something_else_put_up() {
+    let name = "a_page_is_told_what_next_will_do_with_an_item_open_and_something_else_put_up";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let copy = run.start(&[("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Loose", "--words", "Loose one\n\nLoose two"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    let cleared = |phone: &mut AimingPage<'_>| {
+        copy.ok(&["clear", "slide"]);
+        phone.until("the slide cleared", |parts| parts["live"]["live"].is_null());
+    };
+    for (put_up, title) in [(&["go", "Loose", "1"][..], "Loose"), (&["bible", "Psalm 117", "--show"], "Psalms 117:1-2")]
+    {
+        for at_end in [true, false] {
+            copy.ok(&["playlist", "go", "Alpha"]);
+            phone.send(put_up);
+            copy.assert_live(title, 1);
+            assert_eq!(phone.parts["live"]["live_item"], Value::Null, "{title} is no item of the playlist");
+            assert_eq!(phone.next_as_said()["title"], title, "in the middle of {title}");
+            copy.assert_live(title, 2);
+            if !at_end {
+                cleared(&mut phone);
+            }
+            assert_eq!(phone.next_as_said()["words"], "Alpha one", "{title}, at its end: {at_end}");
+            copy.assert_live("Alpha", 1);
+        }
+    }
+    for clicked in [false, true] {
+        copy.ok(&["playlist", "go", "Alpha"]);
+        phone.send(&["go", "Beta", "1"]);
+        copy.assert_live("Beta", 1);
+        cleared(&mut phone);
+        assert_eq!(phone.parts["live"]["next"]["words"], "Beta two", "{}", phone.parts["live"]);
+        if clicked {
+            std::fs::write(&click, "0").expect("the click");
+            wait_until(&run, "Alpha to be clicked", Duration::from_secs(10), || {
+                copy.sp(&["status"]).ok && !click.exists()
+            });
+            phone.until("Alpha to be next", |parts| parts["live"]["next"]["words"] == "Alpha one");
+        }
+        let then = if clicked { ("Alpha", 1) } else { ("Beta", 2) };
+        phone.next_as_said();
+        copy.assert_live(then.0, then.1);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// With a passage a phone put on screen, `next` says the next verse, though the playlist has the
 /// same passage and another item is open; at its end the item open; and, when the item open is that
 /// same passage, the item after it.

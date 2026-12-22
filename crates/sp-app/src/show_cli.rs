@@ -197,20 +197,24 @@ impl crate::App {
                 let media = self.show.media();
                 let place = media.iter().position(|media| media.id == *id);
                 let place = place.ok_or_else(|| format!("{title} is no longer in the media bin."))?;
-                match crate::announcements::for_media(state, &media[place]) {
-                    Some((what, from)) => self.announce_clicked(what, from),
-                    None => self.apply(vec![Command::ShowMedia(place)]),
+                if let Some((what, from)) = crate::announcements::for_media(state, &media[place]) {
+                    self.announce_clicked(what, from)?;
+                    return Ok(format!("Playing {title} on the Announcements layer."));
                 }
-                return Ok(format!("Showing {title}."));
+                let refused = crate::media_refusal(state, &media[place]);
+                // `apply` leaves out what is refused, and says why in the window.
+                self.apply(vec![Command::ShowMedia(place)]);
+                return refused.map_or_else(|| Ok(format!("Showing {title}.")), Err);
             }
             Item::MediaPlaylist { id, .. } => {
                 if !state.media_playlists.iter().any(|playlist| playlist.id == *id) {
                     return Err(format!("The media playlist {title} has been deleted."));
                 }
-                match crate::announcements::for_media_playlist(state, *id) {
-                    Some((what, from)) => self.announce_clicked(what, from),
-                    None => self.play_media_playlist(*id),
+                if let Some((what, from)) = crate::announcements::for_media_playlist(state, *id) {
+                    self.announce_clicked(what, from)?;
+                    return Ok(format!("Playing {title} on the Announcements layer."));
                 }
+                self.play_media_playlist(*id)?;
                 return Ok(format!("Playing the media playlist {title}, round and round."));
             }
             Item::Placeholder { .. } | Item::Header { .. } => return Err(format!("{title} has nothing to show.")),
