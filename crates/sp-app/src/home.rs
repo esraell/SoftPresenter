@@ -3040,8 +3040,15 @@ impl HomeState {
         self.up_by_command = Some(presentation);
     }
 
-    /// The operator shows a slide or opens an item in the window: Next, the slide on screen and
-    /// what it does are the window's again, not those of a command before it.
+    /// The operator opens an item in the window: Next goes by it again. A command's song still on
+    /// screen stays a command's, so one of its slides going on by itself doesn't take the window
+    /// off the item just opened.
+    pub fn opened_here(&mut self) {
+        self.shown_by_command = None;
+    }
+
+    /// The operator shows a slide in the window: Next, the slide on screen and what it does are
+    /// the window's again, not those of a command before it.
     pub fn chosen_here(&mut self) {
         self.shown_by_command = None;
         self.up_by_command = None;

@@ -1320,7 +1320,7 @@ pub fn slide_scroll(
                         && response.hint(t("slides.media.show_hint", "Show it on the screens")).clicked()
                     {
                         state.services.chosen = Some(*item);
-                        state.chosen_here();
+                        state.opened_here();
                         crate::studio::show_media_item(show, state, *at, commands);
                     }
                 }
@@ -1356,7 +1356,7 @@ pub fn slide_scroll(
                             .clicked()
                     {
                         state.services.chosen = Some(*item);
-                        state.chosen_here();
+                        state.opened_here();
                         crate::studio::play_media_playlist(state, *id);
                     }
                 }
@@ -2499,7 +2499,7 @@ fn item_bar(
             }
             if name.clicked() && item.is_some() {
                 state.services.chosen = item;
-                state.chosen_here();
+                state.opened_here();
             }
             // A right-click on the name opens the bar's menu, as anywhere else on the bar.
             name_response = Some(name);
@@ -2679,7 +2679,7 @@ fn item_bar(
     }
     if response.clicked() && item.is_some() {
         state.services.chosen = item;
-        state.chosen_here();
+        state.opened_here();
     }
     response.context_menu(|ui| menu(ui, state));
     if let Some(name) = name_response {

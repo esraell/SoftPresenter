@@ -4865,6 +4865,19 @@ impl App {
         }
     }
 
+    /// Testing aid: SOFTPRESENTER_OPEN_ITEM_WHEN=<file> opens the item of the playlist in front
+    /// whose place (from 0) the file holds, as a click on its row does, once the file is there,
+    /// and takes the file away.
+    fn open_item_asked_by_a_test(&mut self) {
+        let Some(file) = testing_aids::var_os("SOFTPRESENTER_OPEN_ITEM_WHEN") else { return };
+        let Some(item) = std::fs::read_to_string(&file).ok().and_then(|said| said.trim().parse().ok()) else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let mut commands = Vec::new();
+        studio::carry_out_item_ask(&self.show, &mut running.home_state, &mut commands, studio::ItemAsk::Open(item));
+        self.apply(commands);
+        let _ = std::fs::remove_file(&file);
+    }
+
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
     fn tick_advance(&mut self) {
         // Any step counts: a new slide, a click build, or the same slide at another place in
@@ -7348,20 +7361,21 @@ impl App {
         }
     }
 
-    /// Carries out the actions waiting to be done: a macro's, or a slide's.
-    fn run_actions(&mut self) {
-        let Some(running) = self.running.as_mut() else { return };
+    /// Carries out the actions waiting to be done: a macro's, or a slide's. False when they were
+    /// dropped instead, at the end of a chain of slides setting each other going.
+    fn run_actions(&mut self) -> bool {
+        let Some(running) = self.running.as_mut() else { return false };
         let actions = std::mem::take(&mut running.home_state.actions_to_run);
         let depth = std::mem::take(&mut running.home_state.actions_depth);
         // Two slides whose actions go to each other's songs would send the show back and forth
         // for ever; a chain of slides' actions stops after a few steps.
         if actions.is_empty() {
-            return;
+            return true;
         }
         if depth >= MAX_ACTION_CHAIN {
             // Said once for the chain: what waited is dropped here, and nothing follows it.
             applog::event("actions", &macros::chain_stopped(depth, actions.len()));
-            return;
+            return false;
         }
         self.action_depth = Some(depth);
         let commanding = self.commanding;
@@ -7388,6 +7402,7 @@ impl App {
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }
+        true
     }
 
     /// With Continuous Playlist on, Next on the last slide of a song or Bible passage of the
@@ -7399,7 +7414,8 @@ impl App {
         }
         match self.goes_on_into() {
             Some((item, stops)) => {
-                let beside = self.goes_on_beside_the_window(&stops);
+                let leads = self.goes_on_beside_the_window(&stops);
+                let beside = leads || self.goes_on_by_itself_beside_the_window(&stops);
                 let Some(commands) = self.start_commands(item, false, &stops, !beside) else { return vec![command] };
                 if let (true, Some(running)) = (beside, self.running.as_mut())
                     && let Some(
@@ -7407,7 +7423,12 @@ impl App {
                         | Command::GoToStep { presentation, .. },
                     ) = commands.first()
                 {
-                    running.home_state.show_by_command(*presentation);
+                    // An item opened since is still what Next starts at the computer.
+                    if leads {
+                        running.home_state.show_by_command(*presentation);
+                    } else {
+                        running.home_state.up_by_command = Some(*presentation);
+                    }
                 }
                 commands
             }
@@ -7429,6 +7450,16 @@ impl App {
     fn goes_on_beside_the_window(&self, stops: &[running::Stop]) -> bool {
         let open = self.running.as_ref().and_then(|running| running.home_state.open_item());
         self.item_a_command_leads_from(stops).is_some_and(|item| Some(item) != open)
+    }
+
+    /// Whether a slide going on by itself is from an item a command put on screen while the window
+    /// has another open, one the operator opened since included: the window stays there.
+    fn goes_on_by_itself_beside_the_window(&self, stops: &[running::Stop]) -> bool {
+        let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live()) else { return false };
+        let state = &running.home_state;
+        let from = state.item_on_screen(&self.items_holding(live.presentation, stops));
+        let theirs = self.by_itself && state.up_by_command == Some(live.presentation);
+        theirs && from.is_some() && from != state.open_item()
     }
 
     /// The item of the playlist in front that the show's own Next goes on into with Continuous
@@ -18182,6 +18213,7 @@ impl ApplicationHandler<AppEvent> for App {
         // macOS stops drawing a window that is minimised or covered, and a timed slide, a
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
+        self.open_item_asked_by_a_test();
         self.tick_advance();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
@@ -22312,7 +22344,7 @@ mod tests {
                 studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut Vec::new(), ask);
                 assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "opened again");
                 assert!(!keyboard.state.command_leads(1));
-                assert_eq!(keyboard.state.up_by_command, None, "a timed slide's macro is the operator's");
+                assert_eq!(keyboard.state.up_by_command, Some(1), "its slides still move nothing in the window");
             }
         }
     }

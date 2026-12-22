@@ -35,6 +35,9 @@ use crate::private_folder;
 /// version 1 requests without the mark, as they come from an older `sp` at the computer.
 pub const PROTOCOL: u32 = 2;
 
+/// Said by a command whose actions were dropped with a chain of slides' (`App::run_actions`).
+const CHAIN_STOPPED: &str = "Slides were setting each other going, and were stopped just then; try again.";
+
 /// Why a slide named by its number isn't there: "River Song has 6 slides; there is no slide 9.",
 /// in the window's language for a remote page (`sp`'s replies are given back in English).
 pub(crate) fn no_such_slide(title: &str, count: usize, number: &str) -> String {
@@ -4426,7 +4429,7 @@ impl crate::App {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("show") => {
                 let at = find("message", &names, &rest(args, 2))?;
-                self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true });
+                self.run_action(sp_model::ShowAction::Message { id: ids[at], show: true })?;
                 Ok(Reply::done(format!("Showing the message {}.", names[at])))
             }
             Some("hide") => {
@@ -4450,7 +4453,7 @@ impl crate::App {
             _ => return Err("prop show NAME, or prop hide NAME".to_owned()),
         };
         let at = find("prop", &names, &rest(args, 2))?;
-        self.run_action(sp_model::ShowAction::Prop { id: ids[at], show });
+        self.run_action(sp_model::ShowAction::Prop { id: ids[at], show })?;
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
     }
 
@@ -4468,7 +4471,7 @@ impl crate::App {
             _ => return Err("timer start|stop|reset NAME".to_owned()),
         };
         let at = find("timer", &names, &rest(args, 2))?;
-        self.run_action(sp_model::ShowAction::Timer { id: ids[at], act });
+        self.run_action(sp_model::ShowAction::Timer { id: ids[at], act })?;
         let done = match act {
             sp_model::TimerDo::Start => "Started",
             sp_model::TimerDo::Stop => "Stopped",
@@ -4500,7 +4503,9 @@ impl crate::App {
             })
             .count();
         self.with_state(|state| state.run_later(actions, true));
-        self.run_actions();
+        if !self.run_actions() {
+            return Err(format!("The macro {} didn't run. {CHAIN_STOPPED}", names[at]));
+        }
         let mut text = format!("Ran the macro {}. {}", names[at], self.live_words());
         if lost > 0 {
             text.push_str(match lost {
@@ -4511,10 +4516,10 @@ impl crate::App {
         Ok(Reply::done(text))
     }
 
-    /// Does one slide action now, as a slide or a macro does it.
-    pub(crate) fn run_action(&mut self, action: sp_model::ShowAction) {
+    /// Does one slide action now, as a slide or a macro does it, or says why it wasn't done.
+    pub(crate) fn run_action(&mut self, action: sp_model::ShowAction) -> Result<(), String> {
         self.with_state(|state| state.run_later([action], true));
-        self.run_actions();
+        if self.run_actions() { Ok(()) } else { Err(format!("Not done. {CHAIN_STOPPED}")) }
     }
 
     /// `announce SONG | announce media ITEM | announce media-playlist NAME | announce stop`:

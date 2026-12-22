@@ -378,7 +378,7 @@ impl crate::App {
         state.messages[at].text = text.replace("\\n", "\n");
         state.messages_changed = true;
         let (id, name) = (state.messages[at].id, state.messages[at].name.clone());
-        self.run_action(ShowAction::Message { id, show: true });
+        self.run_action(ShowAction::Message { id, show: true })?;
         Ok(Reply::done(format!("Showing \u{201c}{}\u{201d} (kept as the message {name}).", text.trim())))
     }
 

@@ -11704,6 +11704,98 @@ fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song a phone put on screen goes on by itself, and with Continuous on into the item after it,
+/// while the operator has opened another item: the window stays on that one, and Next starts it.
+#[test]
+fn a_timed_slide_of_a_commands_song_leaves_the_item_opened_since() {
+    let Some(run) = Run::new("a_timed_slide_of_a_commands_song_leaves_the_item_opened_since") else { return };
+    const SOON: Duration = Duration::from_secs(20);
+    let click = run.file("Open this item");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["continuous", "on"]);
+    for slide in ["1", "2"] {
+        copy.ok(&["slide", "go-next", "Beta", slide, "6"]);
+    }
+    copy.ok(&["go", "Beta", "1"]);
+    std::fs::write(&click, "1").expect("the click");
+    copy.wait_for("the reading to be opened", SOON, |status| status["playlist"]["item"] == 2);
+    copy.assert_live("Beta", 1);
+    let opened = settled_window(&copy);
+    for (item, slide) in [(3, 2), (4, 1)] {
+        copy.wait_for("the slide to go on by itself", SOON, |status| {
+            status["live"]["item"] == item && status["live"]["slide"] == slide
+        });
+        assert_eq!(settled_window(&copy), opened, "the window once item {item} slide {slide} is on screen");
+    }
+    copy.ok(&["menu", "NextSlide"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &2.into()), "{status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A macro asked for just as a chain of slides setting each other going is stopped is dropped with
+/// the chain, and its answer says so: only the macros that ran are said to have.
+#[test]
+fn a_macro_dropped_with_a_chain_of_slides_is_not_said_to_have_run() {
+    let Some(run) = Run::new("a_macro_dropped_with_a_chain_of_slides_is_not_said_to_have_run") else { return };
+    let copy = run.start(&[]);
+    for (title, other) in [("Alpha", "Beta"), ("Beta", "Alpha")] {
+        copy.ok(&["song", "new", title, "--words", &format!("{title} one\n\n{title} two")]);
+        copy.ok(&["macro", "new", &format!("To {other}")]);
+    }
+    for (title, other) in [("Alpha", "Beta"), ("Beta", "Alpha")] {
+        copy.ok(&["macro", "add", &format!("To {other}"), "song", other]);
+        copy.ok(&["slide", "macro", title, "1", &format!("To {other}")]);
+    }
+    copy.ok(&["timer", "new", "Walk", "countdown", "5:00"]);
+    copy.ok(&["macro", "new", "Walk"]);
+    copy.ok(&["macro", "add", "Walk", "start", "timer", "Walk"]);
+    // A chain is over in a few turns of the app's loop, so it is set going again until a macro
+    // has met one at its limit: then more than the chain's own action is left undone.
+    let dropped = || {
+        let log = run.log();
+        let chains = log.lines().filter(|line| line.contains("stopped a chain of slides"));
+        chains.filter(|line| !line.contains("; 1 left undone")).count()
+    };
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        let asking: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut refused = 0;
+                    while !over.load(Ordering::Relaxed) {
+                        let reply = copy.sp(&["macro", "run", "Walk"]);
+                        if !reply.ok {
+                            assert!(reply.text.contains("The macro Walk didn't run."), "{}", reply.text);
+                            refused += 1;
+                        }
+                    }
+                    refused
+                })
+            })
+            .collect();
+        let began = Instant::now();
+        while dropped() == 0 && began.elapsed() < Duration::from_secs(60) {
+            copy.sp(&["go", "Alpha", "2"]);
+            copy.sp(&["go", "Alpha", "1"]);
+            // Over before the next is begun, so a chain only ever has one action of its own waiting.
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        over.store(true, Ordering::Relaxed);
+        asking.into_iter().map(|asking| asking.join().expect("the macros asked for")).sum::<usize>()
+    });
+    assert!(dropped() > 0, "no macro met a chain at its limit{}", run.context());
+    assert_eq!(refused, dropped(), "each one dropped is said to be{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A page aims at an item (`go --aim`), or steps on into one (`next --aim`), with another open in
 /// the window: Next at the computer goes on in it, a song or a passage, and never starts the open
 /// item halfway through.
