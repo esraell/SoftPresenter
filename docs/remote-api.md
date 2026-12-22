@@ -770,7 +770,8 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
   its song's or passage's, `group` its group's name (null when it has none) and `words` the first
   line of its words (`""` on a slide with none). `build`: the slide on screen goes on to its next
   click build. `end`: nothing changes; `item` is the end of the song or passage on screen (with
-  Continuous off, or from outside the playlist), `service` the end of the playlist. `null`: not
+  Continuous off, or from outside the playlist), or a picture, video or media playlist on screen
+  with no slide on and Continuous off, `service` the end of the playlist. `null`: not
   known, or no slide: Next would be refused, would start a picture, a video or a media playlist,
   or would go into a passage whose Bible hasn't been read since the app started.
 - `live.backdrop` is the configured backdrop's display name and whether its picture is missing,

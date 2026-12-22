@@ -94,7 +94,7 @@ keyboard clears there (see Keys in the Edit view).
 
 | Key | Does |
 |---|---|
-| Space, → | Next slide. With another item opened (↑, ↓ or a click on its row), starts that item at its first slide; at the end of a song, with Continuous on, goes on into the next song or Bible passage. While a slide picked waits for Enter, goes on with what is on screen; with nothing on screen, Space puts the picked slide on and → / ← move the pick |
+| Space, → | Next slide. With another item opened (↑, ↓ or a click on its row), starts that item at its first slide (a picture, video or media playlist on screen already isn't started again: it goes on in the words on screen, or with no slide on to the next song or Bible passage); at the end of a song, with Continuous on, goes on into the next song or Bible passage. While a slide picked waits for Enter, goes on with what is on screen; with nothing on screen, Space puts the picked slide on and → / ← move the pick |
 | ← | Previous slide; starts another item opened, as Space does; at a song's first slide, with Continuous on, goes back into the item before |
 | ↑, ↓ | Opens the playlist item above or below (nothing, and no notice, at either end); in the Bible view under Slides, picks the verse before or after without putting it on screen; on the Bible page, as ← and → (with a verse picked and nothing on screen, moves the pick to the verse above or below; with something on screen, goes on with it) |
 | Enter | The slide picked goes on screen (the first slide or verse of what the find box or the reference field just opened, or the verse ↑ or ↓ picked in the Bible view); with none, the open item from its first slide (with a library listed, the song chosen) |

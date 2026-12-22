@@ -3697,6 +3697,11 @@ struct NextLineAt {
     continuous: bool,
     keys: usize,
     media: usize,
+    // An open picture, video or media playlist that is on screen already is gone on from
+    // (`App::item_is_up`).
+    live_media: Option<usize>,
+    media_playing: Option<Uuid>,
+    announced_last: Option<announcements::Announce>,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
     // media playlist plays past those of its own: the files and the inputs that can't be shown
     // now, each as the sum of their ids (which another in place of one changes, as a count
@@ -3757,6 +3762,9 @@ impl NextLineAt {
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
+            live_media: show.live_media(),
+            media_playing: state.media_playing,
+            announced_last: state.announced_last,
             unavailable: ids_sum(state.media_unavailable.keys().copied()),
             inputs_out: ids_sum(
                 show.media().iter().filter(|item| state.ndi.media_reason(item).is_some()).map(|item| item.id),
@@ -5636,15 +5644,19 @@ impl App {
 
     /// Does what the video `id` on `layer` was set to do at its end, now that it has played to
     /// it. CLEAR takes it off. NEXT, on the media layer, does what the Next key would do at this
-    /// moment, then takes the video off if that left it on: with the video's own item of the
-    /// playlist open, the key would only show that video again, so it isn't played again. On the
+    /// moment, then takes the video off if that left it on. With the video's own item of the playlist
+    /// open, nothing comes on after it by itself: it is only taken off. On the
     /// Announcements layer NEXT stops, as STOP does: the show behind it isn't moved.
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
         match (end, layer) {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             (VideoEnd::Next, sp_engine::Layer::Media) => {
-                self.step_keys(true);
+                let own_item = matches!(self.decide_step_with(true, None, false),
+                    Some(running::Do::Start { item, .. }) if self.item_is_up(item, &self.playlist_stops().0));
+                if !own_item {
+                    self.step_keys(true);
+                }
                 let still_on =
                     self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
                 if still_on {
@@ -7620,6 +7632,12 @@ impl App {
     /// page) carries it out; nothing is changed. The one place this is decided: the line under
     /// the preview and `sp status` say what Next would do from it too (`next_up`).
     fn decide_step(&self, forward: bool, aim: Option<usize>) -> Option<running::Do> {
+        self.decide_step_with(forward, aim, true)
+    }
+
+    /// The same, or, without `on_from_up`, with an open picture, video or media playlist that is on
+    /// screen already started again rather than gone on from (see `video_finished`).
+    fn decide_step_with(&self, forward: bool, aim: Option<usize>, on_from_up: bool) -> Option<running::Do> {
         let command = if forward { Command::Next } else { Command::Previous };
         let running = self.running.as_ref()?;
         let state = &running.home_state;
@@ -7666,6 +7684,8 @@ impl App {
             };
             let decided = if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
+            } else if on_from_up && open.is_some_and(|item| self.item_is_up(item, &stops)) {
+                running::step_from_up(&situation, running::words_on(&self.show), forward)
             } else {
                 running::step(&situation, forward)
             };
@@ -8022,6 +8042,22 @@ impl App {
             return false;
         };
         self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+    }
+
+    /// Whether an item of the playlist in front is a picture or video on the Media layer now, or
+    /// the media playlist going round there. One of the announcements isn't: it plays on its own
+    /// layer, over the slides.
+    fn item_is_up(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live_media()) else { return false };
+        let playing = running.home_state.media_playing;
+        let up = match (stops.get(item), running.home_state.services.front().items.get(item)) {
+            (Some(running::Stop::Media(Some(at))), _) => *at == live && playing.is_none(),
+            (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {
+                playing == Some(*id)
+            }
+            _ => false,
+        };
+        up && self.announced_item(item, stops).is_none()
     }
 
     /// Whether an item of the playlist in front is a video input for the Media layer, which may

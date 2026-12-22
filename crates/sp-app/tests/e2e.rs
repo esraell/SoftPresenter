@@ -2948,9 +2948,10 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     copy.ok(&["video", "play"]);
     copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
     copy.assert_live("Over", 4);
-    // With the video's own item open, the Next key would only show the same video again: NEXT
-    // takes it off, and it isn't played again.
+    // With the video's own item open, NEXT only takes it off: nothing comes on by itself after it,
+    // though the Next key would go on to the song.
     copy.ok(&["clear", "slide"]);
+    copy.ok(&["continuous", "on"]);
     copy.ok(&["playlist", "go", "Trim", "1"]);
     copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
     std::thread::sleep(Duration::from_millis(2500));
@@ -5137,6 +5138,243 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
         assert_eq!(next_line().as_deref(), Some("Next: Here.png"));
         assert!(!press(by, "next", "4"));
         assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A service with a picture and a media playlist among its songs, to press Next and Previous in
+/// from `sp`, the window's menu and a remote page: 1 Morning Field (3 slides), 2 Harbour Lamp (2),
+/// 3 Psalm 117 (2 verses), 4 Garden.png, 5 Quiet River (2), 6 Welcome (a media playlist), 7 a
+/// placeholder, 8 Last Light (2).
+struct PicturesAmongSongs<'c, 'r> {
+    copy: &'c Copy<'r>,
+    page: remote::Page,
+    socket: std::cell::RefCell<(remote::Socket, u64)>,
+    token: String,
+}
+
+impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
+    const WAYS: [&'static str; 3] = ["sp", "the window", "a page"];
+
+    fn new(run: &Run, copy: &'c Copy<'r>) -> Self {
+        for (song, words) in [
+            ("Morning Field", "One\n\nTwo\n\nThree"),
+            ("Harbour Lamp", "One\n\nTwo"),
+            ("Quiet River", "One\n\nTwo"),
+            ("Last Light", "One\n\nTwo"),
+        ] {
+            copy.ok(&["song", "new", song, "--words", words]);
+        }
+        for picture in ["Garden.png", "Loop one.png", "Loop two.png"] {
+            let file = run.file(picture);
+            write_png(&file, [200, 40, 30]);
+            copy.ok(&["media", "add", &file.to_string_lossy()]);
+        }
+        copy.ok(&["media-playlist", "new", "Welcome"]);
+        copy.ok(&["media-playlist", "add", "Loop one.png", "Loop two.png", "to", "Welcome"]);
+        copy.ok(&["media-playlist", "seconds", "Welcome", "3600"]);
+        copy.ok(&["bible", "rows", "KJV"]);
+        copy.ok(&["playlist", "new", "Sunday"]);
+        copy.ok(&["playlist", "open", "Sunday"]);
+        copy.ok(&["playlist", "add", "Morning Field"]);
+        copy.ok(&["playlist", "add", "Harbour Lamp"]);
+        copy.ok(&["playlist", "passage", "Psalm 117:1-2", "in", "Sunday"]);
+        copy.ok(&["playlist", "media", "Garden.png"]);
+        copy.ok(&["playlist", "add", "Quiet River"]);
+        copy.ok(&["playlist", "media-playlist", "Welcome"]);
+        copy.ok(&["playlist", "placeholder", "Sermon"]);
+        copy.ok(&["playlist", "add", "Last Light"]);
+        // Has the Bible read, as the page does when it is opened.
+        copy.ok(&["bible", "text", "Psalm 117:1"]);
+        let (page, socket, _, token) = page_for_confirmation_test(copy);
+        PicturesAmongSongs { copy, page, socket: std::cell::RefCell::new((socket, 0)), token }
+    }
+
+    /// Presses `next` or `previous` one of the `WAYS`, a page's aimed at `item`: what the reply
+    /// said, but for the window's menu.
+    fn press(&self, by: &str, word: &str, item: &str) -> Option<String> {
+        match by {
+            "sp" => Some(self.copy.ok(&[word]).text),
+            "the window" => {
+                self.copy.ok(&["menu", if word == "next" { "NextSlide" } else { "PreviousSlide" }]);
+                None
+            }
+            _ => {
+                let (socket, id) = &mut *self.socket.borrow_mut();
+                *id += 1;
+                let said = self.page.command(socket, *id, &[word, "--aim", item]);
+                assert_eq!(said["ok"], true, "{word} --aim {item}: {said}");
+                Some(said["text"].as_str().unwrap_or_default().to_owned())
+            }
+        }
+    }
+
+    /// The line that says what Next will do.
+    fn line(&self) -> Option<String> {
+        let said = self.copy.ok(&["status"]).text;
+        said.lines().find(|line| line.starts_with("Next:")).map(str::to_owned)
+    }
+
+    /// Asserts the slide on screen, and the picture or the media playlist's picture behind it.
+    fn assert_up(&self, slide: Option<(&str, u64)>, media: &str, what: &str) {
+        let slide = slide.map(|(song, slide)| (song.to_owned(), slide));
+        assert_eq!((self.copy.live(), self.copy.status()["media"].clone()), (slide, media.into()), "{what}");
+    }
+}
+
+/// With words on screen, Next puts an opened picture or media playlist on behind them, once; from
+/// then on Next and Previous go on in the words, and with Continuous on into the items after and
+/// before, while it stays on. With Continuous off they stop at the song's end and say why. (Every
+/// Next used to put the same picture on again.)
+#[test]
+fn next_goes_on_with_the_words_once_an_opened_picture_is_on_behind_them() {
+    let Some(run) = Run::new("next_goes_on_with_the_words_once_an_opened_picture_is_on_behind_them") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let psalm = "Psalms 117:1-2";
+    for (item, media, title) in [("4", "Garden.png", "Garden.png"), ("6", "Loop one.png", "Welcome")] {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{title} open, {by}: {then}");
+            let picture_on = |slide: &str| {
+                copy.ok(&["clear", "media"]);
+                copy.ok(&["playlist", "go", "Harbour Lamp", slide]);
+                copy.ok(&["playlist", "go", item]);
+                assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("not on yet"));
+                service.press(by, "next", item);
+            };
+            copy.ok(&["continuous", "on"]);
+            picture_on("1");
+            service.assert_up(Some(("Harbour Lamp", 1)), media, &what("the first Next puts it on"));
+            let line = service.line();
+            assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
+            service.press(by, "next", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("the second goes on in the song"));
+            assert_eq!(service.line(), Some(format!("Next: {psalm}, slide 1")), "{}", what("the line at its end"));
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Harbour Lamp", 1)), media, &what("Previous goes back in it"));
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Morning Field", 3)), media, &what("and into the song before"));
+            picture_on("2");
+            service.press(by, "next", item);
+            service.assert_up(Some((psalm, 1)), media, &what("from the song's end into the reading"));
+            copy.ok(&["view", "service"]);
+
+            copy.ok(&["continuous", "off"]);
+            picture_on("2");
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            let said = service.press(by, "next", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("Continuous off, at the end"));
+            let why = "That is the last slide of Harbour Lamp, and Continuous is off.";
+            assert!(said.as_ref().is_none_or(|said| said.contains(why)), "{}: {said:?}", what("why"));
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// With no words on screen, Next puts an opened picture or media playlist on, and the next one goes
+/// on to the song after it, Previous to the end of the reading or song before it, with it still on
+/// behind. With Continuous off it stays, and a command's reply says why. Taken off again, it is
+/// what Next puts on. The "Next:" line and a page's `next` say so each time.
+#[test]
+fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
+    let Some(run) = Run::new("next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let cases = [
+        ("4", "Garden.png", "Garden.png", ("Quiet River", 1), ("Psalms 117:1-2", 2)),
+        ("6", "Loop one.png", "Welcome", ("Last Light", 1), ("Quiet River", 2)),
+    ];
+    for (item, media, title, after, before) in cases {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{title} open, {by}: {then}");
+            let picture_on = || {
+                copy.ok(&["view", "service"]);
+                copy.ok(&["clear", "all"]);
+                // Another first: a song a page put up leads Next until another item is opened.
+                copy.ok(&["playlist", "go", "1"]);
+                copy.ok(&["playlist", "go", item]);
+                assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("not on yet"));
+                service.press(by, "next", item);
+                service.assert_up(None, media, &what("the first Next puts it on"));
+            };
+            copy.ok(&["continuous", "on"]);
+            picture_on();
+            assert_eq!(service.line(), Some(format!("Next: {}, slide 1", after.0)), "{}", what("the line"));
+            phone.until("what comes after it", |parts| parts["live"]["next"]["title"] == after.0);
+            service.press(by, "next", item);
+            service.assert_up(Some(after), media, &what("the second goes on to what follows"));
+            picture_on();
+            service.press(by, "previous", item);
+            service.assert_up(Some(before), media, &what("Previous goes to what comes before"));
+
+            copy.ok(&["continuous", "off"]);
+            picture_on();
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            let end = serde_json::json!({"kind": "end", "of": "item"});
+            phone.until("the end", |parts| parts["live"]["next"] == end);
+            for word in ["next", "previous"] {
+                let said = service.press(by, word, item);
+                service.assert_up(None, media, &what("Continuous off"));
+                let why = format!("{title} is on screen, and Continuous is off.");
+                assert!(said.as_ref().is_none_or(|said| said.contains(&why)), "{}: {said:?}", what(word));
+            }
+            copy.ok(&["clear", "media"]);
+            assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("taken off"));
+            phone.until("it to be next again", |parts| parts["live"]["next"].is_null());
+            service.press(by, "next", item);
+            service.assert_up(None, media, &what("put on again"));
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
+/// media playlist or video opened on it: the first puts it on, and the others go on from there, with
+/// words on screen or none. It isn't started again.
+#[test]
+fn next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture() {
+    let name = "next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut items = vec![
+        (4, "Garden.png", [("Quiet River", 1), ("Quiet River", 2)]),
+        (6, "Loop one.png", [("Last Light", 1), ("Last Light", 2)]),
+    ];
+    if let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 24) {
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["playlist", "media", "Walk-in.mkv"]);
+        copy.ok(&["song", "new", "Closing", "--words", "One\n\nTwo"]);
+        copy.ok(&["playlist", "add", "Closing"]);
+        items.push((9, "Walk-in.mkv", [("Closing", 1), ("Closing", 2)]));
+    }
+    copy.ok(&["continuous", "on"]);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    for (item, media, after) in items {
+        for (presses, then) in [(1, None), (2, Some(after[0])), (3, Some(after[1]))] {
+            copy.ok(&["clear", "all"]);
+            phone.catch_up();
+            for _ in 0..presses {
+                phone.press("next", item);
+            }
+            phone.catch_up();
+            service.assert_up(then, media, &format!("{media}, no words, Next {presses} times"));
+        }
+        for (presses, slide) in [(1, 1), (2, 2), (3, 3)] {
+            copy.ok(&["clear", "all"]);
+            copy.ok(&["playlist", "go", "Morning Field", "1"]);
+            phone.catch_up();
+            for _ in 0..presses {
+                phone.press("next", item);
+            }
+            phone.catch_up();
+            service.assert_up(
+                Some(("Morning Field", slide)),
+                media,
+                &format!("{media}, words on, Next {presses} times"),
+            );
+        }
     }
     copy.quit().assert_clean(&run);
 }

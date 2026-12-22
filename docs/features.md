@@ -871,7 +871,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   too, with the window in any view), Next and Previous go on with it, so it can be
   finished while the next item waits (Enter starts it), and Next at its last slide starts the
   item opened (Previous at its first slide stays). Next always moves what the audience sees;
-  opening an item only lines it up.
+  opening an item only lines it up. A picture, video or media playlist opened that is on
+  screen already isn't started again: with words on screen, Next and Previous go on with them, and
+  with no slide on, to the song or passage after it or before it (with Continuous off they stay).
+  It stays on behind the words. (With the words hidden, or for one on the Announcements layer, they
+  still start it, which changes nothing.)
   ↑ and ↓ open the item above or below (passing over headers), and say so at either end;
   Enter puts the open item on screen from its first slide (with a library listed, the song
   chosen). With Continuous on (Transitions › At the end of a song, Next: Goes On to the Next
@@ -1113,8 +1117,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
   slide over the video, the song goes on to its next slide; with the video's own item of the
-  playlist open, the key would only show the video again, so it is taken off and not played
-  again), done once as the video reaches its end, so one chosen after it has ended is for its
+  playlist open, it is only taken off, and nothing comes on after it by itself), done once as the video reaches its end, so one chosen after it has ended is for its
   next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for
   every video on the media and Announcements layers (dimmed while the video's sound is off, and
   it still moves), the same as the Video sound row of
