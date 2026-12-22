@@ -23,9 +23,11 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 - **Undo from a phone.** A deleted playlist or library put back from a phone or `sp` returns to its list without opening in the window.
 - **`group` finds its letter in the song you name.** `group c in SONG` used to look in the song on screen.
 - **`macro run` during a chain of slides.** When slides whose macros set each other going are stopped, a macro asked for at that moment is dropped with them. `sp` said it had run; it now says it didn't.
+- **No stray dot under the preview.** With a slide on screen whose section has no name, such as an imported deck's, the line under the preview starts with the title, not with a dot.
 - **Missing pictures and videos in a playlist.** Next goes past one that is missing while words are on screen. With no words on screen, or at the end of the song with Continuous off, it says why it can't be shown and leaves the screens as they are. Before, Next could stay stuck on it or put up something else, and `sp` and the phone page answered as if it were showing.
 - **Deleted songs come off the Announcements layer.** Deleting a song that plays there now stops it, and the question before says so. It used to keep going round.
 - **Undoing an import into All Presentations.** The imported songs come off the screens, and Next no longer brings them back. A song with words typed in Edit Words stays, and SoftPresenter says so.
+- **An import undone and done again.** Undoing an import, doing it again and reading one of its songs again from its file straight away could delete that file, and the song was gone the next time SoftPresenter opened. The file now stays.
 - **Songs changed outside SoftPresenter.** Reading a song again from its file no longer loses a change that wasn't saved yet. The change is saved first, or, if the file was changed too, SoftPresenter's version goes in the Not saved folder.
 - **TimelyChurch playlists.** A new playlist you delete while other updates from TimelyChurch are waiting stays deleted. It used to come back.
 - **Tidying the library.** If SoftPresenter quit while it was removing a songbook, some of its songs could stay in a hidden folder. The library's tidy now moves them to the Trash once they are a day old.
