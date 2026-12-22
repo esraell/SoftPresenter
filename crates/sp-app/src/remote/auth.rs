@@ -146,15 +146,18 @@ pub struct Store {
     /// is kept only if it hasn't moved since: a code read out before the devices were forgotten
     /// lets nobody in after.
     wiped: u64,
-    /// Devices forgotten while the file couldn't be written, until it is.
+    /// What was forgotten or switched off while the file couldn't be written, until it is.
     unsaved: Option<Unsaved>,
 }
 
-/// Devices forgotten here but not in the file, which couldn't be written: they are refused now,
-/// but a start that read that file would let them in again. So it is tried again, and the
-/// operator is told.
+/// Devices forgotten, or Remote Control switched off, here but not in the file, which couldn't be
+/// written: it holds now, but a start that read that file would let them in, or listen, again. So
+/// it is tried again, and the operator is told.
 struct Unsaved {
+    /// The devices forgotten.
     ids: Vec<String>,
+    /// Remote Control was switched off.
+    off: bool,
     /// Why the last try failed.
     problem: String,
     tries: u32,
@@ -215,44 +218,78 @@ impl Store {
         self.seen_unsaved = false;
         self.last_written = Instant::now();
         if let Some(unsaved) = self.unsaved.take() {
-            let said = format!("Saved what was forgotten, after {} failed saves.", unsaved.tries);
+            let said = format!("Saved what was forgotten or switched off, after {} failed saves.", unsaved.tries);
             crate::applog::event("remote", &said);
         }
         Ok(())
     }
 
-    /// Writes the store once these devices are forgotten. When it can't be written they stay
-    /// forgotten here, and it is tried again ([`Store::save_again`]).
-    fn save_forgotten(&mut self, ids: Vec<String>) -> Result<(), String> {
+    /// Writes the store once these devices are forgotten, or Remote Control is switched `off`.
+    /// When it can't be written that stays so here, and it is tried again ([`Store::save_again`]).
+    fn save_narrowed(&mut self, ids: Vec<String>, off: bool) -> Result<(), String> {
         let Err(problem) = self.save() else { return Ok(()) };
-        crate::applog::problem("remote", &format!("Could not save what was forgotten: {problem}"));
+        crate::applog::problem("remote", &format!("Could not save what was forgotten or switched off: {problem}"));
         let now = Instant::now();
         let unsaved = self.unsaved.get_or_insert_with(|| Unsaved {
             ids: Vec::new(),
+            off: false,
             problem: String::new(),
             tries: 0,
             again: now,
         });
         unsaved.ids.extend(ids);
+        unsaved.off |= off;
         unsaved.problem.clone_from(&problem);
         unsaved.tries += 1;
         unsaved.again = now + crate::writer::retry_after(unsaved.tries);
         Err(problem)
     }
 
-    /// Tries again to save what was forgotten, if that couldn't be saved.
+    /// Tries again to save what was forgotten or switched off, if that couldn't be saved.
     pub fn save_again(&mut self) {
         if self.unsaved.is_some() {
-            let _ = self.save_forgotten(Vec::new());
+            let _ = self.save_narrowed(Vec::new(), false);
         }
     }
 
     /// Why devices forgotten here are still in the file, if they are.
-    pub fn unsaved(&self) -> Option<&str> {
-        self.unsaved.as_ref().map(|unsaved| unsaved.problem.as_str())
+    pub fn unsaved_forgotten(&self) -> Option<&str> {
+        self.unsaved.as_ref().filter(|unsaved| !unsaved.ids.is_empty()).map(|unsaved| unsaved.problem.as_str())
     }
 
-    /// Whether what was forgotten is to be saved again now: true once for each wait, as the try
+    /// Why Remote Control, switched off here, is still on in the file, if it is.
+    pub fn unsaved_off(&self) -> Option<&str> {
+        self.unsaved.as_ref().filter(|unsaved| unsaved.off).map(|unsaved| unsaved.problem.as_str())
+    }
+
+    /// Notes that Remote Control is switched off, for the next start too. An error when that
+    /// couldn't be saved, until it is: asked again, it is saved again.
+    pub fn switched_off(&mut self) -> Result<(), String> {
+        if !self.saved.on && self.unsaved_off().is_none() {
+            return Ok(());
+        }
+        self.saved.on = false;
+        self.save_narrowed(Vec::new(), true)
+    }
+
+    /// Notes that Remote Control is on, for the next start too.
+    pub fn switched_on(&mut self) {
+        if self.saved.on {
+            return;
+        }
+        self.saved.on = true;
+        if self.save().is_err()
+            && let Some(unsaved) = self.unsaved.as_mut()
+        {
+            // Off no longer: only what was forgotten is still to be saved.
+            unsaved.off = false;
+            if unsaved.ids.is_empty() {
+                self.unsaved = None;
+            }
+        }
+    }
+
+    /// Whether what couldn't be saved is to be saved again now: true once for each wait, as the try
     /// is made on another thread.
     pub fn save_again_due(&mut self, now: Instant) -> bool {
         let Some(unsaved) = self.unsaved.as_mut().filter(|unsaved| unsaved.again <= now) else { return false };
@@ -369,9 +406,9 @@ impl Store {
         self.saved.paired.retain(|device| device.id != id);
         let gone = count(&self.saved) != before;
         if gone {
-            self.save_forgotten(vec![id.to_owned()])?;
+            self.save_narrowed(vec![id.to_owned()], false)?;
         } else if self.unsaved.as_ref().is_some_and(|unsaved| unsaved.ids.iter().any(|unsaved| unsaved == id)) {
-            self.save_forgotten(Vec::new())?;
+            self.save_narrowed(Vec::new(), false)?;
             return Ok(true);
         }
         Ok(gone)
@@ -384,7 +421,7 @@ impl Store {
         let ids = self.every_device().map(|device| device.id.clone()).collect();
         self.saved.devices.clear();
         self.saved.paired.clear();
-        self.save_forgotten(ids)
+        self.save_narrowed(ids, false)
     }
 
     /// Notes, when someone has just signed in with the password kept as `verified`, whether it
@@ -1408,7 +1445,7 @@ mod tests {
             assert!(forgotten.is_err(), "not said");
             assert!(store.device_of(&page).is_none(), "let in after it was forgotten");
             assert_eq!(store.device_of(&program).is_none(), all);
-            assert!(store.unsaved().is_some());
+            assert!(store.unsaved_forgotten().is_some());
             // Asked again, it isn't said to be a device nobody knows: it is still in the file.
             assert!(store.forget(&page_id).is_err());
             assert_eq!(store.forget("no such device"), Ok(false));
@@ -1418,16 +1455,46 @@ mod tests {
             assert!(store.save_again_due(later));
             assert!(!store.save_again_due(later));
             store.save_again();
-            assert!(store.unsaved().is_some());
+            assert!(store.unsaved_forgotten().is_some());
             assert!(Store::open(&folder).device_of(&page).is_some(), "the file still has it");
             std::fs::remove_dir(&in_the_way).expect("removed");
             store.save_again();
-            assert!(store.unsaved().is_none());
+            assert!(store.unsaved_forgotten().is_none());
             let again = Store::open(&folder);
             assert!(again.device_of(&page).is_none(), "remembered again after a start");
             assert_eq!(again.device_of(&program).is_none(), all);
             let _ = std::fs::remove_dir_all(&folder);
         }
+    }
+
+    /// Switched off while the file can't be written: a start listens again until it can be, so it
+    /// is an error each time it is asked, and saved again; switched on again meanwhile, nothing is
+    /// left to save.
+    #[test]
+    fn switched_off_while_the_file_cant_be_written_is_off_there_too() {
+        let folder = folder("unsaved-off");
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        assert_eq!(store.switched_off(), Ok(()), "off already");
+        store.switched_on();
+        assert!(Store::open(&folder).saved.on);
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        for _ in 0..2 {
+            assert!(store.switched_off().is_err(), "not said");
+            assert!(!store.saved.on);
+            assert!(store.unsaved_off().is_some() && store.unsaved_forgotten().is_none());
+        }
+        store.switched_on();
+        assert!(store.saved.on && store.unsaved_off().is_none());
+        assert!(!store.save_again_due(Instant::now() + 2 * crate::writer::RETRY_MOST), "nothing left to save");
+        assert!(store.switched_off().is_err());
+        assert!(Store::open(&folder).saved.on, "the file still has it on");
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save_again();
+        assert!(store.unsaved_off().is_none());
+        assert!(!Store::open(&folder).saved.on, "on again after a start");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A new password that can't be saved changes nothing, as the error says: the password

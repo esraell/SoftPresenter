@@ -12608,6 +12608,45 @@ fn a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start() {
     copy.quit().assert_clean(&run);
 }
 
+/// Remote Control switched off while its settings can't be written (here a folder stands where they
+/// are written first): the reply and the notices say so, it is off at once, and it is saved by
+/// itself once it can be, so a start after a crash doesn't listen again.
+#[test]
+fn remote_control_switched_off_that_couldnt_be_saved_stays_off_after_a_start() {
+    let Some(run) = Run::new("remote_control_switched_off_that_couldnt_be_saved_stays_off_after_a_start") else {
+        return;
+    };
+    let mut copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let folder = run.data.join("remote");
+    let kept_on = || {
+        let settings = std::fs::read(folder.join("settings.json")).expect("the settings");
+        serde_json::from_slice::<Value>(&settings).expect("JSON")["on"] == true
+    };
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(kept_on() && listens());
+    let in_the_way = folder.join(".settings.json.partial");
+    std::fs::create_dir(&in_the_way).expect("a folder in the way");
+
+    copy.refused(&["remote", "off"], "Remote Control is off now, but that couldn't be saved.");
+    wait_for(&run, "it still listens", &|| !listens());
+    assert!(kept_on(), "the settings were written after all");
+    wait_for(&run, "the notices never said so", &|| {
+        copy.ok(&["notices"]).data.to_string().contains("Remote Control is off now, but that couldn't be saved.")
+    });
+    std::fs::remove_dir(&in_the_way).expect("the folder taken away");
+    wait_for(&run, "it was never saved again", &|| !kept_on());
+    copy.kill();
+
+    let copy = run.start(&[]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!listens(), "on again after a start{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Remote Control switched on, with two programs paired: one to run the show only (the Buttons
 /// role) and one with editing allowed (Control). The page's connection, and each one's socket.
 fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket, remote::Socket) {
