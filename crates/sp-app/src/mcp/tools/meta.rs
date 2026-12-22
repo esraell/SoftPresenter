@@ -6,9 +6,10 @@
 //! tool meets (`mcp::policy`, checked in `App::mcp_control`), and it logs what it refuses.
 //!
 //! - `list_commands` and `describe_command` say what that policy opens at the level the person
-//!   chose. The app says the level (its answer to `status`, checked and never carried out), and
-//!   each row's examples are put to `policy::decide` at that level, with a yes and without. What
-//!   they say is a guide; the app decides again when a command is sent.
+//!   chose, Full control among them. The app says the level (its answer to `status`, checked and
+//!   never carried out), and each row's examples are put to `policy::decide_at` at that level,
+//!   with a yes and without. What they say is a guide; the app decides again when a command is
+//!   sent.
 //! - `run_command` sends a command that reads or makes something as it is, never marked as
 //!   answered yes, so the app refuses whatever needs a yes. A change to the screens or a removal
 //!   goes through the tool that asks about it, as that tool ([`curated`]): its plan finds exactly
@@ -451,28 +452,86 @@ pub(crate) fn as_the_tools_check(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The level the person chose, as the app says it: its answer to `status` checked (never carried
-/// out). The app refuses it while assistants are switched off.
-fn level(app: &dyn App, tool: &str) -> Result<Switches, String> {
+/// Full control, as Settings › AI assistants names it.
+const FULL_CONTROL: &str = "Full control";
+
+/// The level the person chose, and what else its commands meet, as the app says it.
+#[derive(Clone, Copy)]
+struct Level {
+    switches: Switches,
+    /// Full control is the choice.
+    full: bool,
+    /// Hold is on: nothing that changes what is up goes through.
+    hold: bool,
+    /// Live lock is on: each change to what is up waits on a yes in SoftPresenter's window.
+    live_lock: bool,
+}
+
+impl Level {
+    /// Prepare and run the screens, or Full control, with neither Hold nor Live lock on.
+    fn plain(full: bool) -> Level {
+        Level { switches: Switches { allowed: true, screens: true }, full, hold: false, live_lock: false }
+    }
+
+    /// Its short word in the facts, and its name in Settings › AI assistants.
+    fn words(self) -> (&'static str, &'static str) {
+        match (self.full, self.switches.screens) {
+            (true, _) => ("full", FULL_CONTROL),
+            (false, true) => ("screens", "Prepare and run the screens"),
+            (false, false) => ("prepare", "Prepare"),
+        }
+    }
+
+    /// What Hold or Live lock, while it is on, does to what changes the screens.
+    fn held_words(self) -> Option<&'static str> {
+        match (self.hold, self.live_lock) {
+            (true, _) => Some(
+                "Hold is on now: until the person releases it, nothing that changes what is on the screens, or deletes something, goes through.",
+            ),
+            (false, true) => Some(
+                "Live lock is on now: each change to what is on the screens, and each deletion, waits on the person's yes in SoftPresenter's window.",
+            ),
+            (false, false) => None,
+        }
+    }
+}
+
+/// The level the person chose: the app's answer to `status` checked (never carried out). The app
+/// refuses it while assistants are switched off.
+fn level(app: &dyn App, tool: &str) -> Result<Level, String> {
     let call = McpCall { tool: tool.to_owned(), check: true, ..McpCall::default() };
     let reply = app.send(&["status".to_owned()], &call)?;
     if !reply.ok {
         note(&reply.text, reply.code().unwrap_or(Code::Failed), seen_of(&reply));
         return Err(reply.text);
     }
-    Ok(Switches { allowed: true, screens: reply.data.get("screens").and_then(Value::as_bool).unwrap_or(false) })
+    let on = |key: &str| reply.data.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Ok(Level {
+        switches: Switches { allowed: true, screens: on("screens") },
+        full: reply.data.get("level").and_then(Value::as_str) == Some("full"),
+        hold: on("hold"),
+        live_lock: on("live_lock"),
+    })
+}
+
+/// Whether the person is asked before a command is carried out even with Full control: `sp mcp`
+/// asks its own question ([`route`]), or SoftPresenter's window asks about what can't be undone.
+fn asked_first(words: &[String]) -> bool {
+    !matches!(route(words.to_vec()), Route::Now(_)) || crate::remote::asks::asks_in_window(words)
 }
 
 /// A form of a row open to assistants at a level: its example, what the policy says it is, and
-/// whether the person is asked first.
+/// whether the person is asked first (by `sp mcp`'s own question, or in SoftPresenter's window).
 struct Open {
     example: &'static str,
     kind: Kind,
     asks: bool,
+    /// Whether Hold stops it, and Live lock asks about it.
+    held: bool,
 }
 
 /// The forms of a row open at a level: its examples the policy lets by with a yes.
-fn open_forms(spec: &Spec, switches: Switches) -> Vec<Open> {
+fn open_forms(spec: &Spec, level: Level) -> Vec<Open> {
     let yes = McpCall { asked: true, ..McpCall::default() };
     let unasked = McpCall::default();
     spec.examples
@@ -480,9 +539,11 @@ fn open_forms(spec: &Spec, switches: Switches) -> Vec<Open> {
         .filter_map(|example| {
             let words = split_line(example).ok()?;
             as_the_tools_check(&words).ok()?;
-            let kind = policy::decide(switches, &words, &yes).ok()?;
-            let asks = policy::decide(switches, &words, &unasked).is_err();
-            Some(Open { example, kind, asks })
+            let decided = |call: &McpCall| policy::decide_at(level.switches, level.full, &words, call);
+            let kind = decided(&yes).ok()?;
+            let held = policy::held(kind, &words);
+            let asks = decided(&unasked).is_err() || asked_first(&words) || (level.live_lock && held);
+            Some(Open { example, kind, asks, held })
         })
         .collect()
 }
@@ -497,10 +558,6 @@ fn kind_word(kind: Kind) -> &'static str {
     }
 }
 
-fn level_words(switches: Switches) -> (&'static str, &'static str) {
-    if switches.screens { ("screens", "Prepare and run the screens") } else { ("prepare", "Prepare") }
-}
-
 /// A row's usage, as the help's first line for it gives it.
 fn usage(spec: &Spec) -> String {
     crate::commands::render::lines_of(spec.id)
@@ -509,15 +566,18 @@ fn usage(spec: &Spec) -> String {
         .unwrap_or_else(|| spec.words.join(" "))
 }
 
-/// `list_commands`: the rows open at the level the person chose.
+/// `list_commands`: the rows open at the level the person chose. Full control opens nearly every
+/// row, so with it and no query each is given by its id alone, and `query` says more of some.
 pub(super) fn list_commands(args: &Args, app: &dyn App, tool: &str) -> Result<Answer, String> {
     let query = optional_word(args, "query", 80)?.map(|query| query.to_lowercase());
-    let switches = level(app, tool)?;
-    let (level, level_name) = level_words(switches);
-    let mut lines = Vec::new();
+    let level = level(app, tool)?;
+    let (level_word, level_name) = level.words();
+    let short = level.full && query.is_none();
+    let mut lines: Vec<String> = Vec::new();
+    let mut area = "";
     let mut listed = Vec::new();
     for spec in CATALOG {
-        let open = open_forms(spec, switches);
+        let open = open_forms(spec, level);
         let Some(first) = open.first() else { continue };
         if let Some(query) = &query {
             let holds = format!("{} {} {}", spec.id, spec.words.join(" "), spec.summary.en).to_lowercase();
@@ -526,12 +586,23 @@ pub(super) fn list_commands(args: &Args, app: &dyn App, tool: &str) -> Result<An
             }
         }
         let asks = open.iter().any(|form| form.asks);
+        if short {
+            let of = spec.id.split('.').next().unwrap_or(spec.id);
+            let mark = if asks { "*" } else { "" };
+            match lines.last_mut().filter(|_| of == area) {
+                Some(line) => line.push_str(&format!(", {}{mark}", spec.id)),
+                None => lines.push(format!("  {}{mark}", spec.id)),
+            }
+            area = of;
+            listed.push(json!({"id": spec.id, "asks_first": asks}));
+            continue;
+        }
         let usage = usage(spec);
         lines.push(format!(
             "  {}: {usage}: {}{}",
             spec.id,
             spec.summary.en,
-            if asks { " (SoftPresenter asks the person first)" } else { "" }
+            if asks { " (the person is asked first)" } else { "" }
         ));
         listed.push(json!({
             "id": spec.id,
@@ -542,16 +613,31 @@ pub(super) fn list_commands(args: &Args, app: &dyn App, tool: &str) -> Result<An
             "forms": open.iter().map(|form| form.example).collect::<Vec<_>>(),
         }));
     }
-    let text = if listed.is_empty() {
+    let these = if listed.len() == 1 { "this command".to_owned() } else { format!("these {} commands", listed.len()) };
+    let mut text = if listed.is_empty() {
         format!("No command open to assistants at \u{201c}{level_name}\u{201d} holds those words.")
+    } else if short {
+        format!(
+            "At \u{201c}{level_name}\u{201d}, SoftPresenter lets assistants use {these} (*: the person is asked first). Give query to be told how some are typed and what they do, or use describe_command for one; SoftPresenter checks each again when run_command sends it:\n{}",
+            lines.join("\n")
+        )
     } else {
         format!(
-            "At \u{201c}{level_name}\u{201d}, SoftPresenter lets assistants use these {} commands, in the forms describe_command gives (it checks each again when run_command sends it):\n{}",
-            listed.len(),
+            "At \u{201c}{level_name}\u{201d}, SoftPresenter lets assistants use {these}, in the forms describe_command gives (it checks each again when run_command sends it):\n{}",
             lines.join("\n")
         )
     };
-    Ok(Answer::with(text, json!({"level": level, "count": listed.len(), "commands": listed})))
+    if let Some(held) = level.held_words() {
+        text.push_str(&format!("\n{held}"));
+    }
+    let facts = json!({
+        "level": level_word,
+        "hold": level.hold,
+        "live_lock": level.live_lock,
+        "count": listed.len(),
+        "commands": listed,
+    });
+    Ok(Answer::with(text, facts))
 }
 
 fn changes_words(access: Access) -> &'static str {
@@ -580,7 +666,7 @@ fn who_may_words(reach: Reach) -> &'static str {
     match reach {
         Reach::Everyone => "The computer; a page with Control; a device paired to run the show (Buttons).",
         Reach::NotButtons => "The computer, and a page with Control (not Buttons).",
-        Reach::Admin => "The computer only, today (later an Admin, and agents given Full control).",
+        Reach::Admin => "The computer, and an AI assistant while the person has chosen Full control; never a page.",
         Reach::Computer => "The computer's own user only: never a page, never an agent.",
     }
 }
@@ -611,35 +697,49 @@ fn param_words(param: &Param) -> String {
 /// `describe_command`: one row in full, with what this assistant may do with it now.
 pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result<Answer, String> {
     let spec = row(&word(args, "id", 80)?)?;
-    let switches = level(app, tool)?;
-    let (_, level_name) = level_words(switches);
-    let open = open_forms(spec, switches);
-    let with_screens = open_forms(spec, Switches { allowed: true, screens: true });
+    let level = level(app, tool)?;
+    let (_, level_name) = level.words();
+    let open = open_forms(spec, level);
+    let with_screens = open_forms(spec, Level::plain(false));
+    let with_full = open_forms(spec, Level::plain(true));
     let (says, assistants) = match open.first() {
         Some(first) => {
             let asks = open.iter().any(|form| form.asks);
             let forms: Vec<&str> = open.iter().map(|form| form.example).collect();
+            let held = level.held_words().filter(|_| open.iter().any(|form| form.held));
             (
                 format!(
-                    "This assistant may use it now, {}, in these forms: {}.",
-                    if asks { "and SoftPresenter asks the person first each time" } else { "without asking" },
-                    forms.join("; ")
+                    "This assistant may use it now, {}, in these forms: {}.{}",
+                    if asks { "and the person is asked first each time" } else { "without asking" },
+                    forms.join("; "),
+                    held.map(|held| format!(" {held}")).unwrap_or_default()
                 ),
                 json!({"may_now": true, "does": kind_word(first.kind), "asks_first": asks, "forms": forms}),
             )
         }
-        None if !with_screens.is_empty() => (
+        None if !level.full && !with_screens.is_empty() => (
             format!(
                 "Not at \u{201c}{level_name}\u{201d}: it needs \u{201c}Prepare and run the screens\u{201d}, chosen in SoftPresenter's Settings › AI assistants, and then the person's yes each time."
             ),
             json!({"may_now": false, "needs": "screens"}),
         ),
+        None if !level.full && !with_full.is_empty() => (
+            format!(
+                "Not at \u{201c}{level_name}\u{201d}: it needs \u{201c}{FULL_CONTROL}\u{201d}, which only the person can choose, in SoftPresenter's Settings › AI assistants."
+            ),
+            json!({"may_now": false, "needs": "full"}),
+        ),
         None => {
+            // At a level below, the words of its shapes' own refusal; with Full control, its own.
+            let refused = |words: &[String]| match level.full {
+                true => policy::decide_full(words).err().map(|(_, why)| why),
+                false => policy::kind_of(words).err(),
+            };
             let why = spec
                 .examples
                 .first()
                 .and_then(|example| split_line(example).ok())
-                .and_then(|words| policy::kind_of(&words).err().or_else(|| as_the_tools_check(&words).err()))
+                .and_then(|words| refused(&words).or_else(|| as_the_tools_check(&words).err()))
                 .unwrap_or_else(|| "Only the forms SoftPresenter opens to assistants are theirs.".to_owned());
             (format!("Not an assistant's: {why}"), json!({"may_now": false, "why_not": why}))
         }

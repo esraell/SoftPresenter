@@ -78,15 +78,15 @@ Taking an item out of a playlist asks the person first, and SoftPresenter's Undo
 
 Moving a playlist's items, correcting a song's words, changing a slide's look or a song's theme,
 keeping a new message, changing Settings and deleting are open only when the person has chosen
-**Full control** in SoftPresenter's Settings › AI assistants. `list_commands` and
-`describe_command` don't show what Full control opens (they may say you can't use a command that
-you can), so when the person asks for one of these:
+**Full control** in SoftPresenter's Settings › AI assistants. When the person asks for one of
+these:
 
-1. Find the command with `describe_command`: `playlist.move`, `slide.text`, `slide.style`,
-   `song.theme`, `message.new`.
-2. Send it through `run_command` with `dry_run`. If it is refused, say that it is done at the
-   computer, or by you once they choose Full control, and stop.
-3. If it isn't, tell the person what it would change, and send it for real once they agree.
+1. Find the command with `list_commands` and a `query`, and read it with `describe_command`:
+   `playlist.move`, `slide.text`, `slide.style`, `song.theme`, `message.new`. It says whether you
+   may use it now. If it needs Full control, say that it is done at the computer, or by you once
+   they choose Full control, and stop.
+2. Send it through `run_command` with `dry_run`, and tell the person what it would change.
+3. Send it for real once they agree.
 
 `undo` through `run_command` takes back your own newest change to a song or a slide, or your own
 newest deletion, one at a time. It names the song, not the change, so count the changes you made

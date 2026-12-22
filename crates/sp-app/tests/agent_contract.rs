@@ -3927,6 +3927,35 @@ fn live_lock_asks_in_the_window_before_each_change_to_the_screens() {
     copy.quit();
 }
 
+/// `sp mcp`'s list_commands and describe_command know the level chosen, Full control among them:
+/// a slide's style is listed and may be used now, unasked, as it is when it is sent.
+#[test]
+fn an_assistant_is_told_what_full_control_opens() {
+    let Some(run) = Run::new("an_assistant_is_told_what_full_control_opens") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let [greeting, ready] = mcp_greeting();
+    let written = through_mcp(
+        &run,
+        &[
+            greeting,
+            ready,
+            tool_call(1, "list_commands", json!({"query": "slide.style"})),
+            tool_call(2, "describe_command", json!({"id": "slide.style"})),
+            tool_call(3, "run_command", json!({"words": ["slide", "style", "River", "1", "size=90"]})),
+        ],
+    );
+    let facts = |id: u64| answer_to(&written, id)["result"]["structuredContent"].clone();
+    let listed = facts(1);
+    assert_eq!(listed["level"], "full", "{listed}");
+    assert_eq!(listed["commands"][0]["id"], "slide.style", "{listed}");
+    let says = facts(2)["assistants"].clone();
+    assert_eq!((&says["may_now"], &says["asks_first"]), (&json!(true), &json!(false)), "{says}");
+    assert_eq!(answer_to(&written, 3)["result"]["isError"], false, "{written:?}{}", run.context());
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

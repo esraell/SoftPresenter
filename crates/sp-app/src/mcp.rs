@@ -428,10 +428,20 @@ impl crate::App {
                 let _ = reply.send(checked.unwrap_or_else(|why| crate::control::refusal_of(why, "screen")));
             }
             Ok(_) if call.check => {
-                // With the level the person chose, which `list_commands` asks for: Full control
-                // changes the screens too.
+                // With the level the person chose, which `list_commands` asks for (`level`, the
+                // word the hello gave; `screens` for an `sp mcp` older than it), and whether Hold
+                // or Live lock is on, which that level's commands meet too.
                 let screens = level.is_some_and(|(switches, full)| full || switches.screens);
-                let _ = reply.send(Reply::with("Allowed.", serde_json::json!({ "screens": screens })));
+                let view = self.running.as_ref().map(|running| &running.home_state.mcp);
+                let _ = reply.send(Reply::with(
+                    "Allowed.",
+                    serde_json::json!({
+                        "screens": screens,
+                        "level": view.map_or("off", |view| view.level_word()),
+                        "hold": view.is_some_and(|view| view.held_since().is_some()),
+                        "live_lock": view.is_some_and(|view| view.live_lock()),
+                    }),
+                ));
             }
             Ok(kind) => {
                 // Last, once every other check let it by: the person's yes in this window for

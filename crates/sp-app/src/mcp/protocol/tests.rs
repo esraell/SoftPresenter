@@ -13,6 +13,11 @@ use crate::mcp::policy::{self, Switches};
 /// The app, as far as the tools see it: its switches, and every command it was sent.
 struct FakeApp {
     switches: Switches,
+    /// Full control is the choice.
+    full: bool,
+    /// Whether Hold, and Live lock, are on, as the app says beside the level.
+    hold: bool,
+    live_lock: bool,
     running: bool,
     sent: RefCell<Vec<(Vec<String>, McpCall)>>,
     /// The `confirm` token each command carried out was sent with (what the socket stamps).
@@ -37,6 +42,9 @@ impl FakeApp {
     fn new(switches: Switches) -> FakeApp {
         FakeApp {
             switches,
+            full: false,
+            hold: false,
+            live_lock: false,
             running: true,
             sent: RefCell::new(Vec::new()),
             confirms: RefCell::new(Vec::new()),
@@ -48,6 +56,11 @@ impl FakeApp {
             run: RefCell::new("aaaa1111".to_owned()),
             restart_after_install: false,
         }
+    }
+
+    /// What the app decides of a command at the level chosen, or why it refuses it.
+    fn decide(&self, args: &[String], call: &McpCall) -> Result<policy::Kind, String> {
+        policy::decide_at(self.switches, self.full, args, call).map_err(|(_, why, _)| why)
     }
 
     /// The commands carried out (not the checks).
@@ -150,21 +163,34 @@ impl tools::App for FakeApp {
         // yes (said, never asked), or refused; nothing carried out.
         if call.dry_run {
             let asked = McpCall { asked: true, ..call.clone() };
-            return Ok(match policy::decide(self.switches, args, call) {
+            return Ok(match self.decide(args, call) {
                 Ok(_) => Reply::with("Allowed.", json!({"dry_run": "policy", "asks_first": false})),
-                Err(_) if policy::decide(self.switches, args, &asked).is_ok() => {
+                Err(_) if self.decide(args, &asked).is_ok() => {
                     Reply::with("Allowed with a yes.", json!({"dry_run": "policy", "asks_first": true}))
                 }
                 Err(why) => Reply::failed(why),
             });
         }
-        match policy::decide(self.switches, args, call) {
+        match self.decide(args, call) {
             Err(why) => return Ok(Reply::failed(why)),
             Ok(policy::Kind::SetsUp) => return Ok(screen_setup_reply(args, call).unwrap_or_else(Reply::failed)),
             Ok(_) => {}
         }
         if call.check {
-            return Ok(Reply::with("Allowed.", json!({"screens": self.switches.screens})));
+            let level = match (self.full, self.switches.screens) {
+                (true, _) => "full",
+                (false, true) => "run",
+                (false, false) => "prepare",
+            };
+            return Ok(Reply::with(
+                "Allowed.",
+                json!({
+                    "screens": self.full || self.switches.screens,
+                    "level": level,
+                    "hold": self.hold,
+                    "live_lock": self.live_lock,
+                }),
+            ));
         }
         let first = args[0].as_str();
         let second = args.get(1).map(String::as_str).unwrap_or_default();
@@ -1588,6 +1614,66 @@ fn list_and_describe_say_what_the_level_opens() {
     let unknown = described(on(), "no.such");
     assert_eq!(unknown["isError"], true);
     assert_eq!(unknown["structuredContent"]["code"], "bad_request");
+}
+
+/// With Full control, list_commands and describe_command say what it opens: a slide's style is
+/// this assistant's now, unasked; next is asked about by `sp mcp`, a deletion in the window; what
+/// the computer keeps is nobody else's. The levels below say that Full control would open it.
+#[test]
+fn list_and_describe_know_full_control() {
+    let at = |app: FakeApp, name: &str, arguments: Value| {
+        let mut server = Server::new(app);
+        let mut script = Script::new(&[meta_tool(1, name, arguments)]);
+        server.run(&mut script);
+        script.written[0]["result"].clone()
+    };
+    let full = || FakeApp { full: true, ..FakeApp::new(on()) };
+    let all = at(full(), "list_commands", json!({}));
+    let facts = &all["structuredContent"];
+    assert_eq!(facts["level"], "full");
+    let asks = |facts: &Value, id: &str| {
+        let commands = facts["commands"].as_array().unwrap();
+        commands.iter().find(|command| command["id"] == id).map(|command| command["asks_first"].clone())
+    };
+    assert_eq!(asks(facts, "slide.style"), Some(json!(false)));
+    assert_eq!(asks(facts, "theme.duplicate"), Some(json!(false)));
+    assert_eq!(asks(facts, "next"), Some(json!(true)));
+    assert_eq!(asks(facts, "song.delete"), Some(json!(true)));
+    for id in ["remote.password", "redo", "song.new"] {
+        assert_eq!(asks(facts, id), None, "{id} is listed");
+    }
+    // Every row, and short enough to read at once: the ids alone until a query is given.
+    let size = all.to_string().len();
+    assert!(size < 60_000, "{size} bytes");
+    assert!(text_of(&json!({"result": all})).contains("Full control"));
+    let some = at(full(), "list_commands", json!({"query": "slide.style"}));
+    let row = &some["structuredContent"]["commands"][0];
+    assert!(row["usage"].is_string() && row["summary"].is_string() && row["forms"].is_array(), "{row}");
+    let theme = at(full(), "list_commands", json!({"query": "theme"}));
+    assert!(asks(&theme["structuredContent"], "theme.duplicate").is_some());
+
+    let described = |app: FakeApp, id: &str| at(app, "describe_command", json!({"id": id}));
+    let style = described(full(), "slide.style");
+    let says = &style["structuredContent"]["assistants"];
+    assert_eq!((&says["may_now"], &says["asks_first"]), (&json!(true), &json!(false)), "{says}");
+    let next = described(full(), "next");
+    assert_eq!(next["structuredContent"]["assistants"]["asks_first"], true);
+    let password = described(full(), "remote.password");
+    assert_eq!(password["structuredContent"]["assistants"]["may_now"], false);
+    assert!(password["structuredContent"]["assistants"]["why_not"].is_string());
+    // Below it: what would open it, said.
+    for switches in [reading_only(), on()] {
+        let style = described(FakeApp::new(switches), "slide.style");
+        assert_eq!(style["structuredContent"]["assistants"], json!({"may_now": false, "needs": "full"}));
+        assert!(text_of(&json!({"result": style})).contains("Full control"));
+    }
+    // Hold and Live lock, while they are on: said, and Live lock's asking counted.
+    let held = described(FakeApp { hold: true, ..full() }, "next");
+    assert!(text_of(&json!({"result": held})).contains("Hold is on now"));
+    let locked = at(FakeApp { live_lock: true, ..full() }, "list_commands", json!({"query": "macro.run"}));
+    assert_eq!(asks(&locked["structuredContent"], "macro.run"), Some(json!(true)), "{locked}");
+    let style = described(FakeApp { live_lock: true, ..full() }, "slide.style");
+    assert_eq!(style["structuredContent"]["assistants"]["asks_first"], false);
 }
 
 /// What the tools that make things refuse, run_command refuses too, before sending anything: a
