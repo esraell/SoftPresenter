@@ -5,7 +5,23 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+Words you are typing in Edit Words are kept, even when the song is changed some other way or its songbook is removed. You can remove a free songbook while something is on screen, and Next no longer gets stuck on a missing picture or video.
+
+### Better
+
+- **Removing a free songbook.** You can remove a songbook while something is on screen, and the screens carry on while its songs are looked through. A song of it that is on a slide or the Announcements layer comes off when it goes, and the question says so first. Songs you changed stay as yours, now including those with words still being typed in Edit Words and those changed outside SoftPresenter.
+- **Announcements that can't play say why.** When a macro or `sp` asks the Announcements layer to play a video input, SoftPresenter names it and says it can't play there. `sp playlist go` no longer says an announcement is playing when it was refused.
+
+### Fixed
+
+- **Words typed in Edit Words.** If you close SoftPresenter with words typed in Edit Words, and the song was changed some other way meanwhile, the song keeps that change and your words go in a copy beside it: "Amazing Grace copy" beside "Amazing Grace". Before, one of the two was lost. Done with nothing typed changes nothing.
+- **Missing pictures and videos in a playlist.** Next goes past one that is missing while words are on screen. With no words on screen, or at the end of the song, it says why it can't be shown and leaves the screens as they are. Before, Next could stay stuck on it or put up something else, and `sp` and the phone page answered as if it were showing.
+- **Deleted songs come off the Announcements layer.** Deleting a song that plays there now stops it, and the question before says so. It used to keep going round.
+- **Undoing an import.** The imported songs come off the screens, and Next no longer brings them back. A song with words typed in Edit Words stays, and SoftPresenter says so.
+- **Songs changed outside SoftPresenter.** Reading a song again from its file no longer loses a change that wasn't saved yet. The change is saved first, or, if the file was changed too, SoftPresenter's version goes in the Not saved folder.
+- **TimelyChurch playlists.** A new playlist you delete while other updates from TimelyChurch are waiting stays deleted. It used to come back.
+- **Tidying the library.** If SoftPresenter quit while it was removing a songbook, some of its songs could stay in a hidden folder. The library's tidy now moves them to the Trash once they are a day old.
+- **`sp` on Windows.** When SoftPresenter is too busy to take another command, or a command is too long, `sp` shows the reason. On Windows it could show "forcibly closed by the remote host" instead.
 
 ## 1.0.0 — 22 December 2026
 
