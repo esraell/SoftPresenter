@@ -501,11 +501,6 @@ impl crate::App {
         self.save_unsaved();
     }
 
-    /// The template of a theme a name (or number) stands for.
-    pub(crate) fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
-        crate::commands::themes::template_of(&self.themes, theme, typed)
-    }
-
     /// `song arrangements SONG`, `song arrangement SONG use NAME|none`, `song arrangement SONG
     /// set NAME GROUP…`, `song arrangement SONG delete NAME`, `song arrangement SONG
     /// chorus-after`.
