@@ -8049,7 +8049,8 @@ impl App {
     /// layer, over the slides.
     fn item_is_up(&self, item: usize, stops: &[running::Stop]) -> bool {
         let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live_media()) else { return false };
-        let playing = running.home_state.media_playing;
+        // One going round until just now, with other media put on since, is stopped at the next tick.
+        let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == live).map(|cycle| cycle.playlist);
         let up = match (stops.get(item), running.home_state.services.front().items.get(item)) {
             (Some(running::Stop::Media(Some(at))), _) => *at == live && playing.is_none(),
             (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {

@@ -5288,6 +5288,9 @@ fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
     for (item, media, title, after, before) in cases {
         for by in PicturesAmongSongs::WAYS {
             let what = |then: &str| format!("{title} open, {by}: {then}");
+            // What the reply says is on screen.
+            let of = if title == media { "" } else { ", of the media playlist Welcome" };
+            let up = format!("On screen: {media}{of}.");
             let picture_on = || {
                 copy.ok(&["view", "service"]);
                 copy.ok(&["clear", "all"]);
@@ -5295,8 +5298,9 @@ fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
                 copy.ok(&["playlist", "go", "1"]);
                 copy.ok(&["playlist", "go", item]);
                 assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("not on yet"));
-                service.press(by, "next", item);
+                let said = service.press(by, "next", item);
                 service.assert_up(None, media, &what("the first Next puts it on"));
+                assert!(said.as_ref().is_none_or(|said| *said == up), "{}: {said:?}", what("the reply"));
             };
             copy.ok(&["continuous", "on"]);
             picture_on();
@@ -5316,8 +5320,8 @@ fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
             for word in ["next", "previous"] {
                 let said = service.press(by, word, item);
                 service.assert_up(None, media, &what("Continuous off"));
-                let why = format!("{title} is on screen, and Continuous is off.");
-                assert!(said.as_ref().is_none_or(|said| said.contains(&why)), "{}: {said:?}", what(word));
+                let why = format!("Continuous is off. {up}");
+                assert!(said.as_ref().is_none_or(|said| *said == why), "{}: {said:?}", what(word));
             }
             copy.ok(&["clear", "media"]);
             assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("taken off"));
@@ -5325,6 +5329,15 @@ fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
             service.press(by, "next", item);
             service.assert_up(None, media, &what("put on again"));
         }
+    }
+    // One that plays on the Announcements layer is named too.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["announce", "media", "Garden.png"]);
+    copy.ok(&["playlist", "go", "1"]);
+    copy.ok(&["playlist", "go", "4"]);
+    for by in ["sp", "a page"] {
+        let said = service.press(by, "next", "4");
+        assert_eq!(said.as_deref(), Some("On the Announcements layer: Garden.png."), "{by}");
     }
     copy.quit().assert_clean(&run);
 }
@@ -5351,6 +5364,14 @@ fn next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture() {
     }
     copy.ok(&["continuous", "on"]);
     let mut phone = AimingPage::new(&service.page, &service.token);
+    // A picture put on in place of a media playlist going round.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    phone.catch_up();
+    phone.press("next", 4);
+    phone.press("next", 4);
+    phone.catch_up();
+    service.assert_up(Some(("Quiet River", 1)), "Garden.png", "a picture in place of a media playlist, Next twice");
     for (item, media, after) in items {
         for (presses, then) in [(1, None), (2, Some(after[0])), (3, Some(after[1]))] {
             copy.ok(&["clear", "all"]);

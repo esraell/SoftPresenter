@@ -121,8 +121,9 @@ pub enum End {
     Slide { last: bool },
     /// The last or first slide of an item of the playlist (by its title), with Continuous off.
     ContinuousOff { title: String, last: bool },
-    /// A picture, video or media playlist (by its title) with no slide on, and Continuous off.
-    ContinuousOffMedia { title: String },
+    /// A picture, video or media playlist with no slide on, and Continuous off. The reply names it
+    /// after this, as what is on screen.
+    ContinuousOffMedia,
     /// The last or first slide of the playlist.
     Playlist { last: bool },
 }
@@ -136,7 +137,7 @@ impl End {
             End::ContinuousOff { title, last } => {
                 format!("That is the {} slide of {title}, and Continuous is off.", end(*last))
             }
-            End::ContinuousOffMedia { title } => format!("{title} is on screen, and Continuous is off."),
+            End::ContinuousOffMedia => "Continuous is off.".to_owned(),
             End::Playlist { last } => format!("That is the {} slide of the playlist.", end(*last)),
         }
     }
@@ -243,7 +244,7 @@ pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do 
         return step(&Situation { open: None, ..*situation }, forward);
     }
     match step(&Situation { here: Here::Item(item), at_end: true, at_start: true, ..*situation }, forward) {
-        Do::Stay(End::ContinuousOff { title, .. }) => Do::Stay(End::ContinuousOffMedia { title }),
+        Do::Stay(End::ContinuousOff { .. }) => Do::Stay(End::ContinuousOffMedia),
         decided => decided,
     }
 }
@@ -307,7 +308,7 @@ pub fn next_up(
             slides: stops.get(*item).is_some_and(|stop| stop.steps_into()),
         },
         Do::Stay(End::Playlist { .. }) => NextUp::PlaylistEnd,
-        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia { .. }) => NextUp::ContinuousOff,
+        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia) => NextUp::ContinuousOff,
         Do::Show(_) | Do::Say(_) | Do::Stay(End::Slide { .. }) => NextUp::Nothing,
     }
 }
@@ -386,7 +387,7 @@ pub fn page_next(show: &Show, decided: &Do, stops: &[Stop], passage: impl FnOnce
             _ => PageNext::Unknown,
         },
         Do::Stay(End::Playlist { .. }) => PageNext::End { service: true },
-        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia { .. } | End::Slide { .. }) => {
+        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia | End::Slide { .. }) => {
             PageNext::End { service: false }
         }
         Do::Show(_) | Do::Say(_) => PageNext::Unknown,
@@ -633,9 +634,9 @@ mod tests {
             assert_eq!(step(8, here, mid, true, false, true), Do::Stay(End::Playlist { last: true }), "{here:?}");
             for forward in [true, false] {
                 let stays = step(4, here, mid, false, false, forward);
-                assert_eq!(stays, Do::Stay(End::ContinuousOffMedia { title: "Garden".to_owned() }), "{here:?}");
+                assert_eq!(stays, Do::Stay(End::ContinuousOffMedia), "{here:?}");
                 let Do::Stay(end) = &stays else { unreachable!() };
-                assert_eq!(end.words(), "Garden is on screen, and Continuous is off.");
+                assert_eq!(end.words(), "Continuous is off.");
                 assert_eq!(next_up(&stays, &[], &[], |_| NextUp::Nothing), NextUp::ContinuousOff);
             }
         }

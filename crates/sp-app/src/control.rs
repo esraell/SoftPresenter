@@ -2450,11 +2450,11 @@ impl crate::App {
                 // window does.
                 Ok(match said {
                     Some(said) if said.at_end => Reply::with(
-                        format!("{} {}", said.words, self.live_words()),
+                        format!("{} {}", said.words, self.up_words()),
                         serde_json::json!({ "at_end": true }),
                     ),
-                    Some(said) => Reply::done(format!("{} {}", said.words, self.live_words())),
-                    None => Reply::done(self.live_words()),
+                    Some(said) => Reply::done(format!("{} {}", said.words, self.up_words())),
+                    None => Reply::done(self.up_words()),
                 })
             })(),
             "go" => match aim_words(args.get(1..).unwrap_or_default()) {
@@ -2705,6 +2705,25 @@ impl crate::App {
                 let group = group.map(|g| format!(" ({g})")).unwrap_or_default();
                 format!("On screen: {title}, slide {} of {count}{group}.", at.slide + 1)
             }
+        }
+    }
+
+    /// What is on screen after Next or Previous, in words: the slide, as [`Self::live_words`] says
+    /// it, or with none, the picture, video or media playlist, or what the Announcements layer plays.
+    fn up_words(&self) -> String {
+        if self.show.live().is_some() {
+            return self.live_words();
+        }
+        let live = self.show.live_media();
+        let media = live.and_then(|at| self.show.media().get(at)).map(|item| &item.name);
+        // One going round until just now, with other media put on since, is stopped at the next tick.
+        let playing = self.media_cycle.as_ref().is_some_and(|cycle| Some(cycle.shown) == live);
+        let playlist = self.media_playlist_playing().filter(|_| playing);
+        match (media, playlist, self.announcing_words()) {
+            (Some(shown), Some(playlist), _) => format!("On screen: {shown}, of the media playlist {playlist}."),
+            (Some(shown), None, _) => format!("On screen: {shown}."),
+            (None, _, Some(announced)) => format!("On the Announcements layer: {announced}."),
+            (None, _, None) => self.live_words(),
         }
     }
 
