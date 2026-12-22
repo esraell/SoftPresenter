@@ -244,6 +244,11 @@ pub fn media_slide(file: &str, name: &str, fit: sp_model::ImageFit) -> Slide {
     Slide::new(vec![object])
 }
 
+/// What is said of a media playlist started with nothing in it that can be shown.
+pub fn nothing_to_play() -> &'static str {
+    t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.")
+}
+
 /// The name a file's box shows it under on the layer: its path, so a file not read yet is read
 /// for the screens as any picture on a slide is.
 fn shown_name(path: &std::path::Path) -> String {
@@ -389,7 +394,7 @@ impl crate::App {
             },
             Announce::MediaPlaylist(id) => match self.announcement_playlist_media(id, false).first() {
                 Some(first) => return Ok(*first),
-                None => t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.").to_owned(),
+                None => nothing_to_play().to_owned(),
             },
         };
         Err(said)

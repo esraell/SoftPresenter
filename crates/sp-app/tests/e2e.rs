@@ -4393,7 +4393,8 @@ fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_pas
     copy.quit().assert_clean(&run);
 }
 
-/// Next and Previous with a missing picture or video open, from sp, a phone's page and the
+/// Next and Previous with a missing picture or video open, or a media playlist whose files are all
+/// missing, from sp, a phone's page and the
 /// operator's window (its menu's Next Slide does what the Space and arrow keys do): they go on in
 /// the words on screen, and with none on, or at their end, the item is refused, saying why, and
 /// the screens stay as they are. The "Next:" line says what Next does each time. Next by itself
@@ -4419,6 +4420,9 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
         copy.ok(&["playlist", "media", &file.file_name().expect("a name").to_string_lossy()]);
     }
     copy.ok(&["playlist", "add", "Beta"]);
+    copy.ok(&["media-playlist", "new", "Lost"]);
+    copy.ok(&["media-playlist", "add", "Gone.png", "to", "Lost"]);
+    copy.ok(&["playlist", "media-playlist", "Lost"]);
     copy.quit().assert_clean(&run);
     for file in [&gone, &video] {
         std::fs::remove_file(file).expect("the file goes");
@@ -4436,7 +4440,9 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
     // Next or Previous pressed: whether it was refused as missing, by the cue in the window (kept
     // in the log) and by the reply.
     let press = |by: &str, word: &str, item: &str| {
-        let cues = || run.log().matches("isn't on this computer").count();
+        let empty = item == "6";
+        let why = if empty { "nothing in it to play" } else { "isn't on this computer" };
+        let cues = || run.log().matches(why).count();
         let before = cues();
         let reply = match by {
             "sp" => {
@@ -4456,13 +4462,13 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
         };
         let refused = cues() > before;
         if let Some((ok, text)) = reply {
-            assert_eq!(ok, !refused, "{word} from {by}: {text}");
-            assert!(ok || text.contains("isn't on this computer"), "{word} from {by}: {text}");
+            assert_eq!(text.contains(why), refused, "{word} from {by}: {text}");
+            assert_eq!(ok, !refused || empty, "{word} from {by}: {text}");
         }
         refused
     };
     let continuous = |on: bool| copy.ok(&["continuous", if on { "on" } else { "off" }]);
-    let ways = ["2", "3"].into_iter().flat_map(|item| ["sp", "the window", "a page"].map(|by| (item, by)));
+    let ways = ["2", "3", "6"].into_iter().flat_map(|item| ["sp", "the window", "a page"].map(|by| (item, by)));
     // Nothing shown yet: nothing goes on, least of all a song nobody asked for.
     for (item, by) in ways.clone() {
         copy.ok(&["playlist", "go", item]);
@@ -4480,7 +4486,8 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
     // then on screen, or `None` where the item is refused and nothing changes.
     let (alpha, beta, psalm) = ("Alpha", "Beta", psalm.as_str());
     type Goes<'a> = Option<(&'a str, u64)>;
-    let cases: [(&str, (&str, u64), bool, bool, Option<&str>, Goes, Goes); 11] = [
+    type Case<'a> = (&'a str, (&'a str, u64), bool, bool, Option<&'a str>, Goes<'a>, Goes<'a>);
+    let cases: [Case; 11] = [
         ("mid-song", (alpha, 2), false, false, Some("3"), Some((alpha, 3)), Some((alpha, 1))),
         ("a song's end", (alpha, 3), false, false, None, None, Some((alpha, 2))),
         ("a song's start", (alpha, 1), false, false, Some("2"), Some((alpha, 2)), None),
@@ -4545,6 +4552,37 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
         assert!(!press(by, "next", "4"));
         assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
     }
+    copy.quit().assert_clean(&run);
+}
+
+/// A video input opened that isn't there is asked for all the same, words on screen or not: it may
+/// be back in a moment, and Next must not move the words in its place. One that is there starts.
+#[test]
+fn next_asks_for_an_open_video_input_that_isnt_there_rather_than_going_past_it() {
+    let Some(run) = Run::new("next_asks_for_an_open_video_input_that_isnt_there_rather_than_going_past_it") else {
+        return;
+    };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let input = |position: usize, source: &str| serde_json::json!({"id": sp_model::Uuid::new_v4(), "position": position, "source": source});
+    let saved = serde_json::json!({"entries": [], "ndi": [input(0, "PC (Lectern)"), input(1, "PC (Wide)")]});
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Line one\n\nLine two\n\nLine three"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    copy.ok(&["playlist", "media", "Wide"]);
+    copy.ok(&["playlist", "media", "Lectern"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    copy.ok(&["playlist", "go", "2"]);
+    assert!(!copy.ok(&["status"]).text.contains("Next:"), "it would be refused");
+    for word in ["next", "previous"] {
+        copy.refused(&[word], "Not found on the network");
+        copy.assert_live("Alpha", 1);
+    }
+    copy.ok(&["playlist", "go", "3"]);
+    assert!(copy.ok(&["status"]).text.contains("\nNext: Lectern\n"));
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["media"], "Lectern");
     copy.quit().assert_clean(&run);
 }
 

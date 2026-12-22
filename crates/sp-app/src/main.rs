@@ -7376,8 +7376,17 @@ impl App {
         } else {
             let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
-            let (stops, titles) = self.playlist_stops();
+            let (mut stops, titles) = self.playlist_stops();
             let here = self.cursor_item(&stops);
+            // The keys never stick on an item that would be refused. A video input that isn't
+            // there may be back in a moment: it is asked for all the same, and says why.
+            let refused =
+                open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops));
+            // A media playlist with nothing to play is one too: started, it says so.
+            let empty = open.filter(|item| stops.get(*item) == Some(&running::Stop::MediaPlaylist(false)));
+            if let Some(item) = empty {
+                stops[item] = running::Stop::MediaPlaylist(true);
+            }
             let builds_back = self.show.live().is_some() && self.show.build_step() > 0;
             let situation = running::Situation {
                 stops: &stops,
@@ -7390,12 +7399,16 @@ impl App {
                 picked,
                 showing,
             };
-            // The keys never stick on an item that would be refused. A video input that isn't
-            // there may be back in a moment: it is asked for all the same, and says why.
-            if open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops)) {
-                running::step_past(&situation, forward)
+            let decided = if refused || empty.is_some() {
+                running::step_past(&situation, running::words_on(&self.show), forward)
             } else {
                 running::step(&situation, forward)
+            };
+            match decided {
+                running::Do::Start { item, .. } if Some(item) == empty => {
+                    running::Do::Say(announcements::nothing_to_play().to_owned())
+                }
+                decided => decided,
             }
         })
     }

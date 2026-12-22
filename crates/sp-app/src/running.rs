@@ -8,7 +8,7 @@
 //! slide Next starts the open item (Previous at its first stays), and once it has been cleared,
 //! Next and Previous start the open item. Next always moves what the audience sees; opening an
 //! item only lines it up (the owner, 2026-11-25). An open item that can't be shown now (a missing
-//! picture) is gone past while a slide is on screen, and refused otherwise ([`step_past`]).
+//! picture) is gone past while words are on screen, and refused otherwise ([`step_past`]).
 //! At the end of a song Next goes on into the next song or Bible passage when Continuous is on,
 //! passing over headers, placeholders, pictures and videos; Previous goes back the same way,
 //! into the last slide of the item before. At either end of the playlist, or with Continuous
@@ -27,7 +27,7 @@
 //! show is, and carries out what comes back.
 
 use crate::i18n::{t, tf};
-use sp_engine::{Command, SlideRef};
+use sp_engine::{Command, Show, SlideRef};
 
 /// One item of the playlist in front, as the keys see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,15 +192,20 @@ pub fn step(situation: &Situation, forward: bool) -> Do {
     }
 }
 
+/// Whether a slide is on screen with its words showing (not hidden by Hide the Words).
+pub fn words_on(show: &Show) -> bool {
+    show.live().is_some() && !show.words_hidden()
+}
+
 /// What Next (`forward`) or Previous does with an open item that can't be shown now (a picture
-/// or video that is missing): while a slide is on screen they go on with it, as if the item
-/// weren't open, so the keys never stick on it. With no slide on, or none to go on to, the item
-/// is started all the same: that is refused, and says why, and nothing goes on screen that
-/// nobody asked for.
-pub fn step_past(situation: &Situation, forward: bool) -> Do {
+/// or video that is missing, a media playlist with nothing to play): while a slide is on screen
+/// and its words aren't hidden (`words_on`) they go on with it, as if the item weren't open, so
+/// the keys never stick on it. With no words on, or none to go on to, the item is started all the
+/// same: that is refused, and says why, and nothing goes on screen that nobody asked for.
+pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
     let decided = step(situation, forward);
     let starts_it = matches!(&decided, Do::Start { item, .. } if Some(*item) == situation.open);
-    if !starts_it || !situation.showing {
+    if !starts_it || !words_on {
         return decided;
     }
     match step(&Situation { open: None, ..*situation }, forward) {
@@ -418,7 +423,7 @@ mod tests {
         let refused = Do::Start { item: 0, last: false };
         let step = |here, at_end, at_start, continuous, showing, forward| {
             let s = Situation { continuous, showing, ..situation(&playlist, here, Some(0), at_end, at_start) };
-            step_past(&s, forward)
+            step_past(&s, showing, forward)
         };
         let (next, previous) = (Do::Show(Command::Next), Do::Show(Command::Previous));
         // Alpha (2) then Beta (3), mid-song and at its ends.
@@ -432,6 +437,18 @@ mod tests {
         // A reading from outside the playlist.
         assert_eq!(step(Here::Elsewhere, false, false, true, true, true), next);
         assert_eq!(step(Here::Elsewhere, true, false, true, true, true), refused);
+        // A slide on with its words hidden: they don't come back.
+        let mut show = Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text("Alpha", "One\n\nTwo\n"))]);
+        let mid_song = situation(&playlist, Here::Item(2), Some(0), false, false);
+        for (command, then) in [
+            (Command::GoTo(SlideRef { presentation: 0, slide: 0 }), &next),
+            (Command::HideWords, &refused),
+            (Command::ShowAgain, &next),
+            (Command::ClearAll, &refused),
+        ] {
+            show.apply(command);
+            assert_eq!(&step_past(&mid_song, words_on(&show), true), then, "{command:?}");
+        }
         // No slide on: nothing goes up that nobody asked for.
         for here in [Here::Nothing, Here::Elsewhere, Here::Item(2)] {
             for forward in [true, false] {
