@@ -2253,6 +2253,143 @@ fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
     assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
 }
 
+/// The reports of a copy that is killed and started again, against the stand-in for their server.
+#[cfg(not(windows))]
+struct Reporting {
+    run: Run,
+    server: ReportsStandIn,
+    address: String,
+    /// What the reporter keeps of the run that is going (`reports::this_run`).
+    this_run: PathBuf,
+}
+
+#[cfg(not(windows))]
+impl Reporting {
+    /// Reports on or off, as chosen in an earlier run.
+    fn new(name: &'static str, on: bool) -> Option<Reporting> {
+        let run = Run::new(name)?;
+        let kept = run.data.join("anonymous-reports");
+        std::fs::create_dir_all(&kept).expect("the reports' folder");
+        let settings =
+            format!(r#"{{"enabled": {on}, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}}"#);
+        std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+        let server = ReportsStandIn::serve();
+        let address = format!("http://127.0.0.1:{}", server.port);
+        Some(Reporting { this_run: kept.join("this-run"), run, server, address })
+    }
+
+    fn start(&self) -> Copy<'_> {
+        self.run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", self.address.as_str())])
+    }
+
+    /// The codes of every event in every report that has come, each report checked for its kind.
+    fn events(&self) -> Vec<String> {
+        let reports = self.server.reports();
+        let reports = reports.iter().map(|text| serde_json::from_str::<Value>(text).expect("a report is JSON"));
+        reports
+            .flat_map(|report| report["events"].as_array().cloned().unwrap_or_default())
+            .filter_map(|event| event["kind"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// The codes that say a run ended without quitting.
+    fn ends(&self) -> Vec<String> {
+        self.events().into_iter().filter(|kind| kind.starts_with("ended_")).collect()
+    }
+
+    /// Waits until `so`, or fails after a minute.
+    fn wait(&self, what: &str, so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !so() {
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}, within a minute{}", self.run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A frozen window ended with Force Quit: the next start's report has the freeze, and says once that
+/// the run ended frozen. (Testing aid: SOFTPRESENTER_SLOW_DRAWING holds each drawing 10 s.)
+#[cfg(not(windows))]
+#[test]
+fn a_freeze_ended_from_outside_is_in_the_next_starts_report() {
+    let Some(it) = Reporting::new("a_freeze_ended_from_outside_is_in_the_next_starts_report", true) else { return };
+    let frozen = it.run.launch(&[
+        ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()),
+        ("SOFTPRESENTER_SLOW_DRAWING", "10000"),
+    ]);
+    // Killed while a drawing holds the window: the mark is there from the freeze's third second.
+    it.wait("the freeze is on disk", || {
+        it.this_run.join("frozen").exists()
+            && it.this_run.join("report.json.gz").exists()
+            && !it.this_run.join("starting").exists()
+    });
+    drop(frozen);
+    assert!(it.server.reports().is_empty(), "nothing had gone yet");
+    let copy = it.start();
+    it.wait("the frozen run's report comes", || !it.ends().is_empty());
+    assert!(it.events().iter().any(|kind| kind == "freeze_window"), "its freeze: {:?}", it.events());
+    assert_eq!(it.ends(), ["ended_frozen"], "{}", it.run.context());
+    copy.quit().assert_clean(&it.run);
+    // Said once: neither that run's own last report nor the next run says it again.
+    it.start().quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_frozen"], "{}", it.run.context());
+    assert!(!it.this_run.exists(), "quitting leaves nothing of the run");
+}
+
+/// Killed with nothing wrong: a report says a run ended without quitting, and no more than that.
+#[cfg(not(windows))]
+#[test]
+fn a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash() {
+    let name = "a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let mut copy = it.start();
+    it.wait("its window is up and nothing is frozen", || {
+        it.this_run.is_dir() && !it.this_run.join("starting").exists() && !it.this_run.join("frozen").exists()
+    });
+    copy.kill();
+    let copy = it.start();
+    it.wait("the killed run's report comes", || !it.ends().is_empty());
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_unknown"], "{}", it.run.context());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
+    let Some(it) = Reporting::new("a_run_that_quits_is_never_reported_as_ended_without_quitting", true) else { return };
+    for _ in 0..2 {
+        let copy = it.start();
+        it.wait("this run is kept", || it.this_run.is_dir());
+        // A list of the displays beside it takes nothing of the run that is going.
+        let mut displays = it.run.program();
+        displays.arg("--list-displays").env("SOFTPRESENTER_REPORTS_TEST_URL", &it.address);
+        run_to_end(displays, None, COMMAND_WITHIN);
+        assert!(it.this_run.is_dir(), "the list of displays left it alone{}", it.run.context());
+        copy.quit().assert_clean(&it.run);
+        assert!(!it.this_run.exists(), "quitting leaves nothing of the run{}", it.run.context());
+    }
+    assert!(!it.server.reports().is_empty(), "each quit sent its report");
+    assert_eq!(it.ends(), [""; 0], "{}", it.run.context());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing() {
+    let Some(it) = Reporting::new("with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing", false) else {
+        return;
+    };
+    for _ in 0..2 {
+        let mut copy = it.start();
+        std::thread::sleep(Duration::from_secs(3));
+        copy.kill();
+        let kept = std::fs::read_dir(it.this_run.parent().expect("the reports' folder")).expect("it is there");
+        let kept: Vec<_> = kept.flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(kept, ["settings.json"], "only the choice is kept");
+    }
+    it.start().quit().assert_clean(&it.run);
+    assert!(it.server.reports().is_empty());
+}
+
 #[test]
 fn a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing() {
     let Some(run) = Run::new("a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing")

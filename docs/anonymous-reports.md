@@ -172,7 +172,7 @@ How a run ended that did not quit is one of four events, the first of these that
 | `ended_frozen` | the window's thread or the screens' was frozen (`freeze_window`, `freeze_screens`) and had not gone on |
 | `ended_unknown` | none of those. The app can't tell a crash in a driver or in the system's own code from a Force Quit, a kill, a shut-down that gave it no time or a power cut, so this is not a count of crashes |
 
-Its `t` is the last time the run was heard of, not the moment it ended. In a report with nothing
+Its `t` is when that run last kept its report, up to about a minute before it ended. In a report with nothing
 else, `t` is 0 and there is no `session`.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,
