@@ -14,7 +14,7 @@
 //!
 //! None of it is said in the notices: it is there to see.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
@@ -44,8 +44,10 @@ const NAMED: usize = 5;
 pub struct OutsideChanges {
     found: Option<Receiver<Vec<Change>>>,
     waiting: VecDeque<Change>,
-    /// The files found gone, and not back since.
-    gone: HashSet<PathBuf>,
+    /// The files found gone, and not back or written since, with how the app had last seen each.
+    gone: HashMap<PathBuf, Option<Stamp>>,
+    /// Those of them not looked into yet: the rest of the lot may hold one under another name.
+    unasked: Vec<PathBuf>,
 }
 
 /// What became of a change.
@@ -114,13 +116,18 @@ impl App {
         self.outside.waiting = there.split_off(there.len().min(AT_ONCE));
         let more = !self.outside.waiting.is_empty();
         let mut places = self.outside_places();
-        let mut asked: Vec<PathBuf> = Vec::new();
+        // One gone that the app has written again since (Keep mine) can go again.
+        let stamps = &self.stamps;
+        self.outside.gone.retain(|path, then| stamps.last_seen(path) == *then);
         for change in gone {
             // (The file of a song deleted in the app went with it.)
             let known = places.songs.get(&change.path).is_some_and(|at| !self.song_removed(*at))
                 || places.themes.contains_key(&change.path);
-            if known && self.stamps.still_differs(&change) && self.outside.gone.insert(change.path.clone()) {
-                asked.push(change.path);
+            if known
+                && self.stamps.still_differs(&change)
+                && self.outside.gone.insert(change.path.clone(), change.then).is_none()
+            {
+                self.outside.unasked.push(change.path);
             }
         }
         let mut said = Vec::new();
@@ -131,15 +138,17 @@ impl App {
                 Taken::Later(change) => self.outside.waiting.push_back(change),
             }
         }
-        self.ask_about_gone(&asked, &places);
+        if !more {
+            self.ask_about_gone(&places);
+        }
         if !said.is_empty() {
             let left = said.len().saturating_sub(NAMED);
             said.truncate(NAMED);
             let more = if left > 0 { format!(", and {left} more") } else { String::new() };
             applog::event("outside", &format!("{}{more}: changed outside SoftPresenter", said.join(", ")));
-        }
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
         }
         let next = if more { Duration::from_millis(15) } else { TRY_AGAIN };
         (!self.outside.waiting.is_empty()).then(|| Instant::now() + next)
@@ -272,7 +281,7 @@ impl App {
             .songs
             .iter()
             .find(|(file, at)| {
-                self.outside.gone.contains(*file)
+                self.outside.gone.contains_key(*file)
                     && self.show.presentations().get(**at).is_some_and(|have| have.id == song.id)
             })
             .map(|(file, at)| (file.clone(), *at));
@@ -381,24 +390,38 @@ impl App {
         Taken::In(format!("added the theme {name}"))
     }
 
-    /// Asks about songs and themes whose files have just gone, a few of them; more at once are a
-    /// folder being away.
-    fn ask_about_gone(&mut self, gone: &[PathBuf], places: &Places) {
-        let gone: Vec<&PathBuf> = gone.iter().filter(|path| self.outside.gone.contains(*path)).collect();
+    /// Asks about songs and themes whose files have just gone, a few of them. More at once are a
+    /// folder being away, and those of them asked about before that showed aren't any more.
+    fn ask_about_gone(&mut self, places: &Places) {
+        let mut gone = std::mem::take(&mut self.outside.unasked);
+        gone.retain(|path| self.outside.gone.contains_key(path));
         if gone.is_empty() {
             return;
         }
+        let waiting = |path: &PathBuf| {
+            let song = places.songs.get(path).map(|at| Waiting::Song(*at));
+            song.or_else(|| places.themes.get(path).map(|at| Waiting::Theme(*at)))
+        };
         let all = self.outside.gone.len();
-        if all > GONE_ASKED || !self.outside.waiting.is_empty() {
+        if all > GONE_ASKED {
             applog::event("outside", &format!("{all} files of songs and themes are gone; everything stays as it was"));
+            let asked: Vec<Waiting> = self.outside.gone.keys().filter_map(waiting).collect();
+            for what in asked {
+                let held = match what {
+                    Waiting::Song(at) => self.held_songs.contains(&at),
+                    Waiting::Theme(at) => self.held_themes.contains(&at),
+                    _ => true,
+                };
+                if !held {
+                    self.stop_waiting(what);
+                }
+            }
             return;
         }
-        for path in gone {
+        for path in &gone {
             applog::event("outside", &format!("{} is gone; its song or theme stays", file_name(path)));
-            if let Some(at) = places.songs.get(path) {
-                self.wait_on(Waiting::Song(*at));
-            } else if let Some(at) = places.themes.get(path) {
-                self.wait_on(Waiting::Theme(*at));
+            if let Some(what) = waiting(path) {
+                self.wait_on(what);
             }
         }
     }

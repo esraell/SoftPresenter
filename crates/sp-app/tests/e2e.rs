@@ -16231,6 +16231,10 @@ fn a_song_changed_added_or_deleted_outside_shows_by_itself() {
     copy.ok(&["song", "keep", "Beta"]);
     wait_until(&run, "its file again", COMES_IN, || beta.is_file());
     assert_eq!(asked_about_files(&copy), 0);
+    std::fs::remove_file(&beta).expect("deleted again");
+    wait_until(&run, "the question again", COMES_IN, || asked_about_files(&copy) == 1);
+    copy.ok(&["song", "keep", "Beta"]);
+    wait_until(&run, "its file once more", COMES_IN, || beta.is_file());
     // Its file under another name: the same song, in its playlist.
     let renamed = gamma.with_file_name("Gamma, renamed.sppres");
     std::fs::rename(&gamma, &renamed).expect("renamed outside");
@@ -16274,9 +16278,14 @@ fn songs_stay_when_their_folder_goes_away() {
     let aside = run.file("aside");
     std::fs::create_dir_all(&aside).expect("a folder");
     let moved = |file: &PathBuf| aside.join(file.file_name().expect("a name"));
-    for file in &files {
+    for (n, file) in files.iter().enumerate() {
         std::fs::rename(file, moved(file)).expect("a file away");
+        // The first two are asked about, as they are all that is gone yet.
+        if n == 1 {
+            wait_until(&run, "two questions", COMES_IN, || asked_about_files(&copy) == 2);
+        }
     }
+    wait_until(&run, "no questions", COMES_IN, || asked_about_files(&copy) == 0);
     another_comes_in(&run, &copy, "Eight");
     all_there("files away");
     for file in &files {
