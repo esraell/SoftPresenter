@@ -4393,17 +4393,19 @@ fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_pas
     copy.quit().assert_clean(&run);
 }
 
-/// Next and Previous never stick on a missing picture or video opened in a playlist: they go on
-/// in the song on screen, from sp, a phone's page and the operator's window (its menu's Next
-/// Slide does what the Space and arrow keys do), as the "Next:" line says. Next by itself goes
-/// from a song to the next one, past them. One that is there is still started.
+/// Next and Previous with a missing picture or video open, from sp, a phone's page and the
+/// operator's window (its menu's Next Slide does what the Space and arrow keys do): they go on in
+/// the words on screen, and with none on, or at their end, the item is refused, saying why, and
+/// the screens stay as they are. The "Next:" line says what Next does each time. Next by itself
+/// goes from a song to the next one, past them; one that is there is still started.
 #[test]
-fn next_and_previous_go_past_an_open_picture_or_video_that_is_missing_and_start_one_that_is_there() {
-    let name = "next_and_previous_go_past_an_open_picture_or_video_that_is_missing_and_start_one_that_is_there";
+fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_are_on_screen() {
+    let name = "next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_are_on_screen";
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_for_ffmpeg(&run, name) else { return };
     let copy = run.start(&[]);
-    for song in ["Alpha", "Beta"] {
+    // Another song comes first in the library: the one a bare Next would start with.
+    for song in ["Aaa first", "Alpha", "Beta"] {
         copy.ok(&["song", "new", song, "--words", "Line one\n\nLine two\n\nLine three"]);
     }
     let [here, gone] = ["Here.png", "Gone.png"].map(|name| run.file(name));
@@ -4425,53 +4427,122 @@ fn next_and_previous_go_past_an_open_picture_or_video_that_is_missing_and_start_
     wait_until(&run, "the two files found missing", Duration::from_secs(15), || {
         copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
     });
-    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
-    let up = || {
-        let live = copy.status()["live"].clone();
-        (live["song"].as_str().unwrap_or_default().to_owned(), live["slide"].as_u64().unwrap_or_default())
+    let (page, socket, _, _) = page_for_confirmation_test(&copy);
+    let socket = std::cell::RefCell::new((socket, 0));
+    let next_line = || {
+        let said = copy.ok(&["status"]).text;
+        said.lines().find(|line| line.starts_with("Next:")).map(str::to_owned)
     };
-    let at = |song: &str, slide| (song.to_owned(), slide);
-    let mut id = 0;
-    for (item, what) in [("2", "the missing picture"), ("3", "the missing video")] {
-        for by in ["sp", "the window", "a page"] {
-            copy.ok(&["playlist", "go", "1", "1"]);
-            copy.ok(&["playlist", "go", item]);
-            let said = copy.ok(&["status"]).text;
-            assert!(said.contains("Next: Verse 2") || said.contains("Next: slide 2"), "with {what} open: {said}");
-            for (word, menu, slide) in
-                [("next", "NextSlide", 2), ("next", "NextSlide", 3), ("previous", "PreviousSlide", 2)]
-            {
-                match by {
-                    "sp" => drop(copy.ok(&[word])),
-                    "the window" => drop(copy.ok(&["menu", menu])),
-                    _ => {
-                        id += 1;
-                        let said = page.command(&mut socket, id, &[word, "--aim", item]);
-                        assert_eq!(said["ok"], true, "{said}");
-                    }
+    // Next or Previous pressed: whether it was refused as missing, by the cue in the window (kept
+    // in the log) and by the reply.
+    let press = |by: &str, word: &str, item: &str| {
+        let cues = || run.log().matches("isn't on this computer").count();
+        let before = cues();
+        let reply = match by {
+            "sp" => {
+                let said = copy.sp(&[word]);
+                Some((said.ok, said.text))
+            }
+            "the window" => {
+                copy.ok(&["menu", if word == "next" { "NextSlide" } else { "PreviousSlide" }]);
+                None
+            }
+            _ => {
+                let (socket, id) = &mut *socket.borrow_mut();
+                *id += 1;
+                let said = page.command(socket, *id, &[word, "--aim", item]);
+                Some((said["ok"] == true, said["text"].as_str().unwrap_or_default().to_owned()))
+            }
+        };
+        let refused = cues() > before;
+        if let Some((ok, text)) = reply {
+            assert_eq!(ok, !refused, "{word} from {by}: {text}");
+            assert!(ok || text.contains("isn't on this computer"), "{word} from {by}: {text}");
+        }
+        refused
+    };
+    let continuous = |on: bool| copy.ok(&["continuous", if on { "on" } else { "off" }]);
+    let ways = ["2", "3"].into_iter().flat_map(|item| ["sp", "the window", "a page"].map(|by| (item, by)));
+    // Nothing shown yet: nothing goes on, least of all a song nobody asked for.
+    for (item, by) in ways.clone() {
+        copy.ok(&["playlist", "go", item]);
+        assert_eq!(next_line(), None, "nothing shown yet, {item} open");
+        for word in ["next", "previous"] {
+            assert!(press(by, word, item), "{word} from {by} with nothing shown yet and {item} open");
+            assert_eq!(copy.live(), None, "{word} from {by} with nothing shown yet and {item} open");
+        }
+    }
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    let (psalm, _) = copy.live().expect("the reading on screen");
+    // What is put on screen first (a song's or the reading's slide, then maybe cleared, with
+    // Continuous on or off), then what the line says and what Next and Previous do: the slide
+    // then on screen, or `None` where the item is refused and nothing changes.
+    let (alpha, beta, psalm) = ("Alpha", "Beta", psalm.as_str());
+    type Goes<'a> = Option<(&'a str, u64)>;
+    let cases: [(&str, (&str, u64), bool, bool, Option<&str>, Goes, Goes); 11] = [
+        ("mid-song", (alpha, 2), false, false, Some("3"), Some((alpha, 3)), Some((alpha, 1))),
+        ("a song's end", (alpha, 3), false, false, None, None, Some((alpha, 2))),
+        ("a song's start", (alpha, 1), false, false, Some("2"), Some((alpha, 2)), None),
+        ("a song's end, Continuous", (alpha, 3), false, true, Some("Beta, slide 1"), Some((beta, 1)), Some((alpha, 2))),
+        ("the next song's start, Continuous", (beta, 1), false, true, Some("2"), Some((beta, 2)), Some((alpha, 3))),
+        ("the last item's end, Continuous", (beta, 3), false, true, None, None, Some((beta, 2))),
+        ("a song cleared", (alpha, 2), true, false, None, None, None),
+        ("a song cleared, Continuous", (alpha, 2), true, true, None, None, None),
+        // At its first slide Previous stays, as ever.
+        ("a reading", (psalm, 1), false, false, Some("2"), Some((psalm, 2)), Some((psalm, 1))),
+        ("a reading's end", (psalm, 2), false, false, None, None, Some((psalm, 1))),
+        ("a reading cleared", (psalm, 1), true, false, None, None, None),
+    ];
+    for (item, by) in ways {
+        for (what, (song, slide), cleared, on, line, next, previous) in cases {
+            for (word, goes) in [("next", next), ("previous", previous)] {
+                let what = format!("{what}: {word} from {by} with {item} open");
+                if song == psalm {
+                    copy.ok(&["bible", &format!("Psalm 117:{slide}"), "--show"]);
+                    copy.ok(&["view", "service"]);
+                } else {
+                    copy.ok(&["playlist", "go", song, &slide.to_string()]);
                 }
-                assert_eq!(up(), at("Alpha", slide), "{word} from {by} with {what} open");
+                copy.assert_live(song, slide);
+                if cleared {
+                    copy.ok(&["clear", "slide"]);
+                }
+                continuous(on);
+                copy.ok(&["playlist", "go", item]);
+                let before = copy.live();
+                assert_eq!(before.is_none(), cleared, "{what}: opening it changes nothing");
+                let said = next_line();
+                match line {
+                    Some(line) => assert!(said.as_ref().is_some_and(|said| said.ends_with(line)), "{what}: {said:?}"),
+                    None => assert_eq!(said, None, "{what}"),
+                }
+                let refused = press(by, word, item);
+                let after = copy.live();
+                match goes {
+                    Some((song, slide)) => {
+                        assert_eq!((after, refused), (Some((song.to_owned(), slide)), false), "{what}")
+                    }
+                    None => assert_eq!((after, refused), (before, true), "{what}"),
+                }
+                assert_eq!(copy.status()["media"], Value::Null, "{what}");
             }
         }
     }
     // Next from the end of a song goes on into the next one by itself, never onto one of them.
-    copy.ok(&["playlist", "go", "1", "3"]);
-    copy.ok(&["menu", "Continuous"]);
+    continuous(true);
+    copy.ok(&["playlist", "go", "Alpha", "3"]);
     copy.ok(&["next"]);
-    assert_eq!(up(), at("Beta", 1), "Next with Continuous on");
-    copy.ok(&["menu", "Continuous"]);
+    copy.assert_live("Beta", 1);
+    continuous(false);
     // One that is there is started, though the song has more slides.
     for by in ["sp", "the window", "a page"] {
-        copy.ok(&["playlist", "go", "1", "1"]);
+        copy.ok(&["playlist", "go", "Alpha", "1"]);
         copy.ok(&["clear", "media"]);
         assert_eq!(copy.status()["media"], Value::Null);
         copy.ok(&["playlist", "go", "4"]);
-        assert!(copy.ok(&["status"]).text.contains("Next: Here.png"), "the line says the picture");
-        match by {
-            "sp" => drop(copy.ok(&["next"])),
-            "the window" => drop(copy.ok(&["menu", "NextSlide"])),
-            _ => assert_eq!(page.command(&mut socket, 90, &["next", "--aim", "4"])["ok"], true),
-        }
+        assert_eq!(next_line().as_deref(), Some("Next: Here.png"));
+        assert!(!press(by, "next", "4"));
         assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
     }
     copy.quit().assert_clean(&run);

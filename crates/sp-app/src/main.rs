@@ -3581,8 +3581,11 @@ struct NextLineAt {
     keys: usize,
     media: usize,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
-    // media playlist plays past those of its own.
-    unavailable: usize,
+    // media playlist plays past those of its own: the files and the inputs that can't be shown
+    // now, each as the sum of their ids (which another in place of one changes, as a count
+    // wouldn't), and whether the open item is refused.
+    unavailable: u128,
+    inputs_out: u128,
     open_refused: bool,
     language: i18n::Language,
 }
@@ -3635,11 +3638,19 @@ impl NextLineAt {
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
-            unavailable: state.media_unavailable.len(),
+            unavailable: ids_sum(state.media_unavailable.keys().copied()),
+            inputs_out: ids_sum(
+                show.media().iter().filter(|item| state.ndi.media_reason(item).is_some()).map(|item| item.id),
+            ),
             open_refused: open_media_refused(show, state),
             language: i18n::current(),
         }
     }
+}
+
+/// The sum of some ids, whatever their order: to tell a set that has changed from what it was.
+fn ids_sum(ids: impl Iterator<Item = Uuid>) -> u128 {
+    ids.fold(0, |sum, id| sum.wrapping_add(id.as_u128()))
 }
 
 /// Why a picture, video or video input can't be shown now, in words: missing, unreadable, or an
@@ -7366,9 +7377,6 @@ impl App {
             let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
             let (stops, titles) = self.playlist_stops();
-            // One that would be refused is gone past, as an item with nothing to show is: the
-            // keys never stick on it.
-            let open = open.filter(|item| !self.item_refused(*item, &stops));
             let here = self.cursor_item(&stops);
             let builds_back = self.show.live().is_some() && self.show.build_step() > 0;
             let situation = running::Situation {
@@ -7382,7 +7390,13 @@ impl App {
                 picked,
                 showing,
             };
-            running::step(&situation, forward)
+            // The keys never stick on an item that would be refused. A video input that isn't
+            // there may be back in a moment: it is asked for all the same, and says why.
+            if open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops)) {
+                running::step_past(&situation, forward)
+            } else {
+                running::step(&situation, forward)
+            }
         })
     }
 
@@ -7403,6 +7417,12 @@ impl App {
             running::Do::Start { .. } => self.playlist_stops(),
             _ => (Vec::new(), Vec::new()),
         };
+        // It would only be refused: the key says why, and nothing goes on screen.
+        if let running::Do::Start { item, .. } = decided
+            && self.item_refused(item, &stops)
+        {
+            return running::NextUp::Nothing;
+        }
         running::next_up(&decided, &stops, &titles, |aimed| {
             // The slide Next goes to: the one it was aimed at (a Bible passage's verse looked up),
             // else the one the show would step to.
@@ -7661,16 +7681,20 @@ impl App {
     /// Whether an item of the playlist in front is a picture, video or media playlist that would
     /// be refused if it were started now.
     fn item_refused(&self, item: usize, stops: &[running::Stop]) -> bool {
-        let Some(running) = self.running.as_ref() else { return false };
-        match stops.get(item) {
-            Some(running::Stop::Media(Some(at))) => {
-                self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
-            }
-            Some(running::Stop::MediaPlaylist(true)) => {
-                self.announced_item(item, stops).is_some_and(|(what, _)| self.first_to_announce(what).is_err())
-            }
-            _ => false,
+        if let Some((what, from)) = self.announced_item(item, stops) {
+            return self.place_to_announce(what, from).is_err();
         }
+        let (Some(running), Some(running::Stop::Media(Some(at)))) = (self.running.as_ref(), stops.get(item)) else {
+            return false;
+        };
+        self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+    }
+
+    /// Whether an item of the playlist in front is a video input for the Media layer, which may
+    /// come back by itself.
+    fn waits_for_input(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let Some(running::Stop::Media(Some(at))) = stops.get(item) else { return false };
+        self.show.media().get(*at).is_some_and(|item| item.ndi.is_some()) && self.announced_item(item, stops).is_none()
     }
 
     /// What an item of the playlist in front plays on the Announcements layer when it is
@@ -23686,6 +23710,19 @@ mod tests {
         let from = NextLineFrom::of(&show, &state);
         show.apply(Command::ShowAgain);
         assert!(!from.holds(&show, &state), "and so does Show Again");
+    }
+
+    #[test]
+    fn the_next_line_is_worked_out_again_when_another_file_goes_missing_in_place_of_one() {
+        let show = Show::new(vec![Arc::new(parse_song_text("Song", "One\n\nTwo\n"))]);
+        let mut state = home::HomeState::default();
+        let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
+        state.media_unavailable.insert(one, media::Unavailable::Missing);
+        let from = NextLineFrom::of(&show, &state);
+        assert!(from.holds(&show, &state));
+        state.media_unavailable.remove(&one);
+        state.media_unavailable.insert(other, media::Unavailable::Missing);
+        assert!(!from.holds(&show, &state), "as many as before, but not the same ones");
     }
 
     #[test]

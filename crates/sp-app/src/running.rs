@@ -7,7 +7,8 @@
 //! the exception while it is on screen: they go on with it, and the open item waits; at its last
 //! slide Next starts the open item (Previous at its first stays), and once it has been cleared,
 //! Next and Previous start the open item. Next always moves what the audience sees; opening an
-//! item only lines it up (the owner, 2026-11-25).
+//! item only lines it up (the owner, 2026-11-25). An open item that can't be shown now (a missing
+//! picture) is gone past while a slide is on screen, and refused otherwise ([`step_past`]).
 //! At the end of a song Next goes on into the next song or Bible passage when Continuous is on,
 //! passing over headers, placeholders, pictures and videos; Previous goes back the same way,
 //! into the last slide of the item before. At either end of the playlist, or with Continuous
@@ -188,6 +189,23 @@ pub fn step(situation: &Situation, forward: bool) -> Do {
     match next_stop(stops, here, forward) {
         Some(item) => Do::Start { item, last: !forward },
         None => Do::Stay(End::Playlist { last: forward }),
+    }
+}
+
+/// What Next (`forward`) or Previous does with an open item that can't be shown now (a picture
+/// or video that is missing): while a slide is on screen they go on with it, as if the item
+/// weren't open, so the keys never stick on it. With no slide on, or none to go on to, the item
+/// is started all the same: that is refused, and says why, and nothing goes on screen that
+/// nobody asked for.
+pub fn step_past(situation: &Situation, forward: bool) -> Do {
+    let decided = step(situation, forward);
+    let starts_it = matches!(&decided, Do::Start { item, .. } if Some(*item) == situation.open);
+    if !starts_it || !situation.showing {
+        return decided;
+    }
+    match step(&Situation { open: None, ..*situation }, forward) {
+        Do::Stay(_) => decided,
+        on => on,
     }
 }
 
@@ -390,6 +408,36 @@ mod tests {
         at_start: bool,
     ) -> Situation<'a> {
         Situation { stops, titles, open, here, at_end, at_start, continuous: true, picked: None, showing: true }
+    }
+
+    /// With an open item that can't be shown now (the video at 0), the keys go on in the slide on
+    /// screen; with none on, or at an end of it, they start the item all the same, to be refused.
+    #[test]
+    fn an_open_item_that_would_be_refused_is_gone_past_only_while_a_slide_is_on_and_can_go_on() {
+        let playlist = service();
+        let refused = Do::Start { item: 0, last: false };
+        let step = |here, at_end, at_start, continuous, showing, forward| {
+            let s = Situation { continuous, showing, ..situation(&playlist, here, Some(0), at_end, at_start) };
+            step_past(&s, forward)
+        };
+        let (next, previous) = (Do::Show(Command::Next), Do::Show(Command::Previous));
+        // Alpha (2) then Beta (3), mid-song and at its ends.
+        assert_eq!(step(Here::Item(2), false, false, true, true, true), next);
+        assert_eq!(step(Here::Item(2), false, false, true, true, false), previous);
+        assert_eq!(step(Here::Item(2), true, false, true, true, true), Do::Start { item: 3, last: false });
+        assert_eq!(step(Here::Item(3), false, true, true, true, false), Do::Start { item: 2, last: true });
+        assert_eq!(step(Here::Item(2), true, false, false, true, true), refused, "Continuous off");
+        assert_eq!(step(Here::Item(7), true, false, true, true, true), refused, "the last song");
+        assert_eq!(step(Here::Item(2), false, true, true, true, false), refused, "the first song");
+        // A reading from outside the playlist.
+        assert_eq!(step(Here::Elsewhere, false, false, true, true, true), next);
+        assert_eq!(step(Here::Elsewhere, true, false, true, true, true), refused);
+        // No slide on: nothing goes up that nobody asked for.
+        for here in [Here::Nothing, Here::Elsewhere, Here::Item(2)] {
+            for forward in [true, false] {
+                assert_eq!(step(here, false, false, true, false, forward), refused, "{here:?}");
+            }
+        }
     }
 
     /// A song sung again at the end: Alpha at 0 and again at 2, Beta between. Each copy is an

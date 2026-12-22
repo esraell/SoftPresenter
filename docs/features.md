@@ -831,8 +831,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   it says why it can't be shown. It never goes on screen meanwhile: a click, a slide's media,
   `sp media show` (refused, saying why), the phone, a macro or an assistant leave the screens as
   they are, with a cue saying why, and a media playlist plays past it. A command (`sp playlist go`,
-  `go --aim`, the phone's) is refused with why. With such an item open, Next goes past it, on in
-  what is on screen, as past a header. The Announcements layer
+  `go --aim`, the phone's) is refused with why. With such an item open, Next and Previous go
+  on in the words on screen; with none on, or at their end, they say why and the screens stay as
+  they are (as they do for a video input that isn't there, which may come back). The Announcements layer
   refuses it the same way (`sp announce media` says why; a video input, which can't play there, too),
   and one put there before its file was
   found missing (a macro at the start) leaves the layer. One notice says how many

@@ -337,7 +337,7 @@ impl crate::App {
 
     /// Where `what` starts (a media playlist from its item `from`): its place in the media
     /// playlist, and what [`Self::first_to_announce`] gives. Else why it can't play, in words.
-    fn place_to_announce(&self, what: Announce, from: Option<Uuid>) -> Result<(usize, usize), String> {
+    pub(crate) fn place_to_announce(&self, what: Announce, from: Option<Uuid>) -> Result<(usize, usize), String> {
         if let (Announce::MediaPlaylist(id), Some(from)) = (what, from)
             && let Some(index) = self.show.media().iter().position(|have| have.id == from)
         {
@@ -361,7 +361,7 @@ impl crate::App {
 
     /// What the layer would show first of `what`: a song's slide, or a place in the media bin.
     /// Else why it can't play, in words.
-    pub(crate) fn first_to_announce(&self, what: Announce) -> Result<usize, String> {
+    fn first_to_announce(&self, what: Announce) -> Result<usize, String> {
         let said = match what {
             Announce::Song(song) => match self.next_announcement_slide(song, None) {
                 Some(first) => return Ok(first),
