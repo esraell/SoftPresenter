@@ -10112,13 +10112,18 @@ impl App {
         }
     }
 
-    /// Takes a song's file's version in place of the app's: what was not saved goes, as does
-    /// its undo history, and the editor on it starts again from the file. Returns its title.
+    /// Takes a song's file's version in place of the app's: its undo history goes, and the editor
+    /// on it starts again from the file. A change not saved yet is saved first, so it is in the
+    /// file read; only over a file changed outside the app is it not, and goes (the person chose
+    /// the file's version). Returns its title.
     fn reload_song(&mut self, index: usize) -> Result<String, String> {
         let title = self.show.presentations().get(index).map(|song| song.title.clone()).unwrap_or_default();
         let path = self.sources.get(index).cloned().flatten().ok_or_else(|| {
             crate::i18n::tf("notices.reload.no_file", "{title} has no file to read.", &[("title", &title)])
         })?;
+        if self.unsaved.contains(&index) {
+            self.save_unsaved();
+        }
         let target = load::song_file_for(&path);
         // A save still on its way to the file (the app's own, or a song pack's version written
         // over it) is written first, so what is read is the file as it will be (that file alone,

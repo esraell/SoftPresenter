@@ -12416,3 +12416,36 @@ fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
         assert_eq!(song["catalog"].is_null(), song["title"] == "Quiet Harbour copy", "{}", song["title"]);
     }
 }
+
+/// `song reload SONG --now` straight after a change in the Edit view, before it is saved (a
+/// second later): the change is saved first and stays. (It was thrown away.) Over a file changed
+/// outside the app, `--now` takes the file's version, as it says.
+#[test]
+fn a_song_read_again_keeps_a_change_not_saved_yet() {
+    let Some(run) = Run::new("a_song_read_again_keeps_a_change_not_saved_yet") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    copy.ok(&["select", "Own Song"]);
+    let objects = || copy.ok(&["slide", "Own Song", "1"]).data["objects"].as_array().map_or(0, Vec::len);
+    let before = objects();
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "no change", &|| objects() > before);
+    let changed = objects();
+    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    assert_eq!(objects(), changed, "the change stays{}", run.context());
+    // The file changed outside the app: its version, though the app has another.
+    let file = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
+        .expect("its file");
+    let text = std::fs::read_to_string(&file).expect("its text").replace("Words of its own", "Written outside");
+    std::fs::write(&file, text).expect("written outside");
+    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}

@@ -2879,11 +2879,12 @@ impl HomeState {
     }
 
     /// Opens Edit Words on a song, with its words as `words` gives them. Words being typed there
-    /// for another song are left first (`leave_words`); for this same song they stay as typed,
-    /// and words left for it before come back, instead of the song's saved words taking their
-    /// place.
+    /// for another song are left first (`leave_words`); for this same song they stay as typed
+    /// (with nothing typed, its words as they are now take their place), and words left for it
+    /// before come back, instead of the song's saved words taking their place.
     pub fn open_words(&mut self, song: usize, words: impl FnOnce() -> String) {
-        if self.reflow.as_ref().is_some_and(|(open, _)| *open == song) {
+        let typed = |(open, words): &(usize, String)| *open == song && self.reflow_from.as_ref() != Some(words);
+        if self.reflow.as_ref().is_some_and(typed) {
             return;
         }
         self.leave_words();
@@ -23394,6 +23395,7 @@ mod tests {
         state.open_words(1, || "its saved words again".to_owned());
         assert_eq!(state.reflow, typed(), "the same song: what is typed stays");
         state.open_words(2, || "the other song's words".to_owned());
+        state.open_words(2, || "the other song's words".to_owned());
         assert_eq!(state.reflow_done, None, "another song: nothing put in the first");
         assert_eq!(state.words_left, [left(Some("its saved words"))]);
         assert_eq!(state.reflow, Some((2, "the other song's words".to_owned())));
@@ -23411,6 +23413,12 @@ mod tests {
         assert!(left(Some("its saved words")).fits("its saved words"));
         assert!(!left(Some("its saved words")).fits("its words changed since"));
         assert!(left(None).fits("anything"));
+        // The same song's again with nothing typed: its words as they are now.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        state.open_words(1, || "its words changed since".to_owned());
+        assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
+        assert!(state.words_left.is_empty());
         // An update from outside leaves a song for later while its words are open or left there,
         // and no longer: not once they are cancelled, or left with nothing typed.
         let mut state = HomeState::default();
