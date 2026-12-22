@@ -219,11 +219,15 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     `rev` it would have (a prop has none and isn't named). An object added or copied has no `id`
     there, and what it is in no `rev`. A change that is so already names nothing.
 
-    A song made is planned as well: `song new`, in each of its shapes, and `song duplicate`.
+    A song made is planned as well: `song new`, in each of its shapes, `song duplicate` and
+    `catalog add`; and so are `catalog use-newer` and `library tidy --apply`.
     `data.plan` has its `title`; for a new song how many `slides`, the `library` it goes into, its
     `theme`, and whether a presentation is called that already (`already_named`); for a copy the
     `song` copied; and the `playlist` it goes into with its `place`. `data.changed` names the song
     without the `id` and `rev` it gets as it is made, then the playlist without its `rev`.
+    For a catalog song, `data.plan` has its `key` and whether the library has it `already` (then
+    nothing is made); `catalog use-newer` leaves out the song's `rev`. For a tidy, `data.plan` is
+    the list `library tidy` gives, with why a song would be left as it is (`not_done`).
 
     Settings are planned too: `settings set` (all but `start_at_login=`, which is the computer's
     own) and `keys set`, `add`, `remove`, `reset`, `layout` and `click`. `data.plan` has each

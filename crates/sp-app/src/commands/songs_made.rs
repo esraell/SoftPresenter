@@ -1,11 +1,13 @@
 //! The rows that make a song on plan and apply (`commands::perform`): `song new` in its five
 //! shapes (the title alone, a file's words, words given, one blank slide, and into a playlist
-//! with a theme) and `song duplicate`.
+//! with a theme), `song duplicate`, and `catalog add` (a catalog song made an ordinary one).
 //!
 //! Each plan reads its words as their handler always did, with the same refusals in the same
 //! order, and works out what would be made: a new song's slides from its words (a file's are
 //! read as it is planned, at the computer only, once), its theme and library; or the song to
-//! copy; and the place in a playlist it goes into. It makes and changes nothing. What is made
+//! copy; and the place in a playlist it goes into. A catalog song is read from the catalog on
+//! this computer as it is planned (nothing is fetched), and that song is the one filed. A plan
+//! makes and changes nothing. What is made
 //! gets its id and its file only as it is carried out, so a plan names it without them, and the
 //! playlist it goes into without the revision it would have.
 //!
@@ -25,6 +27,8 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::props::as_found;
 use super::resolve::Parsed;
 use super::songs::library_given;
+use crate::catalog::{LIBRARY_NAME, Presented};
+use crate::catalog_cli::{ADD_USAGE, Joined, language_name};
 use crate::control::{Reply, find};
 use crate::home::{HomeState, NewSong, NewStart};
 use crate::i18n::{tf, tn};
@@ -59,6 +63,14 @@ pub(crate) trait Maker {
     /// The song at `at` copied as its menu's Duplicate copies it, then given `title`: the copy's
     /// place, if one was made.
     fn copy(&mut self, at: usize, title: Option<String>) -> Option<usize>;
+    /// A catalog song's key, typed in full or by its start (`App::catalog_key`).
+    fn catalog_key(&self, typed: &str) -> Result<String, String>;
+    /// The copy the library has of a catalog song already (`App::catalog_joined`).
+    fn catalog_joined(&self, key: &str) -> Option<Joined>;
+    /// A catalog song made into an ordinary one, read from the catalog (`App::catalog_song`).
+    fn catalog_song(&self, key: &str, second: Option<&str>) -> Result<Presented, String>;
+    /// That song filed, in the library named after the catalog (`App::catalog_file`).
+    fn file(&mut self, made: Presented) -> Result<Joined, String>;
 }
 
 impl Maker for crate::App {
@@ -117,6 +129,22 @@ impl Maker for crate::App {
         }
         Some(copy)
     }
+
+    fn catalog_key(&self, typed: &str) -> Result<String, String> {
+        crate::App::catalog_key(self, typed)
+    }
+
+    fn catalog_joined(&self, key: &str) -> Option<Joined> {
+        crate::App::catalog_joined(self, key)
+    }
+
+    fn catalog_song(&self, key: &str, second: Option<&str>) -> Result<Presented, String> {
+        crate::App::catalog_song(self, key, second)
+    }
+
+    fn file(&mut self, made: Presented) -> Result<Joined, String> {
+        self.catalog_file(made.song, made.pairing)
+    }
 }
 
 /// The plan of a song made.
@@ -135,6 +163,18 @@ enum What {
         song: Arc<Presentation>,
         title: Option<String>,
     },
+    /// The catalog song `key`: as it was read from the catalog, or the copy of it the library
+    /// has already, when nothing is made.
+    Catalog {
+        key: String,
+        joins: Joins,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum Joins {
+    Made(Box<Presented>),
+    Already(Joined),
 }
 
 /// A new song, as it would be made.
@@ -188,7 +228,7 @@ impl Planned {
                 let title = ("title", new.title.as_str());
                 let mut words = tn(
                     "control.plan.song.new",
-                    new.slides,
+                    new.slides as u64,
                     "Make the presentation {title}, with {n} slide.",
                     "Make the presentation {title}, with {n} slides.",
                     &[title],
@@ -211,6 +251,27 @@ impl Planned {
                     &[("song", &song.title), ("title", &named)],
                 )
             }
+            What::Catalog { joins: Joins::Already(joined), .. } => tf(
+                "control.plan.song.in_library_already",
+                "{song} is in your library already.",
+                &[("song", &joined.title)],
+            ),
+            What::Catalog { joins: Joins::Made(made), .. } => {
+                let mut words = tf(
+                    "control.plan.song.from_catalog",
+                    "Put {song} from the song catalog in the library {library}.",
+                    &[("song", &made.song.title), ("library", LIBRARY_NAME)],
+                );
+                if let Some(second) = &made.pairing.second {
+                    words.push(' ');
+                    words.push_str(&tf(
+                        "control.plan.song.with_second",
+                        "Its words in {language} go below.",
+                        &[("language", &language_name(second))],
+                    ));
+                }
+                words
+            }
         };
         if let Some(spot) = &self.spot {
             words.push(' ');
@@ -222,7 +283,9 @@ impl Planned {
     /// The same for a program: the song's `title`; for a new one how many `slides`, the `library`
     /// it goes into, the `theme` it is given (null: the main one), and whether a presentation is
     /// called that already; for a copy the `song` copied (its id, title and revision as found);
-    /// and the `playlist` it goes into, with its `place` there (1 first), or null.
+    /// and the `playlist` it goes into, with its `place` there (1 first), or null. For a catalog
+    /// song, its `title`, `key` and `library`, whether it is there `already`, and as the reply
+    /// says them, the language of the version below and the groups the two don't share.
     pub fn data(&self) -> Value {
         let mut data = match &self.what {
             What::New(new) => json!({
@@ -237,6 +300,17 @@ impl Planned {
                 "song": {"id": song.id.to_string(), "title": song.title, "rev": crate::control::song_rev(song)},
                 "title": title.clone().unwrap_or_else(|| copy_name(&song.title)),
             }),
+            What::Catalog { key, joins } => {
+                let (title, slides, pairing) = match joins {
+                    Joins::Made(made) => (&made.song.title, Some(made.song.slide_count()), &made.pairing),
+                    Joins::Already(joined) => (&joined.title, None, &joined.pairing),
+                };
+                return json!({
+                    "title": title, "slides": slides, "library": LIBRARY_NAME, "key": key,
+                    "already": matches!(joins, Joins::Already(_)), "second": pairing.second,
+                    "only_main": pairing.only_main, "only_second": pairing.only_second,
+                });
+            }
         };
         data["playlist"] = json!(self.spot.as_ref().map(|spot| json!({
             "id": spot.playlist.name, "name": spot.playlist.name, "rev": spot.playlist.rev(), "place": spot.place,
@@ -247,13 +321,15 @@ impl Planned {
     /// What it would make or change, as the real call's reply names it in `data.changed`: the
     /// song, without its id and revision, which it gets as it is made (a copy with its title);
     /// then the playlist it goes into, without the revision it would have, as its new item names
-    /// the song.
+    /// the song. A catalog song the library has already names nothing.
     pub(crate) fn changed(&self) -> Vec<Value> {
         let mut changed = vec![match &self.what {
             What::New(_) => json!({"kind": "song"}),
             What::Copy { song, title, .. } => {
                 json!({"kind": "song", "title": title.clone().unwrap_or_else(|| copy_name(&song.title))})
             }
+            What::Catalog { joins: Joins::Made(made), .. } => json!({"kind": "song", "title": made.song.title}),
+            What::Catalog { joins: Joins::Already(_), .. } => return Vec::new(),
         }];
         if let Some(Spot { playlist, .. }) = &self.spot {
             changed.push(json!({"kind": "playlist", "id": playlist.name, "name": playlist.name}));
@@ -263,13 +339,18 @@ impl Planned {
 }
 
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
+    // Each row's first word: song, or catalog.
+    let command = parsed.spec.words.first().copied().unwrap_or("song");
     plan_on(app, parsed)
         .map(|planned| Plan { id: parsed.spec.id, step: Step::SongMade(planned) })
-        .map_err(|text| Refusal::of(text, "song"))
+        .map_err(|text| Refusal::of(text, command))
 }
 
 /// The plan of the words of a row that makes a song, with things as `desk` has them.
 pub(crate) fn plan_on(desk: &impl Maker, parsed: &Parsed) -> Result<Planned, String> {
+    if parsed.spec.id == "catalog.add" {
+        return a_catalog_song(desk, parsed.rest());
+    }
     // `--library NAME` (or `none`): the library a new song goes into, instead of the one shown.
     let library = library_given(desk.state(), &parsed.typed)?;
     if parsed.spec.id == "song.duplicate" {
@@ -284,7 +365,7 @@ pub(crate) fn plan_on(desk: &impl Maker, parsed: &Parsed) -> Result<Planned, Str
 fn a_new_song(desk: &impl Maker, words: &[String], library: Option<Option<Uuid>>) -> Result<Planned, String> {
     let state = desk.state().ok_or("The app isn't ready.")?;
     let (words, options) = song_new_options(words)?;
-    let (theme, template, look) = look(desk, &options)?;
+    let Look { theme, template, drawn_with } = look(desk, &options)?;
     let spot = new_song_spot(state, &options)?;
     let NewOptions { words: given, blank, .. } = options;
     // The file is the last word when it names a file. From a remote page every word is the
@@ -331,7 +412,7 @@ fn a_new_song(desk: &impl Maker, words: &[String], library: Option<Option<Uuid>>
         slides: song.slide_count(),
         has_words: song.slides().any(|(_, slide)| slide.has_song_words()),
         already_named: desk.titled(&song.title, None),
-        theme: (theme.is_some() || blank).then_some(look),
+        theme: (theme.is_some() || blank).then_some(drawn_with),
         library: library_of(state, library.unwrap_or(state.library_shown)),
         library_shown: library.is_none(),
         asked,
@@ -345,9 +426,17 @@ fn library_of(state: &HomeState, library: Option<Uuid>) -> Option<(Uuid, String)
     Some((found.id, found.name.clone()))
 }
 
+/// How a new song looks: its own theme (`None`: the main one), a blank slide's template, and the
+/// theme it is drawn with.
+struct Look {
+    theme: Option<Uuid>,
+    template: Option<Uuid>,
+    drawn_with: Arc<Theme>,
+}
+
 /// The theme (`None`: the main one) and blank slide's template a new song is made with, as New
 /// Presentation's pickers give them, and that theme: the template is one of its slide templates.
-fn look(desk: &impl Maker, options: &NewOptions) -> Result<(Option<Uuid>, Option<Uuid>, Arc<Theme>), String> {
+fn look(desk: &impl Maker, options: &NewOptions) -> Result<Look, String> {
     let theme = match options.theme.as_deref() {
         None => None,
         Some(typed) if typed.eq_ignore_ascii_case("main") => None,
@@ -370,7 +459,7 @@ fn look(desk: &impl Maker, options: &NewOptions) -> Result<(Option<Uuid>, Option
             Some(templates[at].id)
         }
     };
-    Ok((theme.map(|_| look.id), template, look))
+    Ok(Look { theme: theme.map(|_| look.id), template, drawn_with: look })
 }
 
 /// Where `--playlist P [at N]` puts a new song: at the playlist's end unless a place is given.
@@ -396,6 +485,24 @@ fn a_copy(desk: &impl Maker, words: &[String]) -> Result<Planned, String> {
     let song = desk.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
     let title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty());
     Ok(Planned { what: What::Copy { at, song, title }, spot })
+}
+
+/// `catalog add KEY [--second LANGUAGE]`: a catalog song, read from the catalog here, put in the
+/// library as an ordinary song; one that is there already is not made again.
+fn a_catalog_song(desk: &impl Maker, words: &[String]) -> Result<Planned, String> {
+    let mut words = words.to_vec();
+    let mut second = None;
+    if let Some(at) = words.iter().position(|word| word == "--second") {
+        second = Some(words.get(at + 1).cloned().ok_or("--second takes a language: --second en")?);
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    let [typed] = words.as_slice() else { return Err(ADD_USAGE.to_owned()) };
+    let key = desk.catalog_key(typed)?;
+    let joins = match desk.catalog_joined(&key) {
+        Some(joined) => Joins::Already(joined),
+        None => Joins::Made(Box::new(desk.catalog_song(&key, second.as_deref())?)),
+    };
+    Ok(Planned { what: What::Catalog { key, joins }, spot: None })
 }
 
 /// Where `song duplicate … --playlist P [at N]` puts the copy of the song at `song`.
@@ -481,7 +588,38 @@ pub(crate) fn apply_on(desk: &mut impl Maker, planned: Planned) -> Outcome {
             let (place, list) = (spot.place, &spot.playlist.name);
             Ok(Reply::done(format!("Copied {was} as {named}, and put it at place {place} in {list}.")))
         }
+        What::Catalog { key, joins } => {
+            let joined = match joins {
+                Joins::Already(joined) => joined,
+                Joins::Made(made) => desk.file(*made).map_err(|text| Refusal::of(text, "catalog"))?,
+            };
+            Ok(joined_reply(desk, &key, &joined))
+        }
     }
+}
+
+/// What `catalog add` answers.
+fn joined_reply(desk: &impl Maker, key: &str, joined: &Joined) -> Reply {
+    let mut said = if joined.already {
+        format!("\u{201c}{}\u{201d} is in your library already.", joined.title)
+    } else {
+        format!("\u{201c}{}\u{201d} is in your library now, in the library {}.", joined.title, joined.library)
+    };
+    if let Some(lang) = &joined.pairing.second {
+        said.push_str(&format!(" With its {} version below.", language_name(lang)));
+        for group in &joined.pairing.only_main {
+            said.push_str(&format!(
+                " {group} shows one language only: the {} version has no such group.",
+                language_name(lang)
+            ));
+        }
+    }
+    let data = json!({
+        "song": joined.title, "id": desk.show().presentations().get(joined.index).map(|song| song.id.to_string()),
+        "library": joined.library, "already": joined.already, "key": key,
+        "second": joined.pairing.second, "only_main": joined.pairing.only_main, "only_second": joined.pairing.only_second,
+    });
+    Reply::with(said, data)
 }
 
 /// Puts the song made at `song` (its place in the show) into its playlist, as a drop between two
@@ -499,6 +637,16 @@ fn put_in(desk: &mut impl Maker, song: usize, spot: &Spot) -> Option<()> {
 fn moved(desk: &impl Maker, planned: &Planned) -> Option<Refusal> {
     let state = desk.state();
     match &planned.what {
+        // A copy of the catalog song that joined, or went, since.
+        What::Catalog { key, joins } => {
+            let (found, title) = match joins {
+                Joins::Already(joined) => (Some(joined.index), &joined.title),
+                Joins::Made(made) => (None, &made.song.title),
+            };
+            if desk.catalog_joined(key).map(|joined| joined.index) != found {
+                return Some(Refusal::moved("song", title));
+            }
+        }
         What::Copy { at, song, .. } => {
             let removed = state.is_some_and(|state| state.removed_songs.contains(at));
             let now = desk.show().presentations().get(*at);
@@ -608,6 +756,52 @@ mod tests {
                 self.show.replace_presentation(copy, Arc::new(Presentation { title, ..(*song).clone() }));
             }
             Some(copy)
+        }
+
+        fn catalog_key(&self, typed: &str) -> Result<String, String> {
+            Some(typed.to_owned())
+                .filter(|typed| typed == "uk-1234")
+                .ok_or_else(|| format!("The catalog has no song with the key {typed}."))
+        }
+
+        fn catalog_joined(&self, key: &str) -> Option<Joined> {
+            let songs = self.show.presentations();
+            let index = songs.iter().position(|song| song.catalog.as_ref().is_some_and(|origin| origin.key == key))?;
+            Some(Joined {
+                index,
+                title: songs[index].title.clone(),
+                library: LIBRARY_NAME.to_owned(),
+                already: true,
+                pairing: Default::default(),
+            })
+        }
+
+        fn catalog_song(&self, key: &str, second: Option<&str>) -> Result<Presented, String> {
+            let mut song = sp_model::parse_song_text("Радість", "[Verse 1]\nРаз");
+            song.catalog = Some(Box::new(sp_model::CatalogOrigin {
+                source: crate::catalog::SOURCE.to_owned(),
+                key: key.to_owned(),
+                language: "uk".to_owned(),
+                second: None,
+                text_hash: String::new(),
+                made_hash: String::new(),
+                added: String::new(),
+                newer: None,
+                gone: false,
+            }));
+            let pairing = crate::catalog::Pairing {
+                second: second.map(str::to_owned),
+                only_main: second.map(|_| "Verse 1".to_owned()).into_iter().collect(),
+                only_second: Vec::new(),
+            };
+            Ok(Presented { song, pairing, credit: crate::catalog::CREDIT })
+        }
+
+        fn file(&mut self, made: Presented) -> Result<Joined, String> {
+            let title = made.song.title.clone();
+            let index = self.show.add_presentation(Arc::new(made.song));
+            self.state.song_keys.push(title.clone());
+            Ok(Joined { index, title, library: LIBRARY_NAME.to_owned(), already: false, pairing: made.pairing })
         }
     }
 
@@ -748,6 +942,43 @@ mod tests {
         assert_eq!(on_plan, tried, "each row that makes a song is tried here");
     }
 
+    /// A catalog song planned is the one filed; one the library has already is not made again, and
+    /// a copy that joined, or went, since it was planned refuses the plan.
+    #[test]
+    fn a_catalog_song_joins_once_as_it_was_planned() {
+        let words = ["catalog", "add", "uk-1234", "--second", "ru"];
+        let mut bench = a_bench();
+        let before = seen(&bench);
+        let plan = plan_of(&bench, &words).expect("planned");
+        assert_eq!(seen(&bench), before, "a plan files nothing");
+        assert_eq!(plan.changed(), [json!({"kind": "song", "title": "Радість"})]);
+        assert_eq!((&plan.data()["key"], &plan.data()["already"]), (&json!("uk-1234"), &json!(false)));
+        let (What::Catalog { joins: Joins::Made(read), .. }, late) = (plan.what.clone(), plan.clone()) else {
+            panic!("{plan:?}")
+        };
+        let reply = apply_on(&mut bench, plan).expect("joined");
+        assert_eq!(bench.show.presentations()[1].id, read.song.id, "the song read as it was planned");
+        assert!(reply.text.contains("Verse 1 shows one language only"), "{}", reply.text);
+        // Planned before it joined: a second copy is never made.
+        let Refusal(moved) = apply_on(&mut bench, late).expect_err("moved");
+        assert_eq!((&moved.data["moved"], bench.show.presentations().len()), (&json!(["song"]), 2));
+        let again = plan_of(&bench, &words).expect("planned");
+        assert!(again.changed().is_empty() && again.data()["already"] == true, "{again:?}");
+        let before = seen(&bench);
+        let reply = apply_on(&mut bench, again.clone()).expect("there already");
+        assert_eq!(reply.text, "\u{201c}Радість\u{201d} is in your library already.");
+        assert_eq!(seen(&bench), before);
+        bench.show.replace_presentation(1, Arc::new(sp_model::parse_song_text("Other", "x")));
+        assert_eq!(apply_on(&mut bench, again).expect_err("gone").0.data["moved"], json!(["song"]));
+        for (words, refused) in [
+            (&["catalog", "add"][..], ADD_USAGE),
+            (&["catalog", "add", "uk-1234", "--second"], "--second takes a language: --second en"),
+            (&["catalog", "add", "uk-9"], "The catalog has no song with the key uk-9."),
+        ] {
+            assert_eq!(plan_of(&bench, words).expect_err("refused"), refused, "{words:?}");
+        }
+    }
+
     /// Asked from outside this computer, every word is the title: no file is looked for.
     #[test]
     fn a_song_asked_for_from_a_page_never_looks_at_the_disk() {
@@ -771,18 +1002,16 @@ mod tests {
         let cases: &[(&[&str], fn(&mut Bench), &str)] = &[
             (
                 copy,
-                |bench| bench.show.replace_presentation(0, Arc::new(sp_model::parse_song_text("Other", "x"))),
+                |bench| {
+                    bench.show.replace_presentation(0, Arc::new(sp_model::parse_song_text("Other", "x")));
+                },
                 "song",
             ),
             (copy, |bench| bench.state.removed_songs.push(0), "song"),
             (themed, |bench| bench.themes.truncate(1), "theme"),
             (blank, |bench| bench.themes[0].templates.clear(), "theme"),
             (youth, |bench| bench.state.libraries.truncate(1), "library"),
-            (
-                &["song", "new", "A"],
-                |bench| bench.state.library_shown = Some(bench.state.libraries[0].id),
-                "library",
-            ),
+            (&["song", "new", "A"], |bench| bench.state.library_shown = Some(bench.state.libraries[0].id), "library"),
             (into, |bench| bench.state.services.list[0].items.clear(), "playlist"),
             (copy_into, |bench| bench.state.services.list.clear(), "playlist"),
         ];

@@ -1369,6 +1369,8 @@ fn a_song_or_library_changes_dry_run_names_what_the_real_call_then_names() {
         .filter(|id| ["song.", "library.", "catalog."].iter().any(|start| id.starts_with(start)))
         // A song made: compared with its replies, in `songs_made_and_copied_answer_as_they_did`.
         .filter(|id| !["song.new", "song.duplicate"].iter().any(|start| id.starts_with(start)))
+        // Compared in `the_catalogs_songs_and_a_tidied_library_answer_as_they_did`.
+        .filter(|id| !["catalog.add", "catalog.use-newer", "library.tidy-apply"].contains(&id.as_str()))
         .collect();
     assert_eq!(tried, planned, "each song and library row a dry run plans is compared here");
     copy.quit();
@@ -2277,10 +2279,18 @@ fn steady(run: &Run, reply: &Value) -> String {
     if data.as_object().is_some_and(|fields| !fields.is_empty()) || data.is_array() {
         said.push_str(&format!(" | {data}"));
     }
-    let said = said.replace(&*run.root.to_string_lossy(), "FOLDER");
+    let mut said = said.replace(&*run.root.to_string_lossy(), "FOLDER");
+    // The day in the name of the folder a tidy keeps the songs' files in.
+    const BACKUP: &str = "Backup before tidying ";
+    let mut from = 0;
+    while let Some(at) = said[from..].find(BACKUP).map(|at| from + at + BACKUP.len()) {
+        said.replace_range(at..at + "2026-12-22".len(), "DATE");
+        from = at;
+    }
     let is_hex = |c: char| c.is_ascii_hexdigit();
-    // The start of an id, as a refusal that lists several gives it: `(#3f2a9c1d)`.
-    let short = |rest: &str| rest[9..].starts_with(')');
+    // The start of an id, as a refusal that lists several gives it, `(#3f2a9c1d)`, or as a list
+    // of objects ends its lines.
+    let short = |rest: &str| rest[9..].is_empty() || rest[9..].starts_with([')', '\n']) || rest[9..].starts_with(" | ");
     let mut out = String::new();
     let mut rest = said.as_str();
     while let Some(first) = rest.chars().next() {
@@ -3611,7 +3621,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (
         &["object", "info", "slide", "River", "1", "Notes"],
         r##"ok | River, slide 1:
- 5. Notes (linked) at x=240 y=135 w=1440 h=810  #4f1552fd
+ 5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
     linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
     ),
     (
@@ -3621,60 +3631,60 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (
         &["object", "list", "prop", "Welcome"],
         r##"ok | the prop Welcome, from the bottom up:
- 1. Sky (media) at x=480 y=270 w=960 h=540  #bca61264
- 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #541ddf21
- 3. NDI source 2 (ndi) at x=0 y=0 w=1920 h=1080  #135d23b1
- 4. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #e30d1855
- 5. Web page (web) at x=10 y=0 w=1920 h=1080  #8d17d030
- 6. Words (text) at x=60 y=40 w=700 h=110  #55665a58
- 7. Text 2 (text) at x=240 y=135 w=1440 h=810  #1f9b4f50
- 8. Title (linked) at x=240 y=135 w=1440 h=810  #2eae54d9
- 9. Rectangle (shape) at x=660 y=340 w=600 h=400  #82a58a5b
-10. Clock (linked) at x=240 y=135 w=1440 h=810  #67b72ea1
-11. Timer: Countdown (linked) at x=240 y=135 w=1440 h=810  #1afe52d5
-12. Text 11 (text) at x=240 y=135 w=1440 h=810  #f659adbe
-13. Built (shape) at x=660 y=340 w=600 h=400  #1df9bc61
-14. Bar (shape) at x=90 y=100 w=70 h=80  #27f49b32
-15. Web page (web) at x=50 y=40 w=1920 h=1080  #9ad4de77 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sky","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source 2","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":4,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":10.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":5,"role":null},{"box":{"h":110.0,"own":true,"w":700.0,"x":60.0,"y":40.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":6,"role":"prop"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 2","number":7,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Rectangle","number":9,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":10,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":11,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 11","number":12,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":13,"role":null},{"box":{"h":80.0,"own":true,"w":70.0,"x":90.0,"y":100.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":14,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":50.0,"y":40.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":15,"role":null}],"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
+ 1. Sky (media) at x=480 y=270 w=960 h=540  #ID
+ 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #ID
+ 3. NDI source 2 (ndi) at x=0 y=0 w=1920 h=1080  #ID
+ 4. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #ID
+ 5. Web page (web) at x=10 y=0 w=1920 h=1080  #ID
+ 6. Words (text) at x=60 y=40 w=700 h=110  #ID
+ 7. Text 2 (text) at x=240 y=135 w=1440 h=810  #ID
+ 8. Title (linked) at x=240 y=135 w=1440 h=810  #ID
+ 9. Rectangle (shape) at x=660 y=340 w=600 h=400  #ID
+10. Clock (linked) at x=240 y=135 w=1440 h=810  #ID
+11. Timer: Countdown (linked) at x=240 y=135 w=1440 h=810  #ID
+12. Text 11 (text) at x=240 y=135 w=1440 h=810  #ID
+13. Built (shape) at x=660 y=340 w=600 h=400  #ID
+14. Bar (shape) at x=90 y=100 w=70 h=80  #ID
+15. Web page (web) at x=50 y=40 w=1920 h=1080  #ID | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sky","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source 2","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":4,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":10.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":5,"role":null},{"box":{"h":110.0,"own":true,"w":700.0,"x":60.0,"y":40.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":6,"role":"prop"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 2","number":7,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Title","number":8,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Rectangle","number":9,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":10,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":11,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 11","number":12,"role":null},{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Built","number":13,"role":null},{"box":{"h":80.0,"own":true,"w":70.0,"x":90.0,"y":100.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":14,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":50.0,"y":40.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":15,"role":null}],"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
     ),
     (
         &["object", "list", "template", "Evening", "Two languages"],
         r##"ok | Evening, Two languages, from the bottom up:
- 1. Sunrise.png (media) at x=480 y=270 w=960 h=540  #1bdb52dd
- 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #21703f3e
- 3. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #6fac570b
- 4. Web page (web) at x=0 y=0 w=1920 h=1080  #2fcc855d
- 5. Clock (linked) at x=240 y=135 w=1440 h=810  #9f4e9b2a
- 6. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ab6051bf
- 7. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ba154dee
- 8. Words (text) at x=10 y=170 w=1680 h=400  #a1165023
- 9. Translation (text) at x=120 y=610 w=1680 h=320  #ca9a2d2c
-10. Reference (text) at x=120 y=950 w=1680 h=80  #6d4b0a9c
-11. Text 4 (text) at x=240 y=135 w=1440 h=810  #2a739a33 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sunrise.png","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":5,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":6,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":7,"role":null},{"box":{"h":400.0,"own":true,"w":1680.0,"x":10.0,"y":170.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":8,"role":"primary"},{"box":{"h":320.0,"own":true,"w":1680.0,"x":120.0,"y":610.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Translation","number":9,"role":"translation"},{"box":{"h":80.0,"own":true,"w":1680.0,"x":120.0,"y":950.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Reference","number":10,"role":"reference"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 4","number":11,"role":null}],"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
+ 1. Sunrise.png (media) at x=480 y=270 w=960 h=540  #ID
+ 2. NDI source (ndi) at x=0 y=0 w=1920 h=1080  #ID
+ 3. AirPlay (airplay) at x=0 y=0 w=1920 h=1080  #ID
+ 4. Web page (web) at x=0 y=0 w=1920 h=1080  #ID
+ 5. Clock (linked) at x=240 y=135 w=1440 h=810  #ID
+ 6. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ID
+ 7. Rule (shape) at x=40 y=40 w=100 h=20, hidden, locked  #ID
+ 8. Words (text) at x=10 y=170 w=1680 h=400  #ID
+ 9. Translation (text) at x=120 y=610 w=1680 h=320  #ID
+10. Reference (text) at x=120 y=950 w=1680 h=80  #ID
+11. Text 4 (text) at x=240 y=135 w=1440 h=810  #ID | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Sunrise.png","number":1,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"ndi","locked":false,"name":"NDI source","number":2,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"airplay","locked":false,"name":"AirPlay","number":3,"role":null},{"box":{"h":1080.0,"own":true,"w":1920.0,"x":0.0,"y":0.0},"hidden":false,"id":"ID","kind":"web","locked":false,"name":"Web page","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":5,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":6,"role":null},{"box":{"h":20.0,"own":true,"w":100.0,"x":40.0,"y":40.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Rule","number":7,"role":null},{"box":{"h":400.0,"own":true,"w":1680.0,"x":10.0,"y":170.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Words","number":8,"role":"primary"},{"box":{"h":320.0,"own":true,"w":1680.0,"x":120.0,"y":610.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Translation","number":9,"role":"translation"},{"box":{"h":80.0,"own":true,"w":1680.0,"x":120.0,"y":950.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Reference","number":10,"role":"reference"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 4","number":11,"role":null}],"of":{"at":{"template":1,"theme":2},"kind":"template","name":"Evening, Two languages"}}"##,
     ),
     (
         &["object", "list", "stage", "Band"],
         r##"ok | the stage layout Band, from the bottom up:
- 1. Photo (media) at x=480 y=270 w=960 h=540  #c5e679b1
- 2. Clock (linked) at x=1360 y=24 w=520 h=90  #75049c05
- 3. Timer (linked) at x=60 y=24 w=900 h=90  #88eab71a
- 4. Current Slide (text) at x=60 y=130 w=1800 h=560  #a38a2675
- 5. Next Label (text) at x=60 y=712 w=600 h=50  #4b8523b2
- 6. Next Slide (linked) at x=60 y=770 w=1800 h=280  #8951dde1
- 7. Stage Message (linked) at x=0 y=120 w=1920 h=110  #604810ac
- 8. Text 7 (text) at x=240 y=135 w=1440 h=810  #ba313c89
- 9. Clock (linked) at x=560 y=440 w=800 h=200  #dd68295e
-10. Timer: Countdown (linked) at x=560 y=440 w=800 h=200  #7c8d7ab9 | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},{"box":{"h":90.0,"own":true,"w":520.0,"x":1360.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":2,"role":"clock"},{"box":{"h":90.0,"own":true,"w":900.0,"x":60.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer","number":3,"role":"timer"},{"box":{"h":560.0,"own":true,"w":1800.0,"x":60.0,"y":130.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Current Slide","number":4,"role":"now"},{"box":{"h":50.0,"own":true,"w":600.0,"x":60.0,"y":712.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Next Label","number":5,"role":"next-label"},{"box":{"h":280.0,"own":true,"w":1800.0,"x":60.0,"y":770.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Next Slide","number":6,"role":"next"},{"box":{"h":110.0,"own":true,"w":1920.0,"x":0.0,"y":120.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Stage Message","number":7,"role":"stage-message"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 7","number":8,"role":null},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":9,"role":"clock"},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":10,"role":"timer"}],"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
+ 1. Photo (media) at x=480 y=270 w=960 h=540  #ID
+ 2. Clock (linked) at x=1360 y=24 w=520 h=90  #ID
+ 3. Timer (linked) at x=60 y=24 w=900 h=90  #ID
+ 4. Current Slide (text) at x=60 y=130 w=1800 h=560  #ID
+ 5. Next Label (text) at x=60 y=712 w=600 h=50  #ID
+ 6. Next Slide (linked) at x=60 y=770 w=1800 h=280  #ID
+ 7. Stage Message (linked) at x=0 y=120 w=1920 h=110  #ID
+ 8. Text 7 (text) at x=240 y=135 w=1440 h=810  #ID
+ 9. Clock (linked) at x=560 y=440 w=800 h=200  #ID
+10. Timer: Countdown (linked) at x=560 y=440 w=800 h=200  #ID | {"objects":[{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},{"box":{"h":90.0,"own":true,"w":520.0,"x":1360.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":2,"role":"clock"},{"box":{"h":90.0,"own":true,"w":900.0,"x":60.0,"y":24.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer","number":3,"role":"timer"},{"box":{"h":560.0,"own":true,"w":1800.0,"x":60.0,"y":130.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Current Slide","number":4,"role":"now"},{"box":{"h":50.0,"own":true,"w":600.0,"x":60.0,"y":712.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Next Label","number":5,"role":"next-label"},{"box":{"h":280.0,"own":true,"w":1800.0,"x":60.0,"y":770.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Next Slide","number":6,"role":"next"},{"box":{"h":110.0,"own":true,"w":1920.0,"x":0.0,"y":120.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Stage Message","number":7,"role":"stage-message"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Text 7","number":8,"role":null},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Clock","number":9,"role":"clock"},{"box":{"h":200.0,"own":true,"w":800.0,"x":560.0,"y":440.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Timer: Countdown","number":10,"role":"timer"}],"of":{"at":{"layout":2},"kind":"stage layout","name":"the stage layout Band"}}"##,
     ),
     (
         &["object", "list", "slide", "River", "1"],
         r##"ok | River, slide 1, from the bottom up:
- 1. Line (shape) at x=10 y=20 w=300 h=40, hidden, locked  #156db14e
- 2. Photo (media) at x=480 y=270 w=960 h=540  #e917fd2a
- 3. Main (text) at x=120 y=240 w=1680 h=600  #ab2374c0
- 4. Second (text) at x=240 y=135 w=1440 h=810  #46a228fe
- 5. Notes (linked) at x=240 y=135 w=1440 h=810  #4f1552fd
- 6. Second (text) at x=280 y=175 w=1440 h=810  #440cd55d | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+ 1. Line (shape) at x=10 y=20 w=300 h=40, hidden, locked  #ID
+ 2. Photo (media) at x=480 y=270 w=960 h=540  #ID
+ 3. Main (text) at x=120 y=240 w=1680 h=600  #ID
+ 4. Second (text) at x=240 y=135 w=1440 h=810  #ID
+ 5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
+ 6. Second (text) at x=280 y=175 w=1440 h=810  #ID | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "builds", "prop", "Welcome"],
@@ -3966,7 +3976,12 @@ fn answer_as_pinned(run: &Run, copy: &Copy<'_>, steps: &[(&[&str], &str)]) -> st
                 assert_eq!(dry["data"]["changed"], named, "{words:?}: {dry} / {real}");
                 tried.insert(dry["data"]["id"].as_str().unwrap_or_default().to_owned());
                 let said = dry.to_string();
-                assert!(!KEPT_BACK.iter().any(|kept| said.contains(kept)), "{words:?}: {said}");
+                // A web box's address is on the slide for all to see; its own caller typed it here.
+                let own_address = |kept: &str| {
+                    let object = args[0] == "object" && kept == "example.org";
+                    object && args.iter().any(|word| word.contains(kept))
+                };
+                assert!(!KEPT_BACK.iter().any(|kept| said.contains(kept) && !own_address(kept)), "{words:?}: {said}");
                 // What the plan says was typed by its caller, or is in the real call's reply to
                 // it: nothing a caller in a narrower role would first learn from a dry run.
                 let known = format!("{} {}", args.join(" "), real).to_lowercase();
@@ -4088,6 +4103,236 @@ fn songs_made_and_copied_answer_as_they_did() {
     let tried = answer_as_pinned(&run, &copy, SONG_MADE_STEPS);
     let planned = rows_planned(&copy, &["song.new", "song.duplicate"]);
     assert_eq!(tried, planned, "each row a dry run plans is compared here");
+    copy.quit();
+}
+
+/// The song catalog's songs in the library, and the library tidied, as [`VALUE_STEPS`].
+const CATALOG_STEPS: &[(&[&str], &str)] = &[
+    (&["catalog", "add"], r##"usage | catalog add KEY [--second LANGUAGE]"##),
+    (&["catalog", "add", "en:morning", "--second"], r##"failed | --second takes a language: --second en"##),
+    (&["catalog", "add", "en:morning", "more", "words"], r##"usage | catalog add KEY [--second LANGUAGE]"##),
+    (
+        &["catalog", "add", "en:morning", "--second", "ru", "--second", "en"],
+        r##"usage | catalog add KEY [--second LANGUAGE]"##,
+    ),
+    (&["catalog", "add", "en"], r##"failed | Give the song's key (catalog search shows it), or the start of it."##),
+    (&["catalog", "add", "en:nowhere"], r##"failed | The catalog has no song with the key en:nowhere."##),
+    (
+        &["catalog", "add", "en:evening"],
+        r##"failed | 2 songs start with that: en:evening-shade~c1f1a5e0, en:evening-star~200471f4…"##,
+    ),
+    (
+        &["catalog", "add", "en:morning"],
+        r##"ok | “Morning Star” is in your library now, in the library Worship Leader App. | {"already":false,"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"id":"ID","key":"en:morning-star~35cbdf2e","library":"Worship Leader App","only_main":[],"only_second":[],"second":null,"song":"Morning Star"}"##,
+    ),
+    (
+        &["catalog", "add", "en:morning", "--second", "ru"],
+        r##"ok | “Morning Star” is in your library already. | {"already":true,"id":"ID","key":"en:morning-star~35cbdf2e","library":"Worship Leader App","only_main":[],"only_second":[],"second":null,"song":"Morning Star"}"##,
+    ),
+    (
+        &["catalog", "add", "en:evening-star", "--second", "ru"],
+        r##"ok | “Evening Star” is in your library now, in the library Worship Leader App. With its Russian version below. Verse 2 shows one language only: the Russian version has no such group. | {"already":false,"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Evening Star"}],"id":"ID","key":"en:evening-star~200471f4","library":"Worship Leader App","only_main":["Verse 2"],"only_second":[],"second":"ru","song":"Evening Star"}"##,
+    ),
+    (
+        &["catalog", "add", "en:evening-shade", "--second", "de"],
+        r##"ok | “Evening Shade” is in your library now, in the library Worship Leader App. | {"already":false,"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Evening Shade"}],"id":"ID","key":"en:evening-shade~c1f1a5e0","library":"Worship Leader App","only_main":[],"only_second":[],"second":null,"song":"Evening Shade"}"##,
+    ),
+    (&["catalog", "add", "zz:else"], r##"failed | The catalog has no song with the key zz:else."##),
+    (
+        &["catalog", "zz"],
+        r##"usage | catalog doesn't know “zz”. It takes: search WORDS, list LANG, add KEY, newer, use-newer SONG, keep-mine SONG, download LANG, check, remove LANG --yes, sizes [LANG…]."##,
+    ),
+    (&["catalog", "use-newer"], r##"usage | catalog use-newer SONG"##),
+    (&["catalog", "use-newer", "Nowhere"], r##"not_found | No song called “Nowhere”. | {"param":"song"}"##),
+    (&["catalog", "use-newer", "River"], r##"failed | River isn't from Worship Leader App."##),
+    (&["catalog", "use-newer", "Morning Star"], r##"failed | Morning Star has no newer version waiting."##),
+    (
+        &["song", "words", "Morning Star", "[Verse 1]\nOurs"],
+        r##"ok | Morning Star now has the words given: 1 slides. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}]}"##,
+    ),
+    (
+        &["song", "words", "Evening Star", "[Verse 1]\nOurs too"],
+        r##"ok | Evening Star now has the words given: 1 slides. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Evening Star"}]}"##,
+    ),
+    (
+        &["playlist", "add", "Morning Star", "to", "Sunday"],
+        r##"ok | Added Morning Star to Sunday. | {"changed":[{"id":"ID","kind":"item","made":true,"number":1,"playlist":"Sunday","title":"Morning Star"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}]}"##,
+    ),
+];
+
+/// The same once the catalog has newer words for both.
+const NEWER_STEPS: &[(&[&str], &str)] = &[
+    (
+        &["catalog", "use-newer", "Morning", "Star"],
+        r##"ok | Morning Star now has the newer version from Worship Leader App. Undo brings your version back. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}]}"##,
+    ),
+    (&["catalog", "use-newer", "Morning Star"], r##"failed | Morning Star has no newer version waiting."##),
+    (
+        &["undo"],
+        r##"ok | Undid a change to Morning Star, its slides (now 1), made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"number":8,"song":"Morning Star"}"##,
+    ),
+    (
+        &["catalog", "use-newer", "Morning Star"],
+        r##"ok | Morning Star now has the newer version from Worship Leader App. Undo brings your version back. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}]}"##,
+    ),
+    (
+        &["catalog", "remove", "en", "--yes"],
+        r##"ok | Removed the English songs from the catalog. The 3 already in your library stay."##,
+    ),
+    (&["catalog", "use-newer", "Evening Star"], r##"failed | Evening Star is no longer in Worship Leader App."##),
+    (&["catalog", "add", "en:morning"], r##"failed | The catalog has no song with the key en:morning."##),
+];
+
+/// `library tidy --apply`, each of its shapes.
+const TIDY_STEPS: &[(&[&str], &str)] = &[
+    (
+        &["library", "tidy", "--apply", "zzz"],
+        r##"usage | library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]"##,
+    ),
+    (
+        &["library", "tidy", "--apply", "--titles-from"],
+        r##"usage | library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]"##,
+    ),
+    (
+        &["library", "tidy", "--apply", "--titles-from", "FOLDER/nowhere"],
+        r##"failed | There is no folder FOLDER/nowhere."##,
+    ),
+    (
+        &["library", "tidy", "--apply", "--keep-numbers"],
+        r##"ok | Tidied 2 of the library's 8 songs.
+Their files as they were are kept in FOLDER/data/Backup before tidying DATE.
+Left alone: 3 songs kept in step with the song catalog or TimelyChurch.
+
+Commas, semicolons and colons taken off the end of titles (1):
+    Shore,  →  Shore
+
+Slides parted (1 slide in 1 song):
+    Noon: slide 1 into 2 (14 lines)
+
+Words put right in 1 song: 1 run of spaces.
+    Shore: 1 run of spaces | {"applied":true,"backup":"FOLDER/data/Backup before tidying DATE","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Noon"},{"id":"ID","kind":"song","rev":"REV","title":"Shore"},{"id":"Sunday","kind":"playlist","name":"Sunday","rev":"REV"}],"counts":{"chars":{"blank_lines":0,"joined_letters":0,"line_separators":0,"odd_spaces":0,"separator_lines":0,"space_runs":1,"tabs":0,"trimmed_lines":0,"zero_width":0},"duplicate_sets":0,"from_files":null,"garbled_titles_from_files":0,"slides_left_whole":0,"slides_parted":1,"songs_parted":1,"titles":{"punctuation":1},"titles_from_files":0},"duplicates":[],"kept_in_step":3,"songs":[{"changes":true,"chars":{},"from_file":null,"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[{"into":2,"lines":14,"slide":1,"why":"long"}],"title":"Noon","title_before":"Noon","title_fixes":[]},{"changes":true,"chars":{"space_runs":1},"from_file":null,"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"Shore","title_before":"Shore,","title_fixes":["punctuation"]}],"songs_changing":2,"songs_done":2,"songs_looked_at":8}"##,
+    ),
+    (
+        &["library", "tidy", "--keep-numbers", "--apply"],
+        r##"ok | Tidied 0 of the library's 8 songs.
+Left alone: 3 songs kept in step with the song catalog or TimelyChurch. | {"applied":true,"backup":null,"counts":{"chars":{"blank_lines":0,"joined_letters":0,"line_separators":0,"odd_spaces":0,"separator_lines":0,"space_runs":0,"tabs":0,"trimmed_lines":0,"zero_width":0},"duplicate_sets":0,"from_files":null,"garbled_titles_from_files":0,"slides_left_whole":0,"slides_parted":0,"songs_parted":0,"titles":{},"titles_from_files":0},"duplicates":[],"kept_in_step":3,"songs":[],"songs_changing":0,"songs_done":0,"songs_looked_at":8}"##,
+    ),
+    (
+        &["library", "tidy", "--apply"],
+        r##"ok | Tidied 1 of the library's 8 songs.
+Their files as they were are kept in FOLDER/data/Backup before tidying DATE 2.
+Left alone: 3 songs kept in step with the song catalog or TimelyChurch.
+
+Number-only titles given the song's first line (--keep-numbers leaves them) (1):
+    412  →  412 - Four winds | {"applied":true,"backup":"FOLDER/data/Backup before tidying DATE 2","changed":[{"id":"ID","kind":"song","rev":"REV","title":"412 - Four winds"}],"counts":{"chars":{"blank_lines":0,"joined_letters":0,"line_separators":0,"odd_spaces":0,"separator_lines":0,"space_runs":0,"tabs":0,"trimmed_lines":0,"zero_width":0},"duplicate_sets":0,"from_files":null,"garbled_titles_from_files":0,"slides_left_whole":0,"slides_parted":0,"songs_parted":0,"titles":{"number":1},"titles_from_files":0},"duplicates":[],"kept_in_step":3,"songs":[{"changes":true,"chars":{},"from_file":null,"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"412 - Four winds","title_before":"412","title_fixes":["number"]}],"songs_changing":1,"songs_done":1,"songs_looked_at":8}"##,
+    ),
+    (
+        &["library", "tidy", "--apply", "--titles-from", "FOLDER"],
+        r##"ok | Tidied 0 of the library's 8 songs.
+Left alone: 3 songs kept in step with the song catalog or TimelyChurch.
+The folder the songs were imported from has 0 song documents; 0 of the library's songs were found there.
+
+Not found in the folder (imported from elsewhere, or changed since), so named by the rules alone (5):
+    Sample song
+    River
+    Noon
+    Shore
+    412 - Four winds | {"applied":true,"backup":null,"counts":{"chars":{"blank_lines":0,"joined_letters":0,"line_separators":0,"odd_spaces":0,"separator_lines":0,"space_runs":0,"tabs":0,"trimmed_lines":0,"zero_width":0},"duplicate_sets":0,"from_files":{"already":0,"documents":0,"found":0,"not_found":5,"several":0,"unread":0},"garbled_titles_from_files":0,"slides_left_whole":0,"slides_parted":0,"songs_parted":0,"titles":{},"titles_from_files":0},"duplicates":[],"kept_in_step":3,"songs":[{"changes":false,"chars":{},"from_file":{"found":"not_found"},"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"Sample song","title_before":"Sample song","title_fixes":[]},{"changes":false,"chars":{},"from_file":{"found":"not_found"},"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"River","title_before":"River","title_fixes":[]},{"changes":false,"chars":{},"from_file":{"found":"not_found"},"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"Noon","title_before":"Noon","title_fixes":[]},{"changes":false,"chars":{},"from_file":{"found":"not_found"},"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"Shore","title_before":"Shore","title_fixes":[]},{"changes":false,"chars":{},"from_file":{"found":"not_found"},"id":"ID","left_whole":[],"libraries":[],"not_done":null,"splits":[],"title":"412 - Four winds","title_before":"412 - Four winds","title_fixes":[]}],"songs_changing":0,"songs_done":0,"songs_looked_at":8}"##,
+    ),
+    (
+        &["library", "tidy"],
+        r##"ok | Nothing to tidy: the library's 8 songs are as an import leaves them.
+Left alone: 3 songs kept in step with the song catalog or TimelyChurch. | {"applied":false,"backup":null,"counts":{"chars":{"blank_lines":0,"joined_letters":0,"line_separators":0,"odd_spaces":0,"separator_lines":0,"space_runs":0,"tabs":0,"trimmed_lines":0,"zero_width":0},"duplicate_sets":0,"from_files":null,"garbled_titles_from_files":0,"slides_left_whole":0,"slides_parted":0,"songs_parted":0,"titles":{},"titles_from_files":0},"duplicates":[],"kept_in_step":3,"songs":[],"songs_changing":0,"songs_done":null,"songs_looked_at":8}"##,
+    ),
+];
+
+/// A song pack of the catalog's: three songs, `second` the second verse of the first two, the
+/// third with no Russian version.
+fn song_pack(second: &str) -> Vec<u8> {
+    use std::io::Write;
+    let verse = |name: &str, words: &str| format!("<section title=\"{name}\"><lyrics>{words}\n</lyrics></section>");
+    let song = |title: &str, more: &str| {
+        let lyrics = verse("Verse 1", &format!("The {title} rises")) + &verse("Verse 2", second);
+        format!("<song><title>{title}</title><author>Nobody</author><lyrics>{lyrics}</lyrics>{more}</song>")
+    };
+    let russian = format!(
+        "<translationoptions><lang>ru</lang><lyrics>{}</lyrics></translationoptions>",
+        verse("Verse 1", "Восходит звезда")
+    );
+    let songs = [song("Morning Star", &russian), song("Evening Star", &russian), song("Evening Shade", "")];
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    for (k, xml) in songs.iter().enumerate() {
+        zip.start_file(format!("en/{k}.xml"), zip::write::SimpleFileOptions::default()).expect("start");
+        zip.write_all(xml.as_bytes()).expect("write");
+    }
+    zip.finish().expect("finish");
+    out.into_inner()
+}
+
+/// A stand-in for the catalog's source on this computer, which answers with `pack` as it is
+/// then: its address.
+fn song_source(pack: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
+    let address = format!("http://{}", listener.local_addr().expect("its address"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (mut asked, mut some) = (Vec::new(), [0; 1024]);
+            while !asked.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut some) {
+                    Ok(read) if read > 0 => asked.extend(&some[..read]),
+                    _ => break,
+                }
+            }
+            let pack = pack.lock().expect("the pack").clone();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", pack.len());
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&pack));
+        }
+    });
+    address
+}
+
+/// Waits until `words` answers with `said` in it.
+fn until_said(copy: &Copy<'_>, words: &[&str], said: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !copy.sp(words).text().contains(said) {
+        assert!(Instant::now() < until, "{words:?}: {}", copy.sp(words).text());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The catalog's rows and the library's tidy, on plan and apply, answer as their handlers did;
+/// their dry runs change nothing and name what the real call then names.
+#[test]
+fn the_catalogs_songs_and_a_tidied_library_answer_as_they_did() {
+    let Some(run) = Run::new("the_catalogs_songs_and_a_tidied_library_answer_as_they_did") else { return };
+    let pack = std::sync::Arc::new(std::sync::Mutex::new(song_pack("And shines")));
+    let copy = run.start_with(&[("SOFTPRESENTER_CATALOG_URL", &song_source(pack.clone()))]);
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nOne"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["catalog", "download", "en"]);
+    until_said(&copy, &["catalog"], "3 songs");
+    let mut tried = answer_as_pinned(&run, &copy, CATALOG_STEPS);
+    *pack.lock().expect("the pack") = song_pack("And shines anew");
+    copy.ok(&["catalog", "check"]);
+    until_said(&copy, &["catalog", "newer"], "Evening Star");
+    tried.extend(answer_as_pinned(&run, &copy, NEWER_STEPS));
+    // A title and words an import would put right, a number for a title, and a slide parted.
+    let long = (1..=14).map(|n| format!("Line {n} of the words")).collect::<Vec<_>>().join("\n");
+    copy.ok(&["song", "new", "Noon", "--words", &format!("[Verse 1]\n{long}")]);
+    copy.ok(&["song", "new", "Shore", "--words", "[Verse 1]\nBy  the shore ,"]);
+    copy.ok(&["song", "rename", "Shore", "to", "Shore,"]);
+    copy.ok(&["song", "new", "Four", "--words", "[Verse 1]\nFour winds"]);
+    copy.ok(&["song", "rename", "Four", "to", "412"]);
+    copy.ok(&["playlist", "add", "Shore,", "to", "Sunday"]);
+    tried.extend(answer_as_pinned(&run, &copy, TIDY_STEPS));
+    let mut planned = rows_planned(&copy, &["catalog.", "library.tidy"]);
+    // Compared with its replies in `a_song_or_library_changes_dry_run_names_what_the_real_call_then_names`.
+    planned.remove("catalog.keep-mine");
+    let made: Vec<_> = tried.iter().filter(|id| id.starts_with("catalog.") || id.starts_with("library.")).collect();
+    assert_eq!(made, planned.iter().collect::<Vec<_>>(), "each row a dry run plans is compared here");
     copy.quit();
 }
 

@@ -1,6 +1,6 @@
 //! The song and library rows on plan and apply (`commands::perform`): `song rename|theme|
 //! transition|loop|words|delete|keep`, `song info SONG key=value…`, `song text SONG FILE`,
-//! `song arrangement SONG use|set|delete|chorus-after …`, `catalog keep-mine`, and `library
+//! `song arrangement SONG use|set|delete|chorus-after …`, `catalog keep-mine|use-newer`, and `library
 //! open|new|rename|delete|move|add|remove`.
 //!
 //! Each plan reads its words as their handler always did, finds what they name with the same
@@ -51,6 +51,9 @@ pub(crate) trait Shelf {
     /// Whether a song waits on a choice: its file changed outside the app, and its changes are
     /// held or the window offers Reload.
     fn waiting(&self, at: usize) -> bool;
+    /// A song as the song catalog's newer version waiting for it would make it, read from the
+    /// catalog on this computer (`App::catalog_newer_version`), or why it can't be.
+    fn newer_version(&self, song: &Presentation) -> Result<Presentation, String>;
     /// The refusal of a file read at the computer for a page or an assistant.
     fn file_at_the_computer(&self) -> Result<(), String>;
     /// Reads a song's file again when it changed outside the app, as finding it by its name
@@ -92,6 +95,10 @@ impl Shelf for crate::App {
     fn waiting(&self, at: usize) -> bool {
         self.held_songs.contains(&at)
             || self.running.as_ref().is_some_and(|r| r.home_state.notices.asks_about(crate::outside::Waiting::Song(at)))
+    }
+
+    fn newer_version(&self, song: &Presentation) -> Result<Presentation, String> {
+        self.catalog_newer_version(song)
     }
 
     fn file_at_the_computer(&self) -> Result<(), String> {
@@ -216,6 +223,8 @@ pub(crate) enum Edit {
     },
     /// Keep mine: the newer version of a catalog song not offered again.
     KeepMine,
+    /// The newer version of a catalog song, in place of the church's changed copy.
+    UseNewer,
 }
 
 /// An edit worked out from a song as it is: the song as it would be once the window's change is
@@ -341,13 +350,16 @@ impl Planned {
     /// them). A change that leaves a song as it is names nothing; nor does a library's.
     pub(crate) fn changed(&self, shelf: &impl Shelf) -> Vec<Value> {
         match &self.change {
-            Change::Song { at, built, .. } => {
+            Change::Song { at, edit, built, .. } => {
                 // A change that leaves the song as it is names nothing.
                 let Some(after) = &built.after else { return Vec::new() };
-                let mut changed = vec![json!({
-                    "kind": "song", "id": after.id.to_string(), "title": after.title,
-                    "rev": crate::control::song_rev(after),
-                })];
+                let mut song = json!({"kind": "song", "id": after.id.to_string(), "title": after.title});
+                // The newer version's slides are made with ids of their own each time it is read,
+                // so only the real call knows the revision the song gets.
+                if !matches!(edit, Edit::UseNewer) {
+                    song["rev"] = json!(crate::control::song_rev(after));
+                }
+                let mut changed = vec![song];
                 changed.extend(playlists_after(shelf, *at, Some(after), false));
                 changed
             }
@@ -375,12 +387,25 @@ fn song_data(song: &Presentation) -> Value {
 /// it (a song's new title in them); this does both, on copies of them.
 fn playlists_after(shelf: &impl Shelf, at: usize, after: Option<&Arc<Presentation>>, deleted: bool) -> Vec<Value> {
     let Some(state) = shelf.state() else { return Vec::new() };
-    let before = refreshed(state, shelf.show(), None);
-    let mut songs = shelf.show().presentations().to_vec();
-    if let (Some(after), Some(place)) = (after, songs.get_mut(at)) {
-        *place = after.clone();
+    let after: Vec<_> = after.map(|after| (at, after.clone())).into_iter().collect();
+    playlists_once(state, shelf.show(), &after, deleted.then_some(at))
+}
+
+/// [`playlists_after`] for any number of songs, each as it would be at its place.
+pub(crate) fn playlists_once(
+    state: &HomeState,
+    show: &Show,
+    after: &[(usize, Arc<Presentation>)],
+    gone: Option<usize>,
+) -> Vec<Value> {
+    let before = refreshed(state, show, None);
+    let mut songs = show.presentations().to_vec();
+    for (at, after) in after {
+        if let Some(place) = songs.get_mut(*at) {
+            *place = after.clone();
+        }
     }
-    let now = refreshed(state, &Show::new(songs), deleted.then_some(at));
+    let now = refreshed(state, &Show::new(songs), gone);
     crate::control::revs::playlists_changed(&before, &now)
 }
 
@@ -683,6 +708,13 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             }
             (shelf.song(&typed)?, Edit::KeepMine)
         }
+        "catalog.use-newer" => {
+            let typed = words.join(" ");
+            if typed.trim().is_empty() {
+                return Err("catalog use-newer SONG".to_owned());
+            }
+            (shelf.song(&typed)?, Edit::UseNewer)
+        }
         "timelychurch.keep-mine" => {
             let typed = words.join(" ");
             if typed.trim().is_empty() {
@@ -912,6 +944,23 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
                 words,
                 text: format!("{title} stays as it is; the newer version won't be offered again."),
                 data: json!({}),
+                title: title.clone(),
+            }
+        }
+        Edit::UseNewer => {
+            let after = Arc::new(shelf.newer_version(song)?);
+            let source = crate::catalog::SOURCE_NAME;
+            let words = tf(
+                "control.plan.song.use_newer",
+                "Give {song} its newer version from {source}, in place of yours. Undo brings your version back.",
+                &[("song", &title), ("source", source)],
+            );
+            Built {
+                after: Some(after.clone()),
+                data: json!({"slides": after.slide_count()}),
+                put: Some(Put::Song(after)),
+                words,
+                text: format!("{title} now has the newer version from {source}. Undo brings your version back."),
                 title: title.clone(),
             }
         }
@@ -1234,6 +1283,10 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
             if let Some(put) = built.put {
                 shelf.put(at, put);
             }
+            if matches!(edit, Edit::UseNewer) {
+                let line = format!("{} took the newer version from the song catalog", built.title);
+                crate::applog::event("catalog", &line);
+            }
             match looping {
                 Some(on) => {
                     let loops = shelf.show().presentations().get(at).is_some_and(|song| song.loops);
@@ -1443,6 +1496,15 @@ mod tests {
 
         fn waiting(&self, at: usize) -> bool {
             self.waiting.contains(&at)
+        }
+
+        /// Three verses, for a song with a newer version waiting.
+        fn newer_version(&self, song: &Presentation) -> Result<Presentation, String> {
+            if song.catalog.as_ref().is_none_or(|origin| origin.newer.is_none()) {
+                return Err(format!("{} has no newer version waiting.", song.title));
+            }
+            let words = "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree";
+            Ok(Presentation { id: song.id, ..sp_model::parse_song_text(&song.title, words) })
         }
 
         fn file_at_the_computer(&self) -> Result<(), String> {
@@ -1729,6 +1791,13 @@ mod tests {
                 "Morning stays as it is; the newer version won't be offered again.",
                 |bench| song(bench, MORNING).catalog.as_ref().is_some_and(|origin| origin.newer.is_none()),
             ),
+            (
+                &["catalog", "use-newer", "Morning"],
+                "Give Morning its newer version from Worship Leader App, in place of yours. Undo brings your version \
+                 back.",
+                "Morning now has the newer version from Worship Leader App. Undo brings your version back.",
+                |bench| song(bench, MORNING).catalog.is_none() && song(bench, MORNING).slide_count() == 3,
+            ),
             (&["song", "text", "River", path.as_str()], from_file.0.as_str(), from_file.1.as_str(), |bench| {
                 song(bench, RIVER).slide_count() == 2
             }),
@@ -1784,6 +1853,11 @@ mod tests {
                 |song| crate::control::song_rev(song),
             );
             real.extend(crate::control::revs::playlists_changed(&playlists, &bench.state.services.list));
+            // The newer version's slides get ids of their own each time it is read.
+            if parsed.spec.id == "catalog.use-newer" {
+                assert!(predicted[0].get("rev").is_none(), "{words:?}: {predicted:?}");
+                real[0].as_object_mut().expect("a song").remove("rev");
+            }
             assert_eq!(predicted, real, "{words:?}");
         }
         let _ = std::fs::remove_file(&file);
@@ -1791,6 +1865,11 @@ mod tests {
             .iter()
             .filter(|spec| spec.run.is_some())
             .filter(|spec| ["song.", "library.", "catalog."].iter().any(|start| spec.id.starts_with(start)))
+            // A song made and the library tidied: tried in `songs_made` and `tidy_cli`.
+            .filter(|spec| {
+                !["song.new", "song.duplicate", "catalog.add"].iter().any(|start| spec.id.starts_with(start))
+            })
+            .filter(|spec| spec.id != "library.tidy-apply")
             .map(|spec| spec.id)
             .collect();
         assert_eq!(ids, on, "each song and library row on plan and apply is tried here");
@@ -1847,6 +1926,8 @@ mod tests {
             (&["song", "rename", "--library", "Choir", "River", "to", "Rivers"], "Choir"),
             (&["song", "rename", "River", "to", "Rivers", "--library"], "--library NAME, or --library none"),
             (&["catalog", "keep-mine"], "catalog keep-mine SONG"),
+            (&["catalog", "use-newer"], "catalog use-newer SONG"),
+            (&["catalog", "use-newer", "River"], "River has no newer version waiting."),
             (&["catalog", "keep-mine", "River"], "River has no newer version waiting."),
             (&["timelychurch", "keep-mine"], "timelychurch keep-mine SONG"),
             (&["timelychurch", "keep-mine", "River"], "River isn't from TimelyChurch."),
@@ -2072,7 +2153,9 @@ mod tests {
         assert_eq!(answer.text, "Renamed River to Rivers.");
         assert_eq!(bench.read_again, [RIVER]);
         assert_eq!((song(&bench, RIVER).title.as_str(), song(&bench, RIVER).slide_count()), ("Rivers", 1));
-        for words in [&["catalog", "keep-mine", "Morning"][..], &["song", "keep", "River"]] {
+        for words in
+            [&["catalog", "keep-mine", "Morning"][..], &["catalog", "use-newer", "Morning"], &["song", "keep", "River"]]
+        {
             let mut bench = a_bench();
             let parsed = parsed(words);
             let planned = plan_on(&bench, &parsed).expect("planned");

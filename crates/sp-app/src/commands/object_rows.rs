@@ -1079,7 +1079,8 @@ mod tests {
         show.add_presentation(Arc::new(river));
         let mut evening = Theme { name: "Evening".to_owned(), id: Uuid::from_u128(7), ..Theme::builtin() };
         evening.templates[0].name = "Lyrics".to_owned();
-        evening.templates[0].objects.push(bar());
+        // The first template is a blank one: something for its bar to be ordered among.
+        evening.templates[0].objects = vec![Object { name: "Line".to_owned(), ..bar() }, bar()];
         let mut state = HomeState::default();
         let mut welcome = Prop::new("Welcome".to_owned());
         welcome.slide.objects.push(bar());
@@ -1230,7 +1231,9 @@ mod tests {
         let cases: &[(&[&str], fn(&mut Bench), &str)] = &[
             (
                 slide,
-                |bench| bench.show.replace_presentation(RIVER, Arc::new(sp_model::parse_song_text("River", "x"))),
+                |bench| {
+                    bench.show.replace_presentation(RIVER, Arc::new(sp_model::parse_song_text("River", "x")));
+                },
                 "song",
             ),
             (slide, |bench| bench.state.removed_songs.push(RIVER), "song"),
@@ -1283,8 +1286,9 @@ mod tests {
         bench.show.apply(Command::GoTo(SlideRef { presentation: RIVER, slide: 0 }));
         let shown = bench.state.props[0].clone();
         bench.state.props_live.push((shown, std::time::Instant::now()));
-        let on_screen =
-            |bench: &Bench, target: &[&str]| planned(bench, &typed("add", target, &["text"])).data()["on_screen"].clone();
+        let on_screen = |bench: &Bench, target: &[&str]| {
+            planned(bench, &typed("add", target, &["text"])).data()["on_screen"].clone()
+        };
         for target in &TARGETS[..3] {
             assert_eq!(on_screen(&bench, target), "when_shown", "{target:?}");
         }

@@ -66,6 +66,7 @@ pub enum Step {
     Show(super::show::Planned),
     Song(super::songs::Planned),
     SongMade(super::songs_made::Planned),
+    Tidy(crate::tidy_cli::Planned),
     Slides(super::slides::Planned),
     Object(super::object_rows::Planned),
     Settings(super::settings::Planned),
@@ -93,6 +94,7 @@ impl Plan {
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
             Step::SongMade(planned) => planned.words(),
+            Step::Tidy(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
             Step::Object(planned) => planned.words(),
             Step::Settings(planned) => planned.words(),
@@ -118,6 +120,7 @@ impl Plan {
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
             Step::SongMade(planned) => planned.data(),
+            Step::Tidy(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
             Step::Object(planned) => planned.data(),
             Step::Settings(planned) => planned.data(),
@@ -148,6 +151,7 @@ impl Plan {
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
             Step::SongMade(planned) => planned.changed(),
+            Step::Tidy(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
             Step::Object(planned) => planned.changed(),
             Step::Settings(planned) => planned.changed(),
@@ -467,6 +471,11 @@ mod tests {
         "bible.language-set",
         "bible.install",
         "bible.remove",
+        "song.new",
+        "song.new-file",
+        "song.new-words",
+        "song.new-blank",
+        "song.new-into",
         "library.open",
         "song.delete",
         "playlist.open",
@@ -488,7 +497,9 @@ mod tests {
         "library.move",
         "library.add",
         "library.remove",
+        "library.tidy-apply",
         "song.rename",
+        "song.duplicate",
         "song.theme",
         "song.transition",
         "song.info-set",
@@ -498,6 +509,8 @@ mod tests {
         "song.arrangement.set",
         "song.arrangement.delete",
         "song.arrangement.chorus-after",
+        "catalog.add",
+        "catalog.use-newer",
         "catalog.keep-mine",
         "theme.main",
         "theme.duplicate",
@@ -610,10 +623,7 @@ mod tests {
         // media|media-playlist` and `voxlive show`: whether they refuse is known only once they
         // are tried. `undo` and `redo` take back the window's own changes, through the editors.
         (Area::Show, 13),
-        // `library tidy --apply`: it reads and rewrites every song's file. `catalog add` and
-        // `catalog use-newer`: they read the catalog's index, which is read from disk the first
-        // time and kept (`&mut` in effect).
-        (Area::Songs, 3),
+        (Area::Songs, 0),
         // `object add … media`: the picture is read and copied into the app's pictures as it is
         // added, and whether it can be, its size (so where it goes) and its copy's name are known
         // only then.

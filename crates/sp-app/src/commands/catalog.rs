@@ -386,8 +386,10 @@ const PLAYLISTS: super::perform::Run = super::playlists::RUN;
 const SHOW: super::perform::Run = super::show::RUN;
 /// The song and library rows on plan and apply.
 const SONG_ROWS: super::perform::Run = super::songs::RUN;
-/// The rows that make a song, `song new` and `song duplicate`, on plan and apply.
+/// The rows that make a song, `song new`, `song duplicate` and `catalog add`, on plan and apply.
 const SONGS_MADE: super::perform::Run = super::songs_made::RUN;
+/// The library tidied, on plan and apply.
+const TIDY: super::perform::Run = crate::tidy_cli::RUN;
 /// A song's slide rows, and Edit Words opened, on plan and apply.
 const SLIDE_ROWS: super::perform::Run = super::slides::RUN;
 /// The rows that change the objects of a slide, a prop, a template or a stage layout on plan and
@@ -2917,6 +2919,7 @@ pub const CATALOG: &[Spec] = &[
         .says("List the changes that would put songs' titles and words right.")
         .ex(&["library tidy"]),
     row("library.tidy-apply", Songs, &["library", "tidy"], Edit, Computer)
+        .runs(&TIDY)
         .params(&[
             Param::Flag { word: "--apply" },
             Param::Optional(&Param::Flag { word: "--keep-numbers" }),
@@ -3060,6 +3063,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A language's songs in title order.")
         .ex(&["catalog list en", "catalog list en 100 20"]),
     row("catalog.add", Songs, &["catalog", "add"], Prepare, NotButtons)
+        .runs(&SONGS_MADE)
         .room()
         .params(&[
             Param::Name { key: "key", of: Kind::CatalogSong },
@@ -3073,6 +3077,8 @@ pub const CATALOG: &[Spec] = &[
         .says("Songs of the library with a newer version waiting, or dropped.")
         .ex(&["catalog newer"]),
     row("catalog.use-newer", Songs, &["catalog", "use-newer"], Edit, NotButtons)
+        .runs(&SONG_ROWS)
+        .song_as_is()
         .room()
         .params(&[SONG])
         .undo(Undoable)
