@@ -75,6 +75,9 @@ pub enum Problem {
     UnsupportedFormat,
     /// This copy has no system support for opening the device.
     Unavailable,
+    /// This Windows came without Media Foundation, which every camera and capture card is read
+    /// through (an "N" edition without the Media Feature Pack).
+    NoMediaFoundation,
     /// Windows' own error text and code.
     Windows(String),
     /// Another system's diagnostic, for the log.
@@ -183,6 +186,11 @@ pub(crate) trait Source {
 
 /// A computer's capture devices: the system's, or made-up ones.
 pub(crate) trait System: Send + Sync + 'static {
+    /// Why no device can be found on this computer at all, where something of the system's is
+    /// missing: said of a device not found, which else would only be "not connected".
+    fn lacks(&self) -> Option<Problem> {
+        None
+    }
     fn devices(&self) -> Vec<Device>;
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem>;
 }
@@ -226,6 +234,11 @@ struct Guarded<S: System> {
 }
 
 impl<S: System> System for Guarded<S> {
+    fn lacks(&self) -> Option<Problem> {
+        // As with the devices: a guarded copy with nothing allowed doesn't ask the system.
+        if !self.guarded || !self.allowed.is_empty() { self.real.lacks() } else { None }
+    }
+
     fn devices(&self) -> Vec<Device> {
         let mut found = self.pretend.as_ref().map(System::devices).unwrap_or_default();
         // A guarded copy with nothing allowed doesn't even ask the system.
@@ -396,7 +409,7 @@ impl Incoming {
             while !own.stopped() {
                 let found = drained(|| system.devices());
                 let Some(device) = resolve(&id, &name, &found) else {
-                    own.set(State::NotConnected);
+                    own.set(system.lacks().map_or(State::NotConnected, State::Failed));
                     own.rest(retry);
                     continue;
                 };
@@ -751,6 +764,28 @@ mod tests {
         assert!(script.asked() >= 1 && script.opened() == 0);
         script.fail_open(None);
         until(&incoming, &State::Open);
+    }
+
+    /// A Windows "N" edition lists no device, as what lists them isn't there: a saved camera says
+    /// so, not that it isn't connected, and is received once it is there.
+    #[test]
+    fn a_computer_without_what_cameras_are_read_through_says_so_instead_of_not_connected() {
+        let (script, system) = pretend::Scripted::new(&[]);
+        script.lack(Some(Problem::NoMediaFoundation));
+        let incoming = Incoming::start_on(Arc::new(system), "usb-1", "Camera", Duration::from_millis(5), |_| {});
+        until(&incoming, &State::Failed(Problem::NoMediaFoundation));
+        script.lack(None);
+        until(&incoming, &State::NotConnected);
+        script.plug("usb-1", "Camera");
+        until(&incoming, &State::Open);
+        // Behind the guard, a copy that may use no device asks the computer nothing.
+        let guarded = |allowed: Vec<String>| {
+            let (script, real) = pretend::Scripted::new(&[]);
+            script.lack(Some(Problem::NoMediaFoundation));
+            Guarded { real, pretend: None, guarded: true, allowed }.lacks()
+        };
+        assert_eq!(guarded(Vec::new()), None);
+        assert_eq!(guarded(vec!["Camera".to_owned()]), Some(Problem::NoMediaFoundation));
     }
 
     #[test]

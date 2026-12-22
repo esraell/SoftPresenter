@@ -11,7 +11,7 @@ license.workspace = true
 # interfaces, and Media Foundation is all COM), and the Mac's bindings are the ones sp-video
 # uses, with more of their features on.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

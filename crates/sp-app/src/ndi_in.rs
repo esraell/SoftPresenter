@@ -837,6 +837,10 @@ pub(crate) fn capture_open_reason(state: &sp_capture::State) -> Option<std::borr
         State::Failed(Problem::Unavailable) => {
             t("notices.capture.unavailable", "Camera support isn't available on this computer.")
         }
+        State::Failed(Problem::NoMediaFoundation) => t(
+            "notices.capture.no_media_pack",
+            "This Windows came without its media features, which cameras need. Add the Media Feature Pack in Windows' Settings, under Optional features, then restart the computer.",
+        ),
         State::Failed(Problem::Windows(reason)) => return Some(crate::i18n::quoted(reason).into()),
         State::Failed(Problem::Other(_)) => {
             t("notices.capture.other_error", "The system reported an error. The log says what went wrong.")
@@ -2043,6 +2047,26 @@ mod tests {
             assert!(details.starts_with("Windows не змогла"));
             assert!(capture_open_notice(&source, &details).starts_with("SoftPresenter не зміг відкрити"));
         });
+    }
+
+    /// A Windows without Media Foundation says what to add, in each language, by the name
+    /// Microsoft gives it everywhere; its tile says the camera can't be used, not that it isn't
+    /// connected.
+    #[test]
+    fn a_windows_without_its_media_features_says_what_cameras_need() {
+        use crate::i18n::{Language, with_language};
+        use sp_capture::{Problem, State};
+
+        let state = State::Failed(Problem::NoMediaFoundation);
+        let mut said = Vec::new();
+        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
+        {
+            let words = with_language(language, || capture_open_reason(&state).expect("a reason").into_owned());
+            assert!(words.contains("Media Feature Pack"), "{words}");
+            assert!(!said.contains(&words), "in a language of its own: {words}");
+            said.push(words);
+        }
+        assert_eq!(Incoming::heard_of(&state), Heard::Away(Some(Why::Failed)));
     }
 
     /// What a device's receiver says reaches the tile as a plain reason: held by another

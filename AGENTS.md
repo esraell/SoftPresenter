@@ -271,7 +271,10 @@ process, and nextest gives each test a process of its own). One test alone:
   `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), its Linux
   `web_linux` module (destroying a web page's GTK offscreen window), `sp-ndi`'s
   `runtime` module (including macOS SystemConfiguration interface types for the NDI network
-  notice), `sp-winapi`'s `windows` module (the few Windows calls the
+  notice), `sp-capture`'s `windows` module (cameras and capture cards through Media Foundation,
+  whose functions its `media_foundation` part looks up when one is asked for, never linked:
+  Windows' N editions don't have them) and its `mac` module (AVFoundation),
+  `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,
   renaming a file into place written through to the disk, hearing on the operator's window that
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app

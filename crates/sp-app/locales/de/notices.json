@@ -458,6 +458,7 @@
   "notices.capture.keep_trying_preview": "Die Kamera bleibt nur für die Vorschau ausgewählt und SoftPresenter versucht weiter, sie zu öffnen.",
   "notices.capture.unsupported_format": "Die Kamera liefert keine Bilder, die SoftPresenter lesen kann.",
   "notices.capture.unavailable": "Auf diesem Computer steht keine Kameraunterstützung zur Verfügung.",
+  "notices.capture.no_media_pack": "Diesem Windows fehlen die Medienfeatures, die Kameras brauchen. Füge das Media Feature Pack in den Windows-Einstellungen unter „Optionale Features“ hinzu und starte dann den Computer neu.",
   "notices.capture.other_error": "Das System hat einen Fehler gemeldet. Im Protokoll steht, was schiefgelaufen ist.",
   "notices.ndi.no_picture": "Die NDI-Quelle {source} hat innerhalb von zwei Sekunden kein Bild gesendet. Deshalb machen die Bildschirme ohne sie weiter. Sie erscheint, sobald ein Bild ankommt.",
   "notices.ask.allow": "Erlauben",

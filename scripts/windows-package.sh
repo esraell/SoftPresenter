@@ -175,6 +175,21 @@ for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe WebView2Loader.dll; do
     fi
 done
 
+# Windows' "N" editions have no Media Foundation until its Media Feature Pack is added, and a
+# program that names a missing library in its imports never starts there. The app looks its
+# functions up when a camera is asked for (crates/sp-capture/src/windows/media_foundation.rs); one
+# call to the `windows` crate's own would link the library again, so the package stops here.
+imports=$(x86_64-w64-mingw32-objdump -p "$folder/SoftPresenter.exe" | sed -n 's/^[[:space:]]*DLL Name: //p')
+if [ -z "$imports" ]; then
+    echo "error: the libraries SoftPresenter.exe needs couldn't be read (x86_64-w64-mingw32-objdump)" >&2
+    exit 1
+fi
+if printf '%s\n' "$imports" | grep -i '^mf'; then
+    echo "error: SoftPresenter.exe needs the libraries above to start, which Windows' N editions don't have" >&2
+    exit 1
+fi
+echo "Media Foundation in SoftPresenter.exe's imports: none"
+
 # The FFmpeg beside the program must be the app's own, or the app never uses it (above).
 src=crates/sp-app/src/ffmpeg_fetch.rs
 ffmpeg_sha=$(sed -n 's/^pub const FFMPEG_SHA256: &str = "\([0-9a-f]*\)";.*/\1/p' "$src")

@@ -15,15 +15,20 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_SOURCE_READER_CURRENT_TYPE_INDEX,
     MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED, MF_VERSION, MFCreateAttributes,
-    MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFGetSystemTime, MFMediaType_Video,
-    MFNominalRange_0_255, MFSampleExtension_DeviceTimestamp, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+    MF_SOURCE_READERF_ERROR, MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED, MF_VERSION, MFMediaType_Video,
+    MFNominalRange_0_255, MFSampleExtension_DeviceTimestamp, MFVideoFormat_NV12, MFVideoFormat_RGB32,
     MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::core::{GUID, HRESULT, PWSTR};
 
 use crate::{Device, Format, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
+
+mod media_foundation;
+use media_foundation::{
+    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFGetSystemTime,
+    MFStartup,
+};
 
 /// The reader's name for a device's first stream of pictures.
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -44,8 +49,13 @@ pub(crate) struct Windows;
 
 /// Media Foundation, started once for the program, and COM on the calling thread: both must be
 /// before any call below. False when Media Foundation isn't there (a Windows "N" edition
-/// without the media pack).
+/// without the Media Feature Pack), which the log says once with the library that is missing.
 fn ready() -> bool {
+    if let Some(library) = media_foundation::missing() {
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| log_words(&missing_words(library)));
+        return false;
+    }
     static STARTED: OnceLock<bool> = OnceLock::new();
     thread_local! {
         static COM: () = {
@@ -102,7 +112,19 @@ fn how(link: &str) -> How {
     }
 }
 
+/// The log's line where Media Foundation isn't there.
+fn missing_words(library: &str) -> String {
+    format!(
+        "Windows has no {library}, so no camera or capture card can be used: Media Foundation is missing, as on an N \
+         edition of Windows without the Media Feature Pack"
+    )
+}
+
 impl System for Windows {
+    fn lacks(&self) -> Option<Problem> {
+        media_foundation::missing().map(|_| Problem::NoMediaFoundation)
+    }
+
     fn devices(&self) -> Vec<Device> {
         if !ready() {
             return Vec::new();
@@ -133,7 +155,7 @@ impl System for Windows {
 
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem> {
         if !ready() {
-            return Err(Problem::Unavailable);
+            return Err(self.lacks().unwrap_or(Problem::Unavailable));
         }
         open(&device.id).map(|open| Box::new(open) as Box<dyn Source>).map_err(|error| open_problem(&error))
     }
@@ -145,9 +167,12 @@ fn said(error: &windows::core::Error) -> String {
 }
 
 fn log_error(error: &windows::core::Error) {
-    let message = said(error);
+    log_words(&said(error));
+}
+
+fn log_words(message: &str) {
     if let Some(log) = ERROR_LOGGER.get() {
-        log(&message);
+        log(message);
     } else {
         eprintln!("[capture] {message}");
     }

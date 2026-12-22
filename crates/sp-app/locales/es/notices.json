@@ -458,6 +458,7 @@
   "notices.capture.keep_trying_preview": "La cámara sigue seleccionada solo para la vista previa y SoftPresenter sigue intentando abrirla.",
   "notices.capture.unsupported_format": "La cámara no ofrece imágenes que SoftPresenter pueda leer.",
   "notices.capture.unavailable": "Este ordenador no admite el uso de cámaras.",
+  "notices.capture.no_media_pack": "Este Windows vino sin sus funciones multimedia, que las cámaras necesitan. Añade el Media Feature Pack en la Configuración de Windows, en Características opcionales, y reinicia el ordenador.",
   "notices.capture.other_error": "El sistema indicó un error. El registro explica qué pasó.",
   "notices.ndi.no_picture": "La fuente NDI {source} no ha enviado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.ask.allow": "Permitir",
