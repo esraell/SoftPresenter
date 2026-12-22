@@ -34,6 +34,8 @@
   "freesongbooks.installed": "Сборник {name} установлен: {songs}, в библиотеке {name}.",
   "freesongbooks.installed_some_here": ["Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже была в вашей библиотеке.", "Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже были в вашей библиотеке.", "Сборник {name} установлен: {songs}, в библиотеке {name}; {n} из них уже были в вашей библиотеке."],
   "freesongbooks.remove_busy": "Сборник {name} скачивается; дождитесь окончания.",
+  "freesongbooks.removing": "Сборник {name} уже удаляется.",
+  "freesongbooks.remove_not_started": "Не удалось начать удаление сборника.",
   "freesongbooks.not_installed": "Сборник {name} не установлен.",
   "freesongbooks.trash_folder": "{name} (удалённый сборник)",
   "freesongbooks.removed": "Сборник {name} удалён, в Корзину перемещено: {songs}.",

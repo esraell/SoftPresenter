@@ -7279,8 +7279,13 @@ fn undo_of_an_import_takes_its_songs_off_the_screens() {
         let status = copy.status();
         assert!(status["live"].is_null(), "{key} brought nothing back: {status}");
     }
-    // Another song on both layers is no business of the import's.
+    // Done again with nothing on screen, its songs are back in the library, and only there.
     copy.ok(&["redo"]);
+    let status = copy.status();
+    assert!(status["live"].is_null() && status["announcements"].is_null(), "{status}");
+    let songs = copy.ok(&["songs"]).text;
+    assert!(songs.contains("Harbour") && songs.contains("Notices"), "{songs}");
+    // Another song on both layers is no business of the import's.
     copy.ok(&["go", "Alpha"]);
     copy.ok(&["announce", "Alpha"]);
     copy.ok(&["undo"]);
@@ -7290,42 +7295,55 @@ fn undo_of_an_import_takes_its_songs_off_the_screens() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song as a free songbook brings it, nobody having changed it, in the Songs folder of a copy yet
+/// to start: its mark holds the fingerprint of the song with its ids numbered in order
+/// (`catalog::fingerprint`). Its file.
+fn songbook_song(run: &Run, key: &str, title: &str, words: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use sp_model::Uuid;
+    let mut song = sp_model::parse_song_text(title, words);
+    song.id = Uuid::nil();
+    let mut next = 0;
+    let mut fresh = || {
+        next += 1;
+        Uuid::from_u128(next)
+    };
+    for group in &mut song.groups {
+        group.id = fresh();
+        for slide in &mut group.slides {
+            slide.id = fresh();
+            slide.objects.iter_mut().for_each(|object| object.id = fresh());
+        }
+    }
+    let made: String =
+        Sha256::digest(sp_model::to_json(&song).as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    song.id = Uuid::new_v4();
+    let origin = serde_json::json!({
+        "source": "free-songbooks", "key": key, "language": "cs", "text_hash": "", "made_hash": made,
+        "added": "2026-12-01"
+    });
+    song.catalog = Some(serde_json::from_value(origin).expect("the songbook's mark"));
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let file = songs.join(format!("{}.sppres", song.id));
+    std::fs::write(&file, sp_model::to_json(&song)).expect("the song's file");
+    file
+}
+
 /// A free songbook removed takes its songs off the screens, slide and Announcements layer alike,
 /// `sp` having said so first, and Next doesn't bring them back. A song of it that stays (a
 /// playlist has it) stays up.
 #[test]
 fn a_free_songbook_removed_comes_off_the_screens() {
-    use sha2::{Digest, Sha256};
-    use sp_model::Uuid;
     let Some(run) = Run::new("a_free_songbook_removed_comes_off_the_screens") else { return };
-    // Songs as a songbook brings them, untouched: each one's mark holds the fingerprint of the
-    // song with its ids numbered in order (`catalog::fingerprint`).
-    let songs = run.data.join("Songs");
-    std::fs::create_dir_all(&songs).unwrap();
-    for (key, title) in [("kancionaly-cb/1", "One"), ("kancionaly-cb/2", "Two"), ("laudate/1", "Three")] {
-        let mut song = sp_model::parse_song_text(title, &format!("[Verse 1]\nWords of {title}"));
-        song.id = Uuid::nil();
-        let mut next = 0;
-        let mut fresh = || {
-            next += 1;
-            Uuid::from_u128(next)
-        };
-        for group in &mut song.groups {
-            group.id = fresh();
-            for slide in &mut group.slides {
-                slide.id = fresh();
-                slide.objects.iter_mut().for_each(|object| object.id = fresh());
-            }
-        }
-        let made: String =
-            Sha256::digest(sp_model::to_json(&song).as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
-        song.id = Uuid::new_v4();
-        let origin = serde_json::json!({
-            "source": "free-songbooks", "key": key, "language": "cs", "text_hash": "",
-            "made_hash": made, "added": "2026-12-01"
-        });
-        song.catalog = Some(serde_json::from_value(origin).expect("the songbook's mark"));
-        std::fs::write(songs.join(format!("{}.sppres", song.id)), sp_model::to_json(&song)).unwrap();
+    for (key, title) in [
+        ("kancionaly-cb/1", "One"),
+        ("kancionaly-cb/2", "Two"),
+        ("laudate/1", "Three"),
+        ("vanoce/1", "Four"),
+        ("vanoce/2", "Five"),
+    ] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}"));
     }
 
     let copy = run.start(&[]);
@@ -7367,7 +7385,102 @@ fn a_free_songbook_removed_comes_off_the_screens() {
     copy.ok(&["songbook", "remove", "kancionaly-cb", "--yes"]);
     assert_eq!(up(), (Value::from("Two"), Value::Null));
     assert!(has("Two") && !has("One"));
+
+    // One open in the editor stays, and on the screens; nothing is said of it.
+    copy.ok(&["go", "Four"]);
+    copy.ok(&["menu", "EditView"]);
+    copy.refused(&["songbook", "remove", "vanoce"], "library uses. Add --yes");
+    copy.ok(&["songbook", "remove", "vanoce", "--yes"]);
+    assert_eq!(up().0, "Four");
+    assert!(has("Four") && !has("Five"));
     copy.quit().assert_clean(&run);
+}
+
+/// The question whether to read a song again, its file changed outside the app while it was on
+/// screen, goes with the song: neither answer could do anything once its songbook is removed, or
+/// its import undone.
+#[test]
+fn a_question_about_a_songs_file_goes_when_the_song_does() {
+    let Some(run) = Run::new("a_question_about_a_songs_file_goes_when_the_song_does") else { return };
+    let of_a_book = songbook_song(&run, "laudate/1", "Three", "[Verse 1]\nWords of Three");
+    let text = run.file("Harbour.txt");
+    std::fs::write(&text, song_text(&[("Verse 1", "Harbour words")])).expect("the song's file");
+    let paths = std::env::join_paths([&text]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song brought in", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    let songs = run.data.join("Songs");
+    let imported = || {
+        std::fs::read_dir(&songs).expect("the Songs folder").flatten().map(|entry| entry.path()).find(|path| {
+            path.extension().is_some_and(|kind| kind == "sppres")
+                && std::fs::read_to_string(path).is_ok_and(|song| song.contains("Harbour words"))
+        })
+    };
+    wait_until(&run, "the song's file", Duration::from_secs(10), || imported().is_some());
+    let imported = imported().expect("the song's file");
+    let asked = || copy.ok(&["notices"]).data.to_string().contains("was changed outside SoftPresenter");
+    let removals: [(&str, &Path, &str, &[&str]); 2] = [
+        ("Harbour", &imported, "Harbour words", &["undo"]),
+        ("Three", &of_a_book, "Words of Three", &["songbook", "remove", "laudate", "--yes"]),
+    ];
+    for (title, file, words, remove) in removals {
+        copy.ok(&["go", title]);
+        let was = std::fs::read_to_string(file).expect("the song's file");
+        std::fs::write(file, was.replace(words, "Words from elsewhere")).expect("changed outside");
+        wait_until(&run, "the question", Duration::from_secs(20), asked);
+        copy.ok(remove);
+        assert!(copy.status()["live"].is_null(), "{title} came off");
+        assert!(!asked(), "the question about {title} is still there: {}", copy.ok(&["notices"]).text);
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// Measures how long removing a songbook of 3,300 songs holds the app's main thread, a video
+/// looping meanwhile: the app's own figure (its log's `removed` line), and the longest `sp status`
+/// waited. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn how_long_removing_a_big_songbook_holds_the_app() {
+    let name = "how_long_removing_a_big_songbook_holds_the_app";
+    let Some(run) = Run::new(name) else { return };
+    // As long as most hymns: four verses of four lines and a chorus.
+    let part = |name: &str| format!("[{name}]\n{}", "A line of a made-up hymn, sung slowly\n".repeat(4));
+    let words = ["Verse 1", "Chorus", "Verse 2", "Verse 3", "Verse 4"].map(part).join("\n");
+    for n in 1..=3300 {
+        songbook_song(&run, &format!("pv3300/{n}"), &format!("{n}. A song made up"), &words);
+    }
+    if let Some(folder) = std::env::var_os("SOFTPRESENTER_KEEP_SONGBOOK").map(PathBuf::from) {
+        std::fs::create_dir_all(&folder).expect("the folder to keep them in");
+        for entry in std::fs::read_dir(run.data.join("Songs")).expect("the Songs folder").flatten() {
+            std::fs::copy(entry.path(), folder.join(entry.file_name())).expect("a song kept");
+        }
+    }
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let media = copy.ok(&["media"]).data[0].as_str().expect("the video").to_owned();
+    copy.ok(&["media", "show", &media]);
+    copy.ok(&["go", "1. A song made up"]);
+    std::thread::sleep(Duration::from_secs(5));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let longest = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let mut longest = Duration::ZERO;
+            while !done.load(Ordering::Relaxed) {
+                longest = longest.max(copy.ok(&["status"]).took);
+            }
+            longest
+        });
+        let removed = copy.ok(&["songbook", "remove", "pv3300", "--yes"]);
+        say(&format!("{} after {:?}", removed.text, removed.took));
+        std::thread::sleep(Duration::from_secs(2));
+        done.store(true, Ordering::Relaxed);
+        asking.join().expect("the status asked for")
+    });
+    let quitted = copy.quit();
+    let line = quitted.log.lines().find(|line| line.contains("removed pv3300")).unwrap_or("no line in the log");
+    say(&format!("{line}; the longest sp status took {longest:?}"));
 }
 
 /// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so

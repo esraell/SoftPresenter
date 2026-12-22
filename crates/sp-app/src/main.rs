@@ -15637,9 +15637,6 @@ impl App {
         self.take_off_screens(&gone);
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
-        for &index in &gone {
-            running.home_state.notices.settle(outside::Waiting::Song(index));
-        }
         running.home_window.request_redraw();
         if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
             self.apply(vec![opens]);
@@ -15649,7 +15646,14 @@ impl App {
     /// Takes songs about to go from the song list (`gone`) off the screens: the slide, when it is
     /// one of theirs, and the Announcements layer, when it plays one. Done before they are let go
     /// of ([`home::HomeState::take_songs_away`]), so Next has none of their slides to go on from.
+    /// A question waiting about one of them (its file changed outside the app) goes too: neither
+    /// answer could do anything for a song that is gone.
     fn take_off_screens(&mut self, gone: &[usize]) {
+        if let Some(running) = self.running.as_mut() {
+            for &index in gone {
+                running.home_state.notices.settle(outside::Waiting::Song(index));
+            }
+        }
         let slide = self.show.live().is_some_and(|live| gone.contains(&live.presentation));
         let announced = self.announcing.as_ref().and_then(|on| on.song()).is_some_and(|song| gone.contains(&song));
         let off = [(slide, sp_engine::Layer::Slides), (announced, sp_engine::Layer::Announcements)];

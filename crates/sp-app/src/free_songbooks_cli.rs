@@ -8,7 +8,7 @@
 //! says so). Nothing about the window changes when they come: no song is chosen, nothing open is
 //! closed.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -32,7 +32,17 @@ struct Done {
     result: Result<Vec<Presentation>, String>,
 }
 
-/// The free songbooks' downloads in the app.
+/// A songbook's songs looked through on a thread of their own, for Remove to take out: each with
+/// its place among the app's songs, as it was then, and whether nobody had changed it.
+struct Looked {
+    book: &'static Offered,
+    job: Option<u64>,
+    songs: Vec<(usize, Arc<Presentation>, bool)>,
+    /// How long that took.
+    took: Duration,
+}
+
+/// The free songbooks' downloads and removals in the app.
 pub struct Installs {
     tx: Sender<Done>,
     rx: Receiver<Done>,
@@ -40,18 +50,23 @@ pub struct Installs {
     busy: Vec<(&'static str, Arc<Progress>)>,
     /// Songbooks downloaded and read, whose songs wait for nothing to be on screen.
     held: Vec<Done>,
+    looked_tx: Sender<Looked>,
+    looked_rx: Receiver<Looked>,
+    /// Songbooks being removed, their songs still being looked through.
+    removing: Vec<&'static str>,
 }
 
 impl Default for Installs {
     fn default() -> Installs {
         let (tx, rx) = channel();
-        Installs { tx, rx, busy: Vec::new(), held: Vec::new() }
+        let (looked_tx, looked_rx) = channel();
+        Installs { tx, rx, busy: Vec::new(), held: Vec::new(), looked_tx, looked_rx, removing: Vec::new() }
     }
 }
 
 impl std::fmt::Debug for Installs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Installs(busy {}, held {})", self.busy.len(), self.held.len())
+        write!(f, "Installs(busy {}, held {}, removing {})", self.busy.len(), self.held.len(), self.removing.len())
     }
 }
 
@@ -89,8 +104,9 @@ struct Going {
 impl crate::App {
     /// The songs in the library that came from a free songbook: their places and songs, leaving
     /// out songs deleted and the app's own presentations.
-    fn songbook_songs(&self) -> Vec<(usize, &Presentation)> {
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
+    fn songbook_songs(&self) -> Vec<(usize, &Arc<Presentation>)> {
+        let removed: HashSet<usize> =
+            self.running.iter().flat_map(|r| r.home_state.removed_songs.iter().copied()).collect();
         self.show
             .presentations()
             .iter()
@@ -98,7 +114,6 @@ impl crate::App {
             .filter(|(at, song)| {
                 !self.app_made(*at) && !removed.contains(at) && free_songbooks::songbook_of(song).is_some()
             })
-            .map(|(at, song)| (at, song.as_ref()))
             .collect()
     }
 
@@ -157,6 +172,9 @@ impl crate::App {
     /// until nothing is on screen, and its songs then come into the library. Called from the idle
     /// loop and when a download's thread wakes the app; returns when it next wants to be called.
     pub(crate) fn tick_free_songbooks(&mut self) -> Option<Instant> {
+        while let Ok(looked) = self.free_songbooks.looked_rx.try_recv() {
+            self.take_out_songbook(looked);
+        }
         while let Ok(done) = self.free_songbooks.rx.try_recv() {
             self.free_songbooks.busy.retain(|(id, _)| *id != done.book.id);
             match &done.result {
@@ -255,8 +273,13 @@ impl crate::App {
     /// uses go to the Trash (all together, in a folder named after the songbook), and its
     /// library goes once empty; the songs the church changed, and those a playlist or another
     /// library names, stay as the church's own (no longer marked as the songbook's), so it can be
-    /// installed again. A song that goes comes off the screens, as a deleted one does.
-    pub(crate) fn remove_free_songbook(&mut self, book: &'static Offered) -> Result<String, String> {
+    /// installed again. A song that goes comes off the screens first, as a deleted one does.
+    ///
+    /// Telling which songs nobody changed takes a while for the thousands a songbook has, so it is
+    /// done on a thread of its own, and the songs go when it is done ([`App::take_out_songbook`]):
+    /// slides that go on by themselves and videos don't wait for it. How it went is `job`'s
+    /// result, or, for the window, a notice.
+    pub(crate) fn remove_free_songbook(&mut self, book: &'static Offered, job: Option<u64>) -> Result<(), String> {
         if self.free_songbooks.under_way(book.id) {
             return Err(tf(
                 "freesongbooks.remove_busy",
@@ -264,15 +287,67 @@ impl crate::App {
                 &[("name", book.name)],
             ));
         }
-        let Some(running) = self.running.as_ref() else { return Err("The window isn't open yet.".to_owned()) };
-        let songs: Vec<(usize, &Presentation)> = self
+        if self.free_songbooks.removing.contains(&book.id) {
+            return Err(tf("freesongbooks.removing", "{name} is being removed already.", &[("name", book.name)]));
+        }
+        if self.running.is_none() {
+            return Err("The window isn't open yet.".to_owned());
+        }
+        let songs: Vec<(usize, Arc<Presentation>)> = self
             .songbook_songs()
             .into_iter()
             .filter(|(_, song)| free_songbooks::songbook_of(song) == Some(book))
+            .map(|(at, song)| (at, song.clone()))
             .collect();
         if songs.is_empty() {
             return Err(tf("freesongbooks.not_installed", "{name} isn\u{2019}t installed.", &[("name", book.name)]));
         }
+        let up = self.songbook_songs_up(book);
+        self.take_off_screens(&up);
+        let look = move || {
+            let started = Instant::now();
+            let songs = songs
+                .into_iter()
+                .map(|(at, song)| {
+                    let untouched = free_songbooks::untouched(&song);
+                    (at, song, untouched)
+                })
+                .collect();
+            Looked { book, job, songs, took: started.elapsed() }
+        };
+        let (tx, waker) = (self.free_songbooks.looked_tx.clone(), self.waker.clone());
+        let spawned = std::thread::Builder::new().name("songbook to remove".to_owned()).spawn(move || {
+            let _ = tx.send(look());
+            if let Some(waker) = waker {
+                let _ = waker.send_event(crate::AppEvent::SongbookDone);
+            }
+        });
+        if spawned.is_err() {
+            return Err(t("freesongbooks.remove_not_started", "Could not start removing the songbook.").to_owned());
+        }
+        self.free_songbooks.removing.push(book.id);
+        Ok(())
+    }
+
+    /// Takes out of the library the songs of a songbook being removed, once they have been looked
+    /// through. What has changed since (a song edited, or put in a playlist, or on screen) counts
+    /// as it is now.
+    fn take_out_songbook(&mut self, looked: Looked) {
+        let Looked { book, job, songs, took } = looked;
+        self.free_songbooks.removing.retain(|id| *id != book.id);
+        let started = Instant::now();
+        let looked: HashMap<usize, (Arc<Presentation>, bool)> =
+            songs.into_iter().map(|(at, song, untouched)| (at, (song, untouched))).collect();
+        let songs: Vec<(usize, bool)> = self
+            .songbook_songs()
+            .into_iter()
+            .filter(|(_, song)| free_songbooks::songbook_of(song) == Some(book))
+            .map(|(at, song)| {
+                let as_it_was = looked.get(&at).filter(|(was, _)| Arc::ptr_eq(was, song));
+                (at, as_it_was.map_or_else(|| free_songbooks::untouched(song), |(_, untouched)| *untouched))
+            })
+            .collect();
+        let Some(running) = self.running.as_ref() else { return };
         let Going { taken, moving, kept } = self.songbook_songs_going(book, &running.home_state, &songs);
         // The songs' files go into a folder of their own (a move on the same disk), and that
         // folder to the Trash: on the library writer's thread, after any save of them still on
@@ -284,7 +359,8 @@ impl crate::App {
             staging.join(tf("freesongbooks.trash_folder", "{name} (removed songbook)", &[("name", &trash_name(book))]))
         });
         self.take_off_screens(&taken);
-        self.unsaved.retain(|have| !taken.contains(have));
+        let going: HashSet<usize> = taken.iter().copied().collect();
+        self.unsaved.retain(|have| !going.contains(have));
         // Nor does Undo put back an item of one of them, taken out of a playlist before.
         self.keep_removed();
         if let Some(running) = self.running.as_ref() {
@@ -301,7 +377,7 @@ impl crate::App {
                 self.replace_song_quietly(at, own_song);
             }
         }
-        let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
+        let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
             let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
@@ -369,10 +445,17 @@ impl crate::App {
         }
         crate::applog::event(
             "songbooks",
-            &format!("removed {}: {} songs gone, {} kept", book.id, taken.len(), kept.len()),
+            &format!(
+                "removed {}: {} songs gone, {} kept, in {} ms (looked through in {} ms on a thread of their own)",
+                book.id,
+                taken.len(),
+                kept.len(),
+                started.elapsed().as_millis(),
+                took.as_millis()
+            ),
         );
         let gone_words = free_songbooks::songs_words(taken.len());
-        Ok(if kept.is_empty() {
+        let said = if kept.is_empty() {
             tf(
                 "freesongbooks.removed",
                 "Removed {name}: {songs} went to the Trash.",
@@ -384,18 +467,25 @@ impl crate::App {
                 "Removed {name}: {songs} went to the Trash; {kept} stay in your library as yours (you changed them, or a playlist or another library uses them).",
                 &[("name", book.name), ("songs", &gone_words), ("kept", &crate::i18n::count(kept.len() as u64))],
             )
-        })
+        };
+        // Asked for in the window, it is said there.
+        if job.is_none()
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.info(said.clone());
+        }
+        self.finish_songbook_job(job, Ok(said));
     }
 
-    /// Which of `songs`, a songbook's, Remove takes out of the library, with the files that go to
-    /// the Trash, and which stay as the church's own.
-    fn songbook_songs_going(&self, book: &Offered, state: &HomeState, songs: &[(usize, &Presentation)]) -> Going {
+    /// Which of `songs`, a songbook's (each with whether nobody has changed it), Remove takes out
+    /// of the library, with the files that go to the Trash, and which stay as the church's own.
+    fn songbook_songs_going(&self, book: &Offered, state: &HomeState, songs: &[(usize, bool)]) -> Going {
         let songs: Vec<free_songbooks::InLibrary> = songs
             .iter()
-            .map(|(at, song)| free_songbooks::InLibrary {
+            .map(|(at, untouched)| free_songbooks::InLibrary {
                 at: *at,
                 key: state.song_keys.get(*at).cloned().unwrap_or_default(),
-                untouched: free_songbooks::untouched(song),
+                untouched: *untouched,
             })
             .collect();
         // What else names a song: a playlist, or a library other than the songbook's own.
@@ -429,25 +519,32 @@ impl crate::App {
         going
     }
 
-    /// What the question asked before a songbook is removed says of the screens: that a song of
-    /// it which goes is on them, and comes off. `None` when none is up, or the one up stays.
-    pub(crate) fn songbook_off_the_screens(&self, book: &'static Offered) -> Option<String> {
-        let state = &self.running.as_ref()?.home_state;
-        // Only the songs that are up are looked at: a songbook has thousands.
+    /// The songs of a songbook that are on a slide or the Announcements layer now, and would go if
+    /// it were removed.
+    fn songbook_songs_up(&self, book: &Offered) -> Vec<usize> {
+        let Some(running) = self.running.as_ref() else { return Vec::new() };
         let up = [
             self.show.live().map(|live| live.presentation),
             self.announcing.as_ref().and_then(|announcing| announcing.song()),
         ];
-        let songs: Vec<(usize, &Presentation)> = self
+        // Only these are looked at: a songbook has thousands.
+        let songs: Vec<(usize, bool)> = self
             .songbook_songs()
             .into_iter()
             .filter(|(at, song)| up.contains(&Some(*at)) && free_songbooks::songbook_of(song) == Some(book))
+            .map(|(at, song)| (at, free_songbooks::untouched(song)))
             .collect();
         if songs.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let going = self.songbook_songs_going(book, state, &songs).taken;
-        crate::removed::some_off_the_screens(&self.show, state, &going)
+        self.songbook_songs_going(book, &running.home_state, &songs).taken
+    }
+
+    /// What the question asked before a songbook is removed says of the screens: that a song of
+    /// it which goes is on them, and comes off. `None` when none is up, or the one up stays.
+    pub(crate) fn songbook_off_the_screens(&self, book: &Offered) -> Option<String> {
+        let state = &self.running.as_ref()?.home_state;
+        crate::removed::some_off_the_screens(&self.show, state, &self.songbook_songs_up(book))
     }
 
     /// Carries out what the Free Songbooks window and the setup asked, and tells them how the
@@ -474,8 +571,9 @@ impl crate::App {
                 }
                 Ask::Remove(id) => {
                     let Some(book) = free_songbooks::by_id(id) else { continue };
-                    match self.remove_free_songbook(book) {
-                        Ok(said) => (said, false),
+                    // Said once its songs are out (`take_out_songbook`).
+                    match self.remove_free_songbook(book, None) {
+                        Ok(()) => continue,
                         Err(problem) => (problem, true),
                     }
                 }
@@ -586,17 +684,31 @@ impl crate::App {
                 let songs = self.songbooks_installed().get(book.id).copied();
                 let Some(songs) = songs else { return Err(format!("{} isn't installed.", book.name)) };
                 if !yes {
-                    let on_screen = self.songbook_off_the_screens(book).map_or_else(String::new, |on| format!(" {on}"));
-                    return Err(format!(
-                        "That takes {}'s songs ({songs} in its library) out of your library, to the Trash, except songs you have changed and songs a playlist or another library uses.{on_screen} Add --yes to do it.",
-                        book.name
-                    ));
+                    return Err(remove_refusal(book, songs, self.songbook_off_the_screens(book).as_deref()));
                 }
-                self.remove_free_songbook(book).map(Reply::done)
+                let job = self.start_job();
+                if let Err(problem) = self.remove_free_songbook(book, Some(job)) {
+                    // Nothing started: the job is forgotten.
+                    self.jobs.retain(|(have, _)| *have != job);
+                    self.last_job = None;
+                    return Err(problem);
+                }
+                // `sp` waits for it, and says what became of its songs.
+                Ok(Reply::with(format!("Removing {}\u{2026}", book.name), serde_json::json!({ "wait": true })))
             }
             _ => Err(usage.to_owned()),
         }
     }
+}
+
+/// What `sp songbook remove` says without `--yes`, with what it says of the screens (as the
+/// window's question does; put into English with the rest of a reply, `i18n::english_of`).
+fn remove_refusal(book: &Offered, songs: usize, on_screen: Option<&str>) -> String {
+    let on_screen = on_screen.map_or_else(String::new, |on_screen| format!(" {on_screen}"));
+    format!(
+        "That takes {}'s songs ({songs} in its library) out of your library, to the Trash, except songs you have changed and songs a playlist or another library uses.{on_screen} Add --yes to do it.",
+        book.name
+    )
 }
 
 /// A download's size as `sp` says it: "22 KB", "4.7 MB".
@@ -612,4 +724,27 @@ fn size_said(bytes: u64) -> String {
 /// file system keeps for itself.
 fn trash_name(book: &Offered) -> String {
     book.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `sp` answers in English whatever the window speaks: the sentence about the screens too.
+    #[test]
+    fn the_refusal_to_remove_a_songbook_is_all_in_english_to_sp() {
+        use crate::i18n::{Language, english_of, with_language};
+        let book = free_songbooks::by_id("laudate").expect("the songbook");
+        let said = || {
+            let on_screen = [
+                t("dialogs.delete_songs.live", "One of them is on the screens now; it comes off."),
+                t("dialogs.delete_songs.announced", "One of them is playing on the Announcements layer; that stops."),
+            ];
+            remove_refusal(book, 280, Some(&on_screen.join(" ")))
+        };
+        let english = with_language(Language::English, said);
+        for language in Language::ALL {
+            assert_eq!(english_of(&with_language(language, said)), english, "{language:?}");
+        }
+    }
 }

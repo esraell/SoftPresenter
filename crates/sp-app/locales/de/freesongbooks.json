@@ -34,6 +34,8 @@
   "freesongbooks.installed": "Liederbuch {name} installiert: {songs}, in der Bibliothek {name}.",
   "freesongbooks.installed_some_here": ["Liederbuch {name} installiert: {songs}, in der Bibliothek {name}; {n} davon war schon in deiner Bibliothek.", "Liederbuch {name} installiert: {songs}, in der Bibliothek {name}; {n} davon waren schon in deiner Bibliothek."],
   "freesongbooks.remove_busy": "Das Liederbuch {name} wird gerade heruntergeladen; warte, bis das fertig ist.",
+  "freesongbooks.removing": "Das Liederbuch {name} wird schon entfernt.",
+  "freesongbooks.remove_not_started": "Das Entfernen des Liederbuchs konnte nicht gestartet werden.",
   "freesongbooks.not_installed": "Das Liederbuch {name} ist nicht installiert.",
   "freesongbooks.trash_folder": "{name} (entferntes Liederbuch)",
   "freesongbooks.removed": "Liederbuch {name} entfernt: {songs} in den Papierkorb verschoben.",
