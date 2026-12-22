@@ -28,8 +28,9 @@
 //!
 //! A question names things by their names, which an assistant under Full control may have just
 //! chosen (a song renamed needs no yes): every name in it is cleaned and quoted
-//! (`mcp::quoted_name`: one line, no format characters or quotation marks, cut short), so a
-//! name can't close its quote and say more, or show other than it reads.
+//! (`mcp::quoted_in_window`: one line, no format characters or quotation marks, and one too long
+//! to show said to go on, with how much), so a name can't close its quote and say more, or show
+//! other than it reads.
 
 use std::time::{Duration, Instant};
 

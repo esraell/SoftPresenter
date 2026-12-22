@@ -4451,7 +4451,7 @@ fn a_live_lock_yes_for_an_item_of_another_playlist_is_for_the_slide_it_shows() {
 }
 
 /// Live lock's yes to a clear is for what was up when it was asked: another slide or message up
-/// since makes it `changed`, and stays up; what is on another layer doesn't matter to it.
+/// since makes it `changed`, and stays up. With nothing moved, it is carried out.
 #[test]
 fn a_live_lock_yes_to_a_clear_is_for_what_was_up() {
     let Some(run) = Run::new("a_live_lock_yes_to_a_clear_is_for_what_was_up") else { return };
@@ -4483,10 +4483,47 @@ fn a_live_lock_yes_to_a_clear_is_for_what_was_up() {
     let clear = ["clear", "messages"];
     let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &clear));
     allow(&copy, &question);
-    copy.ok(&["go", "River", "2"]);
     let done = confirmed(&copy, &token, &clear, &first);
-    assert_eq!(done["ok"], true, "only the message's layer: {done}{}", run.context());
-    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 2);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["live"]["slide"], 1, "only the message's layer");
+    copy.quit();
+}
+
+/// Live lock's yes for what can't be seen before it is done, or whose words don't say plainly what
+/// they name, is over nothing unknown: any edit to what it may put up ends it.
+#[test]
+fn a_live_lock_yes_for_what_cant_be_seen_before_ends_with_an_edit() {
+    let Some(run) = Run::new("a_live_lock_yes_for_what_cant_be_seen_before_ends_with_an_edit") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    copy.ok(&["timer", "new", "Last Song", "countdown", "5:00"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for (what, words, edit) in [
+        // A passage is made into slides only as it starts.
+        (
+            "a passage",
+            &["playlist", "go", "John 3:16-17", "2", "in", "Evening"][..],
+            &["message", "set", "Parking", "text=Other words"][..],
+        ),
+        // A name of two words, not quoted, isn't read as one.
+        ("an unquoted name", &["timer", "start", "Last", "Song"], &["timer", "set", "Last Song", "countdown", "10:00"]),
+    ] {
+        let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        allow(&copy, &question);
+        copy.ok(edit);
+        let late = confirmed(&copy, &token, words, &first);
+        assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{what}: {late}");
+        // Asked again, and nothing edited, it is carried out.
+        let (again, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        allow(&copy, &question);
+        let done = confirmed(&copy, &token, words, &again);
+        assert_eq!(done["ok"], true, "{what}: {done}{}", run.context());
+    }
     copy.quit();
 }
 

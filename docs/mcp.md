@@ -96,8 +96,9 @@ The yes is for what was asked about, and nothing else. It is tied to:
   in);
 - for a command that goes on from what is up, or takes it off (`next`, `previous`, `first`, `last`,
   `words show`, `media next`, `message hide`, a macro, a cut on the switcher; `clear`, for the layer
-  it clears; `audience` and `stage`), what was up when it was asked. (Not what goes on by itself:
-  a clear is still good when a slide or a media playlist that advances on its own has moved on.)
+  it clears; `audience` and `stage`), what was up when it was asked, and the slide that stays on
+  screen after it. (`clear slide`, `clear media` and `clear all` are still good when what they take
+  off, a slide or a media playlist that advances on its own, has gone on by itself.)
 - what would come of it: the slide that would go up, by its song's id and revision, whichever
   playlist it is in;
 - for a macro, for a slide that does something of its own, and for whatever can't be seen before it

@@ -80,7 +80,8 @@ pub(super) enum Part {
 
 const ALL: &[Part] = &[
     Part::Slides,
-    Part::Behind,
+    Part::Media,
+    Part::Cycle,
     Part::Announced,
     Part::Audio,
     Part::Message,
@@ -97,7 +98,8 @@ const ALL: &[Part] = &[
 /// What a slide's own steps may go on from or put up: they reach no sound desk or switcher.
 const RUNS: &[Part] = &[
     Part::Slides,
-    Part::Behind,
+    Part::Media,
+    Part::Cycle,
     Part::Announced,
     Part::Audio,
     Part::Message,

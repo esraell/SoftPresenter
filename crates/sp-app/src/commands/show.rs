@@ -1009,12 +1009,9 @@ impl Foreseen {
                 json!([shown.json(), song.map(|song| [song.id.to_string(), crate::control::revs::song_rev(song)])])
             })
         };
-        let after = match (&self.does, &self.after) {
-            // What these take off or bring back is tied to by itself (`outlook::leans_on`): the
-            // slide left on screen is no part of a clear of another layer.
-            (Does::Clear(_) | Does::Audience(_) | Does::Stage(_), _) => Value::Null,
-            (_, After::Known(shown)) => json!(slide(shown)),
-            (_, After::Unknown) => json!("unknown"),
+        let after = match &self.after {
+            After::Known(shown) => json!(slide(shown)),
+            After::Unknown => json!("unknown"),
         };
         let item = match &self.does {
             Does::Start { list, item, .. } => {
