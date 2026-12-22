@@ -510,6 +510,49 @@ impl Removed {
         }
     }
 
+    /// As [`Removed::redo`], for `undo` and `redo` from a page, a button, an assistant or `sp`: a
+    /// playlist, library, prop or stage layout put back is in its list again, and the window stays
+    /// on the playlist or library it lists, its open item, and the prop or layout in the editor.
+    pub fn redo_by_command(&self, state: &mut HomeState, back: bool) -> bool {
+        // What the editor has open keeps its place in a list that something was put into at `at`.
+        let past = |place: &mut usize, at: usize| *place += usize::from(at <= *place);
+        match self {
+            Removed::Playlist { at, playlist } if back => {
+                let services = &mut state.services;
+                let mut front = services.front_at();
+                past(&mut front, put_back(&mut services.list, *at, playlist));
+                services.current = front;
+                services.changed = true;
+                true
+            }
+            Removed::Library { at, library } if back => {
+                put_back(&mut state.libraries, *at, library);
+                state.libraries_changed = true;
+                true
+            }
+            Removed::Prop { at, prop } if back && state.editing.is_some() => {
+                let at = put_back(&mut state.props, *at, prop);
+                state.props_changed = true;
+                if let Some(draft) =
+                    state.editing.as_mut().filter(|draft| draft.at.presentation == crate::props::PROP_SLOT)
+                {
+                    past(&mut draft.at.slide, at);
+                }
+                true
+            }
+            Removed::StageLayout { at, layout } if back => {
+                let at = put_back(&mut state.stage_layouts, *at, layout);
+                state.stage_layouts_changed = true;
+                if let Some(draft) = state.editing.as_mut().filter(|draft| crate::stage_editor::is_stage(draft)) {
+                    past(&mut draft.at.slide, at);
+                    past(&mut state.stage_edit.0, at);
+                }
+                true
+            }
+            _ => self.redo(state, back),
+        }
+    }
+
     /// Puts it back where it was, picked where its list picks (`back`), or deletes it again (a
     /// redo), as the app's history asks. False, changing nothing, when what it was in has
     /// changed so much that it can't be.
@@ -1207,6 +1250,78 @@ mod tests {
         state.playlist_open = true;
         assert!(step.redo(&mut state, true));
         assert_eq!((state.library_shown, state.playlist_open), (Some(library), false), "picked");
+    }
+
+    /// Put back by a command, a playlist or library is in its list again and the window stays on
+    /// what it lists and has open, wherever that is in the list now.
+    #[test]
+    fn a_playlist_or_library_put_back_by_a_command_is_not_shown() {
+        for (deleted, front, listed) in [(0, "Three", true), (2, "One", true), (1, "Three", false)] {
+            let mut state = three_of_each();
+            state.services.current = state.services.list.iter().position(|list| list.name == front).expect(front);
+            state.services.chosen = Some(0);
+            state.playlist_open = listed;
+            state.library_shown = Some(state.libraries[0].id);
+            let before = state.services.list.iter().map(|list| list.name.clone()).collect::<Vec<_>>();
+            assert!(state.delete_playlist(deleted));
+            let step = state.removed.pop().expect("kept");
+            assert!(step.redo_by_command(&mut state, true));
+            let now = state.services.list.iter().map(|list| list.name.clone()).collect::<Vec<_>>();
+            assert_eq!(now, before, "back in its place");
+            let window = |state: &HomeState| {
+                (state.services.front().name.clone(), state.services.chosen, state.playlist_open, state.library_shown)
+            };
+            let was = (front.to_owned(), Some(0), listed, Some(state.libraries[0].id));
+            assert_eq!(window(&state), was, "playlist {deleted}");
+            // Redo takes it out again.
+            assert!(step.redo_by_command(&mut state, false));
+            assert_eq!((state.services.list.len(), window(&state)), (2, was.clone()));
+
+            let library = state.libraries[2].clone();
+            assert!(state.delete_library(library.id));
+            let step = state.removed.pop().expect("kept");
+            assert!(step.redo_by_command(&mut state, true));
+            assert_eq!((&state.libraries[2], window(&state)), (&library, was));
+        }
+        // Deleting the one in front brought another to the front, and that one stays there.
+        let mut state = three_of_each();
+        state.services.current = 1;
+        assert!(state.delete_playlist(1));
+        assert_eq!(state.services.front().name, "One");
+        let step = state.removed.pop().expect("kept");
+        assert!(step.redo_by_command(&mut state, true));
+        assert_eq!((state.services.front().name.as_str(), state.services.list.len()), ("One", 3));
+    }
+
+    /// Put back by a command while the editor has another open, a prop or stage layout leaves it
+    /// there with what was changed in it.
+    #[test]
+    fn a_prop_or_layout_put_back_by_a_command_leaves_the_one_being_edited_open() {
+        let mut state = HomeState::default();
+        for name in ["One", "Two", "Three"] {
+            state.props.push(crate::props::Prop::new(name.to_owned()));
+        }
+        assert!(state.delete_prop(0).is_some());
+        let step = state.removed.pop().expect("kept");
+        state.editing = crate::studio::prop_draft(&state, 1);
+        let draft = state.editing.as_mut().expect("Three is open");
+        draft.slide.notes = Some("Changed".to_owned());
+        let serial = draft.serial;
+        assert!(step.redo_by_command(&mut state, true));
+        let draft = state.editing.as_ref().expect("still open");
+        assert_eq!((draft.serial, draft.slide.notes.as_deref()), (serial, Some("Changed")));
+        assert_eq!(state.props[draft.at.slide].name, "Three");
+
+        let mut state = HomeState::default();
+        let layout = state.stage_layouts[0].clone();
+        let step = Removed::StageLayout { at: 0, layout };
+        state.stage_layouts.remove(0);
+        state.editing = crate::stage_editor::draft(&state, 0);
+        let (open, serial) = (state.stage_layouts[0].id, state.editing.as_ref().expect("open").serial);
+        assert!(step.redo_by_command(&mut state, true));
+        let draft = state.editing.as_ref().expect("still open");
+        assert_eq!((draft.serial, state.stage_layouts[draft.at.slide].id), (serial, open));
+        assert_eq!(state.stage_edit.0, draft.at.slide);
     }
 
     #[test]

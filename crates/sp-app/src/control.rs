@@ -5082,7 +5082,7 @@ impl crate::App {
         let by = with_language(language, || by.words());
         // Something deleted, when it was the last change: put back, or deleted again.
         if self.history.removed_next(redo) {
-            let done = self.undo_removed(redo).ok_or_else(nothing)?;
+            let done = self.undo_removed(redo, true).ok_or_else(nothing)?;
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }

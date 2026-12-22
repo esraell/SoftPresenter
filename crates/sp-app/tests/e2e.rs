@@ -11519,6 +11519,37 @@ fn an_item_started_from_a_page_changes_nothing_in_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// `undo` from a page or `sp` puts a playlist or library deleted back in its list, and the window
+/// stays on the playlist, item or library it has open.
+#[test]
+fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
+    let Some(run) = Run::new("a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["library", "new", "Hymns"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    for listed in ["playlist", "library"] {
+        if listed == "library" {
+            copy.ok(&["library", "open", "all"]);
+        }
+        for (kind, name) in [("playlist", "Evening"), ("library", "Hymns")] {
+            copy.ok(&[kind, "delete", name]);
+            let before = settled_window(&copy);
+            for word in ["undo", "redo", "undo"] {
+                id += 1;
+                let reply = page.command(&mut socket, id, &[word]);
+                assert_eq!(reply["ok"], true, "{listed}: {word} {name}: {reply}");
+                assert_eq!(settled_window(&copy), before, "{listed} listed: the window after {word} of {name}");
+            }
+            let lists = copy.ok(&[if kind == "playlist" { "playlists" } else { "libraries" }]).text;
+            assert!(lists.contains(name), "{name} is back: {lists}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Next after a song a command put on screen: on in that song and, with Continuous on, into the
 /// item after it in the playlist, the window's own open item staying open; after a song of the
 /// library, the window's open item starts. An item opened in the window since is what comes next.

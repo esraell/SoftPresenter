@@ -9220,7 +9220,7 @@ impl App {
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
         if self.history.removed_next(redo) {
-            let done = self.undo_removed(redo);
+            let done = self.undo_removed(redo, false);
             if let Some(running) = self.running.as_mut() {
                 match done {
                     Some(Err(why)) => running.home_state.notices.refuse(why),
@@ -9272,7 +9272,12 @@ impl App {
     /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
     /// (with the titles of an import's songs that stayed, words typed for them waiting in Edit
     /// Words) or why it couldn't be taken back; `None` when the next step isn't a delete.
-    fn undo_removed(&mut self, redo: bool) -> Option<Result<(removed::Removed, Vec<String>), String>> {
+    /// `by_command`: asked for by a page or `sp`, so what is put back isn't opened in the window.
+    fn undo_removed(
+        &mut self,
+        redo: bool,
+        by_command: bool,
+    ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
@@ -9302,7 +9307,8 @@ impl App {
             // An add: Undo takes it away, Redo puts it back.
             self.redo_samples(added, redo)
         } else {
-            removed.redo(&mut self.running.as_mut()?.home_state, !redo)
+            let state = &mut self.running.as_mut()?.home_state;
+            if by_command { removed.redo_by_command(state, !redo) } else { removed.redo(state, !redo) }
         };
         Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
     }
