@@ -95,14 +95,17 @@ pub fn of(show: &Show, state: &HomeState, now: Instant) -> Option<MediaReadout> 
     };
     let readout = match state.video_live.as_ref().filter(|_| crate::media::is_video(&item.path)) {
         Some(video) => {
-            // A video set to go on names what it goes on to, when something is there.
+            // A video set to go on names what it goes on to, when something is there; with its own
+            // item open it goes on to nothing and is taken off.
             let goes_on = video.end_action == VideoEnd::Next && !video.in_playlist;
-            let next = state.next_line.clone().filter(|_| goes_on);
+            let taken_off = goes_on && state.end_only_takes_off;
+            let next = state.next_line.clone().filter(|_| goes_on && !taken_off);
+            let end = if taken_off { VideoEnd::Clear } else { video.end_action };
             MediaReadout {
                 figure: video_left(video).map_or(Figure::Dashes, Figure::Time),
                 what: what.to_owned(),
                 name,
-                second: Some(next.unwrap_or_else(|| video_line(video))),
+                second: Some(next.unwrap_or_else(|| video_line(video, end))),
                 wake: None,
             }
         }
@@ -172,8 +175,8 @@ fn video_left(video: &VideoLive) -> Option<String> {
 
 /// A video's second line: how long it is between its start and end points, and what it does
 /// at the end ("1:34 long · loops").
-fn video_line(video: &VideoLive) -> String {
-    let then = match video.end_action {
+fn video_line(video: &VideoLive, at_end: VideoEnd) -> String {
+    let then = match at_end {
         VideoEnd::Loop => t("right.readout.then.loops", "loops"),
         VideoEnd::Stop => t("right.readout.then.stops", "then stops"),
         VideoEnd::Clear => t("right.readout.then.clears", "then clears"),
@@ -320,6 +323,9 @@ mod tests {
         let mut state =
             HomeState { video_live: Some(video(2.0, VideoEnd::Next)), next_line: next.clone(), ..HomeState::default() };
         assert_eq!(of(&show, &state, now).expect("media").second, next);
+        // With its own item open it is only taken off.
+        state.end_only_takes_off = true;
+        assert_eq!(of(&show, &state, now).expect("media").second.as_deref(), Some("1:34 long \u{b7} then clears"));
         // In a playing media playlist its own end action is not what happens: no such line.
         state.video_live = Some(VideoLive { in_playlist: true, ..video(2.0, VideoEnd::Next) });
         assert_eq!(

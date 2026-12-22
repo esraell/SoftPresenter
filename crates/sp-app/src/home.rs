@@ -524,6 +524,9 @@ pub struct HomeState {
     /// What Next will put on screen, in words, for the line under the preview (`studio::next_line`);
     /// worked out by the app when what it depends on changes (`App::next_up`). `None` says nothing.
     pub next_line: Option<String>,
+    /// A video on screen set to go on at its end is only taken off then, as its own item is the
+    /// open one; worked out with `next_line` (`App::end_only_takes_off`).
+    pub end_only_takes_off: bool,
     /// A slide found with the find box, lit for a moment with an ink ring, and when it was first
     /// drawn; and for how many more frames the view may still be brought to it (the song may
     /// first have to be shown).
@@ -2747,6 +2750,7 @@ impl Default for HomeState {
             song_report_sheet: None,
             song_report_save: None,
             next_line: None,
+            end_only_takes_off: false,
             spotlight: None,
             slides_landed: None,
             spotlight_scroll: 0,

@@ -5652,9 +5652,7 @@ impl App {
         match (end, layer) {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             (VideoEnd::Next, sp_engine::Layer::Media) => {
-                let own_item = matches!(self.decide_step_with(true, None, false),
-                    Some(running::Do::Start { item, .. }) if self.item_is_up(item, &self.playlist_stops().0));
-                if !own_item {
+                if !self.end_only_takes_off() {
                     self.step_keys(true);
                 }
                 let still_on =
@@ -5665,6 +5663,13 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Whether a video on screen set to go on at its end is only taken off then: the item it would
+    /// go on to is the open one, on screen already.
+    fn end_only_takes_off(&self) -> bool {
+        matches!(self.decide_step_with(true, None, false),
+            Some(running::Do::Start { item, .. }) if self.item_is_up(item, &self.playlist_stops().0))
     }
 
     /// How the media on screen fills the screen.
@@ -7801,8 +7806,10 @@ impl App {
         }
         let from = NextLineFrom::of(&self.show, &running.home_state);
         let line = self.next_up().words();
+        let end_only_takes_off = self.end_only_takes_off();
         if let Some(running) = self.running.as_mut() {
             running.home_state.next_line = line;
+            running.home_state.end_only_takes_off = end_only_takes_off;
             running.next_line_from = Some(from);
         }
     }
