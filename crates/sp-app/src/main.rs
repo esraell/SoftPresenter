@@ -4745,7 +4745,7 @@ impl App {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
             }
             if matches!(command, Command::Select(_)) {
-                running.home_state.shown_by_command = None;
+                running.home_state.song_chosen();
             }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
@@ -7430,7 +7430,7 @@ impl App {
                     if leads {
                         running.home_state.show_by_command(*presentation);
                     } else {
-                        running.home_state.up_by_command = Some(*presentation);
+                        running.home_state.goes_on_by_itself(*presentation);
                     }
                 }
                 commands
@@ -8046,6 +8046,10 @@ impl App {
         let running = self.running.as_mut()?;
         if open_it {
             running.home_state.services.chosen = Some(item);
+            // A song opened is chosen.
+            if matches!(stops.get(item), Some(running::Stop::Song { .. })) {
+                running.home_state.song_chosen();
+            }
         }
         if !matches!(stops.get(item), Some(running::Stop::Media(_))) {
             running.home_state.show_from_item(Some(item));
@@ -22323,14 +22327,25 @@ mod tests {
         assert_eq!(state.actions_to_run[1].action, song("sent"));
     }
 
-    /// `group` with no song named, as `first` and `last`: a command's song, cleared too, until a
-    /// song is chosen or an item opened in the window, were it the one open already.
+    /// `group` with no song named, `first` and `last` (Home and End): a command's song, cleared too,
+    /// until a song is chosen or a slide shown in the window. An item that is no song, opened there
+    /// (were it the one open already), only ends what Next goes on from. 1.0.0 showed the command's
+    /// song too: `go` chose it in the window, and none of these items chooses another.
     #[test]
-    fn a_commands_song_is_meant_until_an_item_is_opened_even_the_one_open() {
+    fn a_commands_song_is_meant_until_a_song_is_chosen_whatever_is_opened() {
+        use crate::service::Item;
+        let passage = crate::service::SavedPassage {
+            lookup: "Psalm 117".to_owned(),
+            ..home::HomeState::default().bible.settings()
+        };
+        let ends = |keyboard: &Keyboard| [false, true].map(|last| keyboard.state.end_command(&keyboard.show, last));
         for (item, fresh) in [
             (None, false),
-            (Some(crate::service::Item::Header { name: "Welcome".to_owned() }), true),
-            (Some(crate::service::Item::Placeholder { name: "Later".to_owned() }), true),
+            (Some(Item::Header { name: "Welcome".to_owned() }), true),
+            (Some(Item::Placeholder { name: "Later".to_owned() }), true),
+            (Some(Item::Passage(passage)), true),
+            (Some(Item::Media { id: Uuid::new_v4(), name: "Picture".to_owned() }), true),
+            (Some(Item::MediaPlaylist { id: Uuid::new_v4(), name: "Loop".to_owned() }), true),
         ] {
             let mut keyboard = Keyboard::new(alpha_and_beta_listed());
             let open = item.map_or(0, |item| {
@@ -22347,9 +22362,29 @@ mod tests {
             if fresh {
                 let ask = studio::ItemAsk::Open(open);
                 studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut Vec::new(), ask);
-                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "opened again");
                 assert!(!keyboard.state.command_leads(1));
                 assert_eq!(keyboard.state.up_by_command, Some(1), "its slides still move nothing in the window");
+            }
+            let of_beta = |command: &Command| matches!(command, Command::GoToStep { presentation: 1, .. });
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1), "{open} opened, cleared");
+            assert!(ends(&keyboard).iter().all(of_beta), "{open}: {:?}", ends(&keyboard));
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
+            assert!(ends(&keyboard).iter().all(of_beta), "{open}, on screen: {:?}", ends(&keyboard));
+            // Its song goes on by itself into another: that one, then.
+            keyboard.state.goes_on_by_itself(0);
+            assert_eq!((keyboard.state.song_by_command, keyboard.state.command_leads(0)), (Some(0), false));
+            // A song chosen in the window, or a slide shown there: the window's own.
+            for shown in [false, true] {
+                keyboard.state.show_by_command(1);
+                if shown {
+                    keyboard.state.chosen_here()
+                } else {
+                    keyboard.state.song_chosen()
+                }
+                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None);
+                assert_eq!(ends(&keyboard), [Command::First, Command::Last]);
+                keyboard.state.goes_on_by_itself(1);
+                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "not a command's again");
             }
         }
     }
@@ -24952,7 +24987,7 @@ mod tests {
             assert_eq!(keyboard.live(), Some((slot, 0)), "bible view {bible_open}");
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((slot, 35)), "bible view {bible_open}");
-            keyboard.state.shown_by_command = None;
+            keyboard.state.song_chosen();
             keyboard.press(Key::Named(NamedKey::Home));
             assert_eq!(keyboard.live(), Some((1, 0)), "the song chosen since");
             keyboard.press(Key::Named(NamedKey::End));
@@ -24979,7 +25014,7 @@ mod tests {
                 assert_eq!(keyboard.live(), Some((1, slide)), "cleared {cleared}: {key:?}");
             }
             assert_eq!(keyboard.show.selected(), 0, "the song chosen in the window");
-            keyboard.state.shown_by_command = None;
+            keyboard.state.song_chosen();
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((0, 2)), "the song chosen since");
         }

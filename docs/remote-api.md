@@ -1036,7 +1036,8 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
 `last` on what `go SONG`, `--aim`, `group NAME`, the song step of a macro a command started or `bible REFERENCE --show` put on
-screen, until a song is chosen in the window); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
+screen, until a song is chosen or a slide clicked in the window, whatever other item is opened there; a passage only while
+it is on screen); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
 is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the

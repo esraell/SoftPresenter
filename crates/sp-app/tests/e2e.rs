@@ -11951,6 +11951,62 @@ fn a_timed_slide_of_a_commands_song_leaves_the_item_opened_since() {
     copy.ok(&["menu", "NextSlide"]);
     let status = copy.status();
     assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &2.into()), "{status}");
+    // No song has been chosen since: still the command's.
+    copy.ok(&["first"]);
+    copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// A phone puts a song up, and the operator opens a picture, a media playlist, a passage, a
+/// placeholder or a header: `first`, `last` and `group` are still that song's, on screen or cleared
+/// (they put up the song chosen before it). 1.0.0 answered with the phone's song each time, as `go`
+/// chose it in the window and none of these items chooses another. A song opened is meant instead,
+/// there and here.
+#[test]
+fn first_last_and_group_are_the_commands_song_whatever_else_is_opened() {
+    let Some(run) = Run::new("first_last_and_group_are_the_commands_song_whatever_else_is_opened") else { return };
+    let click = run.file("Open this item");
+    let copy = run.start(&[("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    let picture = run.file("Picture.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Picture.png", "to", "Loop"]);
+    copy.ok(&["playlist", "media", "Picture.png", "in", "Sunday"]);
+    copy.ok(&["playlist", "media-playlist", "Loop", "in", "Sunday"]);
+    copy.ok(&["playlist", "placeholder", "Later", "in", "Sunday"]);
+    copy.ok(&["playlist", "header", "Close", "in", "Sunday"]);
+    let opened = |item: usize| {
+        std::fs::write(&click, (item - 1).to_string()).expect("the click");
+        copy.wait_for("the item to be opened", Duration::from_secs(20), |status| {
+            status["playlist"]["item"] == item && !click.exists()
+        });
+    };
+    for item in [2, 4, 5, 6, 7] {
+        for cleared in [false, true] {
+            for (args, slide) in [(&["first"][..], 1), (&["last"], 2), (&["group", "verse 2"], 2)] {
+                copy.ok(&["playlist", "go", "Alpha"]);
+                copy.ok(&["go", "Delta", if slide == 1 { "2" } else { "1" }]);
+                opened(item);
+                if cleared {
+                    copy.ok(&["clear", "slide"]);
+                }
+                copy.ok(args);
+                let now = copy.live();
+                assert!(
+                    now.as_ref().is_some_and(|(title, on)| title == "Delta" && *on == slide),
+                    "item {item} opened, cleared {cleared}, {args:?}: {now:?}{}",
+                    run.context()
+                );
+            }
+        }
+    }
+    copy.ok(&["go", "Delta"]);
+    opened(3);
+    copy.ok(&["last"]);
+    copy.assert_live("Beta", 2);
     copy.quit().assert_clean(&run);
 }
 

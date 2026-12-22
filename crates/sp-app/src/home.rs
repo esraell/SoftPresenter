@@ -506,8 +506,11 @@ pub struct HomeState {
     pub live_item: Option<usize>,
     /// What a command last put on screen (`go SONG`, `group`, the Song step of a macro it
     /// started, `bible REFERENCE --show`), until a song is chosen in the window. The window stays
-    /// on what it has open; Next and Previous, the first and the last slide go by this ([`FromCommand`]).
+    /// on what it has open; Next and Previous go by this ([`FromCommand`]).
     pub shown_by_command: Option<FromCommand>,
+    /// The song a command last put on screen, until a song is chosen or a slide shown in the window:
+    /// what `first`, `last`, Home, End and `group` mean, on screen or not, whatever else is opened.
+    pub song_by_command: Option<usize>,
     /// The presentation whose slide a command last put on screen, until a slide of another goes up
     /// some other way: the Service view doesn't open its item because it is on screen.
     pub up_by_command: Option<usize>,
@@ -2421,6 +2424,8 @@ pub struct FromCommand {
     /// The playlist's item open in the window then, by its `uid`: once the operator opens another,
     /// that one is what Next goes on to.
     pub open: Option<sp_model::Uuid>,
+    /// Whether Next goes on from it: not once an item is opened, were it the one open already.
+    pub leads: bool,
 }
 
 /// The Theme Editor's working copy of a theme.
@@ -2735,6 +2740,7 @@ impl Default for HomeState {
             live_row_seen: None,
             live_item: None,
             shown_by_command: None,
+            song_by_command: None,
             up_by_command: None,
             drawn_live: None,
             song_report_from: None,
@@ -3036,22 +3042,44 @@ impl HomeState {
     /// A command puts a slide of this presentation on screen: the window stays on what it has
     /// open, and the keys that run the show go on from the slide ([`HomeState::command_leads`]).
     pub fn show_by_command(&mut self, presentation: usize) {
-        self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid() });
+        self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid(), leads: true });
         self.up_by_command = Some(presentation);
+        if !self.bible.for_commands(presentation) {
+            self.song_by_command = Some(presentation);
+        }
+    }
+
+    /// A command's song goes on by itself into this presentation, with an item opened since in the
+    /// window: that item is still what Next starts there. A song it goes on into is what `first` and
+    /// `last` mean now, as the one before it was, unless a song has been chosen since.
+    pub fn goes_on_by_itself(&mut self, presentation: usize) {
+        self.up_by_command = Some(presentation);
+        if self.song_by_command.is_some() && !self.bible.for_commands(presentation) {
+            self.song_by_command = Some(presentation);
+        }
     }
 
     /// The operator opens an item in the window, or clicks a picture or media playlist's tile there
     /// (which shows it too, on a layer of its own, under the words): Next goes by that item again. A
     /// command's slide still up stays a command's, so its song going on by itself doesn't take the
-    /// window off the item.
+    /// window off the item. Its song stays what `first`, `last` and `group` mean (as on 1.0.0, where a
+    /// command chose it in the window) until a song is chosen: a song opened is (`Command::Select`).
     pub fn opened_here(&mut self) {
+        if let Some(shown) = self.shown_by_command.as_mut() {
+            shown.leads = false;
+        }
+    }
+
+    /// A song is chosen in the window: nothing goes by what a command put up before it.
+    pub fn song_chosen(&mut self) {
         self.shown_by_command = None;
+        self.song_by_command = None;
     }
 
     /// The operator shows a slide in the window: Next, the slide on screen and what it does are
     /// the window's again, not those of a command before it.
     pub fn chosen_here(&mut self) {
-        self.shown_by_command = None;
+        self.song_chosen();
         self.up_by_command = None;
     }
 
@@ -3070,24 +3098,26 @@ impl HomeState {
         }
     }
 
-    /// The song or passage a command put up, on screen or (a song) cleared, while no song has been
-    /// chosen since: what `first`, `last` and `group` mean.
+    /// What `first`, `last` and `group` mean after a command: the passage it put up, while that is on
+    /// screen; else the last song one put up, on screen or not, while no song has been chosen since.
     pub fn put_up_by_command(&self, show: &Show) -> Option<usize> {
-        let cleared = || show.cursor().filter(|at| !self.bible.for_commands(at.presentation));
-        let at = show.live().or_else(cleared)?.presentation;
-        self.shown_by_command.is_some_and(|by| by.presentation == at).then_some(at)
+        let passage = show.live().map(|at| at.presentation).filter(|at| {
+            self.bible.for_commands(*at) && self.shown_by_command.is_some_and(|by| by.presentation == *at)
+        });
+        passage.or(self.song_by_command.filter(|song| !self.removed_songs.contains(song)))
     }
 
     /// Whether Next and Previous go on from this presentation, on screen or last there, as though
     /// its item of the playlist were the one open: a command put it up, and the operator has
     /// chosen no song and opened no other item since.
     pub fn command_leads(&self, presentation: usize) -> bool {
-        self.shown_by_command.is_some_and(|by| by.presentation == presentation && by.open == self.open_uid())
+        self.shown_by_command
+            .is_some_and(|by| by.leads && by.presentation == presentation && by.open == self.open_uid())
     }
 
     /// What Home and End, `first` and `last` do: the song chosen's first or last slide, or, while a
-    /// passage or song a command put up is on screen and no song has been chosen since, that one's
-    /// (a song's once it is cleared too).
+    /// passage a command put up is on screen, or no song has been chosen since a command's song, that
+    /// one's ([`HomeState::put_up_by_command`]).
     pub fn end_command(&self, show: &Show, last: bool) -> Command {
         self.put_up_by_command(show)
             .and_then(|presentation| {

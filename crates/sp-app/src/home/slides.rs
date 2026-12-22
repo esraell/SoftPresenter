@@ -2500,6 +2500,9 @@ fn item_bar(
             if name.clicked() && item.is_some() {
                 state.services.chosen = item;
                 state.opened_here();
+                if song.is_some() {
+                    state.song_chosen();
+                }
             }
             // A right-click on the name opens the bar's menu, as anywhere else on the bar.
             name_response = Some(name);
@@ -2680,6 +2683,9 @@ fn item_bar(
     if response.clicked() && item.is_some() {
         state.services.chosen = item;
         state.opened_here();
+        if song.is_some() {
+            state.song_chosen();
+        }
     }
     response.context_menu(|ui| menu(ui, state));
     if let Some(name) = name_response {
@@ -4527,7 +4533,7 @@ mod tests {
                 for command in run(&ctx, show, state, Vec::new(), time) {
                     show.apply(command);
                     if matches!(command, Command::Select(_)) {
-                        state.shown_by_command = None;
+                        state.song_chosen();
                     }
                 }
             }
