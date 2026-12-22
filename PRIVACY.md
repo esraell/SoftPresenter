@@ -126,8 +126,8 @@ sends that, if reports are still on.
 A report can also wait on your computer:
 
 - when there is no network. At most a quarter of a megabyte waits; the oldest are deleted first;
-- when the app quits in its first minute or so, before your computer has said what it is (its
-  system, processor and memory). The next start adds that and sends it, if reports are still on.
+- when the app quits, or can't start, before your computer has said what it is (its system,
+  processor and memory). That takes a moment, longest on Windows. The next start adds that and sends it, if reports are still on.
   If that start is over too before your computer has answered, the report can go without it.
 
 Turning reports off, or resetting your anonymous id, deletes all of these files. Sending never holds
