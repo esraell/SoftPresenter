@@ -138,6 +138,21 @@ fn a_packages_commit_is_found_in_a_checkout_and_in_an_exported_folder() {
     git(&copy, &["commit", "-q", "-m", "inner"]);
     let head = git(&copy, &["rev-parse", "HEAD"]);
     assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    // Changed since, by a file or a new one, it isn't that commit: no release says it is, and a
+    // report of any other build says "unknown".
+    let given = format!("{head}-dirty");
+    let new = copy.join("new.txt");
+    std::fs::write(&new, "new").unwrap();
+    assert_eq!(say(&[release]), None);
+    assert_eq!(say(&[]).as_deref(), Some(given.as_str()));
+    assert!(!check::is_commit(&given));
+    std::fs::remove_file(&new).unwrap();
+    let attributes = std::fs::read(copy.join(".gitattributes")).unwrap();
+    std::fs::write(copy.join(".gitattributes"), "").unwrap();
+    assert_eq!(say(&[release]), None);
+    std::fs::write(copy.join(".gitattributes"), attributes).unwrap();
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    assert_eq!(say(&[release, ("SOFTPRESENTER_GIT_COMMIT", given.as_str())]), None);
     git(&copy, &["archive", "-o", "../export.tar", "HEAD"]);
     std::fs::remove_dir_all(copy.join(".git")).unwrap();
     let unpacked =

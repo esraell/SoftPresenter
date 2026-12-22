@@ -13,9 +13,25 @@
 #
 # Otherwise it prints "unknown". A build with a version to share (SOFTPRESENTER_RELEASE_VERSION or
 # SOFTPRESENTER_DEV_VERSION) stops instead: its reports could not be told apart.
+#
+# A checkout with changes that aren't committed (new files too) isn't its commit: "-dirty" follows
+# it, which the reports say as "unknown", and a release (SOFTPRESENTER_RELEASE_VERSION) stops. An
+# exported folder can't tell that it was changed.
 set -eu
 cd "$(dirname "$0")/.."
 
+# A release is named only by the commit it is.
+say() {
+    case "$1" in
+    *-dirty)
+        if [ -n "${SOFTPRESENTER_RELEASE_VERSION:-}" ]; then
+            echo "error: this source has changes that aren't committed ($1), so a release can't say which commit it is" >&2
+            exit 1
+        fi
+        ;;
+    esac
+    printf '%s\n' "$1"
+}
 is_commit() { printf '%s\n' "$1" | grep -qE '^[0-9a-f]{7,40}$'; }
 
 commit=${SOFTPRESENTER_GIT_COMMIT:-}
@@ -25,18 +41,26 @@ if [ -n "$commit" ]; then
         echo "error: SOFTPRESENTER_GIT_COMMIT is \"$commit\", which isn't a commit (7 to 40 hexadecimal digits)" >&2
         exit 1
     fi
-    printf '%s\n' "$commit"
+    say "$commit"
     exit
 fi
 # What git has to say of a checkout it won't read (another user's, in a container) is left to be seen.
 if [ -e .git ] && command -v git >/dev/null; then
     commit=$(git rev-parse --verify HEAD) || commit=
+    if [ -n "$commit" ]; then
+        changed=$(git status --porcelain) || changed="git status failed"
+        if [ -n "$changed" ]; then
+            printf 'not committed:\n%s\n' "$changed" >&2
+            say "$commit-dirty"
+            exit
+        fi
+    fi
 fi
 if [ -z "$commit" ] && [ -f packaging/source-commit ]; then
     commit=$(cat packaging/source-commit)
 fi
 if is_commit "$commit"; then
-    printf '%s\n' "$commit"
+    say "$commit"
 elif [ -n "${SOFTPRESENTER_RELEASE_VERSION:-}${SOFTPRESENTER_DEV_VERSION:-}" ]; then
     echo "error: nothing here says which commit this source is: set SOFTPRESENTER_GIT_COMMIT to it, or build in a git checkout" >&2
     exit 1
