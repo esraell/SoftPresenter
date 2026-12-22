@@ -568,17 +568,22 @@ pub struct InLibrary {
     pub at: usize,
     /// The key playlists and libraries name it by.
     pub key: String,
-    /// Nobody has changed it.
+    /// Nobody has changed it, in the app or in its file.
     pub untouched: bool,
 }
 
 /// Which of a songbook's songs Remove takes out of the library, and which stay as the church's
 /// own: a song goes only when nobody has changed it, no playlist or other library names it
-/// (`used`), and it isn't open in the Edit view (`editing`).
-pub fn removal(songs: &[InLibrary], used: &HashSet<String>, editing: Option<usize>) -> (Vec<usize>, Vec<usize>) {
+/// (`used`), and it isn't being changed (`changing`: open in the Edit view, or with words typed in
+/// Edit Words waiting, `HomeState::update_waits`).
+pub fn removal(
+    songs: &[InLibrary],
+    used: &HashSet<String>,
+    changing: impl Fn(usize) -> bool,
+) -> (Vec<usize>, Vec<usize>) {
     let (mut gone, mut kept) = (Vec::new(), Vec::new());
     for song in songs {
-        if song.untouched && !used.contains(&song.key) && editing != Some(song.at) {
+        if song.untouched && !used.contains(&song.key) && !changing(song.at) {
             gone.push(song.at);
         } else {
             kept.push(song.at);
@@ -637,7 +642,9 @@ pub struct View {
     /// What went wrong last, for the window to show until the next Install.
     pub problem: Option<String>,
     /// The songbook whose Remove is asking first.
-    removing: Option<&'static str>,
+    pub removing: Option<&'static str>,
+    /// What that question says of the screens, when a song that goes is on them.
+    pub comes_off: Option<String>,
 }
 
 impl View {
@@ -779,9 +786,13 @@ pub fn window(ctx: &egui::Context, view: &mut View) {
             "freesongbooks.remove_note",
             "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
         );
+        let note = match &view.comes_off {
+            Some(comes_off) => format!("{note} {comes_off}"),
+            None => note.to_owned(),
+        };
         let remove = t("freesongbooks.remove", "Remove");
         if let Some(answer) =
-            crate::studio::alert(ctx, "remove free songbook", crate::icons::Icon::Close, &title, note, remove)
+            crate::studio::alert(ctx, "remove free songbook", crate::icons::Icon::Close, &title, &note, remove)
         {
             view.removing = None;
             if answer {
@@ -1011,6 +1022,25 @@ mod tests {
     }
 
     #[test]
+    fn the_question_before_removing_says_a_song_comes_off_the_screens() {
+        let comes_off = "One of them is on the screens now; it comes off.";
+        let asked = |view: &mut View| {
+            let ctx = egui::Context::default();
+            let mut draw = |ui: &mut egui::Ui| window(ui.ctx(), view);
+            // An area is measured on the first frame and drawn on the next.
+            crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw);
+            crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw)
+        };
+        let mut view = View { open: true, removing: Some("laudate"), ..View::default() };
+        let words = asked(&mut view);
+        assert!(words.iter().any(|(text, _)| text.contains("Remove Laudate?")), "{words:?}");
+        assert!(!words.iter().any(|(text, _)| text.contains(comes_off)), "nothing of it is up");
+        view.comes_off = Some(comes_off.to_owned());
+        let words = asked(&mut view);
+        assert!(words.iter().any(|(text, _)| text.contains(comes_off)), "{words:?}");
+    }
+
+    #[test]
     fn only_https_is_fetched_but_for_a_test_server_on_this_computer() {
         assert!(allowed("https://example.org/songbooks/pv3300.sps"));
         assert!(allowed("HTTPS://example.org/x.sps"));
@@ -1139,7 +1169,7 @@ mod tests {
             [copy(3, "a", true), copy(4, "b", false), copy(5, "c", true), copy(6, "d", true), copy(7, "e", true)];
         // "c" is in a playlist or another library; 6 is open in the Edit view; 4 was changed.
         let used: HashSet<String> = ["c".to_owned()].into();
-        let (gone, kept) = removal(&copies, &used, Some(6));
+        let (gone, kept) = removal(&copies, &used, |at| at == 6);
         assert_eq!(gone, [3, 7]);
         assert_eq!(kept, [4, 5, 6]);
     }

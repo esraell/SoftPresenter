@@ -53,6 +53,8 @@ pub struct CatalogState {
     next_look: Instant,
     /// The copies in the library are to be looked over (a pack was filed, or the app started).
     apply_pending: bool,
+    /// Copies were left for later (`Applied::waiting`): when they are looked at again.
+    apply_at: Option<Instant>,
     /// The first look over the copies has been made.
     looked_once: bool,
     /// The source's answers about how big songbooks are, for the windows (`songbooks`).
@@ -76,6 +78,7 @@ impl Default for CatalogState {
             started: now,
             next_look: now + FIRST_LOOK_AFTER,
             apply_pending: false,
+            apply_at: None,
             looked_once: false,
             sizes_tx,
             sizes_rx,
@@ -109,7 +112,7 @@ pub struct Applied {
     pub updated: usize,
     pub offered: usize,
     pub gone: usize,
-    /// Copies left for later: one open for editing.
+    /// Copies left for later: one open for editing, or with words waiting in Edit Words.
     pub waiting: usize,
 }
 
@@ -387,18 +390,17 @@ impl crate::App {
     /// Looks over the copies of catalog songs in the library against the catalog: songs nobody
     /// has touched are brought up to date, a song the church changed only gets a note that a
     /// newer version exists, and a song the source dropped gets a note and stays. Nothing is done
-    /// while anything is on screen (`None`), and a copy open for editing is left for later.
+    /// while anything is on screen (`None`), and a copy open for editing, or with words waiting in Edit
+    /// Words, is left for later.
     pub(crate) fn catalog_apply(&mut self) -> Option<Applied> {
         if self.show.anything_live() {
             return None;
         }
         let engine = self.catalog.catalog.clone()?;
         let plan = engine.plan(self.catalog_copies());
-        let editing =
-            self.running.as_ref().and_then(|r| r.home_state.editing.as_ref().map(|draft| draft.at.presentation));
         let mut done = Applied::default();
         for (at, verdict) in plan {
-            if editing == Some(at) {
+            if self.running.as_ref().is_some_and(|r| r.home_state.update_waits(at)) {
                 done.waiting += 1;
                 continue;
             }
@@ -632,6 +634,10 @@ impl crate::App {
             if done.installed {
                 self.catalog.apply_pending = true;
             }
+            // Something new, or asked for by a person: what waits is looked at now.
+            if done.installed || !done.auto {
+                self.catalog.apply_at = None;
+            }
             crate::applog::event("catalog", done.result.as_ref().unwrap_or_else(|problem| problem));
             if let Some(job) = done.job
                 && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
@@ -655,12 +661,16 @@ impl crate::App {
             self.catalog.looked_once = true;
             self.catalog.apply_pending = true;
         }
-        if self.catalog.apply_pending {
+        if let Some(at) = self.catalog.apply_at.filter(|at| *at > Instant::now()) {
+            soon(at);
+        } else if self.catalog.apply_pending {
+            self.catalog.apply_at = None;
             match self.catalog_apply() {
                 None => soon(busy_at),
                 Some(done) => {
                     self.catalog.apply_pending = done.waiting > 0;
                     if done.waiting > 0 {
+                        self.catalog.apply_at = Some(busy_at);
                         soon(busy_at);
                     }
                     self.say_catalog_applied(&done);

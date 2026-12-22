@@ -7,6 +7,8 @@
   "dialogs.delete_songs.note": "Презентації, створені в SoftPresenter, підуть до Смітника. Відкриті з іншого місця лишаться там, де вони є на вашому Mac.",
   "dialogs.delete_song.live": "Вона зараз на екранах; її буде прибрано.",
   "dialogs.delete_songs.live": "Одна з них зараз на екранах; її буде прибрано.",
+  "dialogs.delete_song.announced": "Вона зараз відтворюється на шарі оголошень; показ там зупиниться.",
+  "dialogs.delete_songs.announced": "Одна з них зараз відтворюється на шарі оголошень; показ там зупиниться.",
   "dialogs.delete_song.playlist": "Її також буде прибрано зі списку {playlist}.",
   "dialogs.delete_song.playlists": ["Її також буде прибрано з {n} списку.", "Її також буде прибрано з {n} списків.", "Її також буде прибрано з {n} списків."],
   "dialogs.delete_songs.playlist": "Їх також буде прибрано зі списку {playlist}.",

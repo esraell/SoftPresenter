@@ -1,0 +1,25 @@
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Say what you are trying to do and what happens now. A screenshot helps. Leave out names and other private details, because this page is public.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your computer
+      options:
+        - Mac
+        - Windows
+        - Linux
+        - It isn't about one computer
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SoftPresenter version
+      description: It is in Settings › About.
+      placeholder: 1.0.0

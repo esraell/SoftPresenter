@@ -9,6 +9,7 @@
 //! Who can use it: programs running as the same user, who could change the app's files anyway.
 //! Nothing listens on the network, so no web page or other computer can reach it.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -65,6 +66,21 @@ const MAX_REQUEST: u64 = 64 * 1024;
 /// or a camera moves to a thread of its own and stops counting here: those have their own
 /// limits.)
 const MOST_CONNECTIONS: usize = 16;
+
+/// How long a caller has to send its whole request.
+const REQUEST_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a refused connection is kept for its caller's request to come in (see [`Refusals`]):
+/// `sp` sends its own as soon as it has connected.
+const REFUSED_WITHIN: Duration = Duration::from_secs(2);
+
+/// The most refused connections kept at once; and as many again may be on their way to the
+/// thread that keeps them. Few, as each is an open file of the app's, and macOS gives a program
+/// 256 unless it asks for more.
+const MOST_REFUSED: usize = 16;
+
+/// How often the refused connections in hand are read.
+const REFUSED_LOOK_EVERY: Duration = Duration::from_millis(5);
 
 /// The reply when the app doesn't answer in time, or too many connections are open at once.
 const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
@@ -308,6 +324,11 @@ pub(crate) fn listen_at(
         return Err(problem);
     }
     let deliver: Deliver = std::sync::Arc::new(deliver);
+    // One thread for every caller refused, however many: the accepting thread never waits for
+    // it, nor for a caller. If it can't be started, `refused` takes nothing, and a caller refused
+    // is closed at once; every other command is still answered.
+    let (refused, to_refuse) = std::sync::mpsc::sync_channel(MOST_REFUSED);
+    let _ = std::thread::Builder::new().name("control-refused".to_owned()).spawn(move || see_refused_off(&to_refuse));
     std::thread::Builder::new()
         .name("control".to_owned())
         .spawn(move || {
@@ -316,8 +337,13 @@ pub(crate) fn listen_at(
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let Some(leaving) = Leaving::take(&active, MOST_CONNECTIONS) else {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
-                    write_reply_now(&stream, Reply::failed(NO_ANSWER));
+                    // Written at once, as the reply is far smaller than what a new connection
+                    // holds for its caller. With no room to keep the connection it is closed.
+                    if stream.set_nonblocking(true).is_ok() {
+                        write_reply_now(&stream, Reply::failed(NO_ANSWER));
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        let _ = refused.try_send(stream);
+                    }
                     continue;
                 };
                 let deliver = deliver.clone();
@@ -330,6 +356,89 @@ pub(crate) fn listen_at(
         })
         .map_err(|e| format!("Could not start listening for commands: {e}"))?;
     Ok(Listening { path })
+}
+
+/// Refused connections, their refusal written, each kept until its caller's request has come in.
+/// Windows drops a connection closed with words in it unread, or sent words after it closed, and
+/// the refusal with it: the caller read "forcibly closed by the remote host" and not that the
+/// app was busy.
+///
+/// What a caller can take up is bounded: [`REFUSED_WITHIN`] of time, [`MAX_REQUEST`] of bytes,
+/// and [`MOST_REFUSED`] places, where one more takes the place of the one kept longest (a caller
+/// that means to ask has long since asked). No read here waits.
+#[derive(Default)]
+struct Refusals {
+    kept: VecDeque<Refused>,
+}
+
+struct Refused {
+    stream: UnixStream,
+    until: Instant,
+    /// How many more bytes are read from it.
+    left: usize,
+}
+
+impl Refusals {
+    fn keep(&mut self, stream: UnixStream, now: Instant) {
+        let mut refused = Refused { stream, until: now + REFUSED_WITHIN, left: MAX_REQUEST as usize };
+        if refused.still_to_come(now) {
+            if self.kept.len() >= MOST_REFUSED {
+                self.kept.pop_front();
+            }
+            self.kept.push_back(refused);
+        }
+    }
+
+    /// Reads what has come in, and closes the connections that are done with.
+    fn look(&mut self, now: Instant) {
+        self.kept.retain_mut(|refused| refused.still_to_come(now));
+    }
+}
+
+impl Refused {
+    /// Reads what has come in and lets it go. False once the connection may be closed: its
+    /// request is in, its caller is gone, or its time or bytes are used up.
+    fn still_to_come(&mut self, now: Instant) -> bool {
+        let mut read = [0; 4096];
+        // A few reads at a time, so one caller with much to say doesn't hold up the others.
+        for _ in 0..4 {
+            let most = self.left.min(read.len());
+            match self.stream.read(&mut read[..most]) {
+                Ok(0) => return false,
+                Ok(count) if read[..count].contains(&b'\n') => return false,
+                Ok(count) => self.left -= count,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        self.left > 0 && now < self.until
+    }
+}
+
+/// Keeps the refused connections handed over until each may be closed. It sleeps while there
+/// are none.
+fn see_refused_off(refused: &std::sync::mpsc::Receiver<UnixStream>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut kept = Refusals::default();
+    let mut look_at = Instant::now();
+    loop {
+        let next = if kept.kept.is_empty() {
+            refused.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            refused.recv_timeout(look_at.saturating_duration_since(Instant::now()))
+        };
+        let now = Instant::now();
+        match next {
+            Ok(stream) => kept.keep(stream, now),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if now >= look_at {
+            kept.look(now);
+            look_at = now + REFUSED_LOOK_EVERY;
+        }
+    }
 }
 
 /// What hands a request to the app's main thread; shared with the threads that wait for a
@@ -412,14 +521,33 @@ fn shows_media(args: &[String]) -> bool {
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
 }
 
+/// Reads a connection until a moment, however slowly its words come: a limit on each read alone
+/// would let a caller that sends a byte now and then keep its place.
+struct ReadUntil<'a> {
+    stream: &'a UnixStream,
+    until: Instant,
+}
+
+impl Read for ReadUntil<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        // (Windows counts in milliseconds, and takes none for no limit.)
+        if left < Duration::from_millis(1) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let _ = self.stream.set_read_timeout(Some(left));
+        self.stream.read(into)
+    }
+}
+
 /// Reads one request from a connection, hands it to the app and writes back its reply. A wait
 /// for a change, a track or a camera is answered on its own thread, so other commands go on.
 fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     let taken = std::time::Instant::now();
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
-    let read = BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line);
+    let request = ReadUntil { stream: &stream, until: taken + REQUEST_WITHIN };
+    let read = BufReader::new(request.take(MAX_REQUEST)).read_line(&mut line);
     // When the request was read, and its words as the log may show them, for the timing a tester
     // may ask for (`cli_timing`); nothing is kept for it otherwise.
     let mut timing = crate::cli_timing::asked().is_some().then(|| Timing {
@@ -513,6 +641,13 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     };
     write_reply(&stream, reply);
     say_timing(timing, turn);
+    if too_long {
+        // As for a caller refused ([`Refusals`]): what is left of its request is read, up to as
+        // much again, or Windows would drop the reply.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let rest = ReadUntil { stream: &stream, until: Instant::now() + REFUSED_WITHIN };
+        let _ = std::io::copy(&mut rest.take(MAX_REQUEST), &mut std::io::sink());
+    }
     // Closed before the reply stops counting as unwritten: all of it is the other end's then.
     drop(stream);
     drop(unwritten);
@@ -2287,7 +2422,7 @@ impl crate::App {
                 }
                 let aim = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
                 let said = match word.as_str() {
-                    "next" => self.step_aimed(true, aim),
+                    "next" => self.step_aimed(true, aim)?,
                     "first" => {
                         self.apply(vec![Command::First]);
                         None
@@ -2296,7 +2431,7 @@ impl crate::App {
                         self.apply(vec![Command::Last]);
                         None
                     }
-                    _ => self.step_aimed(false, aim),
+                    _ => self.step_aimed(false, aim)?,
                 };
                 // Staying at an end is marked in the data, so a page can leave it unsaid as the
                 // window does.
@@ -2524,9 +2659,12 @@ impl crate::App {
         let at = self.find_song_as_is(&typed)?;
         let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
         if now {
-            let title = self.reload_song(at)?;
+            let (title, kept) = self.reload_song(at)?;
             crate::applog::event("outside", &format!("read {title} again (sp song reload --now)"));
-            return Ok(Reply::done(format!("Read {title} again from its file.")));
+            let kept = kept.map_or_else(String::new, |file| {
+                format!(" SoftPresenter's version, with a change that wasn't in the file, is in Not saved/{file}.")
+            });
+            return Ok(Reply::done(format!("Read {title} again from its file.{kept}")));
         }
         if self.freshen(at, false) {
             return Ok(Reply::done(format!("Read {title} again from its file.")));
@@ -3302,7 +3440,7 @@ impl crate::App {
                 self.with_state(|state| state.show_from_item(Some(item)));
                 self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: number - 1 })]);
             }
-            _ => self.start_item_as(item, false, false),
+            _ => self.start_item_as(item, false, false)?,
         }
         Ok(Reply::done(self.live_words()))
     }
@@ -4229,7 +4367,7 @@ impl crate::App {
                 if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
-                self.play_media_playlist(lists[at].0);
+                self.play_media_playlist(lists[at].0)?;
                 Ok(Reply::done(format!("Playing the media playlist {}.", names[at])))
             }
             Some("stop") => {
@@ -4729,11 +4867,12 @@ impl crate::App {
                         &[("title", &title)],
                     );
                     // As the window's question says it.
-                    let playlists = self.running.as_ref().and_then(|running| {
-                        crate::removed::out_of_playlists(&self.show, &running.home_state, &[at])
-                    });
-                    if let Some(playlists) = playlists {
-                        refusal = format!("{refusal} {playlists}");
+                    if let Some(state) = self.running.as_ref().map(|running| &running.home_state) {
+                        let on_screen = crate::removed::off_the_screens(&self.show, state, &[at]);
+                        let playlists = crate::removed::out_of_playlists(&self.show, state, &[at]);
+                        for said in on_screen.into_iter().chain(playlists) {
+                            refusal = format!("{refusal} {said}");
+                        }
                     }
                     return Err(refusal);
                 }
@@ -4924,12 +5063,16 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(|removed| {
+            return done.map(|(removed, stayed)| {
                 let text = with_language(language, || {
+                    let mut change = removed.said(!redo);
+                    if !stayed.is_empty() {
+                        change = format!("{change} {}", crate::removed::stayed_words(&stayed));
+                    }
                     tf(
                         "control.undo.original_change",
                         "{change} The original change was made {by}.",
-                        &[("change", &removed.said(!redo)), ("by", &by)],
+                        &[("change", &change), ("by", &by)],
                     )
                 });
                 Reply::with(text, serde_json::json!({"by": by}))
@@ -6639,8 +6782,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// A caller has so long for its whole request, however it sends it: one that sends a byte now
+    /// and then doesn't keep its place.
+    #[test]
+    fn a_request_that_trickles_in_is_not_waited_for() {
+        let (mut caller, stream) = UnixStream::pair().expect("a pair");
+        let trickle = std::thread::spawn(move || {
+            // Until the other end is closed, or for long enough that the test fails.
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(10) && caller.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let began = Instant::now();
+        let request = ReadUntil { stream: &stream, until: began + Duration::from_millis(300) };
+        let mut line = String::new();
+        assert!(BufReader::new(request.take(MAX_REQUEST)).read_line(&mut line).is_err());
+        assert!(began.elapsed() >= Duration::from_millis(250), "gave up after {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(5), "waited {:?}", began.elapsed());
+        drop(stream);
+        trickle.join().expect("the caller");
+    }
+
+    /// A request longer than is read is told so, though it was all sent before the reply is read.
+    #[test]
+    fn a_request_too_long_is_told_so() {
+        let folder = socket_folder("too-long");
+        let path = folder.join("c.sock");
+        let _listening = echo_at(&path).expect("listening");
+        for _ in 0..5 {
+            let mut caller = UnixStream::connect(&path).expect("connected");
+            caller.set_read_timeout(Some(Duration::from_secs(5))).expect("reply timeout");
+            let mut request = "x".repeat(MAX_REQUEST as usize * 3 / 2);
+            request.push('\n');
+            caller.write_all(request.as_bytes()).expect("the request is taken");
+            std::thread::sleep(Duration::from_millis(50));
+            let refused = read_socket_reply(caller);
+            assert_eq!((refused.ok, refused.text.as_str()), (false, "A command may be at most 64 KB."));
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The tests below open many connections, both ends of them in this one program, and macOS
+    /// gives a program 256 files: they take turns.
+    fn many_connections() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn a_full_control_socket_answers_without_waiting() {
+        let _turn = many_connections();
         let folder = socket_folder("full");
         let path = folder.join("c.sock");
         let listening = echo_at(&path).expect("listening");
@@ -6661,5 +6853,161 @@ mod tests {
         drop(silent);
         drop(listening);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A caller refused reads the refusal whether its request came before the refusal was
+    /// written or after, and however long the request: on Windows a connection closed with the
+    /// request unread is reset, and the refusal lost.
+    #[test]
+    fn a_refused_caller_reads_the_refusal_whenever_its_request_comes() {
+        let _turn = many_connections();
+        let folder = socket_folder("refused");
+        let path = folder.join("c.sock");
+        let _listening = echo_at(&path).expect("listening");
+        let _silent: Vec<_> = (0..MOST_CONNECTIONS).map(|_| UnixStream::connect(&path).expect("connected")).collect();
+        let long = "x".repeat(MAX_REQUEST as usize - 200);
+        for wait in [0, 50, 0, 50] {
+            for words in ["status", &long] {
+                let mut caller = UnixStream::connect(&path).expect("connected");
+                caller.set_read_timeout(Some(Duration::from_secs(5))).expect("reply timeout");
+                caller.set_write_timeout(Some(Duration::from_secs(5))).expect("request timeout");
+                std::thread::sleep(Duration::from_millis(wait));
+                let request = Request { v: PROTOCOL, args: names(&[words]), mcp: None };
+                let mut request = serde_json::to_string(&request).expect("a request");
+                request.push('\n');
+                caller.write_all(request.as_bytes()).expect("the request is taken");
+                // The refusal is there still, however late it is read.
+                std::thread::sleep(Duration::from_millis(wait));
+                let refused = read_socket_reply(caller);
+                assert!(!refused.ok, "{}", refused.text);
+                assert_eq!(refused.text, NO_ANSWER);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Every place taken, and fifty more callers that say nothing: more than are kept and on
+    /// their way at once. A caller that asks meanwhile is refused, and told so, and is answered
+    /// once a place is free, while every silent caller stays.
+    #[test]
+    fn fifty_silent_callers_hold_up_nobody() {
+        const SILENT: usize = 50;
+        const { assert!(SILENT > 2 * MOST_REFUSED) };
+        let _turn = many_connections();
+        let folder = socket_folder("fifty");
+        let path = folder.join("c.sock");
+        // `hold` is not answered until its place in `held` is let go (or its 15 seconds are up).
+        let held: Arc<std::sync::Mutex<Vec<Incoming>>> = Arc::default();
+        let holds = held.clone();
+        let _listening = listen_at(path.clone(), move |incoming: Incoming| {
+            if incoming.request.args == ["hold"] {
+                holds.lock().expect("held").push(incoming);
+            } else {
+                let _ = incoming.reply.send(Reply::done("heard"));
+            }
+        })
+        .expect("listening");
+        let _holding: Vec<_> = (0..MOST_CONNECTIONS).map(|_| request_at(&path, &["hold"])).collect();
+        let began = Instant::now();
+        while held.lock().expect("held").len() < MOST_CONNECTIONS {
+            assert!(began.elapsed() < Duration::from_secs(10), "every place is taken");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let silent: Vec<_> = (0..SILENT).map(|_| UnixStream::connect(&path).expect("connected")).collect();
+        // Far less than waiting for the silent ones in turn would take.
+        let ask = || send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(5)));
+        for _ in 0..5 {
+            let refused = ask().expect("refused, and told so");
+            assert_eq!((refused.ok, refused.text.as_str()), (false, NO_ANSWER));
+        }
+        for caller in &silent {
+            // (macOS refuses this for a connection closed at the other end, which never waits.)
+            let _ = caller.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            BufReader::new(caller).read_line(&mut line).expect("refused, and told so");
+            let refused: Reply = serde_json::from_str(line.trim()).expect("a busy reply");
+            assert_eq!((refused.ok, refused.text.as_str()), (false, NO_ANSWER));
+        }
+        // One of the sixteen is let go: its place is the next caller's.
+        drop(held.lock().expect("held").pop());
+        let freed = Instant::now();
+        let answered = loop {
+            let reply = ask().expect("a reply");
+            if reply.ok || freed.elapsed() > Duration::from_secs(5) {
+                break reply;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(answered.text, "heard");
+        drop(silent);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// What refused callers can take up has an end: so many kept, for so long, and so many bytes
+    /// read from each.
+    #[test]
+    fn refused_connections_are_kept_within_bounds() {
+        let _turn = many_connections();
+        let now = Instant::now();
+        let refused = |kept: &mut Refusals| {
+            let (caller, stream) = UnixStream::pair().expect("a pair");
+            stream.set_nonblocking(true).expect("nonblocking");
+            caller.set_nonblocking(true).expect("nonblocking");
+            kept.keep(stream, now);
+            caller
+        };
+        let closed = |caller: &mut UnixStream| matches!(caller.read(&mut [0; 8]), Ok(0));
+        // What one end does may take a moment to show at the other.
+        let soon = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        // More than there is room for, saying nothing: the latest are kept, the ones kept longest
+        // closed.
+        const MANY: usize = 2 * MOST_REFUSED;
+        let mut kept = Refusals::default();
+        let mut silent: Vec<_> = (0..MANY).map(|_| refused(&mut kept)).collect();
+        assert_eq!(kept.kept.len(), MOST_REFUSED);
+        kept.look(now);
+        assert_eq!(kept.kept.len(), MOST_REFUSED, "still in time");
+        let (first, latest) = silent.split_at_mut(MANY - MOST_REFUSED);
+        soon("the ones kept longest are closed", &mut || first.iter_mut().all(closed));
+        assert!(!latest.iter_mut().any(closed), "the latest are kept");
+        // They stay, saying nothing, and are closed all the same once their time is up.
+        kept.look(now + REFUSED_WITHIN);
+        assert!(kept.kept.is_empty());
+
+        // One whose request is in, or that has left, is let go at once.
+        let mut asking = refused(&mut kept);
+        asking.write_all(b"{\"v\": 2").expect("sent");
+        std::thread::sleep(Duration::from_millis(20));
+        kept.look(now);
+        assert_eq!(kept.kept.len(), 1, "half a request");
+        asking.write_all(b"}\n").expect("sent");
+        let mut let_go = || {
+            kept.look(now);
+            kept.kept.is_empty()
+        };
+        soon("the whole of it is in", &mut let_go);
+        drop(refused(&mut kept));
+        let mut let_go = || {
+            kept.look(now);
+            kept.kept.is_empty()
+        };
+        soon("its caller left", &mut let_go);
+
+        // One that sends without end is read no further than the longest request.
+        let mut endless = refused(&mut kept);
+        let mut sent = 0;
+        soon("closed however much more is sent", &mut || {
+            sent += endless.write(&[b'x'; 1024]).unwrap_or(0);
+            kept.look(now);
+            kept.kept.is_empty()
+        });
+        assert!(sent >= MAX_REQUEST as usize, "closed after {sent} bytes");
     }
 }

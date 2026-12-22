@@ -33,6 +33,13 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  await run('The sample’s other answers', async () => {
+    const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
+    ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);
+    const r = await remoteSend(['bible', 'text', 'Johannes 3,16-18'], true), d = r.data || {};
+    ok('a passage looked up comes verse by verse, in both translations', r.ok && d.passage === 'Johannes 3,16-18' && (d.bibles || []).join() === 'syn,kjv' && (d.slides || []).length === 3 && d.slides[0].group === 'От Иоанна 3:16' && /For God so loved/.test(d.slides[0].words));
+    ok('one the sample doesn’t have is refused', !(await remoteSend(['bible', 'text', 'John 99'], true)).ok);
+  });
   await run('Running the show', async () => {
     let i = REMOTE.sent.length; key('ArrowRight');
     ok('Next goes to the app, aimed at this page’s open item', sentSince(i).includes(`next ${aimText(null, REMOTE.parts.playlist.rev)}`));
@@ -52,13 +59,28 @@
       m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy; }
     i = REMOTE.sent.length; click('clear:all');
     ok('Clear All', sentSince(i).includes('clear all'));
-    i = REMOTE.sent.length; click('out:audience');
+    i = REMOTE.sent.length; click('out:audience'); if (!q('#sheet').hidden) click([...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')].find(b => /Switch Off/.test(b.textContent)));      // on a phone it asks first
     ok('the audience switch', sentSince(i).includes('audience off'));
     i = REMOTE.sent.length; click('tab:Messages'); click(`message:${DOC.messages[0].id}`);
     ok('a message showing is hidden by name', sentSince(i).includes('message hide'));
     i = REMOTE.sent.length; click('tab:Timers'); click(`timer:run,${DOC.timers[0].id}`);
     ok('a running timer is stopped by name', sentSince(i).includes('timer stop Countdown'));
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
+  });
+  await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const bar = q('#mobilebar');
+    ok('the bar under the tabs holds Prev and Next, and no Clear All a thumb could hit instead', !!bar.querySelector('[data-a="step:-1"]') && !!bar.querySelector('[data-a="step:1"]') && !bar.querySelector('[data-a="clear:all"]'));
+    click('phTab:live'); await wait(60);
+    const k = all('[data-a="clear:all"]').find(seen);
+    ok('the Screen tab shows Clear All first, above the keys that clear one layer', !!k && !!k.closest('#phLive, .layers') && (!k.closest('#phLive') || q('#phLive').firstElementChild === k));
+    if (k) {
+      const i = REMOTE.sent.length; click(k);
+      ok('and a tap on it clears everything', sentSince(i).includes('clear all'));
+      renderRight(); ok('drawn once: the key under the finger stays the same key when the column is drawn again', k.isConnected && k === all('[data-a="clear:all"]').find(seen));
+    }
+    click('phTab:remote'); await wait(30);
   });
   await run('Every way in, and the server’s limits', async () => {
     const back = async () => { await wait(40); return state.mode === 'show' && !!q('#slides .grid'); };
@@ -150,6 +172,24 @@
       const lbl = [...box.querySelectorAll('.grid .slide .lbl')].find(e => /play them round/.test(e.textContent));
       ok('a media playlist’s key says tap to play them round, put in the app’s language', !!lbl && /tap to play them round/.test(lbl.textContent) && lbl.classList.contains('say')); }
     click('phTab:remote'); await wait();
+  });
+  await run('The phone: Audience and Stage ask before they switch the screens off', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const sent = i => sentSince(i).filter(x => /^(audience|stage) /.test(x)), open = () => !q('#sheet').hidden;
+    const keys = () => [...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')], key = w => keys().find(b => b.textContent.trim() === w);
+    const was = { audience: state.audience, stage: state.stage }; state.audience = true; state.stage = true; render(); await wait();
+    let i = REMOTE.sent.length; click('out:audience');
+    ok('a tap on Audience sends nothing yet, and asks', sent(i).length === 0 && open() && /audience screens off/i.test(q('#sheet').textContent));
+    { const k = keys(), next = q('.mobilebar [data-a="step:1"]'), r = b => b.getBoundingClientRect(), last = k[k.length - 1];
+      ok('Cancel, not Switch Off, is the key on the right, where Next is', last && last.textContent.trim() === 'Cancel' && !!key('Switch Off') && (!next || r(key('Switch Off')).right <= r(next).left + 1 || r(key('Switch Off')).bottom <= r(next).top + 1 || r(key('Switch Off')).top >= r(next).bottom - 1));
+      ok('and Switch Off stays in the left half, clear of a Next as wide as half the bar', r(key('Switch Off')).right <= innerWidth / 2); }
+    click(key('Cancel')); ok('Cancel leaves them as they are', sent(i).length === 0 && !open());
+    click('out:stage'); ok('Stage asks too', sent(i).length === 0 && open() && /stage screens off/i.test(q('#sheet').textContent));
+    state.stage = false; render(); await wait();      // meanwhile someone switches them at the computer
+    click(key('Switch Off')); ok('Switch Off always switches off, whatever happened meanwhile', sent(i).join('|') === 'stage off' && !open());
+    i = REMOTE.sent.length; state.audience = false; render(); await wait(); click('out:audience');
+    ok('switching them on again is one tap, with no question', sent(i).join('|') === 'audience on' && !open());
+    state.audience = was.audience; state.stage = was.stage; render(); await wait();
   });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
@@ -442,6 +482,16 @@
     ok('and one that reconnects after the show moved on opens what is on screen now', state.openItem === kid(7));
 
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
+  });
+  await run('The phone: long words fit their keys in every language', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    // a name is cut when its words run past the key it is on (German, Spanish, Russian and Ukrainian are longer than English)
+    const cut = () => all('#phLive .layer .nm, #phLive .ph-open .nm, .ph-nav button').filter(e => e.getClientRects().length).filter(e => {
+      const b = (e.closest('button') || e).getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect();
+      return t.width > 0 && (t.right > b.right + 1 || t.left < b.left - 1 || e.scrollWidth > e.clientWidth + 1); }).map(e => e.textContent.trim());
+    click('phTab:live'); await wait(60);
+    for (const l of ['de', 'es', 'ru', 'uk']) { UI.set(l); await wait(60); const bad = cut(); ok(`in ${l}, every name on the Screen tab and in the tabs is whole` + (bad.length ? ` (cut: ${bad.join(', ')})` : ''), !bad.length); }
+    UI.set('en'); await wait(30); click('phTab:remote'); await wait(30);
   });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)

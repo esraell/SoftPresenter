@@ -913,12 +913,7 @@ impl crate::App {
         let typed = crate::testing_aids::var("SOFTPRESENTER_WORDS_TYPED");
         self.with_state(|state| {
             // Words being typed for another song are left first (`leave_words`), and words left
-            // for this one come back; the song's own words take the place of those being typed
-            // for this one.
-            if state.reflow.as_ref().is_some_and(|(open, _)| *open == at) {
-                state.reflow = None;
-                state.reflow_from = None;
-            }
+            // for this one come back; words being typed for this one stay.
             state.open_words(at, || text);
             if let (Some(typed), Some((_, words))) = (typed, state.reflow.as_mut()) {
                 words.push_str(&typed);
