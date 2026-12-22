@@ -7622,7 +7622,13 @@ impl App {
     pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Result<Option<running::Said>, String> {
         let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
         match decided {
-            running::Do::Show(command) => self.apply(vec![command]),
+            running::Do::Show(command) => {
+                self.apply(vec![command]);
+                // A page's step within a song or passage leads too, as its tap on a slide does.
+                if aim.is_some() {
+                    self.live_slide_leads();
+                }
+            }
             running::Do::Start { item, last } => {
                 let stops = self.playlist_stops().0;
                 let beside = aim.is_none() && self.goes_on_beside_the_window(&stops);
@@ -7664,6 +7670,15 @@ impl App {
             running::Do::Stay(end) => return Ok(Some(running::Said { words: end.words(), at_end: true })),
         }
         Ok(None)
+    }
+
+    /// A command moved the slide on screen: Next at the computer goes on from it, whatever item was
+    /// opened there before (`HomeState::show_by_command`).
+    pub(crate) fn live_slide_leads(&mut self) {
+        let Some(live) = self.show.live() else { return };
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.show_by_command(live.presentation);
+        }
     }
 
     /// What Next (`forward`) or Previous would do now, as `step_aimed` (with `aim`, for a remote

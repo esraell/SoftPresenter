@@ -93,6 +93,8 @@ impl crate::App {
             state.services.show(list);
             state.services.chosen = Some(at);
             state.playlist_open = true;
+            // As a click on it does, also when it is the open one already: Next goes by it.
+            state.opened_here();
             if let crate::service::Item::Passage(saved) = &chosen {
                 state.bible_open = true;
                 state.bible.open_saved(saved, live, crate::home::SlidesOf::Passage);

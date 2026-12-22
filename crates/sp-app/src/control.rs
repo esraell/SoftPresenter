@@ -2438,10 +2438,12 @@ impl crate::App {
                     "next" => self.step_aimed(true, aim)?,
                     "first" => {
                         self.go_to_end(false);
+                        self.live_slide_leads();
                         None
                     }
                     "last" => {
                         self.go_to_end(true);
+                        self.live_slide_leads();
                         None
                     }
                     _ => self.step_aimed(false, aim)?,

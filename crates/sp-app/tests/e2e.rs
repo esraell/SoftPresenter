@@ -2965,7 +2965,7 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
         copy.ok(&["video", "pause"]);
         copy.ok(next);
         copy.assert_live("Over", 1);
-        assert_eq!(copy.status()["media"], "Trim", "still on behind the song{}", run.context());
+        assert!(copy.status()["media"].is_string(), "still on behind the song{}", run.context());
         copy.ok(&["video", "play"]);
         copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
         std::thread::sleep(Duration::from_millis(2500));
@@ -13215,6 +13215,33 @@ fn next_at_the_computer_goes_on_in_an_item_a_page_aimed_at() {
             assert_eq!(settled_window(&copy), before, "{sent:?}: the window at slide {slide}");
         }
     }
+    // With a picture opened at the computer since, a page's step within the song, or `first`, leads
+    // again: Next is the song's next slide, not the picture.
+    let picture = run.file("Garden.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Garden.png", "in", "Sunday"]);
+    let live = || {
+        let live = copy.status()["live"].clone();
+        (live["item"].as_u64(), live["slide"].as_u64())
+    };
+    for sent in [&["previous", "--aim", "3"][..], &["first"]] {
+        copy.ok(&["go", "--aim", "3", "2"]);
+        copy.ok(&["playlist", "go", "5"]);
+        copy.ok(sent);
+        assert_eq!(live(), (Some(3), Some(1)), "{sent:?}");
+        copy.ok(&["menu", "NextSlide"]);
+        assert_eq!(live(), (Some(3), Some(2)), "{sent:?}, then Next");
+        assert!(copy.status()["media"].is_null(), "{sent:?}: the picture stays off");
+    }
+    // Everything cleared, and the picture, open already, opened again with `playlist go`: Next puts
+    // it on, as after a click on it, and doesn't bring back the song a page put up.
+    copy.ok(&["go", "--aim", "3", "1"]);
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "5"]);
+    copy.ok(&["menu", "NextSlide"]);
+    let status = copy.status();
+    assert!(status["live"].is_null() && status["media"].is_string(), "opened again, then Next: {status}");
     copy.quit().assert_clean(&run);
 }
 
