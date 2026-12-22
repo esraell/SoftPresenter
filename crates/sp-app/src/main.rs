@@ -9248,7 +9248,7 @@ impl App {
     }
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
-    /// at quit (`HomeState::words_to_keep`). Words left there for a song whose words were
+    /// at quit (`HomeState::words_to_keep`). Words typed over a song whose words were
     /// changed some other way since would undo that: they are given back, to go in a copy beside
     /// it instead (`keep_words_in_a_copy`).
     fn keep_words(&mut self, words: home::WordsLeft) -> Option<home::WordsLeft> {
@@ -9265,11 +9265,14 @@ impl App {
 
     /// Puts words typed in Edit Words in a copy of their song, beside it as Duplicate puts one and
     /// named as Duplicate names it; the song stays as it is. No copy is made of words that are
-    /// the song's own now. The copy is the operator's: a song from TimelyChurch or the catalog
-    /// has one with no mark of where it came from, so no update or song use takes it for theirs.
+    /// the song's own now, nor of those Edit Words opened with (with blank lines typed, say). The
+    /// copy is the operator's: a song from TimelyChurch or the catalog has one with no mark of
+    /// where it came from, so no update or song use takes it for theirs.
     fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) {
         let Some(song) = self.show.presentations().get(words.song) else { return };
-        if sp_model::to_song_text(&song.reflowed(&words.typed)) == sp_model::to_song_text(song) {
+        let made = |words: &str| sp_model::to_song_text(&song.reflowed(words));
+        let typed = made(&words.typed);
+        if typed == sp_model::to_song_text(song) || words.from.as_deref().is_some_and(|from| made(from) == typed) {
             return;
         }
         let state = self.running.as_mut().map(|running| &mut running.home_state);
@@ -9285,7 +9288,7 @@ impl App {
         applog::event(
             "words",
             &format!(
-                "words typed in Edit Words and left there are in the song {title}, a copy: \
+                "words typed in Edit Words and never finished are in the song {title}, a copy: \
                  their song's own words were changed since"
             ),
         );
@@ -10084,21 +10087,18 @@ impl App {
             return false;
         }
         let Some(Some(path)) = self.sources.get(index) else { return false };
-        let now = self.stamps.check(&load::song_file_for(path));
+        let file = load::song_file_for(path);
+        let now = self.stamps.check(&file);
         if now == outside::Now::Same {
             return false;
         }
         let waiting = outside::Waiting::Song(index);
-        if now == outside::Now::Gone
-            || self.song_in_use(index, !opening_editor)
-            || self.unsaved.contains(&index)
-            || self.held_songs.contains(&index)
-        {
+        if now == outside::Now::Gone || self.song_in_use(index, !opening_editor) || self.holds_changes(index, &file) {
             self.wait_on(waiting);
             return false;
         }
         match self.reload_song(index) {
-            Ok(title) => {
+            Ok((title, _)) => {
                 applog::event("outside", &format!("read {title} again: its file changed outside SoftPresenter"));
                 true
             }
@@ -10112,11 +10112,17 @@ impl App {
         }
     }
 
+    /// Whether a song has a change that isn't in its file: not saved yet, held as the file changed
+    /// outside the app, or one whose save failed.
+    fn holds_changes(&self, index: usize, file: &std::path::Path) -> bool {
+        self.unsaved.contains(&index) || self.held_songs.contains(&index) || self.retries.waits(file)
+    }
+
     /// Takes a song's file's version in place of the app's: its undo history goes, and the editor
     /// on it starts again from the file. A change not saved yet is saved first, so it is in the
-    /// file read; only over a file changed outside the app is it not, and goes (the person chose
-    /// the file's version). Returns its title.
-    fn reload_song(&mut self, index: usize) -> Result<String, String> {
+    /// file read. One that can't be, as the file changed outside the app, goes in the library's
+    /// "Not saved" folder. Returns its title, and the name of the file there.
+    fn reload_song(&mut self, index: usize) -> Result<(String, Option<String>), String> {
         let title = self.show.presentations().get(index).map(|song| song.title.clone()).unwrap_or_default();
         let path = self.sources.get(index).cloned().flatten().ok_or_else(|| {
             crate::i18n::tf("notices.reload.no_file", "{title} has no file to read.", &[("title", &title)])
@@ -10131,14 +10137,16 @@ impl App {
         // the song isn't read again, unless its file changed outside the app.
         self.writer.flush(&target);
         self.finish_saves();
-        if self.retries.waits(&target) && self.stamps.check(&target) == outside::Now::Same {
-            return Err(crate::i18n::tf(
+        let not_saved = || {
+            crate::i18n::tf(
                 "notices.reload.not_saved",
                 "{title} has a change that couldn't be saved yet, so it wasn't read again.",
                 &[("title", &title)],
-            ));
+            )
+        };
+        if self.retries.waits(&target) && self.stamps.check(&target) == outside::Now::Same {
+            return Err(not_saved());
         }
-        self.retries.done(&target);
         if !target.is_file() {
             return Err(crate::i18n::tf(
                 "notices.reload.file_gone",
@@ -10155,8 +10163,25 @@ impl App {
                 &[("title", &title), ("why", &why)],
             )
         })?;
+        let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
+        let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
+            Some(mine) => {
+                let kept = keep_in_not_saved(&mine.title, load::SONG_EXTENSION, sp_model::to_json(mine).as_bytes());
+                let kept = kept.map_err(|e| {
+                    applog::problem("saving", &format!("{title}: not read again, its change can't be kept ({e})"));
+                    not_saved()
+                })?;
+                let kept = file_name(&kept);
+                applog::event("outside", &format!("{title}: SoftPresenter's version is kept in Not saved/{kept}"));
+                Some(kept)
+            }
+            None => None,
+        };
+        // Only now: while the file can't be read, the app has the only version, and goes on
+        // trying to save it.
+        self.retries.done(&target);
         self.stamps.note(&target);
-        Ok(self.take_version(index, Arc::new(song), target))
+        Ok((self.take_version(index, Arc::new(song), target), kept))
     }
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
@@ -10318,7 +10343,7 @@ impl App {
             return;
         }
         let result = match (what, reload) {
-            (outside::Waiting::Song(index), true) => self.reload_song(index),
+            (outside::Waiting::Song(index), true) => self.reload_song(index).map(|(title, _)| title),
             (outside::Waiting::Song(index), false) => self.keep_song(index),
             (outside::Waiting::Theme(index), true) => self.reload_theme(index),
             (outside::Waiting::Theme(index), false) => self.keep_theme(index),
@@ -16230,15 +16255,30 @@ impl App {
                 self.prefs_saved = Some(prefs);
             }
         }
-        let playlist_at =
-            self.playlist_save.tick(&mut state.services, now, quitting, |services| match service::to_save(services) {
-                Ok(save) => {
-                    let seq = self.writer.write(save);
-                    self.playlists_handed = Some((seq, services.for_log()));
-                }
-                Err(problem) => state.notices.trouble(problem),
-            });
+        let playlist_at = self.hand_over_playlists(now, quitting);
         prefs_at.into_iter().chain(playlist_at).min()
+    }
+
+    /// Hands over changed playlists once the changes pause, or now (`at_once`), and returns when
+    /// to look again.
+    fn hand_over_playlists(&mut self, now: Instant, at_once: bool) -> Option<Instant> {
+        let state = &mut self.running.as_mut()?.home_state;
+        self.playlist_save.tick(&mut state.services, now, at_once, |services| match service::to_save(services) {
+            Ok(save) => {
+                let seq = self.writer.write(save);
+                self.playlists_handed = Some((seq, services.for_log()));
+            }
+            Err(problem) => state.notices.trouble(problem),
+        })
+    }
+
+    /// Writes changed playlists now and waits for it: before something saved elsewhere counts on
+    /// their being in the file.
+    fn write_playlists(&mut self) {
+        self.hand_over_playlists(Instant::now(), true);
+        if let Some(Ok(save)) = self.current_save(writer::Kind::Playlists) {
+            self.writer.flush(&save.path);
+        }
     }
 
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the

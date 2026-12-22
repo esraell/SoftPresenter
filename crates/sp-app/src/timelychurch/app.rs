@@ -425,8 +425,10 @@ impl crate::App {
                 })
                 .collect();
             self.timelychurch.settings.let_go.retain(|key| keys.contains(key));
+            self.write_new_playlists(&done);
             self.timelychurch.applied(&fetched);
         } else if changed {
+            self.write_new_playlists(&done);
             self.timelychurch.save_settings();
         }
         self.timelychurch_say(&done);
@@ -436,6 +438,14 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         complete
+    }
+
+    /// A new playlist is in the playlists' file before the settings say its service is followed: if
+    /// the app ended between the two, the next start would take it for one the church deleted.
+    fn write_new_playlists(&mut self, done: &Done) {
+        if !done.new_playlists.is_empty() {
+            self.write_playlists();
+        }
     }
 
     /// Files a song made from TimelyChurch in the library, and in the library named
@@ -866,16 +876,18 @@ impl super::sync::Connection {
     }
 }
 
-/// The key a song is to be sung in at a service, by the first of the lists that has the service.
+/// The key a song is to be sung in at a service, by the first of the lists that has the song in it
+/// (one shown from the playlist as it was may be gone from the newest).
 fn key_in<'a>(
     lists: impl Iterator<Item = &'a super::wire::ServicesReply>,
     kind: &str,
     service: &Id,
     song: &Id,
 ) -> Option<String> {
-    let found =
-        lists.flat_map(|list| &list.services).find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
-    let item = found.items.iter().find(|item| item.song_id.as_ref() == Some(song))?;
+    let item = lists
+        .flat_map(|list| &list.services)
+        .filter(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))
+        .find_map(|found| found.items.iter().find(|item| item.song_id.as_ref() == Some(song)))?;
     item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
 }
 
@@ -885,13 +897,14 @@ mod checks {
 
     #[test]
     fn a_song_is_sung_in_the_key_the_newest_list_gives() {
-        let list = |service: &str, key: &str| {
+        let list_with = |service: &str, song: u32, key: &str| {
             let body = serde_json::json!({"services": [{
                 "id": service, "type": "setlist", "name": "Sunday", "date": "2026-12-27",
-                "items": [{"id": 1, "type": "song", "title": "Harbour", "song_id": 9, "key": key}],
+                "items": [{"id": 1, "type": "song", "title": "Harbour", "song_id": song, "key": key}],
             }]});
             crate::timelychurch::wire::ServicesReply::read(&body.to_string()).expect("a list")
         };
+        let list = |service: &str, key: &str| list_with(service, 9, key);
         let (waiting, applied, other) = (list("setlist-5", "A"), list("setlist-5", "G"), list("setlist-6", "C"));
         let key = |lists: &[&crate::timelychurch::wire::ServicesReply]| {
             key_in(lists.iter().copied(), "setlist", &Id::new("setlist-5"), &Id::new("9"))
@@ -899,6 +912,9 @@ mod checks {
         assert_eq!(key(&[&waiting, &applied]).as_deref(), Some("A"));
         assert_eq!(key(&[&other, &applied]).as_deref(), Some("G"), "not in the one waiting");
         assert_eq!(key(&[&other]), None);
+        let without = list_with("setlist-5", 8, "D");
+        assert_eq!(key(&[&without, &applied]).as_deref(), Some("G"), "taken out of the one waiting");
+        assert_eq!(key(&[&list("setlist-5", ""), &applied]), None, "its key taken away in the one waiting");
     }
 
     #[test]

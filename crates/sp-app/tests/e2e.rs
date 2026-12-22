@@ -12062,12 +12062,24 @@ impl SourceStandIn {
                     .unwrap_or(0);
                 let _ = stream.read_exact(&mut vec![0u8; length.min(1 << 20)]);
                 let target = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let (status, body) = answer(&target, new.load(Ordering::Relaxed));
+                let newer = new.load(Ordering::Relaxed);
+                let (mut status, mut body) = answer(&target, newer);
+                // A song pack asked for again and not changed since is answered so, with no body.
+                let mut tag = String::new();
+                if target.ends_with(".qsp") && status == "200 OK" {
+                    let version = if newer { "\"newer\"" } else { "\"first\"" };
+                    tag = format!("ETag: {version}\r\n");
+                    let has = |line: &str| line.to_lowercase().starts_with("if-none-match:") && line.contains(version);
+                    if head.lines().any(has) {
+                        (status, body) = ("304 Not Modified", Vec::new());
+                    }
+                }
                 if let Ok(mut noted) = noted.lock() {
                     noted.push(target);
                 }
                 let length = body.len();
-                let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n");
+                let _ =
+                    write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n{tag}Content-Length: {length}\r\n\r\n");
                 let _ = stream.write_all(&body);
             }
         });
@@ -12298,6 +12310,27 @@ fn a_timelychurch_playlist_deleted_while_an_update_waits_stays_deleted() {
     copy.quit().assert_clean(&run);
 }
 
+/// The app ending without a quit straight after a new playlist came from TimelyChurch doesn't make
+/// the next start take it for one the church deleted.
+#[test]
+fn a_timelychurch_playlist_just_come_is_there_after_the_app_is_killed() {
+    let Some(run) = Run::new("a_timelychurch_playlist_just_come_is_there_after_the_app_is_killed") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+    let listed = |copy: &Copy<'_>| copy.ok(&["playlists"]).text.contains("Evening (Demo)");
+    let mut copy = run.start(&church_at);
+    pair_with_the_church(&run, &copy);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the new playlist never came", &|| listed(&copy));
+    copy.kill();
+    let copy = run.start(&church_at);
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the playlist is gone", &|| listed(&copy));
+    copy.quit().assert_clean(&run);
+}
+
 /// The song catalog's update waits the same way.
 #[test]
 fn a_catalog_update_waits_for_words_typed_in_edit_words() {
@@ -12374,6 +12407,36 @@ fn a_catalog_check_asked_for_brings_in_an_update_that_waited() {
     copy.ok(&["catalog", "check"]);
     wait_for(&run, "what waited was not looked at", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
     copy.quit().assert_clean(&run);
+}
+
+/// Words typed in Edit Words, still open at the quit, over a song changed since in the Edit view:
+/// both are kept, the change in the song and the words in its copy. With only blank lines typed
+/// there is nothing to keep beside it.
+#[test]
+fn words_open_for_a_song_changed_since_are_kept_in_a_copy() {
+    for (typed, kept) in [(WORDS_TYPED, true), ("\n\n\n", false)] {
+        let Some(run) = Run::new("words_open_for_a_song_changed_since_are_kept_in_a_copy") else { return };
+        let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", typed)]);
+        import_own_song(&run, &copy);
+        copy.ok(&["select", "Own Song"]);
+        copy.ok(&["view", "words", "Own Song"]);
+        copy.ok(&["menu", "EditView"]);
+        wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+        copy.ok(&["menu", "SelectAll"]);
+        copy.ok(&["menu", "UpperCase"]);
+        wait_for(&run, "the slide never changed", &|| song_says(&copy, "Own Song", "WORDS OF ITS OWN"));
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[]);
+        let song = copy.ok(&["song", "text", "Own Song"]).text;
+        assert!(song.contains("WORDS OF ITS OWN") && !song.contains(TYPED), "{typed:?}: {song}{}", run.context());
+        let beside = copy.ok(&["songs"]).text.contains("Own Song copy");
+        assert_eq!(beside, kept, "{typed:?}{}", run.context());
+        if kept {
+            let words = copy.ok(&["song", "text", "Own Song copy"]).text;
+            assert!(words.contains("Words of its own") && words.contains(TYPED), "{words}");
+        }
+        copy.quit().assert_clean(&run);
+    }
 }
 
 /// Words left in Edit Words for a song whose words were changed since go in a copy beside it at
@@ -12474,10 +12537,57 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     copy.ok(&["menu", "SelectAll"]);
     copy.ok(&["menu", "Duplicate"]);
     wait_for(&run, "no second change", &|| objects() > changed);
-    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
     assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    // The app's version is kept, and the reply says where.
+    assert!(said.contains("in Not saved/"), "{said}");
+    assert!(kept_not_saved(&run, "Words of its own"), "{}", run.context());
     assert_eq!(objects(), changed, "as the file has it");
     copy.quit().assert_clean(&run);
+}
+
+/// Whether a song kept in the library's "Not saved" folder holds these words.
+fn kept_not_saved(run: &Run, words: &str) -> bool {
+    let files = std::fs::read_dir(run.data.join("Not saved")).into_iter().flatten().flatten();
+    files.map(|entry| entry.path()).any(|file| std::fs::read_to_string(file).is_ok_and(|text| text.contains(words)))
+}
+
+/// A change whose save failed is never dropped for a file changed outside meanwhile: neither when
+/// the file can't be read and `--now` asks for it, nor when the song is only opened before the
+/// next try. It is in Not saved after the quit.
+#[cfg(unix)]
+#[test]
+fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
+    use std::os::unix::fs::PermissionsExt;
+    for broken in [true, false] {
+        let Some(run) = Run::new("a_change_whose_save_failed_is_kept_when_the_file_changes_outside") else { return };
+        let copy = run.start(&[]);
+        import_own_song(&run, &copy);
+        copy.ok(&["song", "reload", "Own Song", "--now"]);
+        let folder = run.data.join("Songs");
+        let file = std::fs::read_dir(&folder)
+            .expect("the songs")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
+            .expect("its file");
+        let text = std::fs::read_to_string(&file).expect("its text");
+        let outside = if broken { "{".to_owned() } else { text.replace("Words of its own", "Written outside") };
+        let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+        may(0o555);
+        copy.sp(&["slide", "text", "Own Song", "1", "Only in the app"]);
+        std::fs::write(&file, outside).expect("written outside");
+        let mut ask = vec!["song", "reload", "Own Song"];
+        ask.extend(broken.then_some("--now"));
+        let asked = copy.sp(&ask);
+        let still = song_says(&copy, "Own Song", "Only in the app");
+        may(0o755);
+        assert!(!asked.ok && still, "broken {broken}: {}{}", asked.text, run.context());
+        // (The reply to Quit can end with "Not saved: …", and is then refused.)
+        copy.sp(&["menu", "Quit"]);
+        copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+        assert!(kept_not_saved(&run, "Only in the app"), "broken {broken}{}", run.context());
+    }
 }
 
 /// With the save failing too, the song isn't read again: the change is only in the app.

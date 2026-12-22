@@ -1705,8 +1705,9 @@ or an agent may change one while the app runs:
   SoftPresenter)".
 - `sp song reload` reads every changed song (and themes, when the theme editor is closed), and
   adds song files new in the folder; `sp song reload SONG --now` takes the file's version even
-  for a song in use (a change in the app not saved yet is saved first, unless the file changed
-  outside); `sp song keep SONG` writes the app's version.
+  for a song in use (a change in the app not saved yet is saved first; if the
+  file changed outside, SoftPresenter's version goes in the Not saved folder and the reply says
+  so); `sp song keep SONG` writes the app's version.
 - A broken file is reported and the app keeps its version; `song keep` writes it back. A deleted
   file waits; `song keep` saves it again.
 - **Nothing is lost on quitting:** a change still held is written to

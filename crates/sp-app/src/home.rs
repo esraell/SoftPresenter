@@ -2825,12 +2825,25 @@ impl HomeState {
     /// Words left as they were opened, with nothing typed, are not kept. Only Cancel and Escape
     /// throw words away.
     pub fn leave_words(&mut self) {
-        let from = self.reflow_from.take();
-        let Some((song, typed)) = self.reflow.take() else { return };
+        let Some(song) = self.reflow.as_ref().map(|(song, _)| *song) else { return };
         self.words_left.retain(|left| left.song != song);
-        if from.as_deref() != Some(typed.as_str()) {
-            self.words_left.push(WordsLeft { song, typed, from });
-        }
+        let typed = self.close_words();
+        self.words_left.extend(typed);
+    }
+
+    /// Closes Edit Words and gives the words in it, if any were typed: open just as they were
+    /// opened they are nobody's change, and the song may have been changed since, in the Edit
+    /// view say, which putting them in it would undo.
+    fn close_words(&mut self) -> Option<WordsLeft> {
+        let from = self.reflow_from.take();
+        let (song, typed) = self.reflow.take()?;
+        (from.as_deref() != Some(typed.as_str())).then_some(WordsLeft { song, typed, from })
+    }
+
+    /// Done in Edit Words: the words typed go in the song (`App::handle_reflow`); with nothing
+    /// typed, nothing does.
+    fn finish_words(&mut self) {
+        self.reflow_done = self.close_words().map(|words| (words.song, words.typed));
     }
 
     /// Whether an outside source's update (the catalog's, TimelyChurch's) leaves this song for
@@ -2842,18 +2855,10 @@ impl HomeState {
             || self.words_left.iter().any(|left| left.song == song)
     }
 
-    /// For a quit: the words open in Edit Words (put in the song whatever happened to it, as
-    /// Done would) and those left there for other songs (`leave_words`), all taken. Words open
-    /// just as they were opened, with nothing typed, are not kept: the song may have been changed
-    /// since, in the Edit view say, and they would undo that.
+    /// For a quit: the words typed in Edit Words, open (`close_words`) or left there for other
+    /// songs (`leave_words`), all taken.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
-        let mut kept: Vec<WordsLeft> = Vec::new();
-        let from = self.reflow_from.take();
-        if let Some((song, typed)) = self.reflow.take()
-            && from.as_deref() != Some(typed.as_str())
-        {
-            kept.push(WordsLeft { song, typed, from: None });
-        }
+        let mut kept: Vec<WordsLeft> = self.close_words().into_iter().collect();
         kept.append(&mut self.words_left);
         kept
     }
@@ -7264,8 +7269,7 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     // Escape cancels, as Cancel does (the words typed are not kept), unless it is for a menu or
     // something else over the window; it clears nothing.
     let escape = !state.escape_taken_above(ui.ctx()) && ui.input(|input| input.key_pressed(egui::Key::Escape));
-    let Some((index, text)) = state.reflow.as_mut() else { return };
-    let index = *index;
+    let Some((_, text)) = state.reflow.as_mut() else { return };
     let mut done = escape.then_some(false);
     let field_id = ui.scope_id().with("reflow text");
     let heading = Frame::new().inner_margin(egui::Margin { left: 20, right: 16, top: 12, bottom: 8 });
@@ -7337,8 +7341,7 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     });
     match done {
         Some(true) => {
-            state.reflow_done = state.reflow.take().map(|(_, text)| (index, text));
-            state.reflow_from = None;
+            state.finish_words();
         }
         Some(false) => {
             state.reflow = None;
@@ -23369,7 +23372,7 @@ mod tests {
         let words = "[Verse 1]\nWords typed and never finished\n";
         let typed = || Some((1, words.to_owned()));
         let left = |from: Option<&str>| WordsLeft { song: 1, typed: words.to_owned(), from: from.map(str::to_owned) };
-        // The quit: the words open are kept whatever became of the song.
+        // The quit: the words open are kept, with what they were typed over when known.
         let mut state = HomeState { reflow: typed(), ..HomeState::default() };
         assert_eq!(state.words_to_keep(), [left(None)]);
         assert!(state.reflow.is_none() && state.reflow_done.is_none());
@@ -23383,7 +23386,16 @@ mod tests {
         state.reflow = typed();
         state.leave_words();
         state.open_words(1, || "its words changed since".to_owned());
-        assert_eq!(state.words_to_keep(), [left(None)], "typed, left and opened again");
+        let typed_over = [left(Some("its saved words"))];
+        assert_eq!(state.words_to_keep(), typed_over, "typed, left and opened again");
+        // Done puts words typed in the song, and with nothing typed nothing.
+        for (open, done) in [(typed(), typed()), (Some((1, "its saved words".to_owned())), None)] {
+            state.open_words(1, || "its saved words".to_owned());
+            state.reflow = open;
+            state.finish_words();
+            assert_eq!(state.reflow_done.take(), done);
+            assert!(state.reflow.is_none() && state.reflow_from.is_none());
+        }
         // Nothing open: nothing to keep.
         assert!(HomeState::default().words_to_keep().is_empty());
         // Opened on a song and typed in, then opened on another song: the words typed for the

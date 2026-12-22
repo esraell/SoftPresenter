@@ -2659,9 +2659,12 @@ impl crate::App {
         let at = self.find_song_as_is(&typed)?;
         let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
         if now {
-            let title = self.reload_song(at)?;
+            let (title, kept) = self.reload_song(at)?;
             crate::applog::event("outside", &format!("read {title} again (sp song reload --now)"));
-            return Ok(Reply::done(format!("Read {title} again from its file.")));
+            let kept = kept.map_or_else(String::new, |file| {
+                format!(" SoftPresenter's version, with a change that wasn't in the file, is in Not saved/{file}.")
+            });
+            return Ok(Reply::done(format!("Read {title} again from its file.{kept}")));
         }
         if self.freshen(at, false) {
             return Ok(Reply::done(format!("Read {title} again from its file.")));
