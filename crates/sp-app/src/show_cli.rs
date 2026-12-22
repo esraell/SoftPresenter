@@ -77,6 +77,13 @@ impl crate::App {
             | crate::service::Item::MediaPlaylist { .. }
             | crate::service::Item::Placeholder { .. } => None,
         };
+        // Never opened over something the operator has begun: a slide asked for still goes up.
+        if state.keeps_item_unopened(&chosen) {
+            let why = crate::home::not_opened(self.remote_call);
+            let Some(number) = slide else { return Err(why) };
+            let shown = self.show_item_unopened((list, at), &chosen, song, number)?;
+            return Ok(Reply::done(format!("{shown} {why}")));
+        }
         let live = self.show.live().map(|at| at.presentation);
         self.with_state(|state| {
             state.services.show(list);
@@ -152,6 +159,69 @@ impl crate::App {
             return Ok(Reply::done(self.live_words()));
         }
         Ok(Reply::done(format!("Opened {}.", chosen.title())))
+    }
+
+    /// A slide of a playlist's item on screen for `playlist go`, the window staying on what it has
+    /// open: of the playlist in front as `go --aim` shows it, the item then the one Next goes on
+    /// from; of another, as `go SONG` shows a song. Returns what is said.
+    fn show_item_unopened(
+        &mut self,
+        (list, at): (usize, usize),
+        item: &crate::service::Item,
+        song: Option<usize>,
+        number: usize,
+    ) -> Result<String, String> {
+        use crate::service::Item;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let title = item.title().to_owned();
+        if list == state.services.front_at() {
+            let said = self.go_aimed(at, &[number.to_string()])?.text;
+            if let (Item::Song { .. } | Item::Passage(_), Some(live)) = (item, self.show.live()) {
+                self.with_state(|state| state.show_by_command(live.presentation));
+            }
+            return Ok(said);
+        }
+        let (presentation, count) = match item {
+            Item::Song { .. } => {
+                let song = song.ok_or("That song is gone.")?;
+                (song, self.show.presentations().get(song).map_or(0, |song| song.slide_count()))
+            }
+            Item::Passage(saved) => crate::item_place_for_a_command(&mut self.show, state, saved)
+                .ok_or_else(|| format!("Could not open {title}."))?,
+            Item::Media { .. } | Item::MediaPlaylist { .. } if number != 1 => {
+                return Err(format!("{title} has one thing to show: say 1 to show it."));
+            }
+            Item::Media { id, .. } => {
+                let media = self.show.media();
+                let place = media.iter().position(|media| media.id == *id);
+                let place = place.ok_or_else(|| format!("{title} is no longer in the media bin."))?;
+                match crate::announcements::for_media(state, &media[place]) {
+                    Some((what, from)) => self.announce_clicked(what, from),
+                    None => self.apply(vec![Command::ShowMedia(place)]),
+                }
+                return Ok(format!("Showing {title}."));
+            }
+            Item::MediaPlaylist { id, .. } => {
+                if !state.media_playlists.iter().any(|playlist| playlist.id == *id) {
+                    return Err(format!("The media playlist {title} has been deleted."));
+                }
+                match crate::announcements::for_media_playlist(state, *id) {
+                    Some((what, from)) => self.announce_clicked(what, from),
+                    None => self.play_media_playlist(*id),
+                }
+                return Ok(format!("Playing the media playlist {title}, round and round."));
+            }
+            Item::Placeholder { .. } | Item::Header { .. } => return Err(format!("{title} has nothing to show.")),
+        };
+        if !(1..=count).contains(&number) {
+            return Err(crate::control::no_such_slide(&title, count, &number.to_string()));
+        }
+        self.with_state(|state| {
+            state.show_from_item(None);
+            state.show_by_command(presentation);
+        });
+        self.apply(vec![Command::GoTo(SlideRef { presentation, slide: number - 1 })]);
+        Ok(self.live_words())
     }
 
     /// A slide of the passage just opened on the Bible page, on screen, as a click on it there

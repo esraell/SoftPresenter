@@ -11368,6 +11368,8 @@ fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_wind
     };
     let mut id = 100;
     for view in ["service", "bible", "edit", "words"] {
+        // (`playlist go` opens nothing over a reference begun on the Bible page.)
+        copy.ok(&["view", "service"]);
         copy.ok(&["playlist", "go", "Alpha"]);
         match view {
             "edit" => {
@@ -11517,6 +11519,115 @@ fn an_item_started_from_a_page_changes_nothing_in_the_window() {
         }
     }
     copy.quit().assert_clean(&run);
+}
+
+/// `playlist go` opens nothing over a reference begun on the Bible page, and says so: a slide asked
+/// for still goes on screen, of the playlist in front (Next going on from it) and of another.
+#[test]
+fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
+    let Some(run) = Run::new("playlist_go_leaves_a_reference_begun_on_the_bible_page") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Evening"]);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Evening"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    let why = "Not opened: something is unfinished at the computer.";
+    let before = settled_window(&copy);
+    for item in ["Beta", "2"] {
+        copy.refused(&["playlist", "go", item], why);
+        assert_eq!(settled_window(&copy), before, "the window after playlist go {item}");
+    }
+    for (args, song, slide, item) in [
+        (&["Beta", "2"][..], "Beta", 2, Some(3)),
+        (&["2", "1"], "John 3:16", 1, Some(2)),
+        (&["1", "1", "in", "Evening"], "Beta", 1, None),
+        (&["2", "2", "in", "Evening"], "Psalm", 2, None),
+    ] {
+        let said = copy.ok(&[&["playlist", "go"], args].concat()).text;
+        assert!(said.contains(why), "{args:?}: {said}");
+        let (title, on) = copy.live().expect("on screen");
+        assert!(title.starts_with(song) && on == slide, "{args:?}: {title}, slide {on}");
+        if let Some(item) = item {
+            assert_eq!(copy.status()["live"]["item"], item, "{args:?}");
+        }
+        assert_eq!(settled_window(&copy), before, "the window after playlist go {args:?}");
+    }
+    // From the Service view a song opens as ever, the reference still there; a passage doesn't.
+    copy.ok(&["view", "service"]);
+    copy.refused(&["playlist", "go", "2"], why);
+    let bible = settled_window(&copy)["bible"].clone();
+    let said = copy.ok(&["playlist", "go", "Beta", "1"]).text;
+    assert!(!said.contains(why), "{said}");
+    let status = copy.status();
+    assert_eq!((&status["playlist"]["item"], &status["selected_song"]), (&3.into(), &"Beta".into()), "{status}");
+    assert_eq!(settled_window(&copy)["bible"], bible);
+    copy.quit().assert_clean(&run);
+}
+
+/// A song made or brought in by a command isn't opened over a slide changed in the editor, words
+/// being typed or a reference begun, and the reply says so; a copy made and a placeholder filled
+/// open as documented, and take none of that away.
+#[test]
+fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
+    let Some(run) = Run::new("a_song_made_by_a_command_is_not_opened_over_something_unfinished") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    let why = "Not opened: something is unfinished at the computer.";
+    for view in ["bible", "edit", "words"] {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["select", "Alpha"]);
+        match view {
+            "edit" => {
+                copy.ok(&["menu", "EditView"]);
+                wait_until(&run, "the Edit view", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"].as_str().is_some_and(|said| said.contains("Alpha one"))
+                });
+                let before = settled_window(&copy);
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                wait_until(&run, "the slide being edited changed", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"] != before["editor"]
+                });
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled_window(&copy);
+        let file = run.file(&format!("Brought {view}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("Brought {view}"))])).expect("a song file");
+        for args in [
+            &["song", "new", &format!("New {view}"), "--words", "Some words"][..],
+            &["song", "import", &file.to_string_lossy()],
+        ] {
+            let said = copy.ok(args).text;
+            assert!(said.contains(why), "{view}: {args:?}: {said}");
+            assert_eq!(settled_window(&copy), before, "{view}: the window after {args:?}");
+        }
+        // The rest move the song or item chosen, and nothing that is unfinished.
+        let rest = |after: Value| ["view", "bible", "editor", "words"].map(|part| after[part].clone());
+        copy.ok(&["song", "duplicate", "Beta"]);
+        assert_eq!(rest(settled_window(&copy)), rest(before.clone()), "{view}: after a copy");
+        copy.ok(&["playlist", "placeholder", &format!("Later {view}"), "in", "Sunday"]);
+        copy.ok(&["playlist", "fill", &format!("Later {view}"), "with", "Beta", "in", "Sunday"]);
+        assert_eq!(rest(settled_window(&copy)), rest(before), "{view}: after a placeholder was filled");
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
 }
 
 /// `undo` from a page or `sp` puts a playlist or library deleted back in its list, and the window

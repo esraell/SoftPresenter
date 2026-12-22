@@ -1,4 +1,5 @@
 {
+  "remote.not_opened": "Nicht geöffnet: Am Computer ist etwas noch nicht fertig.",
   "remote.song.made": "Lied {title} erstellt.",
   "remote.song.made_in": "Lied {title} in der Bibliothek {library} erstellt.",
   "remote.presentation.made": "Präsentation {title} erstellt.",

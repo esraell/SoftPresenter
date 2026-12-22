@@ -1552,6 +1552,9 @@ pub struct SongsTo {
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
+    /// Asked for by a page or `sp`: nothing is opened over something unfinished in the window
+    /// ([`home::HomeState::unfinished`]).
+    pub by_command: bool,
     /// Dropped on the playlist: the drop's number, by which its songs are counted together
     /// however they come in; more than [`file_drop::ASK_OVER`] wait for the operator's word
     /// ([`put_dropped_in_playlist`]).
@@ -3878,6 +3881,8 @@ struct App {
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
+    /// The files being made into slides that a page or `sp` asked for (`SongsTo::by_command`).
+    decks_by_command: std::collections::HashSet<PathBuf>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
@@ -11650,7 +11655,7 @@ impl App {
             return;
         };
         let song = Self::make_presentation(&asked, &self.theme, &self.themes);
-        self.add_new_song(song, asked.playlist.as_ref());
+        self.add_new_song(song, asked.playlist.as_ref(), asked.by_command);
     }
 
     /// Builds the presentation requested by the New sheet or the command line.
@@ -11728,8 +11733,15 @@ impl App {
     /// shows its slides with its title ready to type over. Made from the New Song sheet with a
     /// playlist listed (`playlist`), it goes into that playlist too, as slides made from a file
     /// dropped on it do, and opens there.
-    fn add_new_song(&mut self, song: sp_model::Presentation, playlist: Option<&PlaylistSpot>) {
-        self.add_song_to(song, true, playlist);
+    fn add_new_song(&mut self, song: sp_model::Presentation, playlist: Option<&PlaylistSpot>, by_command: bool) {
+        self.add_song_to(song, true, playlist, by_command);
+    }
+
+    /// What the reply to a command that made or brought in this song adds when the song wasn't
+    /// opened as it would have been, something being unfinished in the window.
+    pub(crate) fn said_not_opened(&self, song: usize) -> Option<String> {
+        let state = &self.running.as_ref()?.home_state;
+        (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call))
     }
 
     /// Imports songs from files and folders, as the File menu and the import button do (see
@@ -12081,8 +12093,10 @@ impl App {
         }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
-        // in it now, and the notice says so.
-        if to.quiet || !shown {
+        // in it now, and the notice says so. Songs a page or `sp` asked for aren't opened over
+        // something unfinished in the window; the reply says so.
+        let kept = to.by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
+        if to.quiet || !shown || kept {
             return;
         }
         if let Some(at) = done.first {
@@ -12673,6 +12687,11 @@ impl App {
                 Some(spot) => self.decks_to.insert(key.clone(), spot.clone()),
                 None => self.decks_to.remove(&key),
             };
+            if to.by_command {
+                self.decks_by_command.insert(key.clone());
+            } else {
+                self.decks_by_command.remove(&key);
+            }
             match &to.deck_name {
                 Some(name) => self.decks_named.insert(key, name.clone()),
                 None => self.decks_named.remove(&key),
@@ -12761,6 +12780,7 @@ impl App {
             // The playlist it was dropped on, if it was.
             let spot = self.decks_to.remove(&path);
             let named = self.decks_named.remove(&path);
+            let by_command = self.decks_by_command.remove(&path);
             let said = match made {
                 Ok(mut made) => {
                     if let Some(named) = named {
@@ -12770,7 +12790,7 @@ impl App {
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.extend(made.waiting.iter().copied());
                     }
-                    let placed = self.add_song_to(made.presentation, false, spot.as_ref());
+                    let placed = self.add_song_to(made.presentation, false, spot.as_ref(), by_command);
                     let into = placed.as_ref().map_or_else(String::new, |list| format!(", into the playlist {list}"));
                     applog::event("slides", &format!("made {count} slides from {name}{into}"));
                     let said = made.said.unwrap_or_else(|| {
@@ -12924,7 +12944,7 @@ impl App {
     /// Puts a song into the library and gives it a file in the Songs folder; `rename` leaves
     /// its title ready to type over, as for a song just made.
     fn add_song(&mut self, song: sp_model::Presentation, rename: bool) {
-        self.add_song_to(song, rename, None);
+        self.add_song_to(song, rename, None, false);
     }
 
     /// As [`App::add_song`], and into the playlist `playlist` names too, if any (slides made
@@ -12933,13 +12953,15 @@ impl App {
     /// made from a file dropped on a playlist that isn't the one open in the left column go into
     /// it, and the window stays as the operator has it ([`shown_where_dropped`]), as it does when
     /// the song has no playlist to go into (`sp song new`) and the list in the left column isn't
-    /// a library that shows it ([`home::HomeState::opens_made_song`]). Returns the
+    /// a library that shows it ([`home::HomeState::opens_made_song`]), and as it does for a song a
+    /// page or `sp` asked for (`by_command`) while something is unfinished there. Returns the
     /// playlist's name if it went in.
     fn add_song_to(
         &mut self,
         song: sp_model::Presentation,
         rename: bool,
         playlist: Option<&PlaylistSpot>,
+        by_command: bool,
     ) -> Option<String> {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
@@ -12958,6 +12980,8 @@ impl App {
         } else {
             (None, self.running.as_ref().is_none_or(|running| running.home_state.opens_made_song(index)))
         };
+        let kept = by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
+        let shown = shown && !kept;
         if shown {
             self.apply(vec![Command::Select(index)]);
         }
@@ -19033,6 +19057,7 @@ fn main() -> ExitCode {
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
         decks_named: HashMap::new(),
+        decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         backdrop_reader,
@@ -24787,6 +24812,44 @@ mod tests {
             keyboard.state.shown_by_command = None;
             keyboard.press(Key::Named(NamedKey::End));
             assert_eq!(keyboard.live(), Some((0, 2)), "the song chosen since");
+        }
+    }
+
+    /// What a command that opens something in the window looks at first: whether that would take
+    /// away something the operator has begun.
+    #[test]
+    fn what_is_unfinished_keeps_a_command_from_opening_over_it() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let song = crate::service::Item::song("title:Alpha".to_owned(), "Alpha".to_owned());
+        let (_, saved, _) = keyboard.state.bible.passage_typed("Psalm 117").expect("a passage");
+        let passage = crate::service::Item::Passage(saved);
+        let state = &mut keyboard.state;
+        let says = |state: &HomeState| {
+            (state.unfinished(), state.keeps_item_unopened(&song), state.keeps_item_unopened(&passage))
+        };
+        assert_eq!(says(state), (false, false, false), "nothing begun");
+        // A reference begun: under the Service view only another passage would overwrite it.
+        state.bible.lookup = "ps 11".to_owned();
+        assert_eq!(says(state), (false, false, true));
+        state.bible_open = true;
+        assert_eq!(says(state), (true, true, true));
+        // The passage shown, named in the field, is nothing begun.
+        state.bible.reading = "Psalm 11".to_owned();
+        state.bible.lookup = "Psalm 11".to_owned();
+        assert_eq!(says(state), (false, false, false));
+        state.bible_open = false;
+        state.reflow = Some((0, "Words".to_owned()));
+        assert_eq!(says(state), (true, false, false), "words being typed");
+        state.reflow = None;
+        state.renaming_song = Some("A new na".to_owned());
+        assert_eq!(says(state), (true, false, false), "a title being typed");
+        state.renaming_song = None;
+        // A song's slide in the editor, then one of the Bible page's.
+        let slots = state.bible.slots.expect("its places");
+        state.editing = Some(EditDraft::of_slide(Slide::new(Vec::new()), 0));
+        for (at, bible) in [(0, false), (slots[0], true), (slots[1], true)] {
+            state.editing.as_mut().expect("open").at.presentation = at;
+            assert_eq!(says(state), (true, false, bible), "a slide of {at} in the editor");
         }
     }
 

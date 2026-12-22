@@ -2351,6 +2351,16 @@ pub fn a_bible_slide_is_open(remote: bool) -> String {
     })
 }
 
+/// Said by a command that would have opened something in the window and left the window as it is
+/// ([`HomeState::unfinished`]), in words for a page (in the app's language) or for the command
+/// line.
+pub fn not_opened(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    with_language(if remote { current() } else { Language::English }, || {
+        t("remote.not_opened", "Not opened: something is unfinished at the computer.").to_owned()
+    })
+}
+
 /// What a command put on screen, the window staying on what it has open
 /// ([`HomeState::shown_by_command`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3045,6 +3055,29 @@ impl HomeState {
     /// editor.
     pub fn passage_refused(&self, remote: bool) -> Option<String> {
         self.editing_a_passage().then(|| a_bible_slide_is_open(remote))
+    }
+
+    /// Whether a reference is typed on the Bible page that isn't the passage it shows.
+    pub fn reference_begun(&self) -> bool {
+        let typed = self.bible.lookup.trim();
+        !typed.is_empty() && typed != self.bible.reading.trim()
+    }
+
+    /// Whether the operator is in the middle of something that a song opened in the window would
+    /// take away: an editor open, words being typed in Edit Words, a title or a playlist's name
+    /// being typed, or a reference begun on the Bible page in front.
+    pub fn unfinished(&self) -> bool {
+        let typing = self.reflow.is_some() || self.renaming_song.is_some() || self.renaming_service.is_some();
+        typing || self.edit_kind().is_some() || (self.bible_open && self.reference_begun())
+    }
+
+    /// Whether `playlist go` leaves this item unopened: opening it would take a reference begun off
+    /// the Bible page (or that page from in front), or a Bible slide from under the editor.
+    pub fn keeps_item_unopened(&self, item: &crate::service::Item) -> bool {
+        match item {
+            crate::service::Item::Passage(_) => self.reference_begun() || self.editing_a_passage(),
+            _ => self.bible_open && self.reference_begun(),
+        }
     }
 
     /// Whether the slide open in the editor is in one of the Bible page's two places: another
@@ -7121,6 +7154,9 @@ pub struct NewSong {
     /// after its open item, as a file dropped below that item's row goes. `None` when a library
     /// was listed, and from `sp song new`, which makes the song in the library only.
     pub playlist: Option<crate::PlaylistSpot>,
+    /// Asked for by a page or `sp`: not opened over something unfinished in the window
+    /// ([`HomeState::unfinished`]).
+    pub by_command: bool,
 }
 
 /// The video on screen: its name, how far in it is, and how it plays.

@@ -3417,7 +3417,7 @@ impl crate::App {
     /// `go --aim ITEM [SLIDE]`: a slide of an item of the playlist in front on screen (its first
     /// without SLIDE; a picture, video or media playlist shown, as 1), for a remote page that
     /// keeps its own open item: the window's open item, chosen song and page stay as they are.
-    fn go_aimed(&mut self, item: usize, words: &[String]) -> Result<Reply, String> {
+    pub(crate) fn go_aimed(&mut self, item: usize, words: &[String]) -> Result<Reply, String> {
         let usage = "go --aim ITEM [SLIDE] [--rev REV]";
         let slide = match words {
             [] => None,
@@ -4836,6 +4836,7 @@ impl crate::App {
                     // playlist listed too.
                     playlist: None,
                     start: if blank { crate::home::NewStart::Blank } else { crate::home::NewStart::Words },
+                    by_command: true,
                     ..crate::home::NewSong::default()
                 };
                 self.with_state(|state| state.new_song_request = Some(request));
@@ -4872,6 +4873,10 @@ impl crate::App {
                         "There was already a presentation called {title}; give its number (sp presentations) to tell them apart.",
                         &[("title", title)],
                     ));
+                }
+                if let Some(said) = made.and_then(|_| self.said_not_opened(new_at)) {
+                    text.push(' ');
+                    text.push_str(&said);
                 }
                 Ok(match made {
                     Some(song) => Reply::with(text, serde_json::json!({"id": song.id})),
@@ -4964,7 +4969,7 @@ impl crate::App {
                     let text = said_packs.join("\n");
                     return if any_in { Ok(Reply::done(text)) } else { Err(text) };
                 }
-                let done = self.import_songs_to(&paths, &crate::SongsTo { deck_as, text_mode, ..crate::SongsTo::default() });
+                let done = self.import_songs_to(&paths, &crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() });
                 let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
                 let mut busy: Vec<String> = Vec::new();
                 if !decks.is_empty() {
@@ -5038,6 +5043,9 @@ impl crate::App {
                 }
                 for line in busy {
                     text.push_str(&format!("\n{line}"));
+                }
+                if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
+                    text.push_str(&format!("\n{said}"));
                 }
                 Ok(Reply::with(text, data))
             }
