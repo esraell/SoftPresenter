@@ -3702,6 +3702,7 @@ struct NextLineAt {
     live_media: Option<usize>,
     media_playing: Option<Uuid>,
     words_cleared_over: Option<Uuid>,
+    gone_on_from: Option<Uuid>,
     announced_last: Option<announcements::Announce>,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
     // media playlist plays past those of its own: the files and the inputs that can't be shown
@@ -3766,6 +3767,7 @@ impl NextLineAt {
             live_media: show.live_media(),
             media_playing: state.media_playing,
             words_cleared_over: state.words_cleared_over,
+            gone_on_from: state.gone_on_from,
             announced_last: state.announced_last,
             unavailable: ids_sum(state.media_unavailable.keys().copied()),
             inputs_out: ids_sum(
@@ -4788,10 +4790,14 @@ impl App {
                 running.home_state.song_chosen();
             }
             let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
+            let shows_media = matches!(command, Command::ShowMedia(_));
             let changes = self.show.apply(command);
             let (up, over) =
                 (media_up(&self.show, self.media_cycle.as_ref()), &mut running.home_state.words_cleared_over);
             *over = if clears_words { up } else { over.filter(|over| Some(*over) == up && self.show.live().is_none()) };
+            // Asked for again, it does at its end what it is set to.
+            let gone_on_from = &mut running.home_state.gone_on_from;
+            *gone_on_from = gone_on_from.filter(|from| Some(*from) == up && !shows_media);
             reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
 
@@ -5658,7 +5664,7 @@ impl App {
     /// Does what the video `id` on `layer` was set to do at its end, now that it has played to
     /// it. CLEAR takes it off. NEXT, on the media layer, does what the Next key would do at this
     /// moment, then takes the video off if that left it on. With the video's own item of the playlist
-    /// open, nothing comes on after it by itself: it is only taken off. On the
+    /// open, or gone on from already, nothing comes on after it by itself: it is only taken off. On the
     /// Announcements layer NEXT stops, as STOP does: the show behind it isn't moved.
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
@@ -5679,9 +5685,11 @@ impl App {
     }
 
     /// Whether a video on screen set to go on at its end is only taken off then: the item it would
-    /// go on to is the open one, on screen already.
+    /// go on to is the open one, on screen already, or Next went on from the video before its end.
     fn end_only_takes_off(&self) -> bool {
-        matches!(self.decide_step_with(true, None, false),
+        let gone_on = self.running.as_ref().is_some_and(|running| running.home_state.gone_on_from.is_some());
+        gone_on
+            || matches!(self.decide_step_with(true, None, false),
             Some(running::Do::Start { item, .. }) if self.item_is_up(item, &self.playlist_stops().0))
     }
 
@@ -7619,6 +7627,12 @@ impl App {
                 let stops = self.playlist_stops().0;
                 let beside = aim.is_none() && self.goes_on_beside_the_window(&stops);
                 let before = self.show.live();
+                // The opened picture or video this goes on from, on screen already.
+                let from = aim
+                    .or_else(|| self.item_a_command_leads_from(&stops))
+                    .or_else(|| self.running.as_ref()?.home_state.open_item())
+                    .filter(|open| *open != item && self.item_is_up(*open, &stops))
+                    .and_then(|_| media_up(&self.show, self.media_cycle.as_ref()));
                 let started = self.start_item_as(item, last, aim.is_none() && !beside);
                 // An item a page aims at leads Next at the computer too, as what any command puts
                 // up does: it is never left halfway. (A picture started leaves the song on screen,
@@ -7632,6 +7646,12 @@ impl App {
                     }
                 }
                 started?;
+                if from.is_some()
+                    && from == media_up(&self.show, self.media_cycle.as_ref())
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.gone_on_from = from;
+                }
             }
             running::Do::Say(words) => {
                 if let Some(running) = self.running.as_mut() {

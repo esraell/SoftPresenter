@@ -1120,7 +1120,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
   slide over the video, the song goes on to its next slide; with the video's own item of the
-  playlist open, it is only taken off, and nothing comes on after it by itself), done once as the video reaches its end, so one chosen after it has ended is for its
+  playlist open, or once Next or Previous went on from it to another item, it is only taken off,
+  and nothing comes on after it by itself), done once as the video reaches its end, so one chosen
+  after it has ended is for its
   next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for
   every video on the media and Announcements layers (dimmed while the video's sound is off, and
   it still moves), the same as the Video sound row of

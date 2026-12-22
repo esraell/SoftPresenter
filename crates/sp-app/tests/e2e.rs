@@ -2957,6 +2957,20 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     std::thread::sleep(Duration::from_millis(2500));
     let after = copy.status();
     assert!(after["media"].is_null() && after["live"].is_null(), "nothing came on after it: {after}{}", run.context());
+    // Gone on from by hand before its end, it is only taken off too: the song stays on the slide
+    // that Next put up, from `sp` or the menu.
+    for next in [&["next"][..], &["menu", "NextSlide"]] {
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", "Trim", "1"]);
+        copy.ok(&["video", "pause"]);
+        copy.ok(next);
+        copy.assert_live("Over", 1);
+        assert_eq!(copy.status()["media"], "Trim", "still on behind the song{}", run.context());
+        copy.ok(&["video", "play"]);
+        copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+        std::thread::sleep(Duration::from_millis(2500));
+        copy.assert_live("Over", 1);
+    }
     // On the Announcements layer NEXT stops there, as STOP does: the show behind the layer
     // isn't moved, and the video stays on its last picture (it plays from 4 to 6 seconds).
     copy.ok(&["playlist", "go", "Over", "2"]);
