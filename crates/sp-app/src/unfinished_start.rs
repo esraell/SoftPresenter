@@ -59,11 +59,8 @@ fn log_words(unfinished: u32, software: bool) -> String {
     } else {
         format!("unfinished starts: the last {unfinished} times, SoftPresenter ended before its window was up")
     };
-    let now = if software {
-        ". This start tries software graphics first; the next uses the usual graphics"
-    } else {
-        ""
-    };
+    let now =
+        if software { ". This start tries software graphics first; the next uses the usual graphics" } else { "" };
     format!("{last}{now}")
 }
 

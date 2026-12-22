@@ -92,7 +92,13 @@ pub fn begin(quiet: bool, may_try_software: bool) -> Running {
     let Some(folder) = super::folder() else { return ordinary.running() };
     let (tell, told) = mpsc::channel();
     let looking = std::thread::Builder::new().name("last run".to_owned()).spawn(move || {
-        let this = This { version: crate::updates::VERSION, now: ZonedDateTime::now(), sign_in: sign_in(), quiet, may_try_software };
+        let this = This {
+            version: crate::updates::VERSION,
+            now: ZonedDateTime::now(),
+            sign_in: sign_in(),
+            quiet,
+            may_try_software,
+        };
         // Told before this run is written in the file, and to nobody if the wait is over.
         let tell = move |told| tell.send(told).is_ok();
         match begin_in(&folder, &this, computer_started, tell) {

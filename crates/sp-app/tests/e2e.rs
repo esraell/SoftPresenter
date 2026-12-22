@@ -1008,7 +1008,9 @@ fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_tak
     };
     let worked = run.data.join("software-graphics");
     assert!(!worked.exists(), "the start with the usual graphics finished");
-    for (lines, worked_before, software) in [("", true, true), ("", false, false), ("unfinished 2\nsoftware\n", true, false)] {
+    for (lines, worked_before, software) in
+        [("", true, true), ("", false, false), ("unfinished 2\nsoftware\n", true, false)]
+    {
         crashed_after(lines);
         if worked_before {
             std::fs::write(&worked, "").expect("the note that they worked");

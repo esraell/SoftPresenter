@@ -9,10 +9,10 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_NOTOPMOST, HWND_TOPMOST, MSG, NONCLIENTMETRICSW, PM_REMOVE,
-    PeekMessageW, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WM_SETFONT, WS_DLGFRAME, WS_EX_APPWINDOW, WS_POPUP,
+    AdjustWindowRectEx, CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_NOTOPMOST, HWND_TOPMOST, MSG,
+    NONCLIENTMETRICSW, PM_REMOVE, PeekMessageW, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_SETFONT, WS_DLGFRAME, WS_EX_APPWINDOW, WS_POPUP,
 };
 
 /// `SS_CENTER`, `SS_CENTERIMAGE` and `SS_NOPREFIX` (Win32_System_SystemServices, a big part of the
