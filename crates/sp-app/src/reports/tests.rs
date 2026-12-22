@@ -892,6 +892,69 @@ fn after_a_reset_nothing_old_is_sent_and_the_count_starts_again() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// What waited can't be deleted, and then the app ends: a new number isn't kept beside reports made
+/// under the old one, and the person is told.
+#[test]
+fn a_new_number_is_kept_only_once_what_waited_is_deleted() {
+    let _guard = counting();
+    let root = folder("reset-then-end");
+    let old = random_hex();
+    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: old.clone() }).unwrap();
+    let reporter = reporter(None, &root, true, true);
+    // A folder with a crash's name: it can't be deleted as a file.
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    let _ = unsaved_since();
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).unsaved && unsaved_since(), "said");
+    assert_eq!(read_saved(&root).install_id, old, "the next start has the old number with its reports");
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert_eq!(read_saved(&root).install_id, lock(&reporter.shared).install_id);
+    assert!(!lock(&reporter.shared).unsaved);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A start with reports off finds something old that can't be deleted, and the person turns reports
+/// on: nothing is sent, and On isn't kept, until it is gone.
+#[test]
+fn turned_on_after_a_start_that_could_not_delete_nothing_old_is_sent() {
+    let _guard = counting();
+    let root = folder("off-then-on");
+    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: random_hex() }).unwrap();
+    let (url, got) = serve(vec![201; 2]);
+    let mut reporter = reporter(Some(&url), &root, false, true);
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    let left = || {
+        std::fs::create_dir_all(queue_folder(&root)).unwrap();
+        std::fs::write(queue_folder(&root).join("1.json.gz"), "made before Off").unwrap();
+    };
+    left();
+    reporter.round(false);
+    {
+        let state = lock(&reporter.shared);
+        assert!(state.clear && state.asked != state.kept, "the keeper is asked to try again");
+    }
+    choose(&reporter.shared, true);
+    keep(&reporter.shared);
+    left();
+    reporter.round(false);
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 0);
+    assert_eq!(read_saved(&root).enabled, Some(false), "the next start deletes first");
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert_eq!((read_saved(&root).enabled, waiting(&root)), (Some(true), 0));
+    reporter.round(true);
+    let received = got.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(gunzip(&received[0].body)["kind"], json!("report"));
+    drop(received);
+    let _ = unsaved_since();
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// No new file can be made: Off is written over the old one, as every version reads it. A file half
 /// written over counts as off.
 #[test]
@@ -914,6 +977,36 @@ fn off_is_written_over_the_old_settings_where_no_new_file_fits() {
     }
     // On isn't written that way: it says that it couldn't be kept.
     assert!(write_saved(&root, &on).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The settings are held open by another program, as Windows lets it: where that one lets them be
+/// written but not replaced, Off is written over them; where it lets nothing, Off is tried again and
+/// kept once it lets go.
+#[cfg(windows)]
+#[test]
+fn off_is_kept_while_another_program_holds_the_settings_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _guard = counting();
+    let root = folder("held");
+    let path = root.join("settings.json");
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE; then nothing shared.
+    for (share, kept) in [(3, true), (0, false)] {
+        let reporter = reporter(None, &root, true, true);
+        write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() }).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(share).open(&path).unwrap();
+        choose(&reporter.shared, false);
+        keep(&reporter.shared);
+        assert_eq!(!lock(&reporter.shared).unsaved, kept, "shared {share}");
+        drop(held);
+        if !kept {
+            assert_eq!(serde_json::from_slice::<Saved>(&std::fs::read(&path).unwrap()).unwrap().enabled, Some(true));
+            keep(&reporter.shared);
+        }
+        let saved: Saved = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.enabled, Some(false), "shared {share}");
+    }
+    let _ = unsaved_since();
     let _ = std::fs::remove_dir_all(root);
 }
 

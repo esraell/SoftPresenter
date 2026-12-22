@@ -518,14 +518,20 @@ fn keep(shared: &Shared) -> u64 {
         (saved, state.clear, state.epoch, state.asked)
     };
     let delete = || !clear || clear_waiting(&shared.folder);
-    // Ended between the two: Off is on disk already, and the next start deletes the rest; under a
-    // new number nothing is left of the old one.
+    // Ended between the two: Off is on disk already, and the next start deletes the rest. A new
+    // number, or On, is kept only once nothing old is left: until then the old settings stay on disk
+    // with what was made under them, or the next start would send that under the new ones.
     let (written, deleted) = if saved.enabled == Some(false) {
         let written = write_saved(&shared.folder, &saved);
         (written, delete())
     } else {
         let deleted = delete();
-        (write_saved(&shared.folder, &saved), deleted)
+        let written = if deleted {
+            write_saved(&shared.folder, &saved)
+        } else {
+            Err(std::io::Error::other("what waited to be sent couldn't be deleted"))
+        };
+        (written, deleted)
     };
     let mut state = lock(shared);
     // Until it is all gone nothing is sent (`Reporter::still`), so nothing old can be.
@@ -673,7 +679,7 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             };
             let mut text = "The anonymous id is a new random number. ".to_owned();
             text.push_str(if clear {
-                "What waited under the old one isn't deleted yet; it is never sent."
+                "What waited under the old one isn't deleted yet; nothing is sent until it is."
             } else {
                 "What waited under the old one was deleted."
             });
@@ -982,8 +988,17 @@ impl Reporter {
         // Off, or the person not told: whatever an earlier run left waiting is never sent.
         let first = !std::mem::replace(&mut self.looked, true);
         if !may && (first || was) {
-            let _files = self.shared.files();
-            clear_waiting(&self.shared.folder);
+            let files = self.shared.files();
+            let deleted = clear_waiting(&self.shared.folder);
+            drop(files);
+            // The keeper tries again, and nothing is sent until it is gone, should they go on.
+            if !deleted {
+                let mut state = lock(&self.shared);
+                state.clear = true;
+                state.asked += 1;
+                drop(state);
+                self.shared.wake.notify_all();
+            }
         }
         let mut facts = facts.unwrap_or_default();
         if active {

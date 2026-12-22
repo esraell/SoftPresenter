@@ -56,7 +56,8 @@ file, so the two can't drift apart.
 - A choice that is on disk and **can't be read, or was only half written, counts as off**, in every
   region, until the person turns reports on, and what waited is deleted.
 - A new anonymous id deletes the queue and what was gathered, and starts a new `session` and a new
-  count (`uptime_s`, `up_s` and `t` start from 0 again), and nothing is sent until that is deleted.
+  count (`uptime_s`, `up_s` and `t` start from 0 again). Nothing is sent, and the new id isn't saved,
+  until that is deleted.
   The rest of a report still describes the same computer. Turning reports off and on again does
   the same, with the id kept.
 - A test copy never sends: one run with `SOFTPRESENTER_QUIET`, with a data folder of its own
