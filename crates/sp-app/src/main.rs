@@ -4163,9 +4163,10 @@ struct App {
     /// failed start is said in what went wrong (`no_graphics::start_failed`).
     no_graphics: Option<no_graphics::Failure>,
     /// How many starts in a row before this one ended before the window was up
-    /// (`applog::last_run`): said as this one starts, and after two it tries software graphics
-    /// (`unfinished_start`).
+    /// (`applog::last_run`): said as this one starts (`unfinished_start`).
     unfinished_starts: u32,
+    /// This start tries software graphics, because of those (`unfinished_start::tries_software`).
+    software_first: bool,
     /// The start opened the home window: a problem the window system has after that isn't a
     /// start that failed.
     opened: bool,
@@ -4363,7 +4364,7 @@ impl App {
         // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
         #[cfg(windows)]
         wgpu::hal::gles::tell_long_context_waits(long_context_wait);
-        let software_first = unfinished_start::software_here(self.unfinished_starts);
+        let software_first = self.software_first;
         let mut context = if software_first { RenderContext::software_first() } else { RenderContext::new() };
         start_steps::mark("graphics instance made");
         context.memory_hints_for = Some(Box::new(gpu_memory_hints()));
@@ -4455,7 +4456,7 @@ impl App {
         applog::event("gpu", &surface_setup::adapters_words(&listed, chosen_at, all));
         if drawn_in_software {
             let why = if software_first {
-                Some(format!("the last {} starts ended before the window was up", self.unfinished_starts))
+                Some(unfinished_start::count_words(self.unfinished_starts))
             } else {
                 surface_setup::why_software(&listed, &context.refused, all)
             };
@@ -4463,6 +4464,14 @@ impl App {
         } else if software_first {
             let why = if context.refused.is_empty() { "none listed".to_owned() } else { context.refused.join("; ") };
             applog::event("graphics", &format!("no software graphics here made a device ({why}): the usual ones draw"));
+        }
+        // For the next starts, once this one's window is up: only what the person didn't choose.
+        if unfinished_start::may_try_here() {
+            applog::last_run::drawn_with(if software_first && drawn_in_software {
+                applog::last_run::DrawnWith::Software
+            } else {
+                applog::last_run::DrawnWith::Usual
+            });
         }
         reports::gpu_chosen(&chosen);
         // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
@@ -17083,7 +17092,7 @@ impl ApplicationHandler<AppEvent> for App {
         // The last start never finished: said before this one tries. Nothing is open yet, and the
         // window system is up, which a message window needs.
         if self.unfinished_starts > 0 {
-            unfinished_start::say(self.unfinished_starts, self.quiet());
+            unfinished_start::say(self.unfinished_starts, self.software_first, self.quiet());
         }
         #[cfg(windows)]
         let sign = one_copy::starting_sign(self.quiet());
@@ -18826,9 +18835,11 @@ fn main() -> ExitCode {
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.
     let last_run = (!options.list_displays).then(|| {
-        applog::last_run::begin(options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some())
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        applog::last_run::begin(quiet, unfinished_start::may_try_here())
     });
-    let unfinished_starts = last_run.as_ref().map_or(0, |last_run| last_run.unfinished);
+    let (unfinished_starts, software_first) =
+        last_run.as_ref().map_or((0, false), |last_run| (last_run.unfinished, last_run.software));
     start_steps::mark("log opened");
     if hold.is_some() {
         applog::event("start", &one_copy::held_words(&held_at.1, held_at.0.elapsed()));
@@ -19316,6 +19327,7 @@ fn main() -> ExitCode {
         failed: false,
         no_graphics: None,
         unfinished_starts,
+        software_first,
         opened: false,
         capture_done: false,
         moved_to: None,

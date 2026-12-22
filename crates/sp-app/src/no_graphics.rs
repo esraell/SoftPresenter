@@ -157,8 +157,8 @@ impl Failure {
     /// meanwhile waits for an answer that never comes), the screens' thread may run, and the
     /// copy still holds its data folder. So another start while the message is open is turned
     /// away as from any copy running: it asks this one to come to the front, gets no answer for
-    /// ten seconds, and ends, on Windows with the message that SoftPresenter is still starting,
-    /// and to answer the message it shows (`one_copy`), once for each such start. Not tried on a real screen.
+    /// ten seconds, and ends, on Windows with a message that sends the person to this one (`one_copy`),
+    /// once for each such start. Not tried on a real screen.
     pub fn show_window(&self, system: System) {
         let quit = t("dialogs.no_graphics.quit", "Quit").to_owned();
         let report = t("dialogs.no_graphics.report", "Report…").to_owned();
@@ -192,6 +192,7 @@ pub fn start_failed(failure: &Failure, quiet: bool) {
     let (kind, line) = failure.for_report();
     crate::reports::start_failed(kind, line.as_ref().map(|(area, line)| (*area, line.as_str())));
     if !quiet {
+        crate::applog::last_run::says_why_it_failed();
         failure.show_window(system);
     }
     crate::reports::wait_sent(REPORT_WAIT);

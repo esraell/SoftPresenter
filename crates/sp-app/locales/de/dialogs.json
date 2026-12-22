@@ -60,6 +60,7 @@
   "dialogs.already_running": "SoftPresenter läuft schon oder wird gerade beendet: Warte einen Moment, und wenn du sein Fenster dann immer noch nicht siehst, beende es im Task-Manager.",
   "dialogs.still_starting": "SoftPresenter startet noch. Sein Fenster öffnet sich von selbst, sobald es bereit ist; auf manchen Computern kann das ein paar Minuten dauern. Wenn es eine Meldung zeigt, beantworte zuerst diese.",
   "dialogs.start_hangs": "SoftPresenter startet seit mehr als zehn Minuten und hat sein Fenster nicht geöffnet. Beende es im Task-Manager und öffne es dann noch einmal.",
+  "dialogs.start_failed_already": "SoftPresenter konnte nicht starten und zeigt eine Meldung mit dem Grund. Schließe zuerst diese Meldung (sie kann hinter einem anderen Fenster liegen) und öffne SoftPresenter dann noch einmal.",
   "dialogs.starting": "SoftPresenter startet …",
   "dialogs.no_graphics.title": "SoftPresenter kann nicht starten",
   "dialogs.no_graphics.none": "Mit der Grafik dieses Computers kann SoftPresenter nicht laufen. Es wurde kein Grafikgerät gefunden, das SoftPresenter nutzen kann.",
@@ -79,7 +80,7 @@
   "dialogs.unfinished_start.once": "Beim letzten Mal wurde SoftPresenter beendet, bevor sein Fenster aufging. Jetzt startet es noch einmal.",
   "dialogs.unfinished_start.again": "SoftPresenter wurde mehrmals hintereinander beendet, bevor sein Fenster aufging. Jetzt startet es noch einmal.",
   "dialogs.unfinished_start.software": "Diesmal versucht es das ohne die Grafikkarte, das ist langsamer. Wenn es sich geöffnet hat, nutzt der nächste Start wieder die Grafikkarte.",
-  "dialogs.unfinished_start.log": "Was passiert ist, steht in SoftPresenter.log in diesem Ordner: {folder}",
+  "dialogs.unfinished_start.log": "SoftPresenter.log in diesem Ordner sagt, wann es gestartet ist, und vielleicht auch, warum es beendet wurde: {folder}",
   "dialogs.unfinished_start.tell": "Wenn es immer wieder passiert, sag uns, welcher Computer das ist: {address}",
   "dialogs.unfinished_start.continue": "Weiter",
   "dialogs.unfinished_start.open_folder": "Ordner öffnen"

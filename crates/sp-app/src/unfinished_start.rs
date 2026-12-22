@@ -4,8 +4,8 @@
 //! goes on. How many starts in a row did, and which endings count, is `applog::last_run`'s.
 //!
 //! After two in a row this start tries software graphics (`RenderContext::software_first`): a
-//! computer whose own graphics end the program then has a window at last, a slower one. It goes on
-//! so until a start finishes; the start after that uses the usual graphics again.
+//! computer whose own graphics end the program then has a window at last, a slower one. The start
+//! after that uses the usual graphics again, whether it finished or not ([`tries_software`]).
 //!
 //! The message never keeps a computer nobody is at from starting: the start waits for it at most
 //! [`WAIT`], then goes on beneath it.
@@ -25,15 +25,31 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 const SOFTWARE_AFTER: u32 = 2;
 
 /// Whether this start tries software graphics before the computer's own: after two starts in a row
-/// that never finished, unless the person chose the graphics themselves (`asked`: `WGPU_BACKEND`
-/// and the like) or it is a Mac, which has none.
-pub fn tries_software(unfinished: u32, asked: bool, system: &str) -> bool {
-    unfinished >= SOFTWARE_AFTER && !asked && system != "macos"
+/// that never finished, or after one where software graphics got the last start through that did
+/// (`worked`). Never twice running (`last_software`: the last start tried them): where they end the
+/// program too, the computer's own get their turn.
+pub fn tries_software(unfinished: u32, last_software: bool, worked: bool) -> bool {
+    !last_software && unfinished >= if worked { 1 } else { SOFTWARE_AFTER }
 }
 
-/// The same for this start, on this computer.
-pub fn software_here(unfinished: u32) -> bool {
-    tries_software(unfinished, sp_render::vello::util::asked_by_env(), std::env::consts::OS)
+/// Whether software graphics may be tried: not where the person chose the graphics themselves
+/// (`asked`: `WGPU_BACKEND` and the like), nor on a Mac, which has none.
+fn may_try(asked: bool, system: &str) -> bool {
+    !asked && system != "macos"
+}
+
+/// The same, on this computer.
+pub fn may_try_here() -> bool {
+    may_try(sp_render::vello::util::asked_by_env(), std::env::consts::OS)
+}
+
+/// How many starts before this one never finished, in the middle of a sentence of the log's.
+pub fn count_words(unfinished: u32) -> String {
+    if unfinished == 1 {
+        "the last start ended before the window was up".to_owned()
+    } else {
+        format!("the last {unfinished} starts ended before the window was up")
+    }
 }
 
 /// The log's line, in English.
@@ -44,7 +60,7 @@ fn log_words(unfinished: u32, software: bool) -> String {
         format!("unfinished starts: the last {unfinished} times, SoftPresenter ended before its window was up")
     };
     let now = if software {
-        ". This start tries software graphics first; the next start after one that finishes uses the usual graphics"
+        ". This start tries software graphics first; the next uses the usual graphics"
     } else {
         ""
     };
@@ -78,7 +94,7 @@ fn words(unfinished: u32, software: bool, folder: &Path) -> String {
     }
     said.push(tf(
         "dialogs.unfinished_start.log",
-        "What happened is in SoftPresenter.log, in this folder: {folder}",
+        "SoftPresenter.log in this folder says when it started, and may say why it stopped: {folder}",
         &[("folder", &folder.display().to_string())],
     ));
     said.push(tf(
@@ -91,8 +107,7 @@ fn words(unfinished: u32, software: bool, folder: &Path) -> String {
 
 /// Says that the last start, or the last few, never finished: in the log, and, unless `quiet`, in
 /// a message window, waited for until it is closed or [`WAIT`] is over.
-pub fn say(unfinished: u32, quiet: bool) {
-    let software = software_here(unfinished);
+pub fn say(unfinished: u32, software: bool, quiet: bool) {
     crate::applog::event("start", &log_words(unfinished, software));
     if quiet {
         return;
@@ -170,14 +185,15 @@ mod tests {
 
     #[test]
     fn software_graphics_are_tried_after_two_starts_in_a_row_that_never_finished() {
+        assert!(!tries_software(0, false, false) && !tries_software(0, false, true), "the last one finished");
+        assert!(!tries_software(1, false, false), "once may be anything");
+        assert!(tries_software(1, false, true), "software graphics worked after others hadn't");
+        assert!(tries_software(2, false, false) && tries_software(3, false, false));
+        assert!(!tries_software(3, true, false) && !tries_software(2, true, true), "they had their turn");
         for system in ["windows", "linux"] {
-            assert!(!tries_software(0, false, system));
-            assert!(!tries_software(1, false, system), "once may be anything");
-            assert!(tries_software(2, false, system));
-            assert!(tries_software(3, false, system), "until one finishes");
-            assert!(!tries_software(2, true, system), "the person chose the graphics");
+            assert!(may_try(false, system) && !may_try(true, system), "not where the person chose");
         }
-        assert!(!tries_software(5, false, "macos"), "a Mac has none");
+        assert!(!may_try(false, "macos"), "a Mac has none");
     }
 
     #[test]
@@ -188,7 +204,7 @@ mod tests {
             assert_eq!(
                 once,
                 "The last time, SoftPresenter stopped before its window opened. It is starting again now.\n\n\
-                 What happened is in SoftPresenter.log, in this folder: /the/log's/folder\n\n\
+                 SoftPresenter.log in this folder says when it started, and may say why it stopped: /the/log's/folder\n\n\
                  If it keeps happening, tell us which computer this is: github.com/esraell/SoftPresenter/issues"
             );
             let twice = words(2, true, folder);
@@ -220,8 +236,10 @@ mod tests {
         assert_eq!(
             log_words(2, true),
             "unfinished starts: the last 2 times, SoftPresenter ended before its window was up. This start tries \
-             software graphics first; the next start after one that finishes uses the usual graphics"
+             software graphics first; the next uses the usual graphics"
         );
+        assert_eq!(count_words(1), "the last start ended before the window was up");
+        assert_eq!(count_words(3), "the last 3 starts ended before the window was up");
     }
 
     /// An answer that isn't there at the first look is waited for, with nothing to wake the look.

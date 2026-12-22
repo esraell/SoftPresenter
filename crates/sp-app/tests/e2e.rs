@@ -974,8 +974,8 @@ fn a_run_that_was_closed_from_outside_is_said_once_at_the_next_start() {
 /// (and in a message window, in a run that isn't quiet) and tries software graphics, except on a
 /// Mac, which has none; once it has started, the start after it is an ordinary one again.
 #[test]
-fn after_two_starts_that_never_finished_the_next_tries_software_graphics_once() {
-    let name = "after_two_starts_that_never_finished_the_next_tries_software_graphics_once";
+fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_take_turns() {
+    let name = "after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_take_turns";
     let Some(run) = Run::new(name) else { return };
     // What the second of two starts that crashed leaves.
     std::fs::create_dir_all(&run.data).expect("the copy's data folder");
@@ -1000,6 +1000,27 @@ fn after_two_starts_that_never_finished_the_next_tries_software_graphics_once() 
     let log = this_start(&run.log());
     assert!(!log.contains("unfinished start") && !log.contains("software graphics first"), "{log}");
     copy.quit().assert_clean(&run);
+    // Software graphics got the last start through, and one more never finishes: they are tried
+    // at once. Where they end the start as well, the usual ones get their turn.
+    let crashed_after = |lines: &str| {
+        let left = format!("SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\n{lines}starting\ncrashed\n");
+        std::fs::write(run.data.join("running"), left).expect("the note of the start before");
+    };
+    let worked = run.data.join("software-graphics");
+    assert!(!worked.exists(), "the start with the usual graphics finished");
+    for (lines, worked_before, software) in [("", true, true), ("", false, false), ("unfinished 2\nsoftware\n", true, false)] {
+        crashed_after(lines);
+        if worked_before {
+            std::fs::write(&worked, "").expect("the note that they worked");
+        }
+        let copy = run.start(&[]);
+        let log = this_start(&run.log());
+        let tries = software && !cfg!(target_os = "macos");
+        assert_eq!(log.contains("This start tries software graphics first"), tries, "{lines:?} {worked_before}: {log}");
+        // Drawn by them, that is kept for the next start; by the usual ones, it goes.
+        assert_eq!(worked.exists(), tries && draws_in_software(&copy), "{lines:?} {worked_before}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
 }
 
 #[test]

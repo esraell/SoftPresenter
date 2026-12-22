@@ -60,6 +60,7 @@
   "dialogs.already_running": "SoftPresenter уже запущено або він ще закривається: зачекайте трохи, а якщо його вікна досі не видно, завершіть його в Диспетчері завдань.",
   "dialogs.still_starting": "SoftPresenter ще запускається. Його вікно відкриється саме, коли все буде готово; на деяких компʼютерах це займає кілька хвилин. Якщо він показує повідомлення, спершу дайте на нього відповідь.",
   "dialogs.start_hangs": "SoftPresenter запускається вже понад десять хвилин, а його вікно так і не відкрилося. Завершіть його в Диспетчері завдань і відкрийте знову.",
+  "dialogs.start_failed_already": "SoftPresenter не зміг запуститися й показує повідомлення про причину. Спершу закрийте це повідомлення (воно може бути за іншим вікном), потім відкрийте SoftPresenter знову.",
   "dialogs.starting": "SoftPresenter запускається…",
   "dialogs.no_graphics.title": "SoftPresenter не може запуститися",
   "dialogs.no_graphics.none": "Графіка цього компʼютера не може працювати з SoftPresenter. Не знайдено графічного пристрою, який він може використати.",
@@ -79,7 +80,7 @@
   "dialogs.unfinished_start.once": "Минулого разу SoftPresenter закрився раніше, ніж зʼявилося його вікно. Зараз він запускається знову.",
   "dialogs.unfinished_start.again": "SoftPresenter кілька разів поспіль закривався раніше, ніж зʼявлялося його вікно. Зараз він запускається знову.",
   "dialogs.unfinished_start.software": "Цього разу він пробує обійтися без відеокарти, це повільніше. Коли він відкриється, наступний запуск знову буде з відеокартою.",
-  "dialogs.unfinished_start.log": "Що сталося, записано у файлі SoftPresenter.log у цій папці: {folder}",
+  "dialogs.unfinished_start.log": "У файлі SoftPresenter.log у цій папці записано, коли він запускався, і, можливо, чому закрився: {folder}",
   "dialogs.unfinished_start.tell": "Якщо це повторюється, повідомте нам, який це компʼютер: {address}",
   "dialogs.unfinished_start.continue": "Продовжити",
   "dialogs.unfinished_start.open_folder": "Відкрити папку"

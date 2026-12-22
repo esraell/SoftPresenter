@@ -28,6 +28,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use crate::applog::last_run::Starting;
+
 /// How long a start turned away goes on asking the copy running to come to the front: that copy
 /// may still be starting, its control socket not up yet.
 const ASK_WITHIN: Duration = Duration::from_secs(10);
@@ -121,7 +123,7 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
             Start::End(ExitCode::SUCCESS)
         }
         Settled::NotAnswered => {
-            let starting = crate::applog::last_run::starting_for();
+            let starting = crate::applog::last_run::starting();
             let still = still_starting_words(starting);
             eprintln!(
                 "{ALREADY_OPEN}{still}. It didn't answer when asked to come to the front; no second copy was opened.{not_opened}"
@@ -247,24 +249,34 @@ pub fn ending_words(since_quit: Option<Duration>, letting_go: Duration) -> Strin
 }
 
 /// What the terminal and the log add of the copy that didn't answer, while its window isn't up
-/// yet: for how long it has been starting.
-fn still_starting_words(starting: Option<Duration>) -> String {
-    starting
-        .map_or(String::new(), |starting| format!(". The copy running has been starting for {} s", starting.as_secs()))
+/// yet: for how long it has been starting, or that it couldn't.
+fn still_starting_words(starting: Option<Starting>) -> String {
+    match starting {
+        None => String::new(),
+        Some(Starting::For(time)) => format!(". The copy running has been starting for {} s", time.as_secs()),
+        Some(Starting::SaysWhyNot) => {
+            ". The copy running couldn't start, and its message saying why is still open".to_owned()
+        }
+    }
 }
 
 /// The words a start that got no answer shows in a message of the system's own, when it shows one:
 /// only on Windows, where a start from its icon has no console to say anything in, and never in a
 /// quiet run (a test's), where nobody would close it. A copy whose window isn't up yet
 /// (`starting`: for how long) is let start: nobody is told to end it in Task Manager until it has
-/// taken longer than any start may ([`LONGEST_START`]).
-fn message_box_words(settled: &Settled, starting: Option<Duration>, system: &str, quiet: bool) -> Option<&'static str> {
+/// taken longer than any start may ([`LONGEST_START`]). One that couldn't start has a message open
+/// that says why, however long: the person is sent to that.
+fn message_box_words(settled: &Settled, starting: Option<Starting>, system: &str, quiet: bool) -> Option<&'static str> {
     (matches!(settled, Settled::NotAnswered) && system == "windows" && !quiet).then(|| match starting {
-        Some(starting) if starting < LONGEST_START => crate::i18n::t(
+        Some(Starting::SaysWhyNot) => crate::i18n::t(
+            "dialogs.start_failed_already",
+            "SoftPresenter couldn't start, and is showing a message that says why. Close that message first (it may be behind another window), then open SoftPresenter again.",
+        ),
+        Some(Starting::For(time)) if time < LONGEST_START => crate::i18n::t(
             "dialogs.still_starting",
             "SoftPresenter is still starting. Its window opens by itself when it is ready, which can take a few minutes on some computers. If it is showing a message, answer that first.",
         ),
-        Some(_) => crate::i18n::t(
+        Some(Starting::For(_)) => crate::i18n::t(
             "dialogs.start_hangs",
             "SoftPresenter has been starting for more than ten minutes and hasn't opened its window. End it in Task Manager, then open it again.",
         ),
@@ -524,7 +536,7 @@ mod tests {
         ];
         for (settled, system, quiet, why) in others {
             assert!(message_box_words(&settled, None, system, quiet).is_none(), "{why}");
-            assert!(message_box_words(&settled, Some(Duration::from_secs(20)), system, quiet).is_none(), "{why}");
+            assert!(message_box_words(&settled, Some(Starting::SaysWhyNot), system, quiet).is_none(), "{why}");
         }
         for (language, words) in [
             (crate::i18n::Language::Spanish, "Administrador de tareas"),
@@ -538,22 +550,25 @@ mod tests {
                 })
             };
             // Its window is up, or it is closing; or its start hangs.
-            for starting in [None, Some(LONGEST_START)] {
+            for starting in [None, Some(Starting::For(LONGEST_START))] {
                 assert!(said(starting).contains(words), "{:?}", said(starting));
             }
-            // It is still starting.
-            assert!(!said(Some(Duration::from_secs(20))).contains(words), "{:?}", said(Some(Duration::from_secs(20))));
+            // It is still starting, or couldn't and says why.
+            for starting in [Starting::For(Duration::from_secs(20)), Starting::SaysWhyNot] {
+                assert!(!said(Some(starting)).contains(words), "{:?}", said(Some(starting)));
+            }
         }
     }
 
     /// A second click while a slow start goes on once told the person to end it in Task Manager.
     #[test]
     fn nobody_is_told_to_end_a_start_that_may_still_be_healthy() {
-        let said = |seconds| {
+        let shown = |starting| {
             crate::i18n::with_language(crate::i18n::Language::English, || {
-                message_box_words(&Settled::NotAnswered, Some(Duration::from_secs(seconds)), "windows", false).unwrap()
+                message_box_words(&Settled::NotAnswered, Some(starting), "windows", false).unwrap()
             })
         };
+        let said = |seconds| shown(Starting::For(Duration::from_secs(seconds)));
         for seconds in [0, 10, 60, 150, 599] {
             assert!(said(seconds).contains("still starting"), "{}", said(seconds));
             assert!(!said(seconds).contains("Task Manager"), "{}", said(seconds));
@@ -561,10 +576,14 @@ mod tests {
         for seconds in [600, 3600] {
             assert!(said(seconds).contains("Task Manager"), "{}", said(seconds));
         }
+        // One that couldn't start and has its message open is no hang, however long that stays.
+        let failed = shown(Starting::SaysWhyNot);
+        assert!(failed.contains("showing a message") && !failed.contains("Task Manager"), "{failed}");
+        assert!(still_starting_words(Some(Starting::SaysWhyNot)).contains("its message saying why is still open"));
         // Well over the longest a start waits on purpose: for the painters, each way.
         assert!(LONGEST_START >= crate::output::PAINTERS_WAIT * 4);
         assert_eq!(
-            still_starting_words(Some(Duration::from_millis(12_800))),
+            still_starting_words(Some(Starting::For(Duration::from_millis(12_800)))),
             ". The copy running has been starting for 12 s"
         );
         assert_eq!(still_starting_words(None), "");

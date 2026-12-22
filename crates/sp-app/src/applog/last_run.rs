@@ -22,6 +22,12 @@
 //! test's). A file left by a version that didn't write `starting` says nothing of its start. The
 //! start waits for that answer, as the graphics are chosen by it, but only for [`TELL_WITHIN`]:
 //! a disk that doesn't answer never holds it up for longer.
+//!
+//! What draws goes by the same file: a start that tries software graphics writes `software` in it,
+//! so the start after one of those that never finished tries the computer's own again, and so on
+//! in turn (`unfinished_start::tries_software`). A second file, `software-graphics` ([`WORKED`]),
+//! is kept from a start that software graphics got through until one the computer's own do: with
+//! it, one more unfinished start is enough to go back to software graphics.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -35,6 +41,8 @@ use jiff::tz::TimeZone;
 
 /// The file's name, in the log's folder.
 const NAME: &str = "running";
+/// Beside it, while the last start to finish did so with software graphics after others hadn't.
+const WORKED: &str = "software-graphics";
 
 /// This run's file, held (and locked) from the start until it quits, and where it is.
 static HELD: Mutex<Option<(File, PathBuf)>> = Mutex::new(None);
@@ -43,6 +51,8 @@ static LOOKING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 /// This run's window is up ([`opened`]), for a file not held yet by then.
 static OPENED: AtomicBool = AtomicBool::new(false);
+/// What draws this run, for [`WORKED`] once its window is up ([`drawn_with`]).
+static DRAWN_WITH: Mutex<Option<DrawnWith>> = Mutex::new(None);
 /// How long, at most, the start waits to be told how the last one ended.
 const TELL_WITHIN: Duration = Duration::from_secs(2);
 
@@ -52,6 +62,17 @@ pub struct Running {
     /// How many starts in a row, up to the last one, ended before the window was up; 0 when the
     /// last one didn't, or nothing is known of it.
     pub unfinished: u32,
+    /// This start tries software graphics (`unfinished_start::tries_software`).
+    pub software: bool,
+}
+
+/// What draws a run whose graphics nobody chose for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DrawnWith {
+    /// Software graphics, tried because starts before it never finished.
+    Software,
+    /// The usual choice.
+    Usual,
 }
 
 impl Drop for Running {
@@ -63,17 +84,17 @@ impl Drop for Running {
 }
 
 /// As the app starts, on a thread of its own: says in the log how the last run ended, if it
-/// didn't quit, and notes this run in its place (`quiet`: nobody watches it). Waits a moment for
-/// how the last start ended.
-pub fn begin(quiet: bool) -> Running {
-    let Some(folder) = super::folder() else { return Running { unfinished: 0 } };
+/// didn't quit, and notes this run in its place (`quiet`: nobody watches it;
+/// `may_try_software`: software graphics may be tried here). Waits a moment for how the last start
+/// ended.
+pub fn begin(quiet: bool, may_try_software: bool) -> Running {
+    let ordinary = Told { unfinished: 0, software: false };
+    let Some(folder) = super::folder() else { return ordinary.running() };
     let (tell, told) = mpsc::channel();
     let looking = std::thread::Builder::new().name("last run".to_owned()).spawn(move || {
-        let this = This { version: crate::updates::VERSION, now: ZonedDateTime::now(), sign_in: sign_in(), quiet };
+        let this = This { version: crate::updates::VERSION, now: ZonedDateTime::now(), sign_in: sign_in(), quiet, may_try_software };
         // Told before this run is written in the file, and to nobody if the wait is over.
-        let tell = move |unfinished| {
-            let _ = tell.send(unfinished);
-        };
+        let tell = move |told| tell.send(told).is_ok();
         match begin_in(&folder, &this, computer_started, tell) {
             Begun::Held(file, said) => {
                 if let Some(said) = said {
@@ -96,7 +117,7 @@ pub fn begin(quiet: bool) -> Running {
         *LOOKING.lock().unwrap_or_else(PoisonError::into_inner) = Some(looking);
     }
     // Nothing is told where the thread or the file couldn't be had: an ordinary start.
-    Running { unfinished: told.recv_timeout(TELL_WITHIN).unwrap_or(0) }
+    told.recv_timeout(TELL_WITHIN).unwrap_or(ordinary).running()
 }
 
 /// The window is up: the start finished, noted in this run's file. A run that ends from here on
@@ -105,6 +126,33 @@ pub fn opened() {
     OPENED.store(true, Ordering::Relaxed);
     if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         add(file, "opened");
+    }
+    let drawn = *DRAWN_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some(folder), Some(drawn)) = (super::folder(), drawn) {
+        finished_with(&folder, drawn);
+    }
+}
+
+/// What draws this run, said once its device is made; never said where the person chose it.
+pub fn drawn_with(drawn: DrawnWith) {
+    *DRAWN_WITH.lock().unwrap_or_else(PoisonError::into_inner) = Some(drawn);
+}
+
+/// A start finished with these graphics: noted for the next ones, or, with the usual ones, what
+/// was noted goes.
+fn finished_with(folder: &Path, drawn: DrawnWith) {
+    let noted = folder.join(WORKED);
+    let _ = match drawn {
+        DrawnWith::Software => std::fs::write(noted, "The last start to finish did so with software graphics.\n"),
+        DrawnWith::Usual => std::fs::remove_file(noted),
+    };
+}
+
+/// The start failed and says so in a message of its own, open from now on: a start turned away
+/// meanwhile leads to it (`one_copy`).
+pub fn says_why_it_failed() {
+    if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        add(file, "message");
     }
 }
 
@@ -148,16 +196,31 @@ struct This<'a> {
     /// What tells this sign-in, or this run of the computer, from another ([`sign_in`]).
     sign_in: Option<String>,
     quiet: bool,
+    may_try_software: bool,
+}
+
+/// What the start is told of those before it.
+#[derive(Clone, Copy)]
+struct Told {
+    unfinished: u32,
+    software: bool,
+}
+
+impl Told {
+    fn running(self) -> Running {
+        Running { unfinished: self.unfinished, software: self.software }
+    }
 }
 
 /// Opens the file in `folder` (made if it isn't there), takes it if no other copy holds it, tells
-/// how many starts in a row up to the last didn't finish, says how the run that left it ended, and
+/// how many starts in a row up to the last didn't finish and what this one draws with (`tell`,
+/// which says whether it was still waited for), says how the run that left it ended, and
 /// writes this run in it. `computer_started` is asked only of a start that may have crashed.
 fn begin_in(
     folder: &Path,
     this: &This<'_>,
     computer_started: impl FnOnce() -> Option<i64>,
-    tell: impl FnOnce(u32),
+    tell: impl FnOnce(Told) -> bool,
 ) -> Begun {
     let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(NAME));
     let Ok(mut file) = opened else { return Begun::Failed };
@@ -168,7 +231,10 @@ fn begin_in(
     let _ = (&file).take(4096).read_to_end(&mut left);
     let left = Left::read(&String::from_utf8_lossy(&left));
     let unfinished = left.as_ref().map_or(0, |left| left.unfinished_starts(this.sign_in.as_deref(), computer_started));
-    tell(unfinished);
+    let last_software = left.as_ref().is_some_and(|left| left.software);
+    let worked = folder.join(WORKED).exists();
+    let software = this.may_try_software && crate::unfinished_start::tries_software(unfinished, last_software, worked);
+    let heard = tell(Told { unfinished, software });
     let said = left.map(|left| left.how_it_ended(&this.now));
     let mut words = format!("SoftPresenter {}\nstarted {}\n", this.version, crate::when::rfc3339(&this.now));
     if let Some(sign_in) = &this.sign_in {
@@ -179,6 +245,10 @@ fn begin_in(
     }
     if unfinished > 0 {
         words.push_str(&format!("unfinished {unfinished}\n"));
+    }
+    // Not where the start no longer waited, and draws as usual.
+    if software && heard {
+        words.push_str("software\n");
     }
     words.push_str("starting\n");
     let _ = file.set_len(0);
@@ -214,12 +284,21 @@ fn boot_time(said: &str) -> Option<i64> {
     said.split_once("sec = ")?.1.split(',').next()?.trim().parse().ok()
 }
 
-/// How long the copy running with this data folder has been starting, as its file says: `None` when
-/// its window is up, or there is no file, or one that doesn't say (an older version's). Read by a
-/// start that copy turned away (`one_copy`).
-pub fn starting_for() -> Option<Duration> {
+/// A copy whose window isn't up yet, as its file says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Starting {
+    /// It has been starting for this long.
+    For(Duration),
+    /// It couldn't start, and its message saying why is open.
+    SaysWhyNot,
+}
+
+/// Whether the copy running with this data folder is still starting: `None` when its window is up,
+/// or there is no file, or one that doesn't say (an older version's). Read by a start that copy
+/// turned away (`one_copy`).
+pub fn starting() -> Option<Starting> {
     let left = std::fs::read_to_string(super::folder()?.join(NAME)).ok()?;
-    Left::read(&left)?.starting_for(&ZonedDateTime::now())
+    Left::read(&left)?.starting_now(&ZonedDateTime::now())
 }
 
 /// Takes the file for this copy, unless another copy running holds it. On a Mac and Linux it is
@@ -265,6 +344,10 @@ struct Left {
     starting: bool,
     opened: bool,
     quiet: bool,
+    /// It tried software graphics.
+    software: bool,
+    /// It couldn't start, and said so in a message.
+    message: bool,
     sign_in: Option<String>,
     /// How many starts in a row before it didn't finish.
     unfinished: u32,
@@ -293,6 +376,8 @@ impl Left {
                     "starting" => read.starting = true,
                     "opened" => read.opened = true,
                     "quiet" => read.quiet = true,
+                    "software" => read.software = true,
+                    "message" => read.message = true,
                     _ => {}
                 }
             }
@@ -302,7 +387,8 @@ impl Left {
 
     /// How many starts in a row up to this one ended before the window was up: 0 when this one's
     /// was, or it doesn't say, or what ended it was no crash. A panic noted is a crash whatever
-    /// else; without one, a quiet copy was killed by its test, and one of another sign-in, or from
+    /// else; without one, a quiet copy was killed by its test, one that said why it failed
+    /// was closed at its message, and one of another sign-in, or from
     /// before the computer last started, went with a shut-down, a restart or a sign-out.
     fn unfinished_starts(&self, sign_in: Option<&str>, computer_started: impl FnOnce() -> Option<i64>) -> u32 {
         if !self.starting || self.opened {
@@ -310,7 +396,7 @@ impl Left {
         }
         if !self.crashed {
             let another_sign_in = matches!((self.sign_in.as_deref(), sign_in), (Some(its), Some(this)) if its != this);
-            if self.quiet || another_sign_in {
+            if self.quiet || self.message || another_sign_in {
                 return 0;
             }
             if let (Some(at), Some(computer)) = (&self.started, computer_started())
@@ -322,12 +408,15 @@ impl Left {
         self.unfinished.saturating_add(1)
     }
 
-    /// How long a copy still running has been starting, or `None` when its window is up or it
-    /// doesn't say. A clock put back since counts as no time.
-    fn starting_for(&self, now: &ZonedDateTime) -> Option<Duration> {
+    /// Whether a copy still running is starting, or `None` when its window is up or it doesn't
+    /// say. A clock put back since counts as no time.
+    fn starting_now(&self, now: &ZonedDateTime) -> Option<Starting> {
         let started = self.started.as_ref().filter(|_| self.starting && !self.opened)?;
+        if self.message {
+            return Some(Starting::SaysWhyNot);
+        }
         let seconds = now.timestamp().as_second() - started.timestamp().as_second();
-        Some(Duration::from_secs(u64::try_from(seconds).unwrap_or(0)))
+        Some(Starting::For(Duration::from_secs(u64::try_from(seconds).unwrap_or(0))))
     }
 
     /// What the log says of a run that left its file behind.
@@ -374,12 +463,12 @@ mod tests {
     }
 
     fn this(version: &'static str, now: ZonedDateTime) -> This<'static> {
-        This { version, now, sign_in: Some("one".to_owned()), quiet: false }
+        This { version, now, sign_in: Some("one".to_owned()), quiet: false, may_try_software: true }
     }
 
     /// The start: the file held, and what the log said of the last run.
     fn start(folder: &Path, time: &str) -> (File, Option<String>) {
-        match begin_in(folder, &this("0.9.0-dev.7", at(time)), || None, |_| ()) {
+        match begin_in(folder, &this("0.9.0-dev.7", at(time)), || None, |_| true) {
             Begun::Held(file, said) => (file, said),
             Begun::InUse => panic!("the file was in use"),
             Begun::Failed => panic!("the file couldn't be made"),
@@ -450,7 +539,7 @@ mod tests {
         drop(file);
         let started = at("2026-11-26T10:20:00+01:00");
         let next_day = started.checked_add(jiff::SignedDuration::from_hours(24)).unwrap();
-        let said = match begin_in(&folder, &this("0.9.0-dev.8", next_day.clone()), || None, |_| ()) {
+        let said = match begin_in(&folder, &this("0.9.0-dev.8", next_day.clone()), || None, |_| true) {
             Begun::Held(_, said) => said.unwrap(),
             _ => panic!("the file was taken"),
         };
@@ -473,11 +562,88 @@ mod tests {
     /// One start in `folder` by `this`: how many starts before it in a row it was told didn't
     /// finish, with its file held.
     fn told(folder: &Path, this: &This<'_>, computer_started: Option<i64>) -> (u32, File) {
-        let mut told = None;
-        match begin_in(folder, this, || computer_started, |unfinished| told = Some(unfinished)) {
-            Begun::Held(file, _) => (told.expect("told before the file is held"), file),
+        let (told, file) = told_all(folder, this, computer_started);
+        (told.unfinished, file)
+    }
+
+    /// The same, with whether it tries software graphics.
+    fn told_all(folder: &Path, this: &This<'_>, computer_started: Option<i64>) -> (Told, File) {
+        let mut said = None;
+        let tell = |told| {
+            said = Some(told);
+            true
+        };
+        match begin_in(folder, this, || computer_started, tell) {
+            Begun::Held(file, _) => (said.expect("told before the file is held"), file),
             _ => panic!("the file was taken"),
         }
+    }
+
+    /// Starts that never finish go from the computer's own graphics to software's and back, each
+    /// in turn, whichever ends them: no crash of the one keeps the other from being tried, not even
+    /// one a panic noted, which counts after a restart too.
+    #[test]
+    fn unfinished_starts_try_software_graphics_and_the_computers_own_in_turn() {
+        let folder = folder("turns");
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let mut tried = Vec::new();
+        for start in 0..7 {
+            let after_a_restart = This { sign_in: Some(format!("sign-in {start}")), ..this("1.1.0", run.now.clone()) };
+            let (told, mut file) = told_all(&folder, &after_a_restart, None);
+            assert_eq!(told.unfinished, start);
+            tried.push(told.software);
+            add(&mut file, "crashed");
+        }
+        assert_eq!(tried, [false, false, true, false, true, false, true]);
+        // Where they may not be tried (a Mac, graphics the person chose) they never are.
+        let never = This { may_try_software: false, ..this("1.1.0", run.now.clone()) };
+        assert!(!told_all(&folder, &never, None).0.software);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Graphics that end every start: once software graphics got one through, one more dead start is
+    /// enough to go back to them, until the computer's own get one through.
+    #[test]
+    fn after_software_graphics_worked_one_dead_start_is_enough_until_the_usual_ones_work() {
+        let folder = folder("worked");
+        let marker = folder.join(NAME);
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let dead = |software| {
+            let (told, _) = told_all(&folder, &run, None);
+            assert_eq!(told.software, software, "after {} unfinished", told.unfinished);
+        };
+        let finishes = |software| {
+            let (told, mut file) = told_all(&folder, &run, None);
+            assert_eq!(told.software, software, "after {} unfinished", told.unfinished);
+            add(&mut file, "opened");
+            finished_with(&folder, if software { DrawnWith::Software } else { DrawnWith::Usual });
+            end(file, &marker);
+        };
+        dead(false);
+        dead(false);
+        finishes(true);
+        for _ in 0..2 {
+            dead(false);
+            finishes(true);
+        }
+        finishes(false);
+        assert!(!folder.join(WORKED).exists(), "the usual graphics work: all is forgotten");
+        dead(false);
+        dead(false);
+        finishes(true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The start went on without waiting for the answer, so it draws as usual, and says so.
+    #[test]
+    fn a_start_that_was_not_told_in_time_does_not_say_it_tried_software_graphics() {
+        let folder = folder("late");
+        std::fs::write(folder.join(NAME), "unfinished 1\nstarting\ncrashed\n").unwrap();
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        assert!(matches!(begin_in(&folder, &run, || None, |told| !told.software), Begun::Held(..)));
+        let note = std::fs::read_to_string(folder.join(NAME)).unwrap();
+        assert!(note.contains("unfinished 2\n") && !note.contains("software"), "{note}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -521,6 +687,7 @@ mod tests {
         assert_eq!(count("starting\n", None, Some(second - 60)), 1, "the computer has run since before it");
         assert_eq!(count("starting\n", None, Some(second + 60)), 0, "the computer started again after it");
         assert_eq!(count("quiet\nstarting\n", None, None), 0, "a test's copy, killed");
+        assert_eq!(count("starting\nmessage\n", None, None), 0, "it had said why it couldn't start");
         // A panic is a crash whatever came after it, in a quiet copy too.
         assert_eq!(count("sign-in one\nstarting\ncrashed\n", Some("two"), Some(second + 60)), 1);
         assert_eq!(count("quiet\nunfinished 1\nstarting\ncrashed\n", None, None), 2);
@@ -539,13 +706,15 @@ mod tests {
         let time = crate::when::rfc3339(&started);
         let after = |seconds| started.checked_add(jiff::SignedDuration::from_secs(seconds)).unwrap();
         let starting = |lines: &str, seconds| {
-            Left::read(&format!("SoftPresenter 1.1.0\nstarted {time}\n{lines}")).unwrap().starting_for(&after(seconds))
+            Left::read(&format!("SoftPresenter 1.1.0\nstarted {time}\n{lines}")).unwrap().starting_now(&after(seconds))
         };
-        assert_eq!(starting("starting\n", 95), Some(Duration::from_secs(95)));
-        assert_eq!(starting("starting\n", -3600), Some(Duration::ZERO), "the clock was put back");
+        let whole = |seconds| Some(Starting::For(Duration::from_secs(seconds)));
+        assert_eq!(starting("starting\n", 95), whole(95));
+        assert_eq!(starting("starting\nmessage\n", 3600), Some(Starting::SaysWhyNot));
+        assert_eq!(starting("starting\n", -3600), whole(0), "the clock was put back");
         assert_eq!(starting("starting\nopened\n", 95), None);
         assert_eq!(starting("", 95), None, "an older version doesn't say");
-        assert!(Left::read("starting\n").unwrap().starting_for(&started).is_none(), "no time to go by");
+        assert!(Left::read("starting\n").unwrap().starting_now(&started).is_none(), "no time to go by");
     }
 
     #[cfg(unix)]

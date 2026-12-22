@@ -476,7 +476,9 @@ app runs (`applog/last_run.rs`); quitting removes it, and a start that finds one
 once that the last run ended without quitting (it crashed, or was closed from outside). When it
 ended before its window was up, the start says so in a message window too, with Continue and Open
 Folder (the log's), and goes on; after two in a row it tries software graphics (Windows and Linux),
-until a start finishes (`unfinished_start.rs`). On Windows, where the window comes up with its
+and the start after that the computer's own again. Once software graphics got a start through
+(`software-graphics` beside the log says so), one more that never finishes is enough to go back to
+them, until the computer's own get one through (`unfinished_start.rs`). On Windows, where the window comes up with its
 first picture in it, a start of over 3 s shows a small "SoftPresenter is starting…" window until
 then (`one_copy::starting_sign`).
 
