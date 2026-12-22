@@ -1513,6 +1513,8 @@ const verLive = d => !!(d.item && d.item.version && state.version && state.versi
 const verPill = d => d.item && d.item.version && byId(DOC.versions, d.item.version) ? html`<i class="sh-ver ${verLive(d) ? 'on' : ''}" title="Shows with the ${versionName(d.item.version)} version">${versionName(d.item.version)}</i>` : '';
 // The easy way to set it: a version button among the song's (or passage's) title-bar tools, lit when one is set; one click
 // opens the choice. Shown only when a theme has a version.
+// A screen that is touched, not clicked (a phone or a tablet; 22 December, the review of the phone view): its keys say Tap.
+const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : click;
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
 function pickSong(title, done) {
   openSheet({ title, body: html`<div class="ui-list">${DOC.songs.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t">${s.title}</span><span class="meta mono">${state.src.type === 'pl' && playlist().items.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${s.slides.length} slides</span></button>`)}</div>`, buttons: [{ t: 'Cancel' }] });
@@ -1774,9 +1776,9 @@ function deckHTML(d) {
   if (d.kind === 'header') return html`${at}<div class="sh-head cap" ${open} ${m}>${d.title}</div>`;
   if (d.kind === 'missing') return html`${at}<div class="grp-h gone" ${open} ${m}><b>${d.title}</b><span class="pill">Missing</span><span class="sp"></span></div>`;
   if (d.kind === 'media') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">${d.media && d.media.video ? 'Video' : 'Picture'}</span><span class="sp"></span></div>
-    <div class="grid"><button class="slide ${d.media && state.mediaOn === d.media.id ? 'live' : ''} ${d.media ? '' : 'off'}" ${d.media ? { 'data-a': `media:${d.media.id}` } : null}><div class="thumb"><div class="bg" style="background:${d.media ? d.media.bg : '#111'}"></div>${d.media && d.media.poster ? html`<img class="sl-img" src="${d.media.poster}" alt="" draggable="false">` : ''}${d.media && d.media.video ? html`<span class="vlen">${lenText(d.media.length || 0)}</span>` : ''}</div><div class="strip"><span class="lbl say">Click to show it</span></div></button></div>`;
+    <div class="grid"><button class="slide ${d.media && state.mediaOn === d.media.id ? 'live' : ''} ${d.media ? '' : 'off'}" ${d.media ? { 'data-a': `media:${d.media.id}` } : null}><div class="thumb"><div class="bg" style="background:${d.media ? d.media.bg : '#111'}"></div>${d.media && d.media.poster ? html`<img class="sl-img" src="${d.media.poster}" alt="" draggable="false">` : ''}${d.media && d.media.video ? html`<span class="vlen">${lenText(d.media.length || 0)}</span>` : ''}</div><div class="strip"><span class="lbl say">${touchSay('Click to show it', 'Tap to show it')}</span></div></button></div>`;
   if (d.kind === 'mediaPlaylist') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Media playlist</span><span class="sp"></span></div>
-    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl">${d.mp ? `${d.mp.items.length} items · click to play them round` : 'Gone'}</span></div></button></div>`;
+    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl say">${d.mp ? `${d.mp.items.length} items · ${touchSay('click to play them round', 'tap to play them round')}` : 'Gone'}</span></div></button></div>`;
   if (d.kind === 'placeholder') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Placeholder</span><span class="sp"></span></div>
     <div class="grid"><button class="sh-slottile" data-a="fillSlot:${d.key}"><span>${I.plus} Choose a song…</span></button></div>`;
   const s = d.song, a = s && arrOf(s), showArr = s && (a || state.arrOpen[s.id]);
@@ -2246,7 +2248,7 @@ function renderRight() {
     else put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
       html`<button class="clearall ${on || state.stageMsg ? '' : 'idle'}" data-a="clear:all">Clear All</button>`); }
   put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
-  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button>${document.body.classList.contains('ph2') ? '' : html`<button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button>`}<button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
 
   if (typeof phLiveDraw === 'function') phLiveDraw();
   if (typeof phRemoteDraw === 'function') requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } });
@@ -9486,7 +9488,7 @@ document.addEventListener('change', e => {
   try { if (C[name]) C[name](el.type === 'checkbox' ? el.checked : el.value, args, el); } finally { fromField = false; }
 });
 A.nav = () => document.body.classList.toggle('nav-open');
-// PROPOSED, 15 December: the phone has four places, named in a row over Prev, Clear All and Next (?phone=old is the phone as it was:
+// PROPOSED, 15 December: the phone has four places, named in a row over Prev and Next, with Clear All first on the Screen tab (?phone=old is the phone as it was:
 // what is on screen, the slides and the three keys, with the playlist in a drawer).
 // PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
@@ -9569,6 +9571,18 @@ A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
 const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
+// On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
+// stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
+// one tap (the owner, 22 December). Switch Off sits on the left and Cancel on the right, where Next is, so a tap meant for Next
+// cancels; and it sends off whatever happened meanwhile (someone at the computer may have switched them), never a toggle. A key
+// of a keyboard (⇧⌘1, ⇧⌘2) still switches at once.
+{ const out0 = A.out, ASK = {
+    audience: ['Switch the audience screens off?', 'The congregation sees nothing on them until they are switched on again.'],
+    stage: ['Switch the stage screens off?', 'The people on the stage see nothing on them until they are switched on again.'] };
+  const off = (k, args, el, ev) => { if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteSend([k, 'off']); if (state[k]) out0(args, el, ev); };
+  A.out = (args, el, ev) => { const k = args[0], ask = ASK[k];
+    if (!ask || !el || !state[k] || !document.body.classList.contains('ph2') || !PH_NARROW.matches) return out0(args, el, ev);
+    openSheet({ cls: 'ph-ask-off', title: ask[0], body: html`<p class="ui-p">${ask[1]}</p>`, buttons: [{ t: 'Switch Off', primary: true, f: () => off(k, args, el, ev) }, { t: 'Cancel' }] }); }; }
 { const at0 = A.goAt; A.goAt = (args, el, ev) => { if (!phWordsOn()) return at0(args, el, ev); const d = deckByKey(args[0]); return A.phSlideEdit([args[0], d ? d.seq[+args[1]] : -1]); }; }      // a group sung again is the same slide
 for (const k of ['media', 'playMp']) { const f0 = A[k]; A[k] = (args, el, ev) => phWordsOn() && state.phTab === 'slides' ? refuse('Only a song’s slides have words to change here.') : f0(args, el, ev); }
 const phWordsOff = () => { if (!state.phWords) return; state.phWords = false; document.body.classList.remove('ph-words-edit'); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.remove('on'); k.setAttribute('aria-pressed', 'false'); k.textContent = 'Edit'; } };
@@ -9719,12 +9733,16 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
+  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
+  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
+    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
   document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
-  put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
