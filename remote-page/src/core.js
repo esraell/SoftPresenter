@@ -598,7 +598,7 @@ A.goLiveSlide = () => { const l = state.live; if (!l) return; if (state.mode !==
 function followLive(sel = '.live') {
   const el = document.querySelector(`#slides ${sel}[data-a^="go"]`) || document.querySelector(`${sel}[data-a^="go"]`), how = 'auto';      // at once: an animated scroll can be cut short by the next key press and leave the slide out of view
   if (el && el.closest('#slides')) {
-    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
+    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
     if (r.top < b.top + top) box.scrollTo({ top: box.scrollTop + r.top - b.top - top, behavior: how });
     else if (r.bottom > b.bottom - bottom) box.scrollTo({ top: box.scrollTop + r.bottom - b.bottom + bottom, behavior: how });
   } else if (el) el.scrollIntoView({ block: 'nearest', behavior: how });

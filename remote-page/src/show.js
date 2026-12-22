@@ -168,7 +168,7 @@ const addItem = it => mutate(() => { const items = playlist().items, at = items.
 M.addItem = () => [
   { t: 'A song…', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id })) },
   /* not on the phone: it leads to the Bible page, which the phone does not have yet */
-  document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
+  document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
   { t: 'A header…', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }), { placeholder: 'Worship' }) },
   { t: 'A placeholder…', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }), { placeholder: 'Sermon slides' }) },
   { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'media', media: m.id }) })) },
