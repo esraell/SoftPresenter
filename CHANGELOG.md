@@ -33,6 +33,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 - **Tidying the library.** If SoftPresenter quit while it was removing a songbook, some of its songs could stay in a hidden folder. The library's tidy now moves them to the Trash once they are a day old.
 - **`sp` on Windows.** When SoftPresenter is too busy to take another command, or a command is too long, `sp` shows the reason. On Windows it could show "forcibly closed by the remote host" instead.
 - **Anonymous reports stay off when you turn them off.** In 1.0.0, if you turned them off while a report was being sent and then quit, or if the choice couldn't be saved, reports could be on again the next time you opened SoftPresenter. The choice is now saved right away; if it can't be saved, SoftPresenter tells you and keeps trying. The update can't bring back a choice that 1.0.0 lost: if you turned reports off there, check once in Settings after updating that they are still off. If the file that holds your choice is damaged, reports are off until you turn them on. Resetting your anonymous id now also starts a new count of how long SoftPresenter has been running.
+- **Reports name the exact build.** Anonymous reports and Report a Problem say the version Settings › About shows, and the commit it was made from.
 
 ## 1.0.0 — 22 December 2026
 
