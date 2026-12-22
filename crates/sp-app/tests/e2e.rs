@@ -12351,6 +12351,31 @@ fn edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since() {
     copy.quit().assert_clean(&run);
 }
 
+/// `catalog check` finding nothing new looks at once at a song whose update waited, not some
+/// minutes later.
+#[test]
+fn a_catalog_check_asked_for_brings_in_an_update_that_waited() {
+    let Some(run) = Run::new("a_catalog_check_asked_for_brings_in_an_update_that_waited") else { return };
+    let source = SourceStandIn::serve(catalog_answer);
+    let address = format!("http://127.0.0.1:{}", source.port);
+    let copy = run.start(&[("SOFTPRESENTER_CATALOG_URL", address.as_str())]);
+    import_own_song(&run, &copy);
+    copy.ok(&["catalog", "download", "uk", "--wait"]);
+    let listed = copy.ok(&["catalog", "list", "uk"]);
+    for hit in listed.data["hits"].as_array().expect("songs") {
+        copy.ok(&["catalog", "add", hit["key"].as_str().expect("its key")]);
+    }
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    source.change();
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under Edit Words{}", run.context());
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "what waited was not looked at", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    copy.quit().assert_clean(&run);
+}
+
 /// Words left in Edit Words for a song whose words were changed since go in a copy beside it at
 /// quit, and the song keeps its own: one copy, in the song's library, however often the app
 /// quits after. (They were dropped.) Words that are the song's own by then make none.
@@ -12445,7 +12470,33 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
         .expect("its file");
     let text = std::fs::read_to_string(&file).expect("its text").replace("Words of its own", "Written outside");
     std::fs::write(&file, text).expect("written outside");
+    // And a change made in the app since, which can't go in the file now.
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "no second change", &|| objects() > changed);
     copy.ok(&["song", "reload", "Own Song", "--now"]);
     assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    assert_eq!(objects(), changed, "as the file has it");
+    copy.quit().assert_clean(&run);
+}
+
+/// With the save failing too, the song isn't read again: the change is only in the app.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_change_cannot_be_saved_is_not_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(run) = Run::new("a_song_whose_change_cannot_be_saved_is_not_read_again") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    // The import is in its file before the folder is closed to new files.
+    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    let folder = run.data.join("Songs");
+    let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+    may(0o555);
+    copy.sp(&["slide", "text", "Own Song", "1", "Only in the app"]);
+    let asked = copy.sp(&["song", "reload", "Own Song", "--now"]);
+    let kept = song_says(&copy, "Own Song", "Only in the app");
+    may(0o755);
+    assert!(kept && asked.text.contains("couldn't be saved"), "{}{}", asked.text, run.context());
     copy.quit().assert_clean(&run);
 }

@@ -10127,10 +10127,17 @@ impl App {
         let target = load::song_file_for(&path);
         // A save still on its way to the file (the app's own, or a song pack's version written
         // over it) is written first, so what is read is the file as it will be (that file alone,
-        // ahead of anything else waiting). One that failed is no longer tried: the file's version
-        // is taken.
+        // ahead of anything else waiting). With one that failed, the change is only in the app:
+        // the song isn't read again, unless its file changed outside the app.
         self.writer.flush(&target);
         self.finish_saves();
+        if self.retries.waits(&target) && self.stamps.check(&target) == outside::Now::Same {
+            return Err(crate::i18n::tf(
+                "notices.reload.not_saved",
+                "{title} has a change that couldn't be saved yet, so it wasn't read again.",
+                &[("title", &title)],
+            ));
+        }
         self.retries.done(&target);
         if !target.is_file() {
             return Err(crate::i18n::tf(

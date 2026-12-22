@@ -320,6 +320,7 @@
   "notices.ask.the_theme": "Тема {name}",
   "notices.ask.changed_outside": "{name}: изменения внесены вне SoftPresenter. Перечитать из файла или оставить версию SoftPresenter и записать её поверх файла?",
   "notices.reload.no_file": "{title}: нет файла, который можно прочитать.",
+  "notices.reload.not_saved": "{title}: есть изменение, которое пока не удалось сохранить, поэтому файл не прочитан снова.",
   "notices.reload.file_gone": "{title}: файла больше нет; «Оставить мою» сохранит его снова.",
   "notices.reload.unreadable": "{title}: не удалось перечитать ({why}); версия SoftPresenter сохранена.",
   "notices.keep.song_deleted": "Эта презентация удалена.",

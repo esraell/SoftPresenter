@@ -862,18 +862,44 @@ impl super::sync::Connection {
     /// The key a song was to be sung in at a service, as the newest services list gave it: the
     /// one of a check still waiting to be applied, where there is one with that service.
     pub fn key_sung(&self, kind: &str, service: &Id, song: &Id) -> Option<String> {
-        let lists = self.waiting.iter().map(|waiting| &waiting.list).chain([&self.list]);
-        let found = lists
-            .flat_map(|list| &list.services)
-            .find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
-        let item = found.items.iter().find(|item| item.song_id.as_ref() == Some(song))?;
-        item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
+        key_in(self.waiting.iter().map(|waiting| &waiting.list).chain([&self.list]), kind, service, song)
     }
+}
+
+/// The key a song is to be sung in at a service, by the first of the lists that has the service.
+fn key_in<'a>(
+    lists: impl Iterator<Item = &'a super::wire::ServicesReply>,
+    kind: &str,
+    service: &Id,
+    song: &Id,
+) -> Option<String> {
+    let found =
+        lists.flat_map(|list| &list.services).find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
+    let item = found.items.iter().find(|item| item.song_id.as_ref() == Some(song))?;
+    item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
 }
 
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn a_song_is_sung_in_the_key_the_newest_list_gives() {
+        let list = |service: &str, key: &str| {
+            let body = serde_json::json!({"services": [{
+                "id": service, "type": "setlist", "name": "Sunday", "date": "2026-12-27",
+                "items": [{"id": 1, "type": "song", "title": "Harbour", "song_id": 9, "key": key}],
+            }]});
+            crate::timelychurch::wire::ServicesReply::read(&body.to_string()).expect("a list")
+        };
+        let (waiting, applied, other) = (list("setlist-5", "A"), list("setlist-5", "G"), list("setlist-6", "C"));
+        let key = |lists: &[&crate::timelychurch::wire::ServicesReply]| {
+            key_in(lists.iter().copied(), "setlist", &Id::new("setlist-5"), &Id::new("9"))
+        };
+        assert_eq!(key(&[&waiting, &applied]).as_deref(), Some("A"));
+        assert_eq!(key(&[&other, &applied]).as_deref(), Some("G"), "not in the one waiting");
+        assert_eq!(key(&[&other]), None);
+    }
 
     #[test]
     fn a_playlists_key_names_its_service() {

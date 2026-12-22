@@ -417,6 +417,11 @@ impl Retries {
         self.files.remove(path).map(|retry| retry.tries)
     }
 
+    /// Whether the last save of `path` failed, and it is to be tried again.
+    pub fn waits(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
     /// The files whose next try is due at `now` (all of them, `at_once`, as a quit begins); each
     /// is counted as on its way until it is written or fails again.
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {
