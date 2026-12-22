@@ -8549,7 +8549,7 @@ fn library_search(
                     // A song says so; any other presentation (pictures, a PDF's pages) is slides.
                     let tag = match (line, song.slide(*slide)) {
                         _ if !crate::kept::is_song(song) => t("find.tag.slides", "SLIDES").to_owned(),
-                        (Some(_), Some((group, _))) => {
+                        (Some(_), Some((group, _))) if !group.name.is_empty() => {
                             tf("find.tag.song_group", "SONG \u{b7} {group}", &[("group", &group.name.to_uppercase())])
                         }
                         _ => t("find.tag.song", "SONG").to_owned(),
@@ -24256,9 +24256,13 @@ mod tests {
         assert_eq!(catalog, (crate::icons::Icon::Note, TEXT_DIM));
         // Drawn: each tag in its kind's tint, and the marks (drawn in lines) in the same tints.
         let ctx = egui::Context::default();
+        // A song whose slides are in a group with no name.
+        let mut unnamed = parse_song_text("Fields", "The shepherd calls us home\n");
+        unnamed.groups.iter_mut().for_each(|group| group.name.clear());
         let show = Show::new(vec![
             Arc::new(parse_song_text("Shepherd Song", "[Verse 1]\nWords for a test\n")),
             Arc::new(parse_song_text("Hills", "[Chorus]\nThe shepherd leads me on\n")),
+            Arc::new(unnamed),
         ]);
         let mut state = HomeState { library_search: Some(("shepherd".to_owned(), 0)), ..HomeState::default() };
         let mut tags = Vec::new();
@@ -24290,6 +24294,8 @@ mod tests {
         let tint_of = |words: &str| tags.iter().find(|(text, _)| text == words).map(|(_, tint)| *tint);
         assert_eq!(tint_of("SONG"), Some(SONG_TINT), "a song found by its title");
         assert_eq!(tint_of("SONG \u{b7} CHORUS"), Some(SONG_TINT), "a slide found by its words, as its song");
+        let bare = tags.iter().filter(|(text, _)| text == "SONG").count();
+        assert_eq!(bare, 2, "with no name for its group, a slide found says only SONG: {tags:?}");
         let verse = tags.iter().find(|(text, _)| text.starts_with("BIBLE \u{b7} ")).expect("a verse is found");
         assert_eq!(verse.1, TEXT_DIM, "the Bible's tag is dim, its title first");
         assert!(marks.contains(&SONG_TINT) && marks.contains(&TEXT), "each kind has its mark");

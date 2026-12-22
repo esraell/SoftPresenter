@@ -435,6 +435,12 @@
 
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
+  await run('A slide with no section name', async () => {
+    const on = state.on, line = () => q('.readout .l1').textContent, slide = { ...on.slide, group: '' };
+    state.on = { ...on, group: 'Verse 1', title: 'Sermon' }; render(); ok('with one, the line under the preview says it before the title', line() === 'Verse 1 · Sermon');
+    state.on = { ...on, slide, group: '', title: 'Sermon' }; render(); ok('without one, the title stands alone, with no dot before it', line() === 'Sermon');
+    state.on = on; render();
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));

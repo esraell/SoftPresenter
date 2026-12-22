@@ -6821,19 +6821,21 @@ fn preview_block(
     // What shows, bright, then whose it is, dim: the slide's group and its song, or the
     // announcements and what plays there. Too long for the room, they are cut short with "…"
     // (whose it is in what room the first leaves), and the whole line is given back to show on
-    // hover.
+    // hover. A slide in a group with no name (an imported deck's) has whose it is alone, with no
+    // dot before it.
     let what_and_whose = |what: &str, whose: &str| -> Option<String> {
         let room = words.width();
         let shown = spaced_within(ui, &what.to_uppercase(), fixed_bold(12.0), TEXT, 0.7, room);
         let (wide, mut cut) = (shown.size().x, shown.elided);
         painter.galley(pos2(words.min.x, first_y - shown.size().y / 2.0), shown, TEXT);
-        let after = format!(" \u{b7} {}", whose.to_uppercase());
+        let dot = if what.is_empty() { "" } else { " \u{b7} " };
+        let after = format!("{dot}{}", whose.to_uppercase());
         if !cut {
             let shown = spaced_within(ui, &after, label.clone(), SCREEN_DIM, 0.7, room - wide);
             cut = shown.elided;
             painter.galley(pos2(words.min.x + wide, first_y - shown.size().y / 2.0), shown, SCREEN_DIM);
         }
-        cut.then(|| format!("{what} \u{b7} {whose}"))
+        cut.then(|| format!("{what}{dot}{whose}"))
     };
     let whole = match (at, song, &state.announcement_live) {
         // Media by itself: what it is, and its name.
@@ -11207,6 +11209,28 @@ pub mod tests {
         let words = preview_frames(&show, &mut state, &frames);
         assert!(words.iter().any(|w| w == " \u{b7} EVENING"), "{words:?}");
         assert!(words.iter().any(|w| w == "Go to the slide on screen"), "{words:?}");
+    }
+
+    #[test]
+    fn a_slide_in_a_group_with_no_name_has_its_title_alone_in_the_readout() {
+        // An imported deck's slides are in a group with no name. Its title fits, or is cut short
+        // and shown whole on hover: no dot stands before it.
+        for title in ["Sermon", "The Long Road Home Through the Quiet Valley and Over Every Hill"] {
+            let mut deck = sp_model::parse_song_text(title, "One\n\nTwo\n");
+            deck.groups.iter_mut().for_each(|group| group.name.clear());
+            let mut show = Show::new(vec![Arc::new(deck)]);
+            show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+            let mut state = HomeState::default();
+            let mut frames = vec![vec![Event::PointerMoved(pos2(200.0, 263.0))]];
+            frames.extend((0..9).map(|_| vec![]));
+            let words = preview_frames(&show, &mut state, &frames);
+            let start = &title.to_uppercase()[..6];
+            assert!(words.iter().any(|w| w.starts_with(start)), "the title is there: {words:?}");
+            assert!(!words.iter().any(|w| w.trim_start().starts_with('\u{b7}')), "no dot before it: {words:?}");
+            if title.len() > 6 {
+                assert!(words.iter().any(|w| w.starts_with(title)), "whole on hover: {words:?}");
+            }
+        }
     }
 
     #[test]
