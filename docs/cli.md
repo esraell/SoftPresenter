@@ -226,8 +226,11 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     `song` copied; and the `playlist` it goes into with its `place`. `data.changed` names the song
     without the `id` and `rev` it gets as it is made, then the playlist without its `rev`.
     For a catalog song, `data.plan` has its `key` and whether the library has it `already` (then
-    nothing is made); `catalog use-newer` leaves out the song's `rev`. For a tidy, `data.plan` is
-    the list `library tidy` gives, with why a song would be left as it is (`not_done`).
+    nothing is made). `catalog use-newer` leaves out the song's `rev`, and says in `on_screen`
+    what the screens do while the song is on them, as for a slide's change. A dry run of a
+    catalog command reads the catalog's index on this computer and may build it again, as
+    `catalog search` does: it is a cache, and no song changes. For a tidy, `data.plan` is the
+    list `library tidy` gives, with why a song would be left as it is (`not_done`).
 
     Settings are planned too: `settings set` (all but `start_at_login=`, which is the computer's
     own) and `keys set`, `add`, `remove`, `reset`, `layout` and `click`. `data.plan` has each
@@ -270,7 +273,8 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
     `rev` of a theme or stage layout). For a change to how a theme looks it says how many `songs`
     are drawn with the theme, and `on_screen`, what the screens do while a slide drawn with it is
     on them (`now`, or `when_shown` for a change they show from the next slide shown), or null.
-    For a stage layout it lists the stage `screens` that show it. `data.changed` names what the
+    For a stage layout it lists the stage `screens` that show it (not one that is switched off,
+    except for `stage layout delete`, which gives it another layout). `data.changed` names what the
     real call would: the playlists with an item set to a version that goes, the screen set to
     another stage layout, then the stage layouts or themes, with the `rev` they would have. A
     theme or stage layout made has no `id` there, and a theme or layout given a new template,

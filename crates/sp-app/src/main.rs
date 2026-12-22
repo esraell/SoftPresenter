@@ -4307,6 +4307,8 @@ struct App {
     held: winit::keyboard::ModifiersState,
     /// Testing aid: select a box once the Theme Editor has opened.
     capture_selects_box: bool,
+    /// Testing aid: what SOFTPRESENTER_TYPING_IN last said (`EditDraft::typing_aid`).
+    typing_aid: Option<String>,
     /// The window that has the keyboard, for Close Window.
     focused: Option<WindowId>,
     /// The menu bar along the top of the screen.
@@ -17418,6 +17420,16 @@ impl App {
             }
             running.home_window.request_redraw();
         }
+        // Testing aid: SOFTPRESENTER_TYPING_IN=<object> types in that box of words once an editor
+        // has it open, and says in the log each time what is typed in changes.
+        if let Some(name) = testing_aids::var("SOFTPRESENTER_TYPING_IN")
+            && let Some(running) = self.running.as_mut()
+            && let Some(draft) = running.home_state.editing.as_mut()
+            && let Some(said) = draft.typing_aid(&name, &mut self.typing_aid)
+        {
+            applog::event("editor", &format!("Testing aid: {said}"));
+            running.home_window.request_redraw();
+        }
         if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
             self.apply_edit(at, slide);
         }
@@ -19831,6 +19843,7 @@ fn main() -> ExitCode {
         held: winit::keyboard::ModifiersState::empty(),
         media_named: media_paths,
         capture_selects_box: false,
+        typing_aid: None,
         focused: None,
         #[cfg(target_os = "macos")]
         menu: None,

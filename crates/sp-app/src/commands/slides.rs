@@ -256,7 +256,7 @@ struct Built {
 
 /// What the screens do once a change to a song with a slide on screen is put.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Screens {
+pub(crate) enum Screens {
     /// They show it at once.
     Now,
     /// They keep the slide as it was until it is next shown (Live Edit is off).
@@ -266,7 +266,7 @@ enum Screens {
 }
 
 impl Screens {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Screens::Now => "now",
             Screens::WhenShown => "when_shown",
@@ -274,7 +274,7 @@ impl Screens {
         }
     }
 
-    fn said(self) -> String {
+    pub(crate) fn said(self) -> String {
         match self {
             Screens::Now => {
                 crate::i18n::t("control.plan.slide.screens_now", "It is on the screens, which show the change at once.")
@@ -1115,7 +1115,14 @@ fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
             Screens::WhenShown
         });
     }
-    let held = match (desk.show().live_presentation(), desk.show().presentations().get(at)) {
+    screens_of_a_song(desk.show(), at, after)
+}
+
+/// What the screens do once the whole song at `at` is put as `after` (`App::change_song`), while
+/// a slide of it is on screen: see [`screens`].
+pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) -> Option<Screens> {
+    let live = show.live().filter(|live| live.presentation == at)?;
+    let held = match (show.live_presentation(), show.presentations().get(at)) {
         (Some((shown, _)), Some(now)) => !Arc::ptr_eq(shown, now),
         _ => false,
     };

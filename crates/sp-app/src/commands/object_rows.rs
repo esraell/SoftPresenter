@@ -853,7 +853,7 @@ fn screens(desk: &impl Desk, place: Place) -> Option<Screens> {
             let names: Vec<String> = state
                 .screens
                 .iter()
-                .filter(|screen| screen.kind == crate::screens::Kind::Stage)
+                .filter(|screen| screen.kind == crate::screens::Kind::Stage && !screen.is_off())
                 .filter(|screen| crate::stage::layout_for(&state.stage_layouts, screen.stage_layout).id == id)
                 .map(|screen| screen.name.clone())
                 .collect();
@@ -1295,6 +1295,23 @@ mod tests {
         bench.state.live_edit = true;
         assert_eq!(on_screen(&bench, TARGETS[0]), "now");
         assert!(on_screen(&bench, &["slide", "River", "2"]).is_null());
+        // Of the stage screens set to the layout, only those that are on show it.
+        let layout = bench.state.stage_layouts.last().map(|layout| layout.id);
+        let output = crate::screens::Output::Ndi("A stage".to_owned());
+        bench.state.screens = ["Platform", "Foyer"]
+            .map(|name| crate::screens::Screen {
+                kind: crate::screens::Kind::Stage,
+                stage_layout: layout,
+                ..crate::screens::Screen::new(name.to_owned(), output.clone())
+            })
+            .into();
+        bench.state.screens[1].on = false;
+        let plan = planned(&bench, &typed("add", TARGETS[3], &["text"]));
+        assert_eq!(plan.data()["on_screen"], "now");
+        assert!(plan.words().ends_with("The stage screens that show it: Platform."), "{}", plan.words());
+        bench.state.screens[0].on = false;
+        let plan = planned(&bench, &typed("add", TARGETS[3], &["text"]));
+        assert!(plan.data()["on_screen"].is_null() && !plan.words().contains("stage screens"), "{}", plan.words());
     }
 
     /// Numbers no object takes are refused by the plan, with nothing changed: not a number,

@@ -955,9 +955,15 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
                 "Give {song} its newer version from {source}, in place of yours. Undo brings your version back.",
                 &[("song", &title), ("source", source)],
             );
+            // A slide of it on screen changes there too.
+            let screens = super::slides::screens_of_a_song(shelf.show(), at, &after);
+            let words = match screens {
+                Some(screens) => format!("{words} {}", screens.said()),
+                None => words,
+            };
             Built {
                 after: Some(after.clone()),
-                data: json!({"slides": after.slide_count()}),
+                data: json!({"slides": after.slide_count(), "on_screen": screens.map(super::slides::Screens::word)}),
                 put: Some(Put::Song(after)),
                 words,
                 text: format!("{title} now has the newer version from {source}. Undo brings your version back."),
@@ -1998,6 +2004,49 @@ mod tests {
         let (moved, text) = refused(&mut bench, planned, "library");
         assert_eq!(moved, json!(["song"]));
         assert!(text.starts_with("River changed"), "{text}");
+    }
+
+    /// The newer version of a song on screen shows there at once, or takes the slide off when it
+    /// has none at its place: the plan says which.
+    #[test]
+    fn a_newer_versions_plan_says_what_the_screens_do() {
+        let words = parsed(&["catalog", "use-newer", "Morning"]);
+        let go = |bench: &mut Bench, presentation: usize, slide: usize| {
+            bench.show.apply(sp_engine::Command::GoTo(sp_engine::SlideRef { presentation, slide }));
+        };
+        let said = |bench: &Bench| {
+            let plan = plan_on(bench, &words).expect("planned");
+            (plan.data()["on_screen"].clone(), plan.words())
+        };
+        // Nothing on screen, then another song.
+        let mut bench = a_bench();
+        let (none, quiet) = said(&bench);
+        assert!(none.is_null() && quiet.ends_with("Undo brings your version back."), "{none} {quiet}");
+        go(&mut bench, RIVER, 0);
+        assert_eq!(said(&bench), (Value::Null, quiet.clone()));
+        // The song itself: the screens change as it is put.
+        go(&mut bench, MORNING, 0);
+        let (on, told) = said(&bench);
+        assert_eq!(on, "now");
+        assert_eq!(told, format!("{quiet} It is on the screens, which show the change at once."));
+        let before = bench.show.live_presentation().map(|(song, _)| song.slide_count());
+        let plan = plan_on(&bench, &words).expect("planned");
+        apply_on(&mut bench, plan, "catalog").expect("carried out");
+        let after = bench.show.live_presentation().map(|(song, _)| song.slide_count());
+        assert_eq!((before, after), (Some(1), Some(3)), "what is on screen is of the newer version");
+        // On a slide the newer version hasn't: it comes off.
+        let mut bench = a_bench();
+        let long = "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour";
+        let was = song(&bench, MORNING).clone();
+        let longer = Presentation { id: was.id, catalog: was.catalog, ..sp_model::parse_song_text("Morning", long) };
+        bench.show.replace_presentation(MORNING, Arc::new(longer));
+        go(&mut bench, MORNING, 3);
+        let (off, told) = said(&bench);
+        assert_eq!(off, "taken_off");
+        assert!(told.contains("The slide on the screens comes off"), "{told}");
+        let plan = plan_on(&bench, &words).expect("planned");
+        apply_on(&mut bench, plan, "catalog").expect("carried out");
+        assert!(bench.show.live().is_none());
     }
 
     /// A song named twice in one `library remove` is taken out once, as `library add` puts it in

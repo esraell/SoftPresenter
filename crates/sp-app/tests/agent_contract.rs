@@ -741,6 +741,57 @@ fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
     copy.quit();
 }
 
+/// A command that changes the slide or the theme's template open in an editor leaves the operator
+/// typing there, with the selection where it was (a prop and a stage layout: tested in
+/// `commands::object_rows`).
+#[test]
+fn a_change_to_what_an_editor_has_open_leaves_the_operator_typing() {
+    let Some(run) = Run::new("a_change_to_what_an_editor_has_open_leaves_the_operator_typing") else { return };
+    let targets: [(&str, &[&str]); 2] =
+        [("edit", &["slide", "River", "1"]), ("themes", &["template", "Sunday Look", "1"])];
+    for (view, target) in targets {
+        let copy = run.start_with(&[("SOFTPRESENTER_TYPING_IN", "Typed")]);
+        if view == "edit" {
+            copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+            copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
+            copy.ok(&["theme", "main", "Sunday Look"]);
+        }
+        let object = |verb: &str, rest: &[&str]| {
+            copy.ok(&[&["object", verb], target, rest].concat());
+        };
+        // The log's lines since this copy started, of what is typed in.
+        let from = run.log().len();
+        let said = || -> Vec<String> {
+            let log = run.log();
+            let lines = log.get(from..).unwrap_or_default().lines();
+            lines.filter_map(|line| Some(line.split_once("Testing aid: ")?.1.to_owned())).collect()
+        };
+        let wait_for = |count: usize| -> String {
+            let began = Instant::now();
+            loop {
+                let lines = said();
+                if let Some(line) = lines.iter().find(|line| line.ends_with(&format!("of {count} objects"))) {
+                    return line.clone();
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "{view}: {count} objects: {lines:?}{}", run.context());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        object("add", &["text", "Words being typed", "name=Typed"]);
+        let listed = copy.ok(&[&["object", "list"], target].concat());
+        let count = listed.data()["objects"].as_array().expect("its objects").len();
+        copy.ok(&["view", view]);
+        assert_eq!(wait_for(count), format!("typing in Typed, 2 to 5 selected, of {count} objects"));
+        object("add", &["shape", "name=Bar"]);
+        assert_eq!(wait_for(count + 1), format!("typing in Typed, 2 to 5 selected, of {} objects", count + 1));
+        object("delete", &["Bar"]);
+        object("set", &["Typed", "size=90"]);
+        copy.ok(&["status"]);
+        assert!(said().iter().all(|line| line.starts_with("typing in Typed, 2 to 5 selected")), "{view}: {:?}", said());
+        copy.quit();
+    }
+}
+
 /// §1.21: duplicating a song into a playlist puts the copy just after the song's item there, as
 /// Duplicate on that item does in the window, or at the place given; without `--playlist` the
 /// copy stays out of the playlists.

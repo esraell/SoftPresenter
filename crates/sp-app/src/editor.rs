@@ -752,6 +752,27 @@ impl EditDraft {
         EditDraft { layered: true, ..EditDraft::of_slide(template.as_slide(sample_words()), which) }
     }
 
+    /// Testing aid (`SOFTPRESENTER_TYPING_IN`): the first time the draft has a box of words called
+    /// `name`, begins typing in it with its third to fifth characters selected, as a person would
+    /// with the pointer. What is typed in, and of how many objects, when that isn't what was
+    /// `said` last. Never begun again, so a draft that lost the typing says so.
+    pub fn typing_aid(&mut self, name: &str, said: &mut Option<String>) -> Option<String> {
+        let words = self.slide.objects.iter().find(|object| object.name == name && object.as_text().is_some())?.id;
+        if said.is_none() {
+            self.select_only(Some(words));
+            self.typing = Some(words);
+            self.typing_caret = crate::type_on_slide::Caret::select(2, 5);
+            self.typing_range = Some((2, 5));
+        }
+        let typing = match (self.typing == Some(words), self.typing_range) {
+            (true, Some((from, to))) => format!("typing in {name}, {from} to {to} selected"),
+            (true, None) => format!("typing in {name}"),
+            (false, _) => format!("not typing in {name}"),
+        };
+        let now = format!("{typing}, of {} objects", self.slide.objects.len());
+        (said.as_ref() != Some(&now)).then(|| said.insert(now).clone())
+    }
+
     /// This draft, made again of what a command from outside the editor has just changed, going on
     /// from `was`, the draft the editor had open on it: words being typed stay the box's that is
     /// typed in, with the caret and the selection where they were, and so does a name being typed
