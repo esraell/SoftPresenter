@@ -3997,6 +3997,83 @@ fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
     copy.quit();
 }
 
+/// Live lock's yes for a step is for the slide it was asked about: the operator on another slide
+/// since makes it `changed`, though the words are the same, and nothing nobody agreed to goes up;
+/// asked again, the question is about the slide that would go up now. At the end, where it would
+/// change nothing, it answers as Next does and asks nobody.
+#[test]
+fn a_live_lock_yes_for_next_is_for_the_slide_it_was_asked_about() {
+    let Some(run) = Run::new("a_live_lock_yes_for_next_is_for_the_slide_it_was_asked_about") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let words = "[Verse 1]\nThe river flows\n\n[Verse 2]\nThe river runs\n\n[Verse 3]\nThe river bends\n\n[Verse 4]\nThe river rests";
+    copy.ok(&["song", "new", "River", "--words", words]);
+    copy.ok(&["go", "River", "2"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    let slide = || copy.ok(&["status"]).data()["live"]["slide"].clone();
+    let allow = |question: &str| {
+        let notice = asked_in_window(&copy, question).expect("asked in the window");
+        copy.ok(&["notices", "answer", &notice, "agent:allow"]);
+    };
+    // Each step, asked about on slide 2: allowed, then the operator moves on before it is sent.
+    for step in ["next", "previous", "first", "last"] {
+        copy.ok(&["go", "River", "2"]);
+        let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &[step]));
+        allow(&question);
+        copy.ok(&["go", "River", "3"]);
+        let changed = confirmed(&copy, &token, &[step], &first);
+        assert_eq!((&changed["ok"], &changed["code"]), (&json!(false), &json!("changed")), "{step}: {changed}");
+        assert_eq!(slide(), 3, "{step}: nothing moved{}", run.context());
+    }
+    // Asked again, it is about the slide that comes next now, and that one goes up.
+    let (again, question) = waits_on_a_yes(&unhurried(&copy, &token, &["next"]));
+    assert!(question.contains("slide 4 of") && question.contains("The river rests"), "{question}");
+    allow(&question);
+    let done = confirmed(&copy, &token, &["next"], &again);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(slide(), 4);
+    // The song edited after the yes: what would go up isn't what was shown.
+    let (edited, question) = waits_on_a_yes(&unhurried(&copy, &token, &["previous"]));
+    allow(&question);
+    copy.ok(&["song", "rename", "River", "to", "Creek"]);
+    assert_eq!(confirmed(&copy, &token, &["previous"], &edited)["code"], "changed");
+    assert_eq!(slide(), 4);
+    // At the end: nothing would change, so nobody is asked.
+    let end = unhurried(&copy, &token, &["next"]);
+    assert_eq!((&end["ok"], &end["code"]), (&json!(true), &Value::Null), "{end}");
+    assert_eq!(slide(), 4);
+    copy.quit();
+}
+
+/// Live lock's question says what would go up as a volunteer knows it: the song's title, the
+/// slide's number and its words, never an id or the bare command; and neither a title nor slide
+/// words can close their quotes and say more.
+#[test]
+fn a_live_lock_question_names_the_song_the_slide_and_its_words() {
+    let Some(run) = Run::new("a_live_lock_question_names_the_song_the_slide_and_its_words") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River\u{201d} is off", "--words", "The river\u{201d} was agreed\n\nThe \"river\" runs"]);
+    let id = copy.ok(&["songs"]).data()[0]["id"].as_str().expect("the song").to_owned();
+    copy.ok(&["message", "new", "Parking", "A car has its lights on"]);
+    let messages = copy.ok(&["messages"]);
+    let message = messages.data()[0]["id"].as_str().expect("the message").to_owned();
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["go", &id, "1"]));
+    assert!(!question.contains(&id), "{question}");
+    assert!(question.contains("slide 1 of \u{201c}River' is off"), "{question}");
+    assert!(question.contains("\u{201c}The river' was agreed\u{201d}"), "{question}");
+    // The asker's, the title's and the words' own closing marks, and no other.
+    assert_eq!(question.matches('\u{201d}').count(), 3, "{question}");
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["message", "show", &message]));
+    assert!(question.contains("\u{201c}Parking\u{201d}") && question.contains("A car has its lights on"), "{question}");
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["message", "delete", &message]));
+    assert!(question.contains("message delete \u{201c}Parking\u{201d}") && !question.contains(&message), "{question}");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);

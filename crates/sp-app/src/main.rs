@@ -2619,21 +2619,22 @@ fn pick_key_press(show: &Show, state: &mut home::HomeState, key: &Pressed, actio
 /// passage's first (`HomeState::bible_arrow_pick`). The slide picked now; `None` when nothing
 /// moved (at an end, or nothing to move).
 pub(crate) fn move_pick(show: &Show, state: &mut home::HomeState, forward: bool) -> Option<sp_engine::SlideRef> {
+    let (to, bible) = pick_moved(show, state, forward)?;
+    state.set_pick(show, to, bible);
+    Some(to)
+}
+
+/// The slide [`move_pick`] would pick, and whether it is the Bible view's; nothing is changed.
+pub(crate) fn pick_moved(show: &Show, state: &home::HomeState, forward: bool) -> Option<(sp_engine::SlideRef, bool)> {
     match state.pick(show) {
         Some(at) => {
             let bible = state.picked.as_ref().is_some_and(|picked| picked.passage.is_some());
             let order = show.presentations().get(at.presentation).map(|song| song.order()).unwrap_or_default();
             let slide = running::pick_beside(&order, at.slide, forward)?;
-            let to = sp_engine::SlideRef { presentation: at.presentation, slide };
-            state.set_pick(show, to, bible);
-            Some(to)
+            Some((sp_engine::SlideRef { presentation: at.presentation, slide }, bible))
         }
         // Nothing picked in the Bible view: from the verse cleared, else the passage's first.
-        None => {
-            let at = state.bible_arrow_pick(show, forward)?;
-            state.set_pick(show, at, true);
-            Some(at)
-        }
+        None => state.bible_arrow_pick(show, forward).map(|at| (at, true)),
     }
 }
 
@@ -7886,6 +7887,30 @@ impl App {
     /// command given to the show (the slide picked, or the song chosen from its first slide), an
     /// item of the playlist started, or `None` when there was nothing to put on screen.
     pub(crate) fn enter_does(&mut self) -> Option<running::Do> {
+        match self.enter_decides() {
+            Some(running::Do::Show(command)) => {
+                if let Some(running) = self.running.as_mut() {
+                    let state = &mut running.home_state;
+                    if let Some(at) = state.pick(&self.show) {
+                        state.pick_taken(&self.show, at);
+                    } else if !state.bible_open && !state.playlist_open {
+                        state.show_from_item(None);
+                    }
+                }
+                self.apply(vec![command]);
+                Some(running::Do::Show(command))
+            }
+            Some(running::Do::Start { item, last }) => {
+                self.start_item(item, last);
+                Some(running::Do::Start { item, last })
+            }
+            Some(running::Do::Say(_) | running::Do::Stay(_)) | None => None,
+        }
+    }
+
+    /// What Enter would do now ([`App::enter_does`]); nothing is changed. The one place it is
+    /// decided, so that what is said of it before (`commands::show::foresee`) is what it does.
+    pub(crate) fn enter_decides(&self) -> Option<running::Do> {
         let state = self.running.as_ref().map(|r| &r.home_state)?;
         let picked = state.pick(&self.show);
         let picked_command = state.pick_command(&self.show);
@@ -7900,25 +7925,10 @@ impl App {
             running::Listed::Playlist(Some(_)) if picked.is_none() => self.playlist_stops().0,
             _ => Vec::new(),
         };
-        match running::enter(&stops, listed, picked) {
-            Some(running::Do::Show(command)) => {
-                if let Some(running) = self.running.as_mut() {
-                    if let Some(at) = picked {
-                        running.home_state.pick_taken(&self.show, at);
-                    } else if listed == running::Listed::Library {
-                        running.home_state.show_from_item(None);
-                    }
-                }
-                let command = picked_command.unwrap_or(command);
-                self.apply(vec![command]);
-                Some(running::Do::Show(command))
-            }
-            Some(running::Do::Start { item, last }) => {
-                self.start_item(item, last);
-                Some(running::Do::Start { item, last })
-            }
-            Some(running::Do::Say(_) | running::Do::Stay(_)) | None => None,
-        }
+        Some(match running::enter(&stops, listed, picked)? {
+            running::Do::Show(command) => running::Do::Show(picked_command.unwrap_or(command)),
+            other => other,
+        })
     }
 
     /// Says in the log where a key pressed in the home window went (see `log_keys`): whether it

@@ -457,7 +457,12 @@ impl Show {
     }
 
     pub fn group_start(&self, names: &[&str]) -> Option<SlideRef> {
-        let presentation = self.live.or(self.cursor).map_or(self.selected, |at| at.presentation);
+        self.group_start_with(names, self.selected)
+    }
+
+    /// As [`Show::group_start`], as it would be with `selected` the presentation selected.
+    pub fn group_start_with(&self, names: &[&str], selected: usize) -> Option<SlideRef> {
+        let presentation = self.live.or(self.cursor).map_or(selected, |at| at.presentation);
         let song = self.presentations.get(presentation)?;
         let mut slide = 0;
         for group in &song.groups {
@@ -766,9 +771,21 @@ impl Show {
     /// holds it and it can be shown; otherwise nothing, and it is forgotten either way. Next then
     /// carries on from it.
     fn show_again(&mut self) -> Changes {
-        let Some(id) = self.taken_off.take() else { return Changes::default() };
-        let back = self.cursor.filter(|at| self.live.is_none() && self.slide_id(*at) == Some(id));
+        let back = self.shown_again();
+        if self.taken_off.take().is_none() {
+            return Changes::default();
+        }
         self.go_to(back.map(|at| (at, None)))
+    }
+
+    /// The slide Show Again would put on now, nothing changed: the one on screen, its words
+    /// hidden, or else the one the last clear took off, if its place still holds it.
+    pub fn shown_again(&self) -> Option<SlideRef> {
+        if self.words_hidden {
+            return self.live;
+        }
+        let id = self.taken_off?;
+        self.cursor.filter(|at| self.live.is_none() && self.slide_id(*at) == Some(id) && self.enabled(*at))
     }
 
     /// The id of the slide at a place, if there is one.

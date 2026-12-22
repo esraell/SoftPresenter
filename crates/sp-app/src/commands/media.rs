@@ -50,6 +50,14 @@ impl Planned {
         self.words.clone()
     }
 
+    /// What the question Live lock asks says of it (`mcp::outlook`): the picture or video a step
+    /// through the bin would put on, its name quoted; `None` for the rest.
+    pub(crate) fn asked(&self, quoted: impl Fn(&str) -> String) -> Option<String> {
+        let Change::StepBin { .. } = self.change else { return None };
+        let name = self.data["item"]["name"].as_str()?;
+        Some(tf("mcp.confirm.media", "Show {item} behind the words.", &[("item", &quoted(name))]))
+    }
+
     /// What it does (`does`), and what it acts on and the values it sets.
     pub fn data(&self) -> Value {
         self.data.clone()

@@ -23,6 +23,35 @@ pub(crate) fn on_off(word: Option<&String>) -> Result<bool, String> {
     }
 }
 
+/// The words of `playlist go`, after those two: the item, its slide, and the playlist it is in.
+pub(crate) fn playlist_go_words(words: &[String]) -> Result<(String, Option<usize>, Option<String>), String> {
+    let (head, list) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("in")) {
+        Some(at) if at + 1 < words.len() => (&words[..at], Some(words[at + 1..].join(" "))),
+        _ => (words, None),
+    };
+    // A last word that is a number, after an item, is the slide.
+    match head {
+        [item @ .., last] if !item.is_empty() && last.parse::<usize>().is_ok() => {
+            Ok((item.join(" "), last.parse::<usize>().ok(), list))
+        }
+        item if !item.is_empty() => Ok((item.join(" "), None, list)),
+        _ => Err("playlist go ITEM [SLIDE] [in PLAYLIST]   (ITEM by number, title or uid)".to_owned()),
+    }
+}
+
+/// The words of `group NAME [in SONG]`: the group's name or letter, and the song when one is named.
+pub(crate) fn group_words(args: &[String]) -> Result<(String, Option<String>), String> {
+    let words = args.get(1..).unwrap_or_default();
+    let (name, song) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("in")) {
+        Some(at) if at + 1 < words.len() => (words[..at].join(" "), Some(words[at + 1..].join(" "))),
+        _ => (words.join(" "), None),
+    };
+    if name.trim().is_empty() {
+        return Err("group NAME [in SONG]   (or a group's letter: A for Verse 1, C for the chorus…)".to_owned());
+    }
+    Ok((name, song))
+}
+
 /// The `video` commands' usage line.
 pub(crate) const VIDEO_USAGE: &str = "video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off \
     | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] \
@@ -66,19 +95,7 @@ impl crate::App {
     /// `playlist go ITEM [SLIDE] [in PLAYLIST]`: opens an item as a click on it does (so the
     /// continuous playlist follows on from it), and with a slide number puts that slide on screen.
     pub(crate) fn playlist_go(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "playlist go ITEM [SLIDE] [in PLAYLIST]   (ITEM by number, title or uid)";
-        let (head, list) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("in")) {
-            Some(at) if at + 1 < words.len() => (&words[..at], Some(words[at + 1..].join(" "))),
-            _ => (words, None),
-        };
-        // A last word that is a number, after an item, is the slide.
-        let (item, slide) = match head {
-            [item @ .., last] if !item.is_empty() && last.parse::<usize>().is_ok() => {
-                (item.join(" "), last.parse::<usize>().ok())
-            }
-            item if !item.is_empty() => (item.join(" "), None),
-            _ => return Err(usage.to_owned()),
-        };
+        let (item, slide, list) = playlist_go_words(words)?;
         let list = self.playlist_at_for_cli(list.as_deref())?;
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let at = crate::service_cli::item_in(&state.services.list[list], &item)?;
@@ -190,24 +207,29 @@ impl crate::App {
     /// `group NAME|LETTER [in SONG]`: the first slide of a group on screen, in the song on
     /// screen (or the one shown, or the one named), as the group's letter key does.
     pub(crate) fn ctl_group(&mut self, args: &[String]) -> Result<Reply, String> {
-        let words = args.get(1..).unwrap_or_default();
-        let (name, song) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("in")) {
-            Some(at) if at + 1 < words.len() => (words[..at].join(" "), Some(words[at + 1..].join(" "))),
-            _ => (words.join(" "), None),
-        };
-        if name.trim().is_empty() {
-            return Err("group NAME [in SONG]   (or a group's letter: A for Verse 1, C for the chorus…)".to_owned());
-        }
+        let (name, song) = group_words(args)?;
         let at = match song {
             Some(song) => self.find_song(&song)?,
-            None => self.show.live().map_or(self.show.selected(), |at| at.presentation),
+            None => self.group_song(),
         };
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
+        let found = self.group_slide(&name, at)?;
+        self.apply(vec![Command::Select(at), Command::GoTo(found)]);
+        Ok(Reply::done(self.live_words()))
+    }
+
+    /// The song `group NAME` looks in when none is named: the one on screen, or else shown.
+    pub(crate) fn group_song(&self) -> usize {
+        self.show.live().map_or(self.show.selected(), |at| at.presentation)
+    }
+
+    /// The slide `group NAME` puts on screen from the song at `at`; nothing is changed.
+    pub(crate) fn group_slide(&self, name: &str, at: usize) -> Result<SlideRef, String> {
+        let presentation = self.show.presentations().get(at).ok_or("That song is gone.")?;
         // By the group's name, else by its letter.
         let mut index = 0;
         let mut found = None;
         for group in &presentation.groups {
-            if same_name(&group.name, &name)
+            if same_name(&group.name, name)
                 && let Some(skip) = group.slides.iter().position(|slide| slide.enabled)
             {
                 found = Some(index + skip);
@@ -218,9 +240,8 @@ impl crate::App {
         let found = match found {
             Some(slide) => Some(SlideRef { presentation: at, slide }),
             None if name.trim().chars().count() == 1 => {
-                self.apply(vec![Command::Select(at)]);
                 let letter = name.trim().chars().next().unwrap_or(' ');
-                self.show.group_start(sp_model::groups_for_key(letter))
+                self.show.group_start_with(sp_model::groups_for_key(letter), at)
             }
             None => None,
         };
@@ -230,11 +251,9 @@ impl crate::App {
                 groups.push(group.name.as_str());
             }
         }
-        let found = found.ok_or_else(|| {
+        found.ok_or_else(|| {
             format!("{} has no group {}. Its groups: {}.", presentation.title, name.trim(), groups.join(", "))
-        })?;
-        self.apply(vec![Command::Select(at), Command::GoTo(found)]);
-        Ok(Reply::done(self.live_words()))
+        })
     }
 
     /// `hotkey KEY`: the slide with that hot key on screen, as pressing the key does.
@@ -417,7 +436,7 @@ impl crate::App {
 
     /// What `pick SLIDE` picks a slide of: the song the window shows, or in the Bible view the
     /// passage it shows; and whether it is the Bible view's.
-    fn pick_source(&self) -> Result<(usize, bool), String> {
+    pub(crate) fn pick_source(&self) -> Result<(usize, bool), String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if state.view_request.is_none() && state.edit_kind().is_some() {
             return Err("The Edit view is open: slides are picked in the Service and Bible views.".to_owned());

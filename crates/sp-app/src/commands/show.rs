@@ -158,6 +158,8 @@ struct Shown {
     group: Option<String>,
     kind: &'static str,
     id: Option<Uuid>,
+    /// Where it is among the presentations.
+    at: SlideRef,
 }
 
 impl Shown {
@@ -170,6 +172,7 @@ impl Shown {
             group: song.slide(at.slide).map(|(group, _)| group.name.clone()).filter(|name| !name.is_empty()),
             kind: app.kind_of(at.presentation),
             id: (!app.app_made(at.presentation)).then_some(song.id),
+            at,
         })
     }
 
@@ -758,6 +761,220 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         Change::AnnounceStop => app.announce_stop(),
     })
 }
+
+/// What a command that moves the show, or a pick in it, would do if it were carried out now:
+/// what the question Live lock asks says (`mcp::outlook`), and what the yes is tied to.
+pub(crate) struct Foreseen {
+    does: Does,
+    after: After,
+    /// The slide a pick would be on.
+    pick: Option<Shown>,
+    id: &'static str,
+}
+
+/// What these words would do, for the rows that move the show or its pick, on plan and apply or
+/// not; decided where the command itself decides it, and nothing is changed. `None` for any other
+/// row, and for what can't be known before it is carried out (a slide of a passage made only as it
+/// starts, an item of a playlist that isn't in front). `Err`: the command's own refusal.
+pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Foreseen, Refusal>> {
+    let id = parsed.spec.id;
+    let refuse = |text: String| Refusal::of(text, parsed.spec.words[0]);
+    let of = |(does, after): (Does, After)| Foreseen { does, after, pick: None, id };
+    let picked = |at: SlideRef| Foreseen { pick: Shown::of(app, at), ..of(foreseen(app, Command::HideWords)) };
+    let found = match id {
+        "words.show" => match (app.show.shown_again(), app.show.live()) {
+            (Some(at), _) => Ok(of(foreseen(app, Command::GoTo(at)))),
+            // On screen already.
+            (None, Some(_)) => Ok(of((Does::Nothing, After::Unknown))),
+            (None, None) => Err("Nothing to show again: no slide was taken off that can come back.".to_owned()),
+        },
+        "show-picked" => match app.enter_decides() {
+            Some(decided) => Ok(of(foreseen_step(app, Some(&decided)))),
+            None if state(app).is_some_and(HomeState::bible_view_now) => {
+                Err("No verse is picked: pick one first (pick VERSE).".to_owned())
+            }
+            None => Err("Nothing is picked, and nothing is open to put on screen.".to_owned()),
+        },
+        "group" => crate::show_cli::group_words(&parsed.words).and_then(|(name, song)| {
+            let at = match song {
+                Some(song) => app.find_song_as_is(&song)?,
+                None => app.group_song(),
+            };
+            Ok(of(foreseen(app, Command::GoTo(app.group_slide(&name, at)?))))
+        }),
+        "pick.slide" => app.pick_source().and_then(|(presentation, _)| {
+            let number = parsed.rest().first().and_then(|word| word.parse::<usize>().ok()).unwrap_or_default();
+            let song = &app.show.presentations()[presentation];
+            if !(1..=song.slide_count()).contains(&number) {
+                return Err(crate::control::no_such_slide(&song.title, song.slide_count(), &number.to_string()));
+            }
+            Ok(picked(SlideRef { presentation, slide: number - 1 }))
+        }),
+        "pick.step" => {
+            let forward = parsed.rest().first().is_some_and(|word| word.eq_ignore_ascii_case("next"));
+            let state = state(app)?;
+            // None: at an end, or nothing picked; the command says which.
+            let (to, _) = crate::pick_moved(&app.show, state, forward)?;
+            Ok(picked(to))
+        }
+        "go.aim" => {
+            let (words, aim) = match aim_words(parsed.rest()) {
+                Ok(read) => read,
+                Err(text) => return Some(Err(refuse(text))),
+            };
+            match app.aimed_item(&aim?) {
+                Ok(item) => {
+                    let slide = match words.first() {
+                        Some(word) => Some(word.parse::<usize>().ok()?),
+                        None => None,
+                    };
+                    item_foreseen(app, item, slide)?.map(of)
+                }
+                Err(text) => Err(text),
+            }
+        }
+        "playlist.go" => {
+            let services = &state(app)?.services;
+            let read = crate::show_cli::playlist_go_words(parsed.rest()).and_then(|(item, slide, list)| {
+                let list = app.playlist_at_for_cli(list.as_deref())?;
+                Ok((list, crate::service_cli::item_in(&services.list[list], &item)?, slide))
+            });
+            match read {
+                Ok((list, item, None)) => {
+                    let title = services.list[list].items[item].title().to_owned();
+                    Ok(of((Does::Select(title), After::Unknown)))
+                }
+                Ok((list, item, slide)) if list == services.front_at() => item_foreseen(app, item, slide)?.map(of),
+                Ok(_) => return None,
+                Err(text) => Err(text),
+            }
+        }
+        "next" | "next.aim" | "previous" | "previous.aim" | "first" | "last" | "go" | "select" | "hotkey"
+        | "words.hide" | "clear" | "audience" | "stage" | "continuous" | "view" | "announce.stop" => {
+            return Some(plan(app, parsed).map(|plan| match plan.step {
+                Step::Show(planned) => of((planned.does, planned.after)),
+                _ => of((Does::Nothing, After::Unknown)),
+            }));
+        }
+        _ => return None,
+    };
+    Some(found.map_err(refuse))
+}
+
+/// What `go --aim` or `playlist go` puts on from an item of the playlist in front: its slide
+/// `slide` (from 1), or it started. `None` when it can't be known before (a passage's slide).
+fn item_foreseen(app: &crate::App, item: usize, slide: Option<usize>) -> Option<Result<(Does, After), String>> {
+    let (stops, titles) = app.playlist_stops();
+    let song = match (stops.get(item)?, slide) {
+        (Stop::Song { at, .. }, Some(number)) => (*at, number),
+        (Stop::Passage, Some(_)) => return None,
+        (Stop::Nothing | Stop::Media(None) | Stop::MediaPlaylist(false), _) => return None,
+        (_, None | Some(1)) => return Some(Ok(started(app, item, false, &stops, true))),
+        _ => return None,
+    };
+    let (presentation, number) = song;
+    let count = app.show.presentations().get(presentation).map_or(0, |song| song.slide_count());
+    if !(1..=count).contains(&number) {
+        let title = titles.get(item).map(String::as_str).unwrap_or_default();
+        return Some(Err(crate::control::no_such_slide(title, count, &number.to_string())));
+    }
+    Some(Ok(foreseen(app, Command::GoTo(SlideRef { presentation, slide: number - 1 }))))
+}
+
+/// The words of a slide as one line, its texts and lines parted by a slash.
+fn slide_line(show: &Show, at: SlideRef) -> String {
+    let Some((_, slide)) = show.presentations().get(at.presentation).and_then(|song| song.slide(at.slide)) else {
+        return String::new();
+    };
+    let texts: Vec<String> = slide.texts().into_iter().map(|(_, text)| text).collect();
+    let lines = texts.iter().flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty());
+    lines.collect::<Vec<_>>().join(" / ")
+}
+
+impl Foreseen {
+    /// What the question says of it, in the window's language, for a volunteer: what would go up
+    /// or come off, by its title, the slide's number and its first words. Every name and word
+    /// that isn't the app's own is quoted (`quoted`), so it can't pass for the app's.
+    pub fn asked(&self, app: &crate::App, quoted: impl Fn(&str) -> String) -> String {
+        let named = |shown: &Shown| quoted(&shown.named());
+        let slide = |shown: &Shown| {
+            let words = slide_line(&app.show, shown.at);
+            let words = match words.is_empty() {
+                true => t("mcp.confirm.no_words", "(no words)").to_owned(),
+                false => quoted(&words),
+            };
+            tf(
+                "mcp.confirm.slide",
+                "Show slide {slide} of {song} on the audience screens: {words}",
+                &[("slide", &shown.slide.to_string()), ("song", &named(shown)), ("words", &words)],
+            )
+        };
+        if let Some(shown) = &self.pick {
+            return tf(
+                "mcp.confirm.pick",
+                "Pick slide {slide} of {song} to go on screen next.",
+                &[("slide", &shown.slide.to_string()), ("song", &named(shown))],
+            );
+        }
+        match &self.does {
+            Does::Slide(shown) => slide(shown),
+            Does::Start { slide: Some(shown), .. } => slide(shown),
+            Does::Start { title, announced: true, .. } => {
+                tf("mcp.confirm.announce", "Play {item} on the Announcements layer.", &[("item", &quoted(title))])
+            }
+            Does::Start { title, .. } => {
+                tf("mcp.confirm.start", "Start {item} on the audience screens.", &[("item", &quoted(title))])
+            }
+            Does::HideWords(shown) => tf(
+                "mcp.confirm.hide_words",
+                "Take the words off slide {slide} of {song}.",
+                &[("slide", &shown.slide.to_string()), ("song", &named(shown))],
+            ),
+            Does::Select(title) => tf("mcp.confirm.open", "Open {item} in the window.", &[("item", &quoted(title))]),
+            // The rest name nothing: the plan's own words.
+            other => said(other),
+        }
+    }
+
+    /// What a yes is tied to of what would come of it: each slide by its song's id and revision
+    /// and its place, an item by the playlist's revision and its place.
+    pub fn tie(&self, app: &crate::App) -> Value {
+        let slide = |shown: &Option<Shown>| {
+            shown.as_ref().map(|shown| {
+                let song = app.show.presentations().get(shown.at.presentation);
+                json!([shown.json(), song.map(|song| [song.id.to_string(), crate::control::revs::song_rev(song)])])
+            })
+        };
+        let after = match &self.after {
+            After::Known(shown) => json!(slide(shown)),
+            After::Unknown => json!("unknown"),
+        };
+        let item = match &self.does {
+            Does::Start { item, .. } => state(app).map(|state| (*item, state.services.front().rev())),
+            _ => None,
+        };
+        json!({"does": word(&self.does), "said": said(&self.does), "after": after, "item": item, "pick": slide(&self.pick)})
+    }
+
+    /// The reply when it would change nothing: a step at an end of what it steps through, or
+    /// words hidden or on screen already. The command isn't carried out, and nobody is asked.
+    pub fn nothing(&self, app: &crate::App) -> Option<Reply> {
+        let now = app.live_words();
+        match &self.does {
+            Does::Stay(end) => Some(Reply::with(format!("{} {now}", end.words()), json!({ "at_end": true }))),
+            Does::Say(words) => Some(Reply::done(format!("{words} {now}"))),
+            Does::HiddenAlready => Some(Reply::done(format!("The words are hidden already. {now}"))),
+            Does::Nothing if self.id == "words.show" => {
+                Some(Reply::done(format!("The words are on screen already. {now}")))
+            }
+            Does::Nothing if STEPS.contains(&self.id) => Some(Reply::done(now)),
+            _ => None,
+        }
+    }
+}
+
+/// The rows that step the show: when they have nowhere to go, they do nothing.
+const STEPS: [&str; 6] = ["next", "next.aim", "previous", "previous.aim", "first", "last"];
 
 #[cfg(test)]
 mod tests {

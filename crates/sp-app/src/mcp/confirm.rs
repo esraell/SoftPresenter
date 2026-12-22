@@ -10,9 +10,11 @@
 //! again with `confirm` (the token) once the person has answered there. The token:
 //!
 //! - is good for the session that asked, and exactly the words asked about and what they name
-//!   (the question worded from them, each thing they name by its id and revision): if any of
-//!   that changed meanwhile (a song renamed, so the same words name another; one edited), the
-//!   command is refused as `changed`;
+//!   (the question worded from them, each thing they name by its id and revision), and for one
+//!   Live lock asks about, to what was up when it was asked and what would come of it (`outlook`):
+//!   if any of that changed meanwhile (a song renamed, so the same words name another; one edited;
+//!   the operator on another slide, so Next would put up another), the command is refused as
+//!   `changed`, and has to be asked again;
 //! - is good once, and for two minutes (one for Live lock's); Don't Allow, its time running out
 //!   and Stop assistants each end it, and take its question out of the notices;
 //! - is made only for a command every other check let by (the level, the never-list, Hold, the
@@ -34,6 +36,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::grant::Who;
+use super::outlook::Outlook;
 use super::policy::Kind;
 use crate::commands::codes::Code;
 use crate::control::revs::{Kind as Rev, Reader};
@@ -49,7 +52,7 @@ const MOST_PER_SESSION: usize = 3;
 /// The most questions open at once, from every session.
 const MOST: usize = 16;
 /// The longest word of a command Live lock asks about: each is shown whole in the question.
-const SHOWN_MOST: usize = 300;
+pub(super) const SHOWN_MOST: usize = 300;
 
 /// Why a command needs the person's yes in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,11 +156,16 @@ impl Asks {
                 .iter()
                 .position(|ask| ask.token == token && ask.session == session && ask.words == words && ask.why == why);
             let Some(at) = found else { return Ok(Met::Spent) };
-            if self.list[at].answer == Answer::Waiting {
+            if self.list[at].answer == Answer::Waiting && self.list[at].seal == seal {
                 let ask = &self.list[at];
                 return Ok(Met::Ask { token: ask.token.clone(), question: ask.question.clone(), new: None });
             }
             let ask = self.list.remove(at);
+            if ask.answer == Answer::Waiting {
+                // Asked about what is no longer so: out of the window before anyone says yes to it.
+                self.ended.push(ask.number);
+                return Ok(Met::Changed);
+            }
             return Ok(match ask.answer {
                 Answer::Allowed if ask.seal == seal => Met::Allowed,
                 Answer::Allowed => Met::Changed,
@@ -176,6 +184,15 @@ impl Asks {
             return Ok(Met::Ask { token: ask.token.clone(), question: ask.question.clone(), new: None });
         }
         let token = crate::remote::auth::random_word(16)?;
+        // One asked about these words as things were before gives way to this one.
+        let ended = &mut self.ended;
+        self.list.retain(|ask| {
+            let stale = ask.session == session && ask.words == words && ask.why == why && ask.answer == Answer::Waiting;
+            if stale {
+                ended.push(ask.number);
+            }
+            !stale
+        });
         // A few at a time for each session, and in all: the oldest gives way, its notice with it.
         let mine: Vec<usize> = (0..self.list.len()).filter(|at| self.list[*at].session == session).collect();
         if mine.len() >= MOST_PER_SESSION {
@@ -289,7 +306,7 @@ pub const DENIED: &str =
     "The person said no in SoftPresenter's window, so nothing was done. Don't ask again unless they ask you to.";
 
 /// The refusal of a command whose question named something that changed after it was asked.
-pub const CHANGED: &str = "What the question named changed after the person was asked, so nothing was done. Read it again, then ask again if they still want it.";
+pub const CHANGED: &str = "What the person was asked about has changed since (what is on the screens, or what it names), so nothing was done. Look at what is there now, then, if they still want it, send it again without confirm to ask them again.";
 
 /// The refusal of a command sent with a token that is no open question about it.
 pub const SPENT: &str = "That confirm token isn't good for this: it was used already, its time ran out, the person's answer ended it, or it was for other words. Nothing was done. Send the command again without confirm to ask again.";
@@ -318,66 +335,79 @@ impl crate::App {
         (live_lock && super::policy::held(kind, args)).then_some(Why::LiveLock)
     }
 
-    /// What the words name now, as their row finds each thing by name, number or id: each by its
-    /// kind, id and revision (an item of a playlist by the playlist's), or the words themselves
-    /// when nothing is found. What a Live lock question is tied to, beside the words: a song
-    /// renamed so that the same words name another, or one edited, after the person's yes, is
-    /// then `changed`.
-    fn named_now(&self, args: &[String]) -> Vec<String> {
-        use crate::commands::catalog::{Kind as Of, Param};
-        let Some(parsed) = crate::commands::resolve::resolve(args) else { return Vec::new() };
-        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return Vec::new() };
+    /// The thing of a kind typed by its name, its number or its id, as it is found now: its name,
+    /// and its id and revision (an item of a playlist, by the playlist's). `None` when nothing is
+    /// found, or for a kind that isn't kept under an id.
+    pub(super) fn thing_named(&self, of: crate::commands::catalog::Kind, typed: &str) -> Option<(String, String)> {
+        use crate::commands::catalog::Kind as Of;
         use crate::control::revs::rev_of as rev;
         let state = self.running.as_ref().map(|running| &running.home_state);
-        let found = |of: Of, typed: &str| -> Option<String> {
-            let pick = |things: Vec<(String, sp_model::Uuid, String)>| {
-                let names: Vec<String> = things.iter().map(|(name, _, _)| name.clone()).collect();
-                let ids: Vec<sp_model::Uuid> = things.iter().map(|(_, id, _)| *id).collect();
-                let at = crate::commands::ids::find("thing", &names, &ids, typed).ok()?;
-                Some(format!("{}:{}", things[at].1, things[at].2))
-            };
-            match of {
-                Of::Song => {
-                    let at = self.find_song_as_is(typed).ok()?;
-                    let song = self.show.presentations().get(at)?;
-                    Some(format!("{}:{}", song.id, crate::control::revs::song_rev(song)))
-                }
-                Of::Playlist | Of::Item => {
-                    let typed = (of == Of::Playlist).then_some(typed);
-                    let list = state?.services.list.get(self.playlist_at_for_cli(typed).ok()?)?;
-                    Some(format!("{}:{}", list.name, list.rev()))
-                }
-                Of::Theme => pick(self.themes.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Screen => pick(state?.screens.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Message => pick(state?.messages.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Prop => pick(state?.props.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Timer => pick(state?.timers.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Macro => pick(state?.macros.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                Of::Layout => {
-                    pick(state?.stage_layouts.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect())
-                }
-                Of::MediaPlaylist => {
-                    pick(state?.media_playlists.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect())
-                }
-                Of::Media => {
-                    let bin = self.show.media();
-                    let item = bin.get(crate::control::find_media(bin, typed).ok()?)?;
-                    // Not kept in a saved form of its own: its whole state stands for it.
-                    Some(format!("{}:{}", item.id, rev(&format!("{item:?}"))))
-                }
-                Of::Library => pick(state?.libraries.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
-                // Found inside something bigger: all of it stands for them. A slide, an object, an
-                // arrangement or a group is in the song in front, or the song named (tied too).
-                Of::Slide | Of::Object | Of::Arrangement | Of::Group => {
-                    let at = self.show.live().map_or(self.show.selected(), |at| at.presentation);
-                    let song = self.show.presentations().get(at)?;
-                    Some(format!("in {}:{}", song.id, crate::control::revs::song_rev(song)))
-                }
-                Of::AudioPlaylist | Of::Track => Some(format!("audio:{}", rev(&state?.audio))),
-                Of::Version | Of::Template => Some(format!("themes:{}", rev(&self.themes))),
-                _ => None,
-            }
+        let pick = |things: Vec<(String, sp_model::Uuid, String)>| {
+            let names: Vec<String> = things.iter().map(|(name, _, _)| name.clone()).collect();
+            let ids: Vec<sp_model::Uuid> = things.iter().map(|(_, id, _)| *id).collect();
+            let at = crate::commands::ids::find("thing", &names, &ids, typed).ok()?;
+            Some((names[at].clone(), format!("{}:{}", things[at].1, things[at].2)))
         };
+        // Found inside something bigger: all of it stands for them.
+        let inside = |tie: String| Some((typed.to_owned(), tie));
+        match of {
+            Of::Song => {
+                let at = self.find_song_as_is(typed).ok()?;
+                let song = self.show.presentations().get(at)?;
+                Some((song.title.clone(), format!("{}:{}", song.id, crate::control::revs::song_rev(song))))
+            }
+            Of::Playlist => {
+                let list = state?.services.list.get(self.playlist_at_for_cli(Some(typed)).ok()?)?;
+                Some((list.name.clone(), format!("{}:{}", list.name, list.rev())))
+            }
+            Of::Item => {
+                let list = state?.services.list.get(self.playlist_at_for_cli(None).ok()?)?;
+                inside(format!("{}:{}", list.name, list.rev()))
+            }
+            Of::Theme => pick(self.themes.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Screen => pick(state?.screens.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Message => pick(state?.messages.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Prop => pick(state?.props.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Timer => pick(state?.timers.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Macro => pick(state?.macros.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::Layout => pick(state?.stage_layouts.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            Of::MediaPlaylist => {
+                pick(state?.media_playlists.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect())
+            }
+            Of::Media => {
+                let bin = self.show.media();
+                let item = bin.get(crate::control::find_media(bin, typed).ok()?)?;
+                // Not kept in a saved form of its own: its whole state stands for it.
+                Some((item.name.clone(), format!("{}:{}", item.id, rev(&format!("{item:?}")))))
+            }
+            Of::Library => pick(state?.libraries.iter().map(|one| (one.name.clone(), one.id, rev(one))).collect()),
+            // A slide, an object, an arrangement or a group is in the song in front, or the song
+            // named (tied too).
+            Of::Slide | Of::Object | Of::Arrangement | Of::Group => {
+                let at = self.show.live().map_or(self.show.selected(), |at| at.presentation);
+                let song = self.show.presentations().get(at)?;
+                inside(format!("in {}:{}", song.id, crate::control::revs::song_rev(song)))
+            }
+            Of::AudioPlaylist | Of::Track => {
+                let audio = &state?.audio;
+                let tie = format!("audio:{}", rev(audio));
+                let track = sp_model::Uuid::parse_str(typed.trim()).ok().and_then(|id| audio.track(id));
+                Some((track.map_or_else(|| typed.to_owned(), |track| track.name.clone()), tie))
+            }
+            Of::Version | Of::Template => inside(format!("themes:{}", rev(&self.themes))),
+            _ => None,
+        }
+    }
+
+    /// What the words name now, as their row finds each thing by name, number or id: each by its
+    /// kind, id and revision (an item of a playlist by the playlist's), or the words themselves
+    /// when nothing is found. What a Live lock question is tied to, beside the words and what
+    /// would come of them (`App::outlook`): a song renamed so that the same words name another, or
+    /// one edited, after the person's yes, is then `changed`.
+    fn named_now(&self, args: &[String]) -> Vec<String> {
+        use crate::commands::catalog::Param;
+        let Some(parsed) = crate::commands::resolve::resolve(args) else { return Vec::new() };
+        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return Vec::new() };
         let named = parsed
             .spec
             .params
@@ -389,7 +419,8 @@ impl crate::App {
                 };
                 let &Param::Name { key, of } = bare else { return None };
                 let typed = params.get(key)?.as_str()?;
-                Some(format!("{key}={}", found(of, typed).unwrap_or_else(|| format!("? {typed}"))))
+                let found = self.thing_named(of, typed).map(|(_, tie)| tie);
+                Some(format!("{key}={}", found.unwrap_or_else(|| format!("? {typed}"))))
             })
             .collect();
         // A lookup that found nothing noted its refusal: not this command's to say.
@@ -397,10 +428,33 @@ impl crate::App {
         named
     }
 
+    /// Before a Live lock question about a song named, or after its yes: the song read again if
+    /// its file changed outside, as finding it by name to carry the command out does. Else the
+    /// yes would be to the words as they were, and the file's would go up.
+    fn read_named_again(&mut self, args: &[String]) {
+        use crate::commands::catalog::{Kind as Of, Param};
+        let Some(parsed) = crate::commands::resolve::resolve(args) else { return };
+        let Ok(params) = crate::commands::structured::params_of(parsed.spec, args) else { return };
+        for param in parsed.spec.params {
+            let bare = match param {
+                Param::Optional(inner) => *inner,
+                other => other,
+            };
+            if let &Param::Name { key, of: Of::Song } = bare
+                && let Some(typed) = params.get(key).and_then(serde_json::Value::as_str)
+                && let Ok(at) = self.find_song_as_is(typed)
+            {
+                self.freshen(at, false);
+            }
+        }
+        crate::control::forget_noted();
+    }
+
     /// The window's question for an assistant's command, worded from what it names now, and what
     /// the yes is tied to: what it names by id and revision, and the question; with whether it
     /// goes on without `--yes` once allowed. `Err` with the reply when there is nothing to ask
-    /// about: a name that isn't found (the command's own refusal), or no question at all.
+    /// about: a name that isn't found (the command's own refusal), no question at all, or, while
+    /// Live lock is on, nothing that would change (a reply that is `ok`: Next at the end).
     fn window_question(
         &self,
         why: Why,
@@ -446,9 +500,8 @@ impl crate::App {
                 Ok((question, seal, ask.window_only()))
             }
             Why::LiveLock => {
-                // Its fixed words, then each word it was given quoted, so where one ends is plain;
-                // all of each, so what is allowed is what was shown: words too long to show whole
-                // aren't asked about.
+                // Words too long to show whole aren't asked about, so what is allowed is what was
+                // shown.
                 if args.iter().any(|word| word.chars().count() > SHOWN_MOST) {
                     return Err(Reply::refused(
                         Code::BadRequest,
@@ -457,16 +510,18 @@ impl crate::App {
                         ),
                     ));
                 }
-                let fixed = super::tools::row_for(args).map_or(1, |spec| spec.words.len()).min(args.len());
-                let mut shown: Vec<String> =
-                    args[..fixed].iter().map(|word| super::plain_line(word, SHOWN_MOST)).collect();
-                shown.extend(args[fixed..].iter().map(|word| super::quoted_name(word, SHOWN_MOST)));
+                // What it would do, said as a volunteer knows it; refused, or with nothing to
+                // change, it is answered as the command would be, and nobody is asked.
+                let (said, tie) = match self.outlook(args, reader) {
+                    Outlook::Ask { said, tie } => (said, tie),
+                    Outlook::Answer(reply) => return Err(*reply),
+                };
                 let question = tf(
                     "mcp.confirm.live",
                     "{name} asks to change what is on the screens: {command}",
-                    &[("name", &name), ("command", &shown.join(" "))],
+                    &[("name", &name), ("command", &said)],
                 );
-                let seal = format!("{}\n{}\n{question}", json!(args), self.named_now(args).join("\n"));
+                let seal = format!("{}\n{}\n{tie}\n{question}", json!(args), self.named_now(args).join("\n"));
                 Ok((question, seal, true))
             }
         }
@@ -488,6 +543,9 @@ impl crate::App {
     ) -> Result<Vec<String>, Reply> {
         let Some(why) = self.window_yes_needed(kind, args) else { return Ok(args.to_vec()) };
         let Some(who) = who else { return Err(super::grant::no_session()) };
+        if why == Why::LiveLock {
+            self.read_named_again(args);
+        }
         let (question, seal, window_only) = self.window_question(why, args, Some(who), reader)?;
         let words = crate::remote::asks::without_yes(args);
         let Some(running) = self.running.as_mut() else {
@@ -534,6 +592,8 @@ impl crate::App {
         let why = self.window_yes_needed(kind, args)?;
         let reply = match self.window_question(why, args, who, reader) {
             Ok((question, _, _)) => would_need_confirmation(&question, asks_first),
+            // Nothing would change, so nobody would be asked: its plan says so.
+            Err(answer) if answer.ok => return None,
             Err(refused) => refused,
         };
         Some(crate::control::dry::marked(reply, crate::control::dry::KIND))
@@ -670,6 +730,28 @@ mod tests {
         let changed = asks.meet("s1", &delete, "another seal", "q", Why::Irreversible, Some(&again), now);
         assert_eq!(changed, Ok(Met::Changed));
         assert_eq!(ask(&mut asks, Some(&again)), Met::Spent);
+    }
+
+    /// A question about what is no longer so is out of the window as soon as the assistant sends
+    /// its command again: with its token it is `Changed`, though nobody had answered yet; without,
+    /// the new question takes its place.
+    #[test]
+    fn a_question_about_what_has_moved_since_ends() {
+        let mut asks = Asks::default();
+        let now = Instant::now();
+        let next = words("next");
+        let ask = |asks: &mut Asks, seal: &str, confirm: Option<&str>| {
+            asks.meet("s1", &next, seal, "q", Why::LiveLock, confirm, now).unwrap()
+        };
+        let first = token_of(&ask(&mut asks, "on slide 2", None));
+        assert_eq!(ask(&mut asks, "on slide 3", Some(&first)), Met::Changed, "waiting still, and moved");
+        assert_eq!(asks.take_ended(now), [1]);
+        assert!(!asks.answer(1, true, now), "a yes to it does nothing");
+        asks.take_ended(now);
+        ask(&mut asks, "on slide 3", None);
+        assert!(matches!(ask(&mut asks, "on slide 4", None), Met::Ask { new: Some(3), .. }));
+        assert_eq!(asks.take_ended(now), [2], "one question about the same words at a time");
+        assert_eq!(asks.list.len(), 1);
     }
 
     /// Don't Allow ends a question; so does its time running out, and Stop assistants; each

@@ -75,12 +75,26 @@ reaches the screens, as it does from the computer.
 **Live lock** (`sp agents live-lock on|off`, at the computer): while on, every assistant's
 command that Hold would refuse (one that puts something on the screens, moves on or takes
 something off, a deletion, a screen's setup) waits on the person's yes in SoftPresenter's
-window, at every level, as below. The yes is tied to the words and to each thing a name in them
-stands for, by its id and revision (a slide, group or object by the song it is in, an audio track
-by the audio playlists, a theme's version or template by the themes; a list of songs or items is
-tied by its words, and the playlist or library it is in): a song renamed so that the same words
-name another, or one edited, before the call is sent again, makes it `changed`. Kept in memory only; turned off, the questions it
-asked end.
+window, at every level, as below. The question says what would go up or come off as a volunteer
+knows it: “Claude Code” asks to change what is on the screens: Show slide 3 of “River (Chorus)” on
+the audience screens: “The river runs / …”. A command with no such sentence is shown in its own
+words, each thing by its name, never its id. A command that would change nothing (`next` at the
+end) is answered as it always is, and one that names nothing there is refused; nobody is asked.
+
+The yes is for what was asked about, and nothing else. It is tied to:
+
+- the words, and each thing a name in them stands for, by its id and revision (a slide, group or
+  object by the song it is in, an audio track by the audio playlists, a theme's version or template
+  by the themes; a list of songs or items is tied by its words, and the playlist or library it is
+  in);
+- for a command that goes on from what is up (`next`, `previous`, `first`, `last`, `words show`,
+  `media next`, `message hide`, a macro, a cut on the switcher), what was up when it was asked;
+- what would come of it: the slide that would go up, by its song's id and revision.
+
+If any of that changed before the call is sent again (the operator went to another slide, a song
+was edited, or renamed so that the same words name another), the call is `changed`, nothing goes
+up, and its question comes out of the window; send it again without `confirm` to ask anew. Kept in
+memory only; turned off, the questions it asked end.
 
 ### What can't be undone: a yes in the window
 

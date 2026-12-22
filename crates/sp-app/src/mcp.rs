@@ -24,6 +24,7 @@ pub mod audit;
 pub(crate) mod confirm;
 pub mod connect;
 mod grant;
+mod outlook;
 pub mod pane;
 pub mod policy;
 mod protocol;
@@ -464,7 +465,8 @@ impl crate::App {
                 let args = match self.window_yes(kind, &request.args, &call, session.as_ref(), reader, now) {
                     Ok(args) => args,
                     Err(waiting) => {
-                        let word = waiting.code.as_deref().unwrap_or("refused");
+                        // `ok`: there was nothing to change (Next at the end), so nobody was asked.
+                        let word = waiting.code.as_deref().unwrap_or("nothing to change");
                         crate::applog::event("mcp", &format!("{tool}: not done yet ({word})"));
                         audit::keep(&audit::record(&call, &request.args, &tool, &waiting));
                         let _ = reply.send(waiting);

@@ -117,6 +117,37 @@ impl Planned {
         }
     }
 
+    /// What the question Live lock asks says of it (`mcp::outlook`), each name and the words that
+    /// would go up quoted; `None` for a change with no sentence of its own there.
+    pub(crate) fn asked(&self, app: &crate::App, quoted: impl Fn(&str) -> String) -> Option<String> {
+        let show = |name: &str, words: String| {
+            tf(
+                "mcp.confirm.message",
+                "Show the message {message}: {words}",
+                &[("message", &quoted(name)), ("words", &words)],
+            )
+        };
+        match &self.0 {
+            Change::Show(message) => {
+                let kept = app.running.as_ref()?.home_state.messages.iter().find(|kept| kept.id == message.id)?;
+                let words = match kept.text.trim().is_empty() {
+                    true => t("mcp.confirm.no_words", "(no words)").to_owned(),
+                    false => quoted(&one_line(&kept.text)),
+                };
+                Some(show(&message.name, words))
+            }
+            Change::ShowText { text, kept } => {
+                // The assistant's own words: all of them, never cut.
+                let words = crate::mcp::quoted_name(&one_line(text), usize::MAX);
+                Some(show(kept.as_ref().map_or_else(|| quick_message_name(), |kept| &kept.name), words))
+            }
+            Change::Hide { named, up } => taken_off(named.as_ref(), up.as_ref()).map(|message| {
+                tf("mcp.confirm.message_off", "Take the message {message} off.", &[("message", &quoted(&message.name))])
+            }),
+            Change::New { .. } | Change::Delete(_) => None,
+        }
+    }
+
     /// The message (`id`, `name`; a new one's name alone), what is done with it (`does`:
     /// `nothing` when a message to take off isn't up), and the `text` it is given.
     pub fn data(&self) -> Value {
