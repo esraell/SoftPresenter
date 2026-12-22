@@ -3428,9 +3428,11 @@ impl crate::App {
         let title = titles.get(item).cloned().unwrap_or_default();
         let presentation = match (stops.get(item), slide) {
             (Some(crate::running::Stop::Song { at, .. }), Some(_)) => Some(*at),
-            (Some(crate::running::Stop::Passage), Some(_)) => {
-                Some(self.open_passage_now(item, false).ok_or_else(|| format!("Could not open {title}."))?.presentation)
-            }
+            (Some(crate::running::Stop::Passage), Some(_)) => Some(
+                self.open_passage_now(item, false, false)
+                    .ok_or_else(|| format!("Could not open {title}."))?
+                    .presentation,
+            ),
             (Some(crate::running::Stop::Media(Some(_)) | crate::running::Stop::MediaPlaylist(true)), Some(n))
                 if n != 1 =>
             {

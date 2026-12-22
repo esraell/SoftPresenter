@@ -11485,6 +11485,40 @@ fn a_song_shown_by_a_command_changes_nothing_in_the_window() {
     copy.wait_for_quit(QUIT_WITHIN);
 }
 
+/// A page puts the playlist's items on screen one after another, a passage among them, and the
+/// window stays exactly as it was, the Bible page with the reference begun there included; so it
+/// does as Continuous goes on from a song a command put up into the passage after it.
+#[test]
+fn an_item_started_from_a_page_changes_nothing_in_the_window() {
+    let Some(run) = Run::new("an_item_started_from_a_page_changes_nothing_in_the_window") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    a_reading_among_songs(&run, &copy);
+    // (Next from the item open in the window opens the one after it, as at the computer.)
+    copy.ok(&["playlist", "go", "Beta"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["continuous", "on"]);
+    for view in ["service", "bible"] {
+        copy.ok(&["view", view]);
+        let before = settled_window(&copy);
+        for (args, item) in [
+            (&["go", "--aim", "2", "1"][..], 2),
+            (&["go", "--aim", "1"], 1),
+            (&["next", "--aim", "1"], 1),
+            (&["next", "--aim", "1"], 2),
+            (&["next", "--aim", "2"], 3),
+            (&["previous", "--aim", "3"], 2),
+            (&["go", "Alpha", "2"], 1),
+            (&["next"], 2),
+            (&["next"], 3),
+        ] {
+            copy.ok(args);
+            assert_eq!(copy.status()["live"]["item"], item, "{view}: {args:?}: {}", copy.status()["live"]);
+            assert_eq!(settled_window(&copy), before, "{view}: the window after {args:?}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Next after a song a command put on screen: on in that song and, with Continuous on, into the
 /// item after it in the playlist, the window's own open item staying open; after a song of the
 /// library, the window's open item starts. An item opened in the window since is what comes next.

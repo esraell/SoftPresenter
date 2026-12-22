@@ -1163,6 +1163,8 @@ pub struct BiblePage {
     /// (see `HomeState::reading_item`).
     pub command_held: [Held; 2],
     pub command_saved: [Option<crate::service::SavedPassage>; 2],
+    /// Whether each of those was put up as an item of the playlist (`go --aim`), not on its own.
+    pub command_from_item: [bool; 2],
     /// How the passage shown is kept, for when it is made again or a verse longer.
     pub keep: Keep,
     /// The passage now shown as the operator reads it: named in the operator's language (the
@@ -1278,6 +1280,7 @@ impl Default for BiblePage {
             command_slots: None,
             command_held: Default::default(),
             command_saved: Default::default(),
+            command_from_item: [false; 2],
             keep: Keep::Lead,
             reading: String::new(),
             language: None,
@@ -1629,7 +1632,31 @@ impl BiblePage {
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
         };
         self.command_saved[place] = Some(saved);
+        self.command_from_item[place] = false;
         Ok(Some((first, deck)))
+    }
+
+    /// A passage of the playlist a command puts on screen, its slides made as opening it makes
+    /// them (`passage_of`), leaving the page as it is: the commands' place it goes in, never one
+    /// in use, and the slides. `None` when it can't be made, or both places are in use.
+    pub fn item_for_a_command(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        in_use: &[usize],
+    ) -> Option<(usize, sp_model::Presentation)> {
+        let slots = self.command_slots?;
+        let place = slots.iter().position(|slot| !in_use.contains(slot))?;
+        let passage = self.passage_of(saved).ok().filter(|passage| passage.slide_count() > 0)?;
+        self.command_held[place] = Held {
+            deck: passage.title.clone(),
+            passage: passage.title.clone(),
+            slides: 0..passage.slide_count(),
+            kept: saved.lookup.clone(),
+            numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+        };
+        self.command_saved[place] = Some(saved.clone());
+        self.command_from_item[place] = true;
+        Some((slots[place], passage))
     }
 
     /// Whether the presentation at this place is a passage a command put on screen.
@@ -2894,11 +2921,14 @@ impl HomeState {
     /// The item of the playlist in front that a passage a command put up is taken as: the one
     /// open (`open`), when it is that same passage in the same translations, so Next goes on into
     /// the item after it rather than read it again. Otherwise the passage is from no playlist,
-    /// though one has it: Next goes on verse by verse, and nothing is marked in the list.
+    /// though one has it: Next goes on verse by verse, and nothing is marked in the list. One put
+    /// up as an item (`go --aim`) is that item, wherever it has moved to.
     pub fn reading_item(&self, presentation: usize, open: Option<usize>) -> Option<usize> {
         let place = self.bible.command_slots?.iter().position(|slot| *slot == presentation)?;
         let reading = crate::service::Item::Passage(self.bible.command_saved[place].clone()?);
-        open.filter(|at| self.services.front().items.get(*at).is_some_and(|item| item.same_as(&reading)))
+        let from = self.live_item.filter(|_| self.bible.command_from_item[place]);
+        let is_it = |at: &usize| self.services.front().items.get(*at).is_some_and(|item| item.same_as(&reading));
+        from.filter(is_it).or(open.filter(is_it))
     }
 
     /// What the window has open and holds unfinished, for the tests to compare before and after a
