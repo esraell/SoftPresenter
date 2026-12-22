@@ -9249,20 +9249,46 @@ impl App {
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
     /// at quit (`HomeState::words_to_keep`). Words left there for a song whose words were
-    /// changed some other way since are not, as they would undo that; the log says so.
+    /// changed some other way since would undo that: they go in a copy beside it instead
+    /// (`keep_words_in_a_copy`).
     fn keep_words(&mut self, words: home::WordsLeft) {
         let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
         if now.as_deref().is_some_and(|now| !words.fits(now)) {
-            applog::event(
-                "words",
-                "words typed in Edit Words and left there were not put in their song: its words were changed since",
-            );
+            self.keep_words_in_a_copy(&words);
             return;
         }
         if let Some(running) = self.running.as_mut() {
             running.home_state.reflow_done = Some((words.song, words.typed));
         }
         self.handle_reflow();
+    }
+
+    /// Puts words typed in Edit Words in a copy of their song, beside it as Duplicate puts one and
+    /// named as Duplicate names it; the song stays as it is. No copy is made of words that are
+    /// the song's own now. The copy is the operator's: a song from TimelyChurch or the catalog
+    /// has one with no mark of where it came from, so no update or song use takes it for theirs.
+    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) {
+        let Some(song) = self.show.presentations().get(words.song) else { return };
+        if sp_model::to_song_text(&song.reflowed(&words.typed)) == sp_model::to_song_text(song) {
+            return;
+        }
+        let state = self.running.as_mut().map(|running| &mut running.home_state);
+        let Some((at, _)) = duplicate_song(&mut self.show, state, words.song, None) else { return };
+        let copy = &self.show.presentations()[at];
+        let mut typed = copy.reflowed(&words.typed);
+        typed.follow_parts_as_text(&home::chorus_after_name());
+        typed.catalog = None;
+        let (id, title) = (typed.id, typed.title.clone());
+        self.show.replace_presentation(at, Arc::new(typed));
+        self.sources.push(song_ids::library_path(id));
+        self.save_song_file(at, None);
+        applog::event(
+            "words",
+            &format!(
+                "words typed in Edit Words and left there are in the song {title}, a copy: \
+                 their song's own words were changed since"
+            ),
+        );
     }
 
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.

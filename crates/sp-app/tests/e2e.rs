@@ -12350,3 +12350,69 @@ fn edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since() {
     assert!(words.contains("WORDS OF ITS OWN"), "{words}{}", run.context());
     copy.quit().assert_clean(&run);
 }
+
+/// Words left in Edit Words for a song whose words were changed since go in a copy beside it at
+/// quit, and the song keeps its own: one copy, in the song's library, however often the app
+/// quits after. (They were dropped.) Words that are the song's own by then make none.
+#[test]
+fn words_left_for_a_song_changed_since_are_kept_in_a_copy() {
+    let Some(run) = Run::new("words_left_for_a_song_changed_since_are_kept_in_a_copy") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    for title in ["Harbour", "Lantern"] {
+        let song = run.file(&format!("{title}.txt"));
+        std::fs::write(&song, song_text(&[("Verse 1", &format!("{title} one"))])).expect("a song");
+        copy.ok(&["song", "import", &song.to_string_lossy()]);
+    }
+    copy.ok(&["library", "new", "Hymns"]);
+    copy.ok(&["library", "add", "Harbour", "Lantern", "to", "Hymns"]);
+    copy.ok(&["view", "words", "Harbour"]);
+    copy.ok(&["view", "words", "Lantern"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["slide", "text", "Harbour", "1", "Harbour changed"]);
+    // Lantern gets the very words typed for it, another way.
+    let same = run.file("same words.txt");
+    std::fs::write(&same, song_text(&[("Verse 1", "Lantern one"), ("Verse 9", TYPED)])).expect("the words");
+    copy.ok(&["song", "text", "Lantern", &same.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    assert!(run.log().contains("are in the song Harbour copy"), "the log says where{}", run.context());
+    // A second quit makes no other.
+    for start in 1..=2 {
+        let copy = run.start(&[]);
+        let song = copy.ok(&["song", "text", "Harbour"]).text;
+        assert!(song.contains("Harbour changed") && !song.contains(TYPED), "start {start}: {song}");
+        let kept = copy.ok(&["song", "text", "Harbour copy"]).text;
+        assert!(kept.contains("Harbour one") && kept.contains(TYPED), "start {start}: {kept}");
+        let listed = copy.ok(&["library", "Hymns"]).text;
+        assert_eq!(listed.matches("Harbour copy").count(), 1, "start {start}: {listed}");
+        assert!(!copy.ok(&["songs"]).text.contains("Lantern copy"), "start {start}");
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// The copy of a song from TimelyChurch is the operator's own: nothing in it says it is the
+/// church's.
+#[test]
+fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
+    let Some(run) = Run::new("a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy =
+        run.start(&[("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["slide", "text", "Quiet Harbour", "1", "Changed here"]);
+    copy.quit().assert_clean(&run);
+    let songs: Vec<Value> = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .filter_map(|entry| serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok())
+        .filter(|song: &Value| song["title"].as_str().is_some_and(|title| title.starts_with("Quiet Harbour")))
+        .collect();
+    assert_eq!(songs.len(), 2, "the song and its copy{}", run.context());
+    for song in songs {
+        assert_eq!(song["catalog"].is_null(), song["title"] == "Quiet Harbour copy", "{}", song["title"]);
+    }
+}

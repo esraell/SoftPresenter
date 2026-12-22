@@ -2550,7 +2550,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Edit Words** (Control-R, View › Edit Words, Edit Words in a song's menu, or its button beside a song's title): the song's words as text, to type
   into; the slides are rebuilt from them and keep their looks, labels and notes, and a song
   with a verse and a chorus sings the chorus after each verse (see Arrangements). Cancel, or
-  Escape, closes it without keeping what was typed, and clears nothing on the screens.
+  Escape, closes it without keeping what was typed, and clears nothing on the screens. Words
+  left there without Done, as another song opened, come back when the song's Edit Words opens
+  again, and at quit they are put in the song; if its words were changed some other way since,
+  they go in a copy beside it ("Song copy") and the song keeps its own.
 - **Cmd+N** makes a new song. HTML character references such as `&#39;` become ordinary
   characters in a new song's title and words, in imported text lyrics, and when pasted into
   a slide's text or Edit Words. Existing library songs are repaired when the app starts.
