@@ -18757,7 +18757,11 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
         .ok_or_else(|| std::io::Error::other("no library folder"))?;
     std::fs::create_dir_all(&folder)?;
     let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
-    let base = format!("{} {when}", pack::safe_file_name(name));
+    write_beside(&folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes)
+}
+
+/// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
+fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
         let more = if n == 1 { String::new() } else { format!(" {n}") };
         let file = folder.join(format!("{base}{more}.{ending}"));
@@ -19538,6 +19542,24 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// Two kept in "Not saved" under one name in the same second (songs with the same title, or
+    /// themes) are both there, each with its own words.
+    #[test]
+    fn two_kept_not_saved_under_one_name_are_both_kept() {
+        let folder = std::env::temp_dir().join(format!("softpresenter-not-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("made");
+        for ending in [crate::load::SONG_EXTENSION, "sptheme"] {
+            let kept = ["one", "two", "three"].map(|words| {
+                super::write_beside(&folder, "Twin 2026-12-22 10.00.00", ending, words.as_bytes()).expect("kept")
+            });
+            let names = kept.each_ref().map(|file| file.file_name().unwrap().to_string_lossy().into_owned());
+            let named = |more: &str| format!("Twin 2026-12-22 10.00.00{more}.{ending}");
+            assert_eq!(names, [named(""), named(" 2"), named(" 3")]);
+            assert_eq!(kept.map(|file| std::fs::read_to_string(file).expect("there")), ["one", "two", "three"]);
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A problem of a long wait for the OpenGL context is said once a minute at most for each
     /// thread and range, however the waits alternate.
     #[test]

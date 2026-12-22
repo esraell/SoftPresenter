@@ -16065,6 +16065,45 @@ fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
     }
 }
 
+/// Two songs with the same title, both changed in the app and in their files: a quit keeps the
+/// app's version of each in "Not saved", neither over the other.
+#[test]
+fn two_songs_of_one_title_held_back_are_both_kept_at_quit() {
+    let Some(run) = Run::new("two_songs_of_one_title_held_back_are_both_kept_at_quit") else { return };
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let titles = ["One", "Two"];
+    let files = titles.map(|title| {
+        let song = sp_model::parse_song_text(title, &format!("[Verse 1]\nWords of {title}"));
+        let file = songs.join(format!("{}.sppres", song.id));
+        std::fs::write(&file, sp_model::to_json(&song)).expect("the song's file");
+        file
+    });
+    let copy = run.start(&[]);
+    // Their saves can't be written yet, so the changes are only in the app.
+    let saving = files
+        .each_ref()
+        .map(|file| file.with_file_name(format!(".{}.saving", file.file_name().unwrap().to_string_lossy())));
+    for folder in &saving {
+        std::fs::create_dir(folder).expect("a folder where the save is written");
+    }
+    for title in titles {
+        copy.ok(&["slide", "text", title, "1", &format!("In the app, {title}")]);
+        copy.ok(&["song", "rename", title, "to", "Twin"]);
+    }
+    for ((file, folder), title) in files.iter().zip(&saving).zip(titles) {
+        change_outside(file, &format!("Words of {title}"));
+        std::fs::remove_dir(folder).expect("the folder taken away");
+    }
+    wait_for(&run, "the two were never held back", &|| asked_about_files(&copy) == 2);
+    // (The reply to Quit can end with "Not saved: …", and is then refused.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    for title in titles {
+        assert!(kept_not_saved(&run, &format!("In the app, {title}")), "{title} is lost{}", run.context());
+    }
+}
+
 /// With the save failing too, the song isn't read again: the change is only in the app.
 #[cfg(unix)]
 #[test]
