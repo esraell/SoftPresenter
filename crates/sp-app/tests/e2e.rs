@@ -7247,6 +7247,39 @@ fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// An import undone and redone while its songs' files are still being written, and one of them read
+/// again at once: every song has its file afterwards, and is there after a restart.
+#[test]
+fn an_import_redone_keeps_the_file_of_a_song_read_again_at_once() {
+    let Some(run) = Run::new("an_import_redone_keeps_the_file_of_a_song_read_again_at_once") else { return };
+    let imported = ["Amber", "Birch", "Cedar", "Dawn", "Ember"];
+    let files = imported.map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy =
+        run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()), ("SOFTPRESENTER_SLOW_WRITES", "1000")]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Amber");
+    copy.ok(&["undo"]);
+    copy.ok(&["redo"]);
+    copy.ok(&["song", "reload", "Ember", "--now"]);
+    copy.quit().assert_clean(&run);
+    let written = || {
+        let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+        imported.map(|title| texts.iter().filter(|text| text.contains(&format!("{title} words"))).count())
+    };
+    assert_eq!(written(), [1; 5], "a file each{}", run.context());
+    let copy = run.start(&[]);
+    let have = titles(&copy);
+    assert!(imported.iter().all(|title| have.iter().any(|have| have == title)), "after a restart: {have:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// An import undone while its songs are up takes them off, as deleting them does: the slide, and
 /// the song on the Announcements layer. No show key brings one back. What isn't the import's
 /// stays on screen.

@@ -503,7 +503,8 @@ impl crate::App {
         if let (Some(staging), Some(folder)) = (staging, folder) {
             let id = book.id;
             let (tx, waker) = (self.free_songbooks.stayed_tx.clone(), self.waker.clone());
-            self.writer.then_checking(move |left| {
+            let files = moving.iter().map(|(path, _)| path.clone()).collect();
+            self.writer.then_checking(files, move |left| {
                 if let Err(e) = std::fs::create_dir_all(&folder) {
                     crate::applog::problem("songbooks", &format!("could not move removed songs to the Trash: {e}"));
                     return Ok(());

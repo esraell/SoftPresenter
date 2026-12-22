@@ -32,7 +32,7 @@
 //! each one over at most every [`PACE`]: the first change at once, the last always, and those
 //! between them not at all.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -155,8 +155,25 @@ impl AsLeft<'_> {
 }
 
 enum Task {
-    Save { seq: u64, save: Save },
-    Job(Job),
+    Save {
+        seq: u64,
+        save: Save,
+    },
+    /// With the files it may move or delete.
+    Job {
+        files: Vec<PathBuf>,
+        job: Job,
+    },
+}
+
+impl Task {
+    /// The files it writes, moves or deletes.
+    fn files(&self) -> &[PathBuf] {
+        match self {
+            Task::Save { save, .. } => std::slice::from_ref(&save.path),
+            Task::Job { files, .. } => files,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -257,21 +274,26 @@ impl Writer {
     }
 
     /// Hands over a job to be done once everything handed over before it is written (moving a
-    /// deleted song's file to the Trash: after its last save, never before). What it returns
-    /// wrong is told to the operator.
-    pub fn then(&self, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
-        self.then_checking(move |_| job());
+    /// deleted song's file to the Trash: after its last save, never before). `files` are all it
+    /// may move or delete: a save of one of them handed over later stays behind it
+    /// ([`Writer::flush`]). What it returns wrong is told to the operator.
+    pub fn then(&self, files: Vec<PathBuf>, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.then_checking(files, move |_| job());
     }
 
     /// Like [`Writer::then`], for a job that asks first whether a file is still as the app has it.
-    pub fn then_checking(&self, job: impl FnOnce(&AsLeft<'_>) -> Result<(), String> + Send + 'static) {
+    pub fn then_checking(
+        &self,
+        files: Vec<PathBuf>,
+        job: impl FnOnce(&AsLeft<'_>) -> Result<(), String> + Send + 'static,
+    ) {
         if self.thread.is_none() {
             if let Err(problem) = job(&AsLeft(&HashMap::new())) {
                 self.shared.lock().done.push(Done::Problem(problem));
             }
             return;
         }
-        self.shared.lock().queue.push_back(Task::Job(Box::new(job)));
+        self.shared.lock().queue.push_back(Task::Job { files, job: Box::new(job) });
         self.shared.changed.notify_all();
     }
 
@@ -300,15 +322,30 @@ impl Writer {
     }
 
     /// Writes a file's waiting saves before anything else, and waits for them (and for one of it
-    /// being written now): for reading the file straight after.
+    /// being written now): for reading the file straight after. What was handed over before them
+    /// for the same file goes first, as ever (an import's undo deletes the song's file, and its
+    /// redo writes it again: the other way round, the file would be gone), and so does what was
+    /// handed over before that for any other file it moves or deletes.
     pub fn flush(&self, path: &Path) {
         let _stall = crate::stall::inside(crate::stall::Doing::Saving);
         let mut state = self.shared.lock();
         let names = |task: &Task| matches!(task, Task::Save { save, .. } if save.path == path);
-        let (mut first, rest): (VecDeque<Task>, VecDeque<Task>) = state.queue.drain(..).partition(names);
-        first.extend(rest);
-        state.queue = first;
-        self.shared.changed.notify_all();
+        if let Some(last) = state.queue.iter().rposition(names) {
+            let mut files = HashSet::from([path.to_path_buf()]);
+            let mut goes_first = vec![false; state.queue.len()];
+            for (at, task) in state.queue.iter().enumerate().take(last + 1).rev() {
+                if task.files().iter().any(|file| files.contains(file)) {
+                    goes_first[at] = true;
+                    files.extend(task.files().iter().cloned());
+                }
+            }
+            let mut goes_first = goes_first.into_iter();
+            let (mut first, rest): (VecDeque<Task>, VecDeque<Task>) =
+                state.queue.drain(..).partition(|_| goes_first.next() == Some(true));
+            first.extend(rest);
+            state.queue = first;
+            self.shared.changed.notify_all();
+        }
         while self.thread.is_some()
             && (state.queue.iter().any(names) || state.busy.as_ref().is_some_and(|busy| busy.as_deref() == Some(path)))
         {
@@ -490,7 +527,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                 if let Some(task) = state.queue.pop_front() {
                     state.busy = Some(match &task {
                         Task::Save { save, .. } => Some(save.path.clone()),
-                        Task::Job(_) => None,
+                        Task::Job { .. } => None,
                     });
                     break task;
                 }
@@ -512,7 +549,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                 }
                 Some(done)
             }
-            Task::Job(job) => job(&AsLeft(&left)).err().map(Done::Problem),
+            Task::Job { job, .. } => job(&AsLeft(&left)).err().map(Done::Problem),
         };
         if let Some(folder) = &unflushed {
             let more_into_it = matches!(
@@ -651,9 +688,11 @@ mod tests {
             writer.write(Save::new(file.clone(), Kind::Song, Guard::Any, || b"the app's save".to_vec()));
         }
         writer.write(Save::new(refused, Kind::Song, refused_as, || b"never written".to_vec()));
-        writer.then(move || std::fs::write(saved_changed, "changed after the save").map_err(|e| e.to_string()));
+        writer.then(vec![saved_changed.clone()], move || {
+            std::fs::write(saved_changed, "changed after the save").map_err(|e| e.to_string())
+        });
         let (tx, rx) = mpsc::channel();
-        writer.then_checking(move |left| {
+        writer.then_checking(files.to_vec(), move |left| {
             let same: Vec<bool> = files.iter().zip(&guards).map(|(file, guard)| left.unchanged(file, guard)).collect();
             tx.send(same).map_err(|e| e.to_string())
         });
@@ -765,7 +804,7 @@ mod tests {
     fn hold(writer: &Writer) -> mpsc::Sender<()> {
         let (go, wait) = mpsc::channel::<()>();
         let (held, is_held) = mpsc::channel::<()>();
-        writer.then(move || {
+        writer.then(Vec::new(), move || {
             let _ = held.send(());
             let _ = wait.recv();
             Ok(())
@@ -858,11 +897,11 @@ mod tests {
         writer.write(save(&a, "new song", Guard::Unchanged(None)));
         let (seen_tx, seen) = mpsc::channel();
         let gone = a.clone();
-        writer.then(move || {
+        writer.then(vec![a.clone()], move || {
             let _ = seen_tx.send(std::fs::read_to_string(&gone).ok());
             std::fs::remove_file(&gone).map_err(|e| e.to_string())
         });
-        writer.then(|| Err("the second job says so".to_owned()));
+        writer.then(Vec::new(), || Err("the second job says so".to_owned()));
         drop(go);
         writer.drain();
         assert_eq!(seen.recv().unwrap().as_deref(), Some("new song"));
@@ -1051,5 +1090,56 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&wanted).unwrap(), "read me");
         assert!(writer.left() > 0, "the others still wait");
         writer.drain();
+    }
+
+    /// A song's file deleted and then made again (an import undone and redone) is there after a
+    /// flush, and stays: its save never goes ahead of the job that deletes the file. What waits
+    /// for other files still waits.
+    #[test]
+    fn a_file_flushed_is_never_written_before_the_job_that_deletes_it() {
+        let dir = TempDir::new("flush-deleted");
+        let writer = Writer::spawn(Box::new(|| {}), Some(Duration::from_millis(20)));
+        let song = dir.0.join("song.sppres");
+        writer.write(save(&song, "imported", Guard::Any));
+        for n in 0..5 {
+            writer.write(save(&dir.0.join(format!("{n}.sppres")), "x", Guard::Any));
+        }
+        let gone = song.clone();
+        writer.then(vec![song.clone()], move || std::fs::remove_file(&gone).map_err(|e| e.to_string()));
+        for n in 5..10 {
+            writer.write(save(&dir.0.join(format!("{n}.sppres")), "x", Guard::Any));
+        }
+        writer.write(save(&song, "imported again", Guard::Unchanged(None)));
+        writer.flush(&song);
+        assert_eq!(std::fs::read_to_string(&song).unwrap(), "imported again");
+        assert!(writer.left() > 0, "the others still wait");
+        writer.drain();
+        assert_eq!(std::fs::read_to_string(&song).unwrap(), "imported again", "and it stays");
+        assert!(writer.finished().iter().all(|done| matches!(done, Done::Written { .. })));
+        assert_eq!(files_in(&dir.0).len(), 11);
+    }
+
+    /// A job brought forward with a flushed file still comes after the saves of every other file it
+    /// deletes, so none of those is made again after it.
+    #[test]
+    fn a_job_brought_forward_keeps_behind_the_saves_of_all_it_deletes() {
+        let dir = TempDir::new("flush-two");
+        let writer = quiet();
+        let go = hold(&writer);
+        let [kept, gone, other] = ["kept", "gone", "other"].map(|name| dir.0.join(name));
+        for file in [&other, &gone, &kept] {
+            writer.write(save(file, "first", Guard::Any));
+        }
+        let both = vec![kept.clone(), gone.clone()];
+        writer.then(both.clone(), move || {
+            both.iter().try_for_each(std::fs::remove_file).map_err(|error| error.to_string())
+        });
+        writer.write(save(&kept, "again", Guard::Unchanged(None)));
+        drop(go);
+        writer.flush(&kept);
+        writer.drain();
+        assert_eq!(files_in(&dir.0), ["kept", "other"]);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "again");
+        assert!(writer.finished().iter().all(|done| matches!(done, Done::Written { .. })));
     }
 }

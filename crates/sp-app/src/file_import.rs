@@ -721,7 +721,7 @@ impl App {
                 self.stamps.writing(&file, seq);
             } else {
                 self.unsaved.retain(|index| *index != at);
-                self.writer.then(move || match std::fs::read(&file) {
+                self.writer.then(vec![file.clone()], move || match std::fs::read(&file) {
                     Ok(bytes) if bytes == sp_model::to_library_json(&song).as_bytes() => std::fs::remove_file(&file)
                         .map_err(|error| format!("Could not undo the import of {}: {error}", song.title)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

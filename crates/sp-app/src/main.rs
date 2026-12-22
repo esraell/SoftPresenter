@@ -9930,7 +9930,7 @@ impl App {
                     self.stamps.writing(file, seq);
                 }
                 if let Some(old) = old {
-                    self.writer.then(move || {
+                    self.writer.then(vec![old.clone()], move || {
                         if !whole_file::refuses(&old) {
                             let _ = std::fs::remove_file(&old);
                         }
@@ -13419,7 +13419,9 @@ impl App {
                 self.save_unsaved();
                 let gone = self.themes.remove(index);
                 // Its file goes after its last save is written, never before.
-                self.writer.then(move || theme_store::delete(&gone));
+                let files =
+                    [theme_store::file_of(&gone), theme_store::old_file_of(&gone)].into_iter().flatten().collect();
+                self.writer.then(files, move || theme_store::delete(&gone));
                 // Whatever used it falls back to the built-in theme; later themes move up one.
                 let moved = |at: usize| match at.cmp(&index) {
                     std::cmp::Ordering::Less => at,
@@ -15977,7 +15979,7 @@ impl App {
                 && path.starts_with(own)
             {
                 let path = path.clone();
-                self.writer.then(move || {
+                self.writer.then(vec![path.clone()], move || {
                     if !path.exists() {
                         return Ok(());
                     }
