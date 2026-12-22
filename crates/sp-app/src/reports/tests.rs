@@ -544,6 +544,24 @@ fn no_choice_is_kept_until_one_is_made_and_nobody_has_been_told_yet() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The settings file is 1.0.0's, byte for byte, both ways: a choice made there is read here, and one
+/// made here is read by a person who goes back to 1.0.0.
+#[test]
+fn the_settings_file_is_the_one_1_0_0_reads_and_writes() {
+    let root = folder("saved-1-0-0");
+    let id = "0123456789abcdef0123456789abcdef";
+    for (said, enabled) in [("true", Some(true)), ("false", Some(false)), ("null", None)] {
+        // As 1.0.0 (2c47f7979) writes it.
+        let file = format!("{{\n  \"enabled\": {said},\n  \"seen\": true,\n  \"install_id\": \"{id}\"\n}}");
+        std::fs::write(root.join("settings.json"), &file).unwrap();
+        let saved = Saved { enabled, seen: true, install_id: id.to_owned() };
+        assert_eq!(read_saved(&root), saved);
+        write_saved(&root, &saved).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("settings.json")).unwrap(), file);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Sending
 
