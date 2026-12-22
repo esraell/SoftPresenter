@@ -9249,18 +9249,18 @@ impl App {
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
     /// at quit (`HomeState::words_to_keep`). Words left there for a song whose words were
-    /// changed some other way since would undo that: they go in a copy beside it instead
-    /// (`keep_words_in_a_copy`).
-    fn keep_words(&mut self, words: home::WordsLeft) {
+    /// changed some other way since would undo that: they are given back, to go in a copy beside
+    /// it instead (`keep_words_in_a_copy`).
+    fn keep_words(&mut self, words: home::WordsLeft) -> Option<home::WordsLeft> {
         let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
         if now.as_deref().is_some_and(|now| !words.fits(now)) {
-            self.keep_words_in_a_copy(&words);
-            return;
+            return Some(words);
         }
         if let Some(running) = self.running.as_mut() {
             running.home_state.reflow_done = Some((words.song, words.typed));
         }
         self.handle_reflow();
+        None
     }
 
     /// Puts words typed in Edit Words in a copy of their song, beside it as Duplicate puts one and
@@ -9281,7 +9281,7 @@ impl App {
         let (id, title) = (typed.id, typed.title.clone());
         self.show.replace_presentation(at, Arc::new(typed));
         self.sources.push(song_ids::library_path(id));
-        self.save_song_file(at, None);
+        self.unsaved.push(at);
         applog::event(
             "words",
             &format!(
@@ -16382,10 +16382,16 @@ impl App {
             running.home_state.finish_renames();
             running.home_state.words_to_keep()
         });
-        for words in kept.unwrap_or_default() {
-            self.keep_words(words);
-        }
+        let for_copies: Vec<home::WordsLeft> =
+            kept.unwrap_or_default().into_iter().filter_map(|words| self.keep_words(words)).collect();
         self.hand_over_all();
+        // Then the songs made as copies for words that can't go in their own, and the libraries
+        // that name them: the computer may be shutting down, and everything else comes first.
+        if !for_copies.is_empty() {
+            for_copies.iter().for_each(|words| self.keep_words_in_a_copy(words));
+            self.save_unsaved();
+            self.hand_over_lists(true);
+        }
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of
         // the audience.
