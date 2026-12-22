@@ -3438,11 +3438,13 @@ impl crate::App {
         let before = self.show.live();
         let presentation = match (stops.get(item), slide) {
             (Some(crate::running::Stop::Song { at, .. }), Some(_)) => Some(*at),
-            (Some(crate::running::Stop::Passage), Some(_)) => Some(
-                self.open_passage_now(item, false, false)
-                    .ok_or_else(|| format!("Could not open {title}."))?
-                    .presentation,
-            ),
+            (Some(crate::running::Stop::Passage), Some(number)) => {
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                let Some(crate::service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
+                    return Err(format!("Could not open {title}."));
+                };
+                Some(crate::item_slide_for_a_command(&mut self.show, state, &saved, &title, number)?.presentation)
+            }
             (Some(crate::running::Stop::Media(Some(_)) | crate::running::Stop::MediaPlaylist(true)), Some(n))
                 if n != 1 =>
             {
@@ -4752,12 +4754,16 @@ impl crate::App {
 
     /// `bible REFERENCE` alone: the passage on the Bible page, as if looked up there. The view the
     /// window is in, its playlist and an editor open stay as they are; with a Bible slide in the
-    /// editor it is refused, as the passage would go in its place.
+    /// editor it is refused, as the passage would go in its place, and so it is while a reference
+    /// is being typed there, which it would take away.
     fn put_on_the_bible_page(&mut self, reference: &str) -> Result<Reply, String> {
         let remote = self.remote_call;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         if let Some(refused) = state.passage_refused(remote) {
             return Err(refused);
+        }
+        if let Some(typed) = state.reference_in_the_way() {
+            return Err(crate::home::not_opened(remote, Some(typed)));
         }
         crate::page_passage_for_a_command(&mut self.show, state, reference)?;
         // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if

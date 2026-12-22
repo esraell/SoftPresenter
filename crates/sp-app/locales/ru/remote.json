@@ -1,5 +1,6 @@
 {
   "remote.not_opened": "Не открыто: за компьютером есть незаконченная работа.",
+  "remote.not_opened.reference": "Не открыто: за компьютером на странице «Библия» вводят ссылку ({typed}).",
   "remote.song.made": "Создана песня {title}.",
   "remote.song.made_in": "Создана песня {title} в библиотеке {library}.",
   "remote.presentation.made": "Создана презентация {title}.",

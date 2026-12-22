@@ -190,8 +190,10 @@ impl crate::App {
                 let song = song.ok_or("That song is gone.")?;
                 (song, self.show.presentations().get(song).map_or(0, |song| song.slide_count()))
             }
-            Item::Passage(saved) => crate::item_place_for_a_command(&mut self.show, state, saved)
-                .ok_or_else(|| format!("Could not open {title}."))?,
+            Item::Passage(saved) => {
+                let at = crate::item_slide_for_a_command(&mut self.show, state, saved, &title, number)?.presentation;
+                (at, self.show.presentations().get(at).map_or(0, |passage| passage.slide_count()))
+            }
             Item::Media { .. } | Item::MediaPlaylist { .. } if number != 1 => {
                 return Err(format!("{title} has one thing to show: say 1 to show it."));
             }

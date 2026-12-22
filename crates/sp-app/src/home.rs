@@ -2396,12 +2396,13 @@ pub fn a_bible_slide_is_open(remote: bool) -> String {
 /// line; with the reference begun on the Bible page (`begun`), when that is what is unfinished.
 pub fn not_opened(remote: bool, begun: Option<&str>) -> String {
     use crate::i18n::{Language, current, with_language};
-    with_language(if remote { current() } else { Language::English }, || {
-        let said = t("remote.not_opened", "Not opened: something is unfinished at the computer.");
-        match begun {
-            Some(typed) => format!("{said} ({}: {})", t("topbar.view.bible", "Bible"), typed.trim()),
-            None => said.to_owned(),
-        }
+    with_language(if remote { current() } else { Language::English }, || match begun {
+        Some(typed) => tf(
+            "remote.not_opened.reference",
+            "Not opened: a reference is being typed on the Bible page at the computer ({typed}).",
+            &[("typed", typed.trim())],
+        ),
+        None => t("remote.not_opened", "Not opened: something is unfinished at the computer.").to_owned(),
     })
 }
 
@@ -11352,7 +11353,8 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
     let returned = entered(&lookup, ui) || asked.is_some();
     if returned && lookup_words(&state.bible.lookup, &language).is_some() {
         // Words, not a reference: their verses are listed already (see `bible_live_search`);
-        // the field keeps the keyboard.
+        // the field keeps the keyboard. The search is finished: nothing is begun.
+        state.bible.begun_at = None;
         lookup.request_focus();
         if asked == Some(KeyAction::AddToPlaylist) {
             state.notices.refuse(nothing_to_add());

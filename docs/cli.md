@@ -352,9 +352,11 @@ each time with the token the last reply gave.
 name, make or bring in, but never over something the operator has begun. `playlist go` leaves a
 reference begun on the Bible page; `song new` and `song import` leave that page with one begun, an
 editor open, and words, a title or a playlist's name being typed. The rest of the command is done,
-and the reply ends "Not opened: something is unfinished at the computer.", with the reference when
-that is what is unfinished ("(Bible: ps 11)"); `playlist go` without a slide has nothing else to do,
-so it is refused with those words. A reference is begun for a minute after the last key typed in it,
+and the reply ends "Not opened: something is unfinished at the computer.", or, for a reference,
+"Not opened: a reference is being typed on the Bible page at the computer (ps 11)."; `playlist go`
+without a slide has nothing else to do, so it is refused with those words. So is `bible REFERENCE`
+without `--show` while a reference is begun, as it would take its place; one that can't be looked up
+never changes the page's field. A reference is begun for a minute after the last key typed in it,
 and only until it is looked up or its passage goes on screen, from the page or by a command. Slides still being made, or a
 large bundle still being read, are looked at again when they are done.
 
@@ -568,7 +570,7 @@ deleted)".
 
 | Command | Does |
 |---|---|
-| `bible REFERENCE` | Looks a passage up on the Bible page, with the translations and options chosen there. The operator's window stays in the view it is in, with its playlist, song and Edit view as they are. With a slide of the Bible page open in the Edit view it is refused: "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed." |
+| `bible REFERENCE` | Looks a passage up on the Bible page, with the translations and options chosen there. The operator's window stays in the view it is in, with its playlist, song and Edit view as they are. With a slide of the Bible page open in the Edit view it is refused: "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed." So it is [while a reference is being typed there](#not-opened) |
 | `bible REFERENCE --show` | Puts the passage's first verse on screen, made with the translations and options of the Bible page, and leaves the page as it is: what it shows, what is typed there and a verse picked there (only its History gains the passage, as with any passage that goes on screen). `next` and `previous` then go verse by verse (with a slide a verse, on through the passage's chapter), whatever view the window is in. The passage is from no playlist (`live.item` is null), unless the open item is the same passage in the same translations: then it is that item, and Next goes on from its end into the item after it. `first` and `last` (Home and End too) are the passage's until it is cleared or a song is chosen. Once it is cleared, Next with the Bible view open puts up the operator's own passage, the one looked up on the Bible page, from its first verse, not the next verse of this one (with nothing looked up there it goes on in this one); with the Service view open it starts the open item |
 | `bible REFERENCE --add [to PLAYLIST]` | Keeps the passage in a playlist, as the page's + Add does, and leaves the page as it is; the same passage in the same translations, there already, goes in again and the reply says where both are ("Added John 3:16 to Sunday again: it is items 2 and 5 now."). A playlist that isn't there is said before anything changes, with `--show` too |
 | `bible text REFERENCE` | The passage's verses, slide by slide, made with the Bible page's translations and options as looking it up would make them, but leaving the page as it is (what it shows, what is typed in it, and the view the window is in): for a script or an assistant reading a passage while the operator uses the page |

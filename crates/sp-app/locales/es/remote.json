@@ -1,5 +1,6 @@
 {
   "remote.not_opened": "No se ha abierto: en el ordenador hay algo sin terminar.",
+  "remote.not_opened.reference": "No se ha abierto: en el ordenador se está escribiendo una referencia en la página de la Biblia ({typed}).",
   "remote.song.made": "Se creó la canción {title}.",
   "remote.song.made_in": "Se creó la canción {title} en la biblioteca {library}.",
   "remote.presentation.made": "Se creó la presentación {title}.",

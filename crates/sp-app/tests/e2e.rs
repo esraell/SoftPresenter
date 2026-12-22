@@ -11546,8 +11546,11 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
     copy.ok(&["playlist", "go", "Alpha"]);
     copy.ok(&["bible", "Psalm 23:4"]);
     copy.ok(&["view", "bible"]);
-    let why = "Not opened: something is unfinished at the computer.";
+    let why = "Not opened: a reference is being typed on the Bible page at the computer (ps 11).";
     let before = settled_window(&copy);
+    // Nor is another passage looked up over it.
+    copy.refused(&["bible", "Psalm 117"], why);
+    assert_eq!(settled_window(&copy), before, "the window after a passage looked up");
     for item in ["Beta", "2"] {
         copy.refused(&["playlist", "go", item], why);
         assert_eq!(settled_window(&copy), before, "the window after playlist go {item}");
@@ -11568,10 +11571,11 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
         assert_eq!(settled_window(&copy), before, "the window after playlist go {args:?}");
     }
     // From the Service view a song opens as ever, the reference still there; a passage doesn't.
-    // (Begun again: a reference is begun for a minute only.)
+    // (Used, then begun again: a reference is begun for a minute only.)
+    copy.ok(&["bible", "Psalm 11", "--show"]);
     copy.ok(&["bible", "Psalm 23:4"]);
     copy.ok(&["view", "service"]);
-    copy.refused(&["playlist", "go", "2"], "unfinished at the computer. (Bible: ps 11)");
+    copy.refused(&["playlist", "go", "2"], why);
     let bible = settled_window(&copy)["bible"].clone();
     let said = copy.ok(&["playlist", "go", "Beta", "1"]).text;
     assert!(!said.contains(why), "{said}");
@@ -11579,6 +11583,7 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
     assert_eq!((&status["playlist"]["item"], &status["selected_song"]), (&3.into(), &"Beta".into()), "{status}");
     assert_eq!(settled_window(&copy)["bible"], bible);
     // Once its passage has been on screen the reference left in the field holds nothing up.
+    copy.ok(&["bible", "Psalm 11", "--show"]);
     copy.ok(&["bible", "Psalm 23:4"]);
     copy.ok(&["view", "bible"]);
     copy.refused(&["playlist", "go", "Alpha"], why);
@@ -11592,7 +11597,6 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
 
 /// A song made or brought in by a command isn't opened over a slide changed in the editor, words
 /// being typed or a reference begun, and the reply says so; a copy made and a placeholder filled
-    let why = "Not opened: something is unfinished at the computer.";
 /// open as documented, and take none of that away.
 #[test]
 fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
@@ -11606,6 +11610,11 @@ fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
     a_reading_among_songs(&run, &copy);
     copy.ok(&["bible", "Psalm 23:4"]);
     for view in ["bible", "edit", "words"] {
+        let why = if view == "bible" {
+            "Not opened: a reference is being typed on the Bible page at the computer (ps 11)."
+        } else {
+            "Not opened: something is unfinished at the computer."
+        };
         copy.ok(&["view", "service"]);
         copy.ok(&["library", "open", "all"]);
         copy.ok(&["select", "Alpha"]);

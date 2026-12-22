@@ -2478,6 +2478,25 @@ fn item_place_for_a_command(
     Some((slot, count))
 }
 
+/// The slide a command asks for (`number`, from 1) of a passage of the playlist (`title`), in one
+/// of the commands' places. Whether the passage has it is asked before it takes the place: a
+/// command refused changes nothing, not even what Show Again brings back.
+fn item_slide_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+    title: &str,
+    number: usize,
+) -> Result<sp_engine::SlideRef, String> {
+    let could_not = || format!("Could not open {title}.");
+    let count = state.bible.passage_of(saved).map_err(|_| could_not())?.slide_count();
+    if !(1..=count).contains(&number) {
+        return Err(control::no_such_slide(title, count, &number.to_string()));
+    }
+    let (presentation, _) = item_place_for_a_command(show, state, saved).ok_or_else(could_not)?;
+    Ok(sp_engine::SlideRef { presentation, slide: number - 1 })
+}
+
 /// Puts the passage a command asks for in one of the places kept for them, never the one on
 /// screen, nor one whose slide is open in the editor, and returns its first verse, for the
 /// screens. The Bible page and the window stay as they are. Refused (for a page, `remote`, in the
@@ -2501,10 +2520,16 @@ fn place_for_a_command(
 /// Service view (`HomeState::place_to_leave`).
 fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference: &str) -> Result<(), String> {
     let leave = state.place_to_leave(show);
-    state.bible.lookup = reference.to_owned();
-    state.bible.look_up_from_control(leave);
-    let Some((slot, passage)) = state.bible.pending.take() else {
-        return Err(state.bible.message.clone().unwrap_or_else(|| format!("Could not look up {reference}.")));
+    let page = &mut state.bible;
+    let field = std::mem::replace(&mut page.lookup, reference.to_owned());
+    let (typed_at, message) = (page.typed_at, page.message.take());
+    page.look_up_from_control(leave);
+    let Some((slot, passage)) = page.pending.take() else {
+        // The page stays as the operator had it, the field and what is said under it.
+        page.lookup = field;
+        page.typed_at = typed_at;
+        let why = std::mem::replace(&mut page.message, message);
+        return Err(why.unwrap_or_else(|| format!("Could not look up {reference}.")));
     };
     state.place_taken(slot);
     let asked = state.bible.asked_slides(slot);
@@ -24999,6 +25024,56 @@ mod tests {
         keyboard.waiting.push(egui::Event::Text("-18".to_owned()));
         keyboard.draw();
         assert!(keyboard.state.reference_begun(), "{}", keyboard.state.bible.lookup);
+    }
+
+    /// Words searched for are begun until Return, which finishes the search.
+    #[test]
+    fn a_search_for_words_finished_with_return_is_not_begun() {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        keyboard.state.bible.focus_lookup = true;
+        keyboard.draw();
+        keyboard.waiting.push(egui::Event::Text("valley of the shadow".to_owned()));
+        keyboard.draw();
+        assert!(keyboard.state.reference_begun(), "being typed");
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.bible.lookup, "valley of the shadow", "the words stay");
+        assert!(!keyboard.state.reference_begun(), "searched for");
+    }
+
+    /// A lookup by a command that fails leaves the field and what is said under it as they were.
+    #[test]
+    fn a_command_whose_lookup_fails_leaves_the_bible_page_as_it_is() {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        look_up(&mut keyboard, "John 3:16");
+        keyboard.state.bible.lookup = "left there".to_owned();
+        keyboard.state.bible.typed_at = Some(1.0);
+        keyboard.state.bible.message = Some("Said before.".to_owned());
+        let before = the_bible_page(&keyboard);
+        let refused = super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, "Nowhere 3:16");
+        assert!(refused.as_ref().is_err_and(|why| why != "Said before."), "{refused:?}");
+        assert_eq!(the_bible_page(&keyboard), before);
+        super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117").expect("looked up");
+        assert_ne!(the_bible_page(&keyboard), before);
+    }
+
+    /// A slide the playlist's passage doesn't have, asked for by a command after a clear: refused,
+    /// and Show Again still brings back the slide cleared.
+    #[test]
+    fn a_slide_refused_of_a_playlists_passage_leaves_what_show_again_brings_back() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let (_, saved, _) = keyboard.state.bible.passage_typed("John 3:16").expect("a passage");
+        let up = a_command_shows(&mut keyboard, "Psalm 117");
+        keyboard.show.apply(Command::ClearAll);
+        let ask = |keyboard: &mut Keyboard, number| {
+            super::item_slide_for_a_command(&mut keyboard.show, &mut keyboard.state, &saved, "John 3:16", number)
+        };
+        for number in [0, 99] {
+            assert!(ask(&mut keyboard, number).is_err_and(|why| why.contains("no slide")), "{number}");
+        }
+        keyboard.show.apply(Command::ShowAgain);
+        assert_eq!(keyboard.show.live(), Some(up));
+        assert_eq!(ask(&mut keyboard, 1).map(|at| at.slide), Ok(0));
     }
 
     /// What a command put up leads Next only while the window has open what it had then.
