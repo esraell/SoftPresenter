@@ -1035,7 +1035,7 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   tab, or drops picks or the cue.
 
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
-`last` on what `go SONG`, `group NAME`, a macro's song step or `bible REFERENCE --show` put on
+`last` on what `go SONG`, `group NAME`, the song step of a macro a command started or `bible REFERENCE --show` put on
 screen, until a song is chosen in the window); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`

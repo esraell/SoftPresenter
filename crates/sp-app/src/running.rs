@@ -56,6 +56,13 @@ impl Stop {
     pub(crate) fn startable(self) -> bool {
         self.steps_into() || matches!(self, Stop::Media(Some(_)) | Stop::MediaPlaylist(true))
     }
+
+    /// Whether starting it put a slide of it on screen (`live` now, `before` until then). A picture
+    /// or a media playlist leaves the slide there as it was, and so does an item that can't start.
+    pub(crate) fn went_up(self, before: Option<SlideRef>, live: Option<SlideRef>) -> bool {
+        let own = |at: SlideRef| matches!(self, Stop::Song { at: song, .. } if song == at.presentation);
+        live.is_some_and(|at| before != live || own(at))
+    }
 }
 
 /// Where the slide on screen (or the one last on screen, after a clear) comes from.
@@ -471,6 +478,20 @@ pub fn pick_beside(order: &[usize], at: usize, forward: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's song goes on leading Next while a picture is started over it.
+    #[test]
+    fn only_a_slide_going_up_takes_the_place_of_the_one_before() {
+        let at = |presentation, slide| Some(SlideRef { presentation, slide });
+        let (song, picture) = (Stop::Song { at: 1, slides: true }, Stop::Media(Some(0)));
+        assert!(song.went_up(at(0, 1), at(1, 0)));
+        assert!(song.went_up(at(1, 0), at(1, 0)), "its own slide, up already");
+        assert!(Stop::Passage.went_up(None, at(4, 2)));
+        for stop in [picture, Stop::MediaPlaylist(true)] {
+            assert!(!stop.went_up(at(1, 0), at(1, 0)) && !stop.went_up(None, None), "{stop:?}");
+        }
+        assert!(!song.went_up(at(0, 1), at(0, 1)) && !Stop::Passage.went_up(None, None), "nothing went up");
+    }
 
     /// The playlist the tests run: a video, a header, two songs, a header, a passage, a
     /// placeholder, a song and a media playlist, as a service might be.

@@ -11323,12 +11323,13 @@ fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_sta
 }
 
 /// What the window has open and holds unfinished (`SOFTPRESENTER_STATUS_WINDOW`), once its own
-/// frames have settled: it has said the same for a second.
+/// frames have settled: it has drawn what is on screen now (kept in view with
+/// `SOFTPRESENTER_HOME_ON_TOP`, as a window covered is not drawn), and said the same for a second.
 fn settled_window(copy: &Copy<'_>) -> Value {
     let window = || copy.status()["window"].clone();
     let (began, mut since, mut said) = (Instant::now(), Instant::now(), window());
     assert!(!said.is_null(), "a copy started without SOFTPRESENTER_STATUS_WINDOW");
-    while since.elapsed() < Duration::from_secs(1) {
+    while said["drawn"] != true || since.elapsed() < Duration::from_secs(1) {
         assert!(began.elapsed() < Duration::from_secs(20), "the window never settled: {said}{}", copy.run.context());
         std::thread::sleep(Duration::from_millis(100));
         let now = window();
@@ -11350,6 +11351,7 @@ fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_wind
     let typed = "\n\n[Verse 9]\nTyped and never finished\n";
     let copy = run.start(&[
         ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
         ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
         ("SOFTPRESENTER_WORDS_TYPED", typed),
     ]);
@@ -11419,6 +11421,7 @@ fn a_song_shown_by_a_command_changes_nothing_in_the_window() {
     let Some(run) = Run::new("a_song_shown_by_a_command_changes_nothing_in_the_window") else { return };
     let copy = run.start(&[
         ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
         ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
         ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
     ]);
@@ -11493,7 +11496,11 @@ fn a_song_shown_by_a_command_changes_nothing_in_the_window() {
 #[test]
 fn an_item_started_from_a_page_changes_nothing_in_the_window() {
     let Some(run) = Run::new("an_item_started_from_a_page_changes_nothing_in_the_window") else { return };
-    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+    ]);
     a_reading_among_songs(&run, &copy);
     // (Next from the item open in the window opens the one after it, as at the computer.)
     copy.ok(&["playlist", "go", "Beta"]);
@@ -11526,7 +11533,11 @@ fn an_item_started_from_a_page_changes_nothing_in_the_window() {
 #[test]
 fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
     let Some(run) = Run::new("playlist_go_leaves_a_reference_begun_on_the_bible_page") else { return };
-    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+    ]);
     a_reading_among_songs(&run, &copy);
     copy.ok(&["playlist", "new", "Evening"]);
     copy.ok(&["playlist", "add", "Beta", "to", "Evening"]);
@@ -11581,18 +11592,19 @@ fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
 
 /// A song made or brought in by a command isn't opened over a slide changed in the editor, words
 /// being typed or a reference begun, and the reply says so; a copy made and a placeholder filled
+    let why = "Not opened: something is unfinished at the computer.";
 /// open as documented, and take none of that away.
 #[test]
 fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
     let Some(run) = Run::new("a_song_made_by_a_command_is_not_opened_over_something_unfinished") else { return };
     let copy = run.start(&[
         ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
         ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
         ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
     ]);
     a_reading_among_songs(&run, &copy);
     copy.ok(&["bible", "Psalm 23:4"]);
-    let why = "Not opened: something is unfinished at the computer.";
     for view in ["bible", "edit", "words"] {
         copy.ok(&["view", "service"]);
         copy.ok(&["library", "open", "all"]);
@@ -11646,7 +11658,7 @@ fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
 #[test]
 fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
     let Some(run) = Run::new("a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window") else { return };
-    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1")]);
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
     a_reading_among_songs(&run, &copy);
     copy.ok(&["playlist", "new", "Evening"]);
     copy.ok(&["library", "new", "Hymns"]);
@@ -11678,19 +11690,20 @@ fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
 #[test]
 fn next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window() {
     let Some(run) = Run::new("next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window") else { return };
-    let copy = run.start(&[]);
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
     a_reading_among_songs(&run, &copy);
     copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
     let step = |word: &str, song: &str, slide: u64, open: u64| {
         copy.ok(&[word]);
         copy.assert_live(song, slide);
-        // The left column follows the window's song as it is next drawn.
-        std::thread::sleep(Duration::from_millis(300));
+        // Drawn since: a window that followed the slide would have its item open now.
+        settled_window(&copy);
         assert_eq!(copy.status()["playlist"]["item"], open, "the open item after {word} to {song} {slide}");
     };
     copy.ok(&["continuous", "off"]);
     copy.ok(&["go", "Beta", "1"]);
     assert_eq!(copy.status()["live"]["item"], 3);
+    settled_window(&copy);
     step("next", "Beta", 2, 1);
     // At the end of the playlist it stays, and never goes to the item open in the window.
     step("next", "Beta", 2, 1);
@@ -11713,6 +11726,24 @@ fn next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window() {
     copy.ok(&["go", "Alpha", "1"]);
     copy.ok(&["playlist", "go", "Beta"]);
     step("next", "Beta", 1, 3);
+    // Cleared, `group` means the command's song still, not the one the window has chosen.
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Delta", "2"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["group", "a"]);
+    copy.assert_live("Delta", 1);
+    // A picture a page starts leaves the song on screen: Next at the computer goes on in it.
+    let lake = run.file("Lake.png");
+    write_png(&lake, [0, 0, 255]);
+    copy.ok(&["media", "add", &lake.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Lake"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Beta", "1"]);
+    copy.ok(&["go", "--aim", "4"]);
+    assert!(copy.status()["media"].as_str().is_some_and(|up| up.contains("Lake")), "{}", copy.status());
+    copy.assert_live("Beta", 1);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("Beta", 2);
     copy.quit().assert_clean(&run);
 }
 
@@ -11747,7 +11778,7 @@ fn a_passage_shown_by_a_command_is_the_open_items_when_it_is_the_same() {
 fn a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing() {
     let name = "a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing";
     let Some(run) = Run::new(name) else { return };
-    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1")]);
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
     a_reading_among_songs(&run, &copy);
     copy.ok(&["next"]);
     copy.assert_live("Alpha", 1);

@@ -495,6 +495,23 @@ fn overlay_update(
     })
 }
 
+/// What an action set going by a command asks the show for: as [`action_commands`] says, but the
+/// song it goes to is not chosen in the window; and that song, when it goes on screen.
+fn beside_the_window(mut commands: Vec<Command>) -> (Vec<Command>, Option<usize>) {
+    commands.retain(|command| !matches!(command, Command::Select(_)));
+    let song = commands.iter().find_map(|command| match command {
+        Command::GoTo(at) => Some(at.presentation),
+        _ => None,
+    });
+    (commands, song)
+}
+
+/// Whether what a slide does as it goes on screen counts as set going by a command: a command is
+/// being carried out, or the slide went on by itself from one a command put up (`theirs`).
+fn set_going_by_command(commanding: bool, by_itself: bool, theirs: bool) -> bool {
+    commanding || (by_itself && theirs)
+}
+
 /// The show commands an action stands for, or `None` for an action that changes the window's
 /// own state (a message, a prop, a timer).
 fn action_commands(show: &Show, state: &home::HomeState, action: &sp_model::ShowAction) -> Option<Vec<Command>> {
@@ -522,8 +539,10 @@ fn action_commands(show: &Show, state: &home::HomeState, action: &sp_model::Show
                 song.order().into_iter().find(|slide| song.slide(*slide).is_some_and(|(_, s)| s.enabled))
             });
             Some(match (at, first) {
-                // The song chosen in the window stays: only what is on screen changes.
-                (Some(at), Some(slide)) => vec![Command::GoTo(sp_engine::SlideRef { presentation: at, slide })],
+                (Some(at), Some(slide)) => {
+                    vec![Command::Select(at), Command::GoTo(sp_engine::SlideRef { presentation: at, slide })]
+                }
+                (Some(at), None) => vec![Command::Select(at)],
                 _ => Vec::new(),
             })
         }
@@ -3856,6 +3875,9 @@ struct App {
     remote_call: bool,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
+    /// The same while any command from outside the window is carried out (a page's, a button's, an
+    /// assistant's, `sp`'s), but for `menu`, which is the window's own menu.
+    commanding: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
     mcp_jobs: mcp::Jobs,
     show: Show,
@@ -4755,6 +4777,11 @@ impl App {
             });
             applog::event("live", &what.unwrap_or_else(|| "cleared".to_owned()));
         }
+        if self.show.live() != live_before
+            && let (Some(at), Some(running)) = (self.show.live(), self.running.as_mut())
+        {
+            running.home_state.went_up(at.presentation, self.commanding);
+        }
         // A Bible passage that has just gone on screen goes in the Bible page's history.
         if self.show.live() != live_before
             && let Some(at) = self.show.live()
@@ -4774,10 +4801,13 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             let (state, now) = (&running.home_state, Instant::now());
+            let theirs = self.show.live().is_some_and(|at| state.up_by_command == Some(at.presentation));
+            let by_command = set_going_by_command(self.commanding, self.by_itself, theirs);
             let finished = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.finished(now));
             let does = macros::slide_does(slide, &state.macros, self.by_itself, finished);
             running.home_state.actions_to_run.extend(does);
             running.home_state.actions_depth = depth;
+            running.home_state.actions_by_command = by_command;
         }
         if any && let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
@@ -7299,6 +7329,7 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         let actions = std::mem::take(&mut running.home_state.actions_to_run);
         let depth = std::mem::take(&mut running.home_state.actions_depth);
+        let by_command = std::mem::take(&mut running.home_state.actions_by_command);
         // Two slides whose actions go to each other's songs would send the show back and forth
         // for ever; a chain of slides' actions stops after a few steps.
         if actions.is_empty() {
@@ -7310,14 +7341,18 @@ impl App {
             return;
         }
         self.action_depth = Some(depth);
+        let commanding = std::mem::replace(&mut self.commanding, by_command);
         // Each action is done in its turn, so a later one sees what an earlier one did:
         // Clear All, then Show Prop, leaves the prop on screen.
         for action in actions {
             let Some(running) = self.running.as_mut() else { break };
             match action_commands(&self.show, &running.home_state, &action) {
+                // Started in the window, it chooses the song it goes to there.
+                Some(commands) if !by_command => self.apply(commands),
                 Some(commands) => {
-                    if let (sp_model::ShowAction::Song { .. }, Some(Command::GoTo(at))) = (&action, commands.first()) {
-                        running.home_state.show_by_command(at.presentation);
+                    let (commands, song) = beside_the_window(commands);
+                    if let Some(song) = song {
+                        running.home_state.show_by_command(song);
                     }
                     self.apply(commands);
                 }
@@ -7325,6 +7360,7 @@ impl App {
             }
         }
         self.action_depth = None;
+        self.commanding = commanding;
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }
@@ -7469,16 +7505,21 @@ impl App {
         match decided {
             running::Do::Show(command) => self.apply(vec![command]),
             running::Do::Start { item, last } => {
-                let beside = aim.is_none() && self.goes_on_beside_the_window(&self.playlist_stops().0);
-                self.start_item_as(item, last, aim.is_none() && !beside)?;
-                // A page's own item leads nothing here: the page aims each step itself.
-                let live = self.show.live().filter(|_| beside);
-                if let Some(running) = self.running.as_mut() {
+                let stops = self.playlist_stops().0;
+                let beside = aim.is_none() && self.goes_on_beside_the_window(&stops);
+                let before = self.show.live();
+                let started = self.start_item_as(item, last, aim.is_none() && !beside);
+                // A page's own item leads nothing here: the page aims each step itself. (A picture
+                // started leaves the song on screen, and what leads, as they are.)
+                let live = self.show.live();
+                let went_up = stops.get(item).is_some_and(|stop| stop.went_up(before, live));
+                if let Some(running) = self.running.as_mut().filter(|_| went_up) {
                     running.home_state.shown_by_command = None;
-                    if let Some(live) = live {
+                    if let Some(live) = live.filter(|_| beside) {
                         running.home_state.show_by_command(live.presentation);
                     }
                 }
+                started?;
             }
             running::Do::Say(words) => {
                 if let Some(running) = self.running.as_mut() {
@@ -19050,6 +19091,7 @@ fn main() -> ExitCode {
         remote_pages_seen: 0,
         remote_call: false,
         mcp_call: false,
+        commanding: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,
         show,
@@ -20484,8 +20526,7 @@ mod tests {
         let go = sp_model::ShowAction::Song { key: "song".to_owned() };
         assert_eq!(
             action_commands(&show, &state, &go),
-            Some(vec![Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 })]),
-            "put on screen, and no song chosen in the window"
+            Some(vec![Command::Select(0), Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 })])
         );
         let gone = sp_model::ShowAction::Song { key: "nowhere".to_owned() };
         assert_eq!(action_commands(&show, &state, &gone), Some(Vec::new()));
@@ -20497,6 +20538,21 @@ mod tests {
         assert_eq!(action_commands(&show, &state, &media), Some(vec![Command::ShowMedia(at)]));
         let missing = sp_model::ShowAction::Media { id: Uuid::new_v4() };
         assert_eq!(action_commands(&show, &state, &missing), Some(Vec::new()));
+    }
+
+    /// A macro started by a command goes to its song beside the window; one started in the window
+    /// chooses it there, as `action_commands` says. A slide's own macro is the command's when the
+    /// command put the slide up, or it came on by itself after one that was.
+    #[test]
+    fn a_macro_a_command_starts_never_chooses_its_song_in_the_window() {
+        let go = Command::GoTo(sp_engine::SlideRef { presentation: 3, slide: 1 });
+        assert_eq!(beside_the_window(vec![Command::Select(3), go]), (vec![go], Some(3)));
+        assert_eq!(beside_the_window(vec![Command::Select(3)]), (Vec::new(), None), "a song with nothing to show");
+        assert_eq!(beside_the_window(vec![Command::ClearAll]), (vec![Command::ClearAll], None));
+        assert!(set_going_by_command(true, false, false), "a command put the slide up");
+        assert!(set_going_by_command(false, true, true), "on by itself after a command's");
+        assert!(!set_going_by_command(false, true, false), "on by itself after the operator's");
+        assert!(!set_going_by_command(false, false, true), "the operator's own key, in a command's song");
     }
 
     #[test]
@@ -22189,6 +22245,36 @@ mod tests {
     /// The place of the Bible view's passage now shown among the presentations.
     fn bible_place(keyboard: &Keyboard) -> Option<usize> {
         keyboard.state.bible.slots.map(|slots| slots[keyboard.state.bible.showing])
+    }
+
+    /// `group` with no song named, as `first` and `last`: a command's song, cleared too, until a
+    /// song is chosen or an item opened in the window, were it the one open already.
+    #[test]
+    fn a_commands_song_is_meant_until_an_item_is_opened_even_the_one_open() {
+        for (item, fresh) in [
+            (None, false),
+            (Some(crate::service::Item::Header { name: "Welcome".to_owned() }), true),
+            (Some(crate::service::Item::Placeholder { name: "Later".to_owned() }), true),
+        ] {
+            let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+            let open = item.map_or(0, |item| {
+                keyboard.state.services.add(item);
+                2
+            });
+            keyboard.state.services.chosen = Some(open);
+            keyboard.state.show_by_command(1);
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1));
+            keyboard.show.apply(Command::ClearAll);
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1), "cleared");
+            assert!(keyboard.state.command_leads(1));
+            if fresh {
+                let ask = studio::ItemAsk::Open(open);
+                studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut Vec::new(), ask);
+                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "opened again");
+                assert!(!keyboard.state.command_leads(1));
+            }
+        }
     }
 
     /// Alpha and Beta in the playlist in front, listed.

@@ -1213,8 +1213,17 @@ pub fn slide_scroll(
                 .max_by_key(|(_, rank, _)| *rank);
             if let Some((at, _, slide)) = found {
                 // The item whose slide has just gone on screen is the open one: Next going on
-                // into the next song takes the open item with it.
-                if changed && let Some(item) = decks[at].item() {
+                // into the next song takes the open item with it. One a command put up leaves the
+                // window on the item it has open, and the slides where they are.
+                let by_command = live_now.is_some_and(|(live, _)| state.up_by_command == Some(live.presentation));
+                let item = decks[at].item();
+                if by_command && state.live_menu.is_none() && item.is_some() && item != open {
+                    return;
+                }
+                if changed
+                    && !by_command
+                    && let Some(item) = item
+                {
                     state.services.chosen = Some(item);
                     state.live_item = Some(item);
                 }
@@ -4496,6 +4505,50 @@ mod tests {
         broken.show_slide(&show, &mut state, 0, &mut Vec::new());
         assert!(state.bible.pending.is_none(), "{:?}", state.bible.pending.as_ref().map(|(_, deck)| &deck.title));
         assert!(state.bible.go_live.is_none());
+    }
+
+    /// A song of the playlist put on screen by a command, and one of its slides after the other:
+    /// the open item, the song chosen, what leads Next and the slides' place stay. One that goes
+    /// up in the window opens its item, as ever.
+    #[test]
+    fn a_song_a_command_puts_up_leaves_the_open_item_and_the_slides_where_they_are() {
+        let (mut show, mut state) = playlist(&[("Alpha", 50), ("Beta", 2)]);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let mut draw = |show: &mut Show, state: &mut HomeState| {
+            for _ in 0..3 {
+                for command in run(&ctx, show, state, Vec::new(), &mut time) {
+                    show.apply(command);
+                    if matches!(command, Command::Select(_)) {
+                        state.shown_by_command = None;
+                    }
+                }
+            }
+        };
+        draw(&mut show, &mut state);
+        let first = rect_of(&state, 0, 0);
+        for slide in 0..2 {
+            state.show_by_command(1);
+            show.apply(Command::GoTo(SlideRef { presentation: 1, slide }));
+            state.went_up(1, true);
+            draw(&mut show, &mut state);
+            assert_eq!(state.drawn_live, Some(show.live()), "drawn");
+            assert_eq!((state.services.chosen, state.live_item, show.selected()), (Some(0), None, 0));
+            assert!(state.command_leads(1), "Next still goes on from it");
+            assert_eq!(rect_of(&state, 0, 0), first, "the slides stay where they are");
+        }
+        // Next at the computer, on in the same song, is still beside the window.
+        show.apply(Command::Previous);
+        state.went_up(1, false);
+        draw(&mut show, &mut state);
+        assert_eq!(state.services.chosen, Some(0));
+        // In the window: another song, then Beta again.
+        for song in [0, 1] {
+            show.apply(Command::GoTo(SlideRef { presentation: song, slide: 0 }));
+            state.went_up(song, false);
+            draw(&mut show, &mut state);
+            assert_eq!((state.services.chosen, show.selected()), (Some(song), song));
+        }
+        assert_ne!(rect_of(&state, 0, 0), first, "and its slides come into view");
     }
 
     #[test]

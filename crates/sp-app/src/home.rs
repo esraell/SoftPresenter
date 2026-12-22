@@ -504,10 +504,16 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
-    /// What a command last put on screen (`go SONG`, `group`, a macro's Song step, `bible
-    /// REFERENCE --show`), until a song is chosen in the window. The window stays on what it has
-    /// open; Next and Previous, the first and the last slide go by this ([`FromCommand`]).
+    /// What a command last put on screen (`go SONG`, `group`, the Song step of a macro it
+    /// started, `bible REFERENCE --show`), until a song is chosen in the window. The window stays
+    /// on what it has open; Next and Previous, the first and the last slide go by this ([`FromCommand`]).
     pub shown_by_command: Option<FromCommand>,
+    /// The presentation whose slide a command last put on screen, until a slide of another goes up
+    /// some other way: the Service view doesn't open its item because it is on screen.
+    pub up_by_command: Option<usize>,
+    /// The slide on screen when the window was last drawn (`None`: never drawn), for the tests to
+    /// tell that what is on screen now has been drawn (`SOFTPRESENTER_STATUS_WINDOW`).
+    pub drawn_live: Option<Option<SlideRef>>,
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
@@ -808,6 +814,9 @@ pub struct HomeState {
     /// How far along a chain of slides' actions the waiting actions are: 0 for a macro or a
     /// slide the operator put on screen.
     pub actions_depth: u8,
+    /// They were set going by a command (a page, a button, an assistant or `sp`), not in the
+    /// window: a song they go to isn't chosen there.
+    pub actions_by_command: bool,
     /// The audio tracks, and true when the list has changed and is to be saved.
     pub audio: crate::audio::Library,
     pub audio_changed: bool,
@@ -2719,6 +2728,8 @@ impl Default for HomeState {
             live_row_seen: None,
             live_item: None,
             shown_by_command: None,
+            up_by_command: None,
+            drawn_live: None,
             song_report_from: None,
             song_report_sheet: None,
             song_report_save: None,
@@ -2789,6 +2800,7 @@ impl Default for HomeState {
             macro_name_focus: false,
             actions_to_run: Vec::new(),
             actions_depth: 0,
+            actions_by_command: false,
             props_live: Vec::new(),
             prop_open: None,
             prop_name_focus: false,
@@ -2989,6 +3001,7 @@ impl HomeState {
             .collect();
         let draft = self.editing.as_ref().map(|draft| (draft.serial, draft.at, draft.selected, &draft.slide));
         serde_json::json!({
+            "drawn": self.drawn_live == Some(show.live()),
             "view": format!("{:?}", (self.bible_open, self.edit_kind(), self.slide_view, self.live_tab)),
             "playlist": format!("{:?}", (
                 (self.playlist_open, self.services.current, self.services.chosen, &self.item_picks.places),
@@ -3018,6 +3031,25 @@ impl HomeState {
     /// open, and the keys that run the show go on from the slide ([`HomeState::command_leads`]).
     pub fn show_by_command(&mut self, presentation: usize) {
         self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid() });
+        self.up_by_command = Some(presentation);
+    }
+
+    /// The slide on screen is now this one: put there by a command (`by_command`), or some other
+    /// way, which leaves one a command put up its command's while its own slides go on.
+    pub fn went_up(&mut self, presentation: usize, by_command: bool) {
+        if by_command {
+            self.up_by_command = Some(presentation);
+        } else if self.up_by_command != Some(presentation) {
+            self.up_by_command = None;
+        }
+    }
+
+    /// The song or passage a command put up, on screen or (a song) cleared, while no song has been
+    /// chosen since: what `first`, `last` and `group` mean.
+    pub fn put_up_by_command(&self, show: &Show) -> Option<usize> {
+        let cleared = || show.cursor().filter(|at| !self.bible.for_commands(at.presentation));
+        let at = show.live().or_else(cleared)?.presentation;
+        self.shown_by_command.is_some_and(|by| by.presentation == at).then_some(at)
     }
 
     /// Whether Next and Previous go on from this presentation, on screen or last there, as though
@@ -3031,11 +3063,7 @@ impl HomeState {
     /// passage or song a command put up is on screen and no song has been chosen since, that one's
     /// (a song's once it is cleared too).
     pub fn end_command(&self, show: &Show, last: bool) -> Command {
-        let cleared = || show.cursor().filter(|at| !self.bible.for_commands(at.presentation));
-        show.live()
-            .or_else(cleared)
-            .map(|at| at.presentation)
-            .filter(|at| self.shown_by_command.is_some_and(|by| by.presentation == *at))
+        self.put_up_by_command(show)
             .and_then(|presentation| {
                 let song = show.presentations().get(presentation)?;
                 let order = song.order();
@@ -4315,6 +4343,7 @@ pub fn home_ui(
     state.visible_capture_cards.clear();
     state.ndi_media_discovery = false;
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
+    state.drawn_live = Some(show.live());
     // Pictures or videos carried from the media strip and let go where nothing takes them
     // (whatever takes them takes them off the pointer): said in the log, with where, so that a
     // drop that seemed to do nothing can be told from one that went somewhere else.

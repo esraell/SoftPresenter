@@ -2356,8 +2356,17 @@ pub(crate) fn append_ndi_input_status(reply: &mut Reply, ndi: &crate::ndi_in::In
 
 impl crate::App {
     /// Carries out one command from outside the window, as the window's own controls do, and
-    /// says what happened.
+    /// says what happened. What it puts on screen is a command's (`App::commanding`), but for
+    /// `menu`, the window's own menu.
     pub(crate) fn control(&mut self, el: &ActiveEventLoop, args: &[String]) -> Reply {
+        let menu = args.first().is_some_and(|word| word.eq_ignore_ascii_case("menu"));
+        let commanding = std::mem::replace(&mut self.commanding, !menu);
+        let reply = self.carry_out(el, args);
+        self.commanding = commanding;
+        reply
+    }
+
+    fn carry_out(&mut self, el: &ActiveEventLoop, args: &[String]) -> Reply {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
         self.last_job = None;
@@ -3426,6 +3435,7 @@ impl crate::App {
         };
         let (stops, titles) = self.playlist_stops();
         let title = titles.get(item).cloned().unwrap_or_default();
+        let before = self.show.live();
         let presentation = match (stops.get(item), slide) {
             (Some(crate::running::Stop::Song { at, .. }), Some(_)) => Some(*at),
             (Some(crate::running::Stop::Passage), Some(_)) => Some(
@@ -3457,7 +3467,10 @@ impl crate::App {
             }
             _ => self.start_item_as(item, false, false)?,
         }
-        self.with_state(|state| state.shown_by_command = None);
+        // A picture shown leaves the song on screen, and what leads, as they are.
+        if stops.get(item).is_some_and(|stop| stop.went_up(before, self.show.live())) {
+            self.with_state(|state| state.shown_by_command = None);
+        }
         Ok(Reply::done(self.live_words()))
     }
 
@@ -4480,7 +4493,12 @@ impl crate::App {
                 _ => false,
             })
             .count();
-        self.with_state(|state| state.actions_to_run.extend(actions));
+        // What was set going in the window is done first, as the window's.
+        self.run_actions();
+        self.with_state(|state| {
+            state.actions_to_run.extend(actions);
+            state.actions_by_command = true;
+        });
         self.run_actions();
         let mut text = format!("Ran the macro {}. {}", names[at], self.live_words());
         if lost > 0 {
@@ -4494,7 +4512,11 @@ impl crate::App {
 
     /// Does one slide action now, as a slide or a macro does it.
     pub(crate) fn run_action(&mut self, action: sp_model::ShowAction) {
-        self.with_state(|state| state.actions_to_run.push(action));
+        self.run_actions();
+        self.with_state(|state| {
+            state.actions_to_run.push(action);
+            state.actions_by_command = true;
+        });
         self.run_actions();
     }
 

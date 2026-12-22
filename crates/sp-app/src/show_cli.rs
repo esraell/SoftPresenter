@@ -260,7 +260,11 @@ impl crate::App {
         }
         let at = match song {
             Some(song) => self.find_song(&song)?,
-            None => self.show.live().map_or(self.show.selected(), |at| at.presentation),
+            // The one on screen; cleared, the one a command put up; else the one chosen.
+            None => {
+                let theirs = self.running.as_ref().and_then(|r| r.home_state.put_up_by_command(&self.show));
+                self.show.live().map(|at| at.presentation).or(theirs).unwrap_or(self.show.selected())
+            }
         };
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
         // By the group's name, else by its letter.
