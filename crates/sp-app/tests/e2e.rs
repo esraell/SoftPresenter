@@ -5380,7 +5380,10 @@ fn next_goes_on_with_words_cleared_over_an_opened_picture() {
                 service.assert_up(None, media, &what("the words cleared over it"));
                 let line = service.line();
                 assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
-                phone.until("the song's next slide", |parts| parts["live"]["next"]["slide"] == 2);
+                phone.until("the song's next slide", |parts| {
+                    let next = &parts["live"]["next"];
+                    next["title"] == "Morning Field" && next["words"] == "Two"
+                });
                 service.press(by, "next", item);
                 service.assert_up(field(2), media, &what("on in the song"));
                 copy.ok(clear);
