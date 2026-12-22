@@ -31,11 +31,13 @@ choice is kept and always wins, wherever the computer is taken.
 ### Turning them off, and seeing what is sent
 
 - **Settings › About › Anonymous reports**: the On/Off key. Off stops at once, and deletes any
-  report that was waiting to be sent.
+  report that was waiting to be sent. A report that was already on its way may still arrive. If
+  the choice can't be saved, SoftPresenter tells you and keeps trying.
 - **See what's sent**, in the same place (What the reports send, on the setup's last step), shows the next report exactly
   as it would go, all of it. `sp reports show` prints the same in a terminal; `sp reports off`
   and `sp reports on` switch them.
-- **Reset my anonymous id** gives the install a new random number.
+- **Reset my anonymous id** gives the install a new random number and deletes any report
+  that was waiting. Later reports still describe the same computer.
 
 ### What is sent
 

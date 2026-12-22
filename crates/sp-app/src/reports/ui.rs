@@ -250,7 +250,7 @@ pub fn settings_card(ui: &mut egui::Ui, state: &mut HomeState) {
                 |ui, place| {
                     let hint = t(
                         "quickhelp.reports.reset",
-                        "Start a new anonymous id, so later reports can\u{2019}t be matched with earlier ones.",
+                        "Start a new anonymous id. Later reports carry only the new one, and still describe this computer.",
                     );
                     if parts::key(ui, place, ui.scope_id().with("reset anonymous id"), reset, false)
                         .hint(hint)
