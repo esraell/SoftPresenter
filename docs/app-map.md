@@ -476,7 +476,9 @@ app runs (`applog/last_run.rs`); quitting removes it, and a start that finds one
 once that the last run ended without quitting (it crashed, or was closed from outside). When it
 ended before its window was up, the start says so in a message window too, with Continue and Open
 Folder (the log's), and goes on; after two in a row it tries software graphics (Windows and Linux),
-until a start finishes (`unfinished_start.rs`).
+until a start finishes (`unfinished_start.rs`). On Windows, where the window comes up with its
+first picture in it, a start of over 3 s shows a small "SoftPresenter is starting…" window until
+then (`one_copy::starting_sign`).
 
 When the screens are held up, the log says where the time went. The screens' thread
 (`output.rs`) times each pass of its loop (the work between two waits) step by step, with the

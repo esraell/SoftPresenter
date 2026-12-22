@@ -280,7 +280,8 @@ process, and nextest gives each test a process of its own). One test alone:
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app
   saves before Windows is answered) and telling Windows why it waits, the reason its shut-down
   screen shows (`ShutdownBlockReasonCreate` and `ShutdownBlockReasonDestroy`),
-  asking Windows the names the monitors give themselves and the country the user's location is set to, reading how much processor time and
+  a small window of Windows' own kind saying the app is starting while the app's isn't up yet
+  (`sign`), asking Windows the names the monitors give themselves and the country the user's location is set to, reading how much processor time and
   memory the app, the programs it started and the computer use (its `stats` part, for the
   anonymous reports, and when a run of the program began, for the command line's timing line), putting a folder on the user's PATH and
   taking it off again, reading a text an installed program noted of itself for every user (where NDI's uninstaller is), reading how the user has Windows write the time (their own `Control Panel\International` settings, for the clock) and the languages they chose (`Control Panel\International\User Profile`, for the app's first language), holding a named mutex that keeps the app to one copy per data folder,

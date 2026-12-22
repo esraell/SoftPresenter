@@ -17085,6 +17085,8 @@ impl ApplicationHandler<AppEvent> for App {
         if self.unfinished_starts > 0 {
             unfinished_start::say(self.unfinished_starts, self.quiet());
         }
+        #[cfg(windows)]
+        let sign = one_copy::starting_sign(self.quiet());
         // The step is let go before the work (locals drop last first), so it is counted in it.
         let _stall = stall::busy();
         let _starting = stall::inside(stall::Doing::Starting);
@@ -17340,6 +17342,10 @@ impl ApplicationHandler<AppEvent> for App {
                 start_steps::mark("start finished");
                 self.show_home_window(el);
                 applog::last_run::opened();
+                #[cfg(windows)]
+                if sign.is_some_and(sp_winapi::Sign::end) {
+                    applog::event("start", "the start was slow: a small window said so until this one was up");
+                }
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -17353,6 +17359,8 @@ impl ApplicationHandler<AppEvent> for App {
                 // report would say which computers can't run it. Graphics that can't draw say so
                 // in their own words; anything else (a display asked for that isn't there, a
                 // home window that couldn't be made) in what went wrong.
+                #[cfg(windows)]
+                drop(sign);
                 let failure =
                     self.no_graphics.take().unwrap_or_else(|| no_graphics::Failure::Other(i18n::english_of(&message)));
                 no_graphics::start_failed(&failure, self.quiet());

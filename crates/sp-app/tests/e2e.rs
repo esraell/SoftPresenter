@@ -2420,6 +2420,9 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
         .expect("the lock file");
     hold.try_lock().expect("the folder held");
     std::fs::write(run.data.join("SoftPresenter.log"), "").expect("a log");
+    // Its note says it is still starting, as a copy's does until its window is up.
+    let note = "SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\nstarting\n";
+    std::fs::write(run.data.join("running"), note).expect("that copy's note");
     let began = Instant::now();
     let mut start = run.launch(&[]);
     let status = turned_away(&run, &mut start, "the start");
@@ -2429,6 +2432,12 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
     let log = run.log();
     assert_eq!(log.matches(NO_ANSWER).count(), 1, "said once in the log: {log:?}");
     assert_eq!(starts_logged(&log), 0, "it opened nothing{}", run.context());
+    for said in [&start.stderr(), &log] {
+        assert!(
+            said.contains("The copy running has been starting for"),
+            "it says that one is still starting: {said:?}"
+        );
+    }
     drop(hold);
 }
 

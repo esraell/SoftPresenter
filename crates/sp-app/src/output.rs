@@ -3286,7 +3286,7 @@ struct HandOff {
 /// graphics, where a wait for the context over 6 s ends the program with a crash report instead
 /// of a start that never comes (a copy still starting blocks the next one, and on Windows its
 /// window isn't shown yet).
-const PAINTERS_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const PAINTERS_WAIT: Duration = Duration::from_secs(60);
 
 /// How often the log says a thread is still waiting for the other's painters.
 const PAINTERS_SAID_EVERY: Duration = Duration::from_secs(5);

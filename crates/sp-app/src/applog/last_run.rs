@@ -214,6 +214,14 @@ fn boot_time(said: &str) -> Option<i64> {
     said.split_once("sec = ")?.1.split(',').next()?.trim().parse().ok()
 }
 
+/// How long the copy running with this data folder has been starting, as its file says: `None` when
+/// its window is up, or there is no file, or one that doesn't say (an older version's). Read by a
+/// start that copy turned away (`one_copy`).
+pub fn starting_for() -> Option<Duration> {
+    let left = std::fs::read_to_string(super::folder()?.join(NAME)).ok()?;
+    Left::read(&left)?.starting_for(&ZonedDateTime::now())
+}
+
 /// Takes the file for this copy, unless another copy running holds it. On a Mac and Linux it is
 /// locked for as long as this copy runs. Not on Windows, where a lock would keep every other
 /// program from reading the file, and so copying the data folder while the app is open would fail
@@ -312,6 +320,14 @@ impl Left {
             }
         }
         self.unfinished.saturating_add(1)
+    }
+
+    /// How long a copy still running has been starting, or `None` when its window is up or it
+    /// doesn't say. A clock put back since counts as no time.
+    fn starting_for(&self, now: &ZonedDateTime) -> Option<Duration> {
+        let started = self.started.as_ref().filter(|_| self.starting && !self.opened)?;
+        let seconds = now.timestamp().as_second() - started.timestamp().as_second();
+        Some(Duration::from_secs(u64::try_from(seconds).unwrap_or(0)))
     }
 
     /// What the log says of a run that left its file behind.
@@ -515,6 +531,21 @@ mod tests {
         assert_eq!(count(&format!("unfinished {}\nstarting\n", u32::MAX), None, None), u32::MAX);
         assert_eq!(boot_time("{ sec = 1766380000, usec = 123456 } Mon Dec 22 01:46:40 2025\n"), Some(1_766_380_000));
         assert_eq!(boot_time(""), None);
+    }
+
+    #[test]
+    fn a_copy_still_starting_says_for_how_long_and_one_whose_window_is_up_does_not() {
+        let started = at("2026-12-23T10:00:00+01:00");
+        let time = crate::when::rfc3339(&started);
+        let after = |seconds| started.checked_add(jiff::SignedDuration::from_secs(seconds)).unwrap();
+        let starting = |lines: &str, seconds| {
+            Left::read(&format!("SoftPresenter 1.1.0\nstarted {time}\n{lines}")).unwrap().starting_for(&after(seconds))
+        };
+        assert_eq!(starting("starting\n", 95), Some(Duration::from_secs(95)));
+        assert_eq!(starting("starting\n", -3600), Some(Duration::ZERO), "the clock was put back");
+        assert_eq!(starting("starting\nopened\n", 95), None);
+        assert_eq!(starting("", 95), None, "an older version doesn't say");
+        assert!(Left::read("starting\n").unwrap().starting_for(&started).is_none(), "no time to go by");
     }
 
     #[cfg(unix)]

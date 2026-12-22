@@ -435,6 +435,10 @@ pub fn sign_in() -> Option<String> {
     }
 }
 
+/// A small window with a few words in it while the program's own isn't up yet (see [`Sign::new`]).
+#[cfg(windows)]
+pub use windows::Sign;
+
 /// Windows asked to keep the display on and the computer awake for as long as the value is held:
 /// a power request, which `powercfg /requests` lists under DISPLAY (and SYSTEM, when
 /// `system_too` says so) with the reason given. Dropped, the request is cleared; Windows clears
