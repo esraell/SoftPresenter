@@ -146,6 +146,19 @@ pub struct Store {
     /// is kept only if it hasn't moved since: a code read out before the devices were forgotten
     /// lets nobody in after.
     wiped: u64,
+    /// Devices forgotten while the file couldn't be written, until it is.
+    unsaved: Option<Unsaved>,
+}
+
+/// Devices forgotten here but not in the file, which couldn't be written: they are refused now,
+/// but a start that read that file would let them in again. So it is tried again, and the
+/// operator is told.
+struct Unsaved {
+    ids: Vec<String>,
+    /// Why the last try failed.
+    problem: String,
+    tries: u32,
+    again: Instant,
 }
 
 impl Store {
@@ -156,8 +169,14 @@ impl Store {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .unwrap_or_else(|| Saved { port: DEFAULT_PORT, ..Saved::default() });
-        let mut store =
-            Store { folder: folder.to_owned(), saved, seen_unsaved: false, last_written: Instant::now(), wiped: 0 };
+        let mut store = Store {
+            folder: folder.to_owned(),
+            saved,
+            seen_unsaved: false,
+            last_written: Instant::now(),
+            wiped: 0,
+            unsaved: None,
+        };
         store.forget_unused(now_seconds());
         store
     }
@@ -195,7 +214,50 @@ impl Store {
         write_private(&self.folder, "settings.json", &text)?;
         self.seen_unsaved = false;
         self.last_written = Instant::now();
+        if let Some(unsaved) = self.unsaved.take() {
+            let said = format!("Saved what was forgotten, after {} failed saves.", unsaved.tries);
+            crate::applog::event("remote", &said);
+        }
         Ok(())
+    }
+
+    /// Writes the store once these devices are forgotten. When it can't be written they stay
+    /// forgotten here, and it is tried again ([`Store::save_again`]).
+    fn save_forgotten(&mut self, ids: Vec<String>) -> Result<(), String> {
+        let Err(problem) = self.save() else { return Ok(()) };
+        crate::applog::problem("remote", &format!("Could not save what was forgotten: {problem}"));
+        let now = Instant::now();
+        let unsaved = self.unsaved.get_or_insert_with(|| Unsaved {
+            ids: Vec::new(),
+            problem: String::new(),
+            tries: 0,
+            again: now,
+        });
+        unsaved.ids.extend(ids);
+        unsaved.problem.clone_from(&problem);
+        unsaved.tries += 1;
+        unsaved.again = now + crate::writer::retry_after(unsaved.tries);
+        Err(problem)
+    }
+
+    /// Tries again to save what was forgotten, if that couldn't be saved.
+    pub fn save_again(&mut self) {
+        if self.unsaved.is_some() {
+            let _ = self.save_forgotten(Vec::new());
+        }
+    }
+
+    /// Why devices forgotten here are still in the file, if they are.
+    pub fn unsaved(&self) -> Option<&str> {
+        self.unsaved.as_ref().map(|unsaved| unsaved.problem.as_str())
+    }
+
+    /// Whether what was forgotten is to be saved again now: true once for each wait, as the try
+    /// is made on another thread.
+    pub fn save_again_due(&mut self, now: Instant) -> bool {
+        let Some(unsaved) = self.unsaved.as_mut().filter(|unsaved| unsaved.again <= now) else { return false };
+        unsaved.again = now + crate::writer::RETRY_MOST;
+        true
     }
 
     /// Whether a device was seen and the file hasn't been written for a minute.
@@ -298,25 +360,31 @@ impl Store {
         Ok((token, id))
     }
 
-    /// Forgets one device, by id; true if it was remembered.
-    pub fn forget(&mut self, id: &str) -> bool {
+    /// Forgets one device, by id; true if it was remembered. It is let in no more from now on,
+    /// also when that couldn't be saved (an error, until it is: asked again, it is saved again).
+    pub fn forget(&mut self, id: &str) -> Result<bool, String> {
         let count = |saved: &Saved| saved.devices.len() + saved.paired.len();
         let before = count(&self.saved);
         self.saved.devices.retain(|device| device.id != id);
         self.saved.paired.retain(|device| device.id != id);
         let gone = count(&self.saved) != before;
         if gone {
-            let _ = self.save();
+            self.save_forgotten(vec![id.to_owned()])?;
+        } else if self.unsaved.as_ref().is_some_and(|unsaved| unsaved.ids.iter().any(|unsaved| unsaved == id)) {
+            self.save_forgotten(Vec::new())?;
+            return Ok(true);
         }
-        gone
+        Ok(gone)
     }
 
-    /// Forgets every device, paired ones too, and every pairing opened before lets nobody in.
-    pub fn forget_all(&mut self) {
+    /// Forgets every device, paired ones too, and every pairing opened before lets nobody in:
+    /// from now on, also when that couldn't be saved, as for [`Store::forget`].
+    pub fn forget_all(&mut self) -> Result<(), String> {
         self.wiped += 1;
+        let ids = self.every_device().map(|device| device.id.clone()).collect();
         self.saved.devices.clear();
         self.saved.paired.clear();
-        let _ = self.save();
+        self.save_forgotten(ids)
     }
 
     /// Notes, when someone has just signed in with the password kept as `verified`, whether it
@@ -331,14 +399,16 @@ impl Store {
 
     /// Sets a new password (already hashed, and so at least [`SHORTEST_PASSWORD`] long): every
     /// device, paired ones too, is forgotten with the old one, and every pairing opened before
-    /// lets nobody in.
+    /// lets nobody in. When the file can't be written nothing changes: the password before and
+    /// its devices stay, here as in the file.
     pub fn set_password(&mut self, hash: String) -> Result<(), String> {
+        let before = (self.saved.clone(), self.wiped);
         self.wiped += 1;
         self.saved.password = Some(hash);
         self.saved.password_short = false;
         self.saved.devices.clear();
         self.saved.paired.clear();
-        self.save()
+        self.save().inspect_err(|_| (self.saved, self.wiped) = before)
     }
 }
 
@@ -862,7 +932,7 @@ mod tests {
         // Read again, it still lets the device in.
         let mut again = Store::open(&folder);
         assert!(again.device_of(&token).is_some());
-        assert!(again.forget(&id));
+        assert_eq!(again.forget(&id), Ok(true));
         assert!(again.device_of(&token).is_none());
         // A new password forgets every device.
         let (token, _) = again.remember("Chrome on Windows", ip, &first).expect("remembered");
@@ -872,7 +942,7 @@ mod tests {
         // A sign-in checked against the old password, finishing after the change, is refused.
         assert!(again.remember("Chrome on Windows", ip, &first).is_err());
         assert!(again.remember("Chrome on Windows", ip, &second).is_ok());
-        again.forget_all();
+        again.forget_all().expect("saved");
         assert!(Store::open(&folder).saved.devices.is_empty());
         #[cfg(unix)]
         {
@@ -1229,11 +1299,11 @@ mod tests {
         store.seen(&two_id, later);
         assert_eq!(store.device_of(&two).map(|d| d.ip.clone()), Some(later.to_string()));
         // Forgotten by its id, here and in the file.
-        assert!(store.forget(&one_id));
+        assert_eq!(store.forget(&one_id), Ok(true));
         assert!(store.device_of(&one).is_none());
         assert!(!store.remembers(&one_id));
         assert!(Store::open(&folder).device_of(&one).is_none());
-        assert!(!store.forget(&one_id), "already forgotten");
+        assert_eq!(store.forget(&one_id), Ok(false), "already forgotten");
         // Not seen for half a year: not let in, then forgotten.
         let now = now_seconds();
         store.saved.paired.iter_mut().find(|d| d.id == three_id).expect("there").last_seen =
@@ -1243,7 +1313,7 @@ mod tests {
         assert!(!store.remembers(&three_id));
         // Forget All forgets the paired ones too.
         assert!(store.remembers(&two_id));
-        store.forget_all();
+        store.forget_all().expect("saved");
         assert!(store.device_of(&two).is_none());
         assert!(Store::open(&folder).saved.paired.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
@@ -1317,6 +1387,69 @@ mod tests {
         assert_eq!(store.saved.paired.len(), 1);
         assert!(store.saved.devices.is_empty());
         assert!(Store::open(&folder).device_of(&token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A device forgotten while the file can't be written: refused at once, and once the file
+    /// can be written again, a start doesn't remember it either.
+    #[test]
+    fn a_device_forgotten_while_the_file_cant_be_written_is_forgotten_there_too() {
+        let ip: IpAddr = "192.168.1.44".parse().unwrap();
+        for all in [false, true] {
+            let folder = folder(if all { "unsaved-all" } else { "unsaved-one" });
+            let mut store = Store::open(&folder);
+            let hash = hash_password("a long password").expect("hashed");
+            store.set_password(hash.clone()).expect("set");
+            let (page, page_id) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+            let (program, _) = store.remember_paired("Companion", pass(&store, Role::Buttons), ip).expect("remembered");
+            let in_the_way = folder.join(".settings.json.partial");
+            std::fs::create_dir(&in_the_way).expect("made");
+            let forgotten = if all { store.forget_all() } else { store.forget(&page_id).map(|_| ()) };
+            assert!(forgotten.is_err(), "not said");
+            assert!(store.device_of(&page).is_none(), "let in after it was forgotten");
+            assert_eq!(store.device_of(&program).is_none(), all);
+            assert!(store.unsaved().is_some());
+            // Asked again, it isn't said to be a device nobody knows: it is still in the file.
+            assert!(store.forget(&page_id).is_err());
+            assert_eq!(store.forget("no such device"), Ok(false));
+            // Tried again when its wait is up, once each time.
+            assert!(!store.save_again_due(Instant::now()));
+            let later = Instant::now() + crate::writer::RETRY_MOST;
+            assert!(store.save_again_due(later));
+            assert!(!store.save_again_due(later));
+            store.save_again();
+            assert!(store.unsaved().is_some());
+            assert!(Store::open(&folder).device_of(&page).is_some(), "the file still has it");
+            std::fs::remove_dir(&in_the_way).expect("removed");
+            store.save_again();
+            assert!(store.unsaved().is_none());
+            let again = Store::open(&folder);
+            assert!(again.device_of(&page).is_none(), "remembered again after a start");
+            assert_eq!(again.device_of(&program).is_none(), all);
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    }
+
+    /// A new password that can't be saved changes nothing, as the error says: the password
+    /// before and its devices are in force, here and after a start.
+    #[test]
+    fn a_new_password_that_cant_be_saved_changes_nothing() {
+        let folder = folder("unsaved-password");
+        let ip: IpAddr = "192.168.1.45".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        assert!(store.set_password(hash_password("another password").expect("hashed")).is_err());
+        assert_eq!(store.saved.password.as_deref(), Some(hash.as_str()));
+        assert!(store.device_of(&page).is_some());
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save().expect("saved");
+        let again = Store::open(&folder);
+        assert_eq!(again.saved.password.as_deref(), Some(hash.as_str()));
+        assert!(again.device_of(&page).is_some());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1412,7 +1545,7 @@ mod tests {
         };
         // Forget All after the pairing opened: its right code keeps nothing.
         let mut pairing = open(&store, Role::Buttons);
-        store.forget_all();
+        store.forget_all().expect("saved");
         let late = right(&mut pairing);
         assert_eq!(late.role(), Role::Buttons);
         assert_eq!(store.remember_paired("Companion on studio-pc", late, ip), Err(NotPaired::Wiped));
@@ -1425,7 +1558,7 @@ mod tests {
         // One opened since is let in; forgetting one device, or those unused, forgets no pairing.
         let (mut first, mut second) = (open(&store, Role::Buttons), open(&store, Role::Control));
         let (_, id) = store.remember_paired("Companion on studio-pc", right(&mut first), ip).expect("remembered");
-        assert!(store.forget(&id));
+        assert_eq!(store.forget(&id), Ok(true));
         store.forget_unused(now_seconds());
         let (_, id) = store.remember_paired("Stream Deck plugin", right(&mut second), ip).expect("remembered");
         assert_eq!(

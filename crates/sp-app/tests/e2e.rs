@@ -12568,6 +12568,46 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     copy.quit().assert_clean(&run);
 }
 
+/// A device forgotten while Remote Control's settings can't be written (here a folder stands where
+/// they are written first): the reply and the notices say so, it is refused at once, and it is
+/// saved by itself once it can be, so a start after a crash doesn't let it in again.
+#[test]
+fn a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start() {
+    let Some(run) = Run::new("a_device_forgotten_that_couldnt_be_saved_isnt_let_in_after_a_start") else { return };
+    let mut copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let folder = run.data.join("remote");
+    let page = remote::Page::new(port, std::fs::read(folder.join("cert.der")).expect("the certificate it made"));
+    let code = copy.ok(&["remote", "pair"]).data["code"].as_str().expect("the code").to_owned();
+    let token = page.pair(&code, "Companion on studio-pc");
+    let cookie = format!("{}={token}", remote::COOKIE);
+    let answers = || page.http("GET", "/", &[("Cookie", &cookie)], "").status;
+    assert_eq!(answers(), 200, "paired");
+    let id = copy.ok(&["remote"]).data["devices"][0]["id"].as_str().expect("its id").to_owned();
+    let kept = || std::fs::read_to_string(folder.join("settings.json")).expect("the settings").contains(&id);
+    let in_the_way = folder.join(".settings.json.partial");
+    std::fs::create_dir(&in_the_way).expect("a folder in the way");
+
+    copy.refused(&["remote", "forget", &id], "Forgotten devices are refused now, but");
+    assert_eq!(answers(), 303, "let in after it was forgotten");
+    assert!(kept(), "the settings were written after all");
+    wait_for(&run, "the notices never said so", &|| {
+        copy.ok(&["notices"]).data.to_string().contains("Forgotten devices are refused now, but")
+    });
+    std::fs::remove_dir(&in_the_way).expect("the folder taken away");
+    wait_for(&run, "it was never saved again", &|| !kept());
+    copy.kill();
+
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["remote"]).data["devices"], serde_json::json!([]));
+    wait_for(&run, "Remote Control never came on again", &|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    assert_eq!(answers(), 303, "let in again after a start");
+    copy.quit().assert_clean(&run);
+}
+
 /// Remote Control switched on, with two programs paired: one to run the show only (the Buttons
 /// role) and one with editing allowed (Control). The page's connection, and each one's socket.
 fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket, remote::Socket) {

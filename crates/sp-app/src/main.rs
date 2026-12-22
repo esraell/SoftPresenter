@@ -16944,6 +16944,7 @@ impl App {
             self.hand_over_lists(true);
         }
         self.timelychurch.save_again();
+        self.remote.save_at_quit();
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of
         // the audience.

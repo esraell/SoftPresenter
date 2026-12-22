@@ -630,7 +630,7 @@ fn a_forgotten_device_or_a_new_password_is_refused_at_once_even_on_an_open_page(
         page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
         assert_eq!(next_json(&mut page).await["type"], "snapshot");
         // Forgotten in Settings: its open page closes, signed out, and its token is refused.
-        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
         test.shared.sign_out(&id);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
     });
@@ -1292,7 +1292,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         assert_eq!(next_json(&mut page).await["type"], "snapshot");
         // Forgotten without its pages being told (as if the sign-out had missed this one): the
         // next change isn't sent; the page is closed, signed out.
-        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
         test.shared.publish([("live", "{\"slide\":9}".to_owned())]);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
     });
@@ -1694,7 +1694,7 @@ fn pairing_when_fifty_devices_are_remembered_is_refused_and_keeps_the_code() {
     assert!(test.paired().is_empty());
     assert!(test.shared.pairing_left().is_some(), "the code works again");
     // One forgotten, the same code pairs.
-    assert!(test.shared.store.lock().unwrap().forget("d0"));
+    assert_eq!(test.shared.store.lock().unwrap().forget("d0"), Ok(true));
     let answer = test.pair(&code, "Companion");
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(test.paired().len(), 1);
@@ -1821,7 +1821,7 @@ fn a_right_code_waiting_while_forget_all_wipes_the_store_keeps_nothing_and_close
     // program waiting gets the store first; its pairing closes all the same.
     let test = start_test("pair-wiped-forget-all");
     let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
-    let answer = pair_while_the_store_is_held(&test, &code, auth::Store::forget_all);
+    let answer = pair_while_the_store_is_held(&test, &code, |store| store.forget_all().expect("saved"));
     assert_eq!(answer.status, 409, "{}", answer.text());
     assert_eq!(said(&answer)["text"], WIPED);
     assert!(test.paired().is_empty(), "no device is kept");

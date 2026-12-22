@@ -1482,11 +1482,14 @@ async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let forgot = id.clone();
     let _ = tokio::task::spawn_blocking(move || {
         if let Ok(mut store) = store.lock() {
-            store.forget(&forgot);
+            // One that couldn't be saved is refused all the same; the app says so at the computer
+            // and saves it later.
+            let _ = store.forget(&forgot);
         }
     })
     .await;
     shared.sign_out(&id);
+    shared.backend.pages_changed();
     shared.backend.log(&format!("{name} ({id}) signed out."));
     let mut answer = json(StatusCode::OK, host, serde_json::json!({"ok": true}));
     let cookie = format!("{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
