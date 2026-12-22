@@ -11,7 +11,7 @@
 use crate::i18n::{t, tf};
 
 /// Where problems are told.
-const ISSUES: &str = "github.com/esraell/SoftPresenter/issues";
+pub(crate) const ISSUES: &str = "github.com/esraell/SoftPresenter/issues";
 
 /// Why nothing here can draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,7 +200,7 @@ pub fn start_failed(failure: &Failure, quiet: bool) {
 /// Whether the window's answer is its Report… key: only that key by its own words. A window
 /// closed any other way (Quit, Escape, a system that shows its own OK and Cancel) only quits, so
 /// that nothing opens a browser the person didn't ask for.
-fn report_chosen(answer: &rfd::MessageDialogResult, report: &str) -> bool {
+pub(crate) fn report_chosen(answer: &rfd::MessageDialogResult, report: &str) -> bool {
     matches!(answer, rfd::MessageDialogResult::Custom(chosen) if chosen == report)
 }
 

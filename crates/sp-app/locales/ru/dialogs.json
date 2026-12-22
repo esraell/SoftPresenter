@@ -71,5 +71,13 @@
   "dialogs.no_graphics.report": "Сообщить…",
   "dialogs.cant_start.other": "SoftPresenter не смог запуститься. Что пошло не так: {reason}",
   "dialogs.cant_start.again": "Повторный запуск может помочь. Если нет, может помочь перезагрузка компьютера.",
-  "dialogs.cant_start.tell": "Если это повторяется, сообщите нам, какой это компьютер: {address} и приложите текст выше."
+  "dialogs.cant_start.tell": "Если это повторяется, сообщите нам, какой это компьютер: {address} и приложите текст выше.",
+  "dialogs.unfinished_start.title": "SoftPresenter не запустился до конца",
+  "dialogs.unfinished_start.once": "В прошлый раз SoftPresenter закрылся раньше, чем появилось его окно. Сейчас он запускается снова.",
+  "dialogs.unfinished_start.again": "SoftPresenter несколько раз подряд закрывался раньше, чем появлялось его окно. Сейчас он запускается снова.",
+  "dialogs.unfinished_start.software": "На этот раз он пробует обойтись без видеокарты, это медленнее. Когда он откроется, следующий запуск снова будет с видеокартой.",
+  "dialogs.unfinished_start.log": "Что произошло, записано в файле SoftPresenter.log в этой папке: {folder}",
+  "dialogs.unfinished_start.tell": "Если это повторяется, сообщите нам, какой это компьютер: {address}",
+  "dialogs.unfinished_start.continue": "Продолжить",
+  "dialogs.unfinished_start.open_folder": "Открыть папку"
 }

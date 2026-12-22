@@ -108,7 +108,7 @@ fn printed(mut command: std::process::Command) -> Option<String> {
 /// The computer's preferred languages, as the system writes them, its own language first; empty
 /// when they can't be read. Slow (it runs a program): never on the thread that draws.
 #[cfg(target_os = "macos")]
-fn read_system() -> Vec<String> {
+pub(crate) fn read_system() -> Vec<String> {
     let mut command = std::process::Command::new("/usr/bin/defaults");
     command.args(["read", "-g", "AppleLanguages"]);
     printed(command).map(|printed| from_apple_languages(&printed)).unwrap_or_default()
@@ -118,7 +118,7 @@ fn read_system() -> Vec<String> {
 /// [`from_windows`]), and said in the log; through PowerShell, as before, only when Windows'
 /// own answers aren't there (no interface language, or no language list).
 #[cfg(target_os = "windows")]
-fn read_system() -> Vec<String> {
+pub(crate) fn read_system() -> Vec<String> {
     let started = std::time::Instant::now();
     let list = sp_winapi::user_texts(r"Control Panel\International\User Profile", "Languages");
     let direct = from_windows(&sp_winapi::ui_languages(), &list);
@@ -153,7 +153,7 @@ fn powershell_languages() -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn read_system() -> Vec<String> {
+pub(crate) fn read_system() -> Vec<String> {
     let var = |name: &str| std::env::var(name).ok();
     // With no language set (the C locale), GNU programs pass over LANGUAGE too.
     let Some(first) =

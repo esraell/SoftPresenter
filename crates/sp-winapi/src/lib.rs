@@ -422,6 +422,19 @@ pub fn ui_languages() -> Vec<String> {
     }
 }
 
+/// The number Windows gave this sign-in, the same for every program until the person signs out or
+/// the computer restarts or shuts down. `None` where Windows doesn't say, and on other systems.
+pub fn sign_in() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::security::sign_in()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Windows asked to keep the display on and the computer awake for as long as the value is held:
 /// a power request, which `powercfg /requests` lists under DISPLAY (and SYSTEM, when
 /// `system_too` says so) with the reason given. Dropped, the request is cleared; Windows clears

@@ -291,7 +291,8 @@ process, and nextest gives each test a process of its own). One test alone:
   `GetIfEntry2`, using `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis` and
   `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
-  control socket's folder and finding the user the app runs as, and, in its `credentials` part,
+  control socket's folder, finding the user the app runs as and telling one sign-in from another
+  (the token's `TokenStatistics`, so a start a shut-down cut short isn't taken for a crash), and, in its `credentials` part,
   reading, writing and removing the user's entries in Credential Manager, where keys are kept,
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,

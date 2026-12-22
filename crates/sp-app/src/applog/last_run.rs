@@ -11,12 +11,24 @@
 //! and Linux the log and the file are in the data folder). On a Mac and Linux the copy that wrote
 //! it holds it locked as long as it runs, so a second copy started on the same folder sees it is
 //! in use and leaves it alone rather than taking it for one left behind. It is all done on a
-//! thread of its own, and whatever goes wrong with it is passed over: the app never waits for it.
+//! thread of its own, and whatever goes wrong with it is passed over.
+//!
+//! The file also says whether the start finished: `starting` from the first, and `opened` once the
+//! window is up. A run that left the first without the second ended while it was starting, and the
+//! next start is told so ([`Running::unfinished`]), with how many in a row did
+//! (`unfinished_start` says it to the person). Only a crash, or a start closed from outside, counts:
+//! not a quit (the file goes), not a start that ended with a message of its own (the same), not one
+//! the sign-in ended with (a shut-down, a restart, a sign-out), and not a quiet copy killed (a
+//! test's). A file left by a version that didn't write `starting` says nothing of its start. The
+//! start waits for that answer, as the graphics are chosen by it, but only for [`TELL_WITHIN`]:
+//! a disk that doesn't answer never holds it up for longer.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::time::Duration;
 
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
@@ -29,9 +41,18 @@ static HELD: Mutex<Option<(File, PathBuf)>> = Mutex::new(None);
 /// The thread that looks at how the last run ended and notes this one.
 static LOOKING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// This run's window is up ([`opened`]), for a file not held yet by then.
+static OPENED: AtomicBool = AtomicBool::new(false);
+/// How long, at most, the start waits to be told how the last one ended.
+const TELL_WITHIN: Duration = Duration::from_secs(2);
+
 /// Notes, when it goes, that the app quit: kept by `main` for as long as the app runs. One that
 /// goes as a panic unwinds leaves the file, which says the run crashed.
-pub struct Running(());
+pub struct Running {
+    /// How many starts in a row, up to the last one, ended before the window was up; 0 when the
+    /// last one didn't, or nothing is known of it.
+    pub unfinished: u32,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -42,16 +63,27 @@ impl Drop for Running {
 }
 
 /// As the app starts, on a thread of its own: says in the log how the last run ended, if it
-/// didn't quit, and notes this run in its place.
-pub fn begin() -> Running {
-    let Some(folder) = super::folder() else { return Running(()) };
+/// didn't quit, and notes this run in its place (`quiet`: nobody watches it). Waits a moment for
+/// how the last start ended.
+pub fn begin(quiet: bool) -> Running {
+    let Some(folder) = super::folder() else { return Running { unfinished: 0 } };
+    let (tell, told) = mpsc::channel();
     let looking = std::thread::Builder::new().name("last run".to_owned()).spawn(move || {
-        match begin_in(&folder, crate::updates::VERSION, ZonedDateTime::now()) {
+        let this = This { version: crate::updates::VERSION, now: ZonedDateTime::now(), sign_in: sign_in(), quiet };
+        // Told before this run is written in the file, and to nobody if the wait is over.
+        let tell = move |unfinished| {
+            let _ = tell.send(unfinished);
+        };
+        match begin_in(&folder, &this, computer_started, tell) {
             Begun::Held(file, said) => {
                 if let Some(said) = said {
                     super::event("start", &said);
                 }
-                *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Some((file, folder.join(NAME)));
+                let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+                let (file, _) = held.insert((file, folder.join(NAME)));
+                if OPENED.load(Ordering::Relaxed) {
+                    add(file, "opened");
+                }
             }
             Begun::InUse => super::event(
                 "start",
@@ -63,7 +95,17 @@ pub fn begin() -> Running {
     if let Ok(looking) = looking {
         *LOOKING.lock().unwrap_or_else(PoisonError::into_inner) = Some(looking);
     }
-    Running(())
+    // Nothing is told where the thread or the file couldn't be had: an ordinary start.
+    Running { unfinished: told.recv_timeout(TELL_WITHIN).unwrap_or(0) }
+}
+
+/// The window is up: the start finished, noted in this run's file. A run that ends from here on
+/// isn't an unfinished start.
+pub fn opened() {
+    OPENED.store(true, Ordering::Relaxed);
+    if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        add(file, "opened");
+    }
 }
 
 /// A panic, noted in this run's file. Called from the panic hook: it never waits for the file,
@@ -72,7 +114,7 @@ pub fn begin() -> Running {
 pub fn crashed() {
     let Ok(mut held) = HELD.try_lock() else { return };
     if let Some((file, _)) = held.as_mut() {
-        note_crash(file);
+        add(file, "crashed");
     }
 }
 
@@ -99,9 +141,24 @@ enum Begun {
     Failed,
 }
 
-/// Opens the file in `folder` (made if it isn't there), takes it if no other copy holds it, says
-/// how the run that left it ended, and writes this run's version and time in it.
-fn begin_in(folder: &Path, version: &str, now: ZonedDateTime) -> Begun {
+/// This run, as its file says it.
+struct This<'a> {
+    version: &'a str,
+    now: ZonedDateTime,
+    /// What tells this sign-in, or this run of the computer, from another ([`sign_in`]).
+    sign_in: Option<String>,
+    quiet: bool,
+}
+
+/// Opens the file in `folder` (made if it isn't there), takes it if no other copy holds it, tells
+/// how many starts in a row up to the last didn't finish, says how the run that left it ended, and
+/// writes this run in it. `computer_started` is asked only of a start that may have crashed.
+fn begin_in(
+    folder: &Path,
+    this: &This<'_>,
+    computer_started: impl FnOnce() -> Option<i64>,
+    tell: impl FnOnce(u32),
+) -> Begun {
     let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(NAME));
     let Ok(mut file) = opened else { return Begun::Failed };
     if !take(&file) {
@@ -109,12 +166,52 @@ fn begin_in(folder: &Path, version: &str, now: ZonedDateTime) -> Begun {
     }
     let mut left = Vec::new();
     let _ = (&file).take(4096).read_to_end(&mut left);
-    let said = how_it_ended(&String::from_utf8_lossy(&left), &now);
+    let left = Left::read(&String::from_utf8_lossy(&left));
+    let unfinished = left.as_ref().map_or(0, |left| left.unfinished_starts(this.sign_in.as_deref(), computer_started));
+    tell(unfinished);
+    let said = left.map(|left| left.how_it_ended(&this.now));
+    let mut words = format!("SoftPresenter {}\nstarted {}\n", this.version, crate::when::rfc3339(&this.now));
+    if let Some(sign_in) = &this.sign_in {
+        words.push_str(&format!("sign-in {sign_in}\n"));
+    }
+    if this.quiet {
+        words.push_str("quiet\n");
+    }
+    if unfinished > 0 {
+        words.push_str(&format!("unfinished {unfinished}\n"));
+    }
+    words.push_str("starting\n");
     let _ = file.set_len(0);
     let _ = file.seek(SeekFrom::Start(0));
-    let _ = write!(file, "SoftPresenter {version}\nstarted {}\n", crate::when::rfc3339(&now));
+    let _ = file.write_all(words.as_bytes());
     let _ = file.sync_data();
     Begun::Held(file, said)
+}
+
+/// What tells this sign-in from any other: Windows' own number for it, Linux's for this run of the
+/// computer. `None` where there is none (a Mac: [`computer_started`] is asked there).
+fn sign_in() -> Option<String> {
+    let said = if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()
+    } else {
+        sp_winapi::sign_in()
+    };
+    said.map(|said| said.trim().to_owned()).filter(|said| !said.is_empty())
+}
+
+/// When a Mac last started, as Unix time. It runs a small program of the system's, so it is asked
+/// only of a start that may have crashed. `None` on other systems, which have [`sign_in`].
+fn computer_started() -> Option<i64> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let said = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+    boot_time(&String::from_utf8_lossy(&said.stdout))
+}
+
+/// The seconds in what `sysctl -n kern.boottime` says: `{ sec = 1766380000, usec = 1234 } Mon …`.
+fn boot_time(said: &str) -> Option<i64> {
+    said.split_once("sec = ")?.1.split(',').next()?.trim().parse().ok()
 }
 
 /// Takes the file for this copy, unless another copy running holds it. On a Mac and Linux it is
@@ -132,10 +229,10 @@ fn take(file: &File) -> bool {
     true
 }
 
-/// Adds the note of a panic to the file.
-fn note_crash(file: &mut File) {
+/// Adds a line to the file: a panic (`crashed`), or the window being up (`opened`).
+fn add(file: &mut File, line: &str) {
     let _ = file.seek(SeekFrom::End(0));
-    let _ = file.write_all(b"crashed\n");
+    let _ = file.write_all(format!("{line}\n").as_bytes());
 }
 
 /// Removes this run's file. Emptied first, so a copy that opens it at that moment finds nothing
@@ -149,44 +246,100 @@ fn end(file: File, path: &Path) {
     }
 }
 
-/// What the log says of a run that left its file behind (what the file holds), or `None` when
-/// it is empty (nothing was left).
-fn how_it_ended(left: &str, now: &ZonedDateTime) -> Option<String> {
-    if left.trim().is_empty() {
-        return None;
-    }
-    let (mut version, mut started, mut crashed) = (None, None, false);
-    for line in left.lines() {
-        if let Some(said) = line.strip_prefix("SoftPresenter ") {
-            version = Some(said.trim().chars().take(40).collect::<String>());
-        } else if let Some(at) = line.strip_prefix("started ") {
-            started = crate::when::read_rfc3339(at.trim()).map(|at| at.with_time_zone(TimeZone::system()));
-        } else if line.trim() == "crashed" {
-            crashed = true;
+/// What a run left in its file.
+#[derive(Default)]
+struct Left {
+    version: Option<String>,
+    started: Option<ZonedDateTime>,
+    /// A panic was noted.
+    crashed: bool,
+    /// It says when its window is up, which it did if `opened`.
+    starting: bool,
+    opened: bool,
+    quiet: bool,
+    sign_in: Option<String>,
+    /// How many starts in a row before it didn't finish.
+    unfinished: u32,
+}
+
+impl Left {
+    /// What the file holds, or `None` when it is empty (nothing was left). Lines it doesn't know
+    /// are passed over, as an older version passes over these.
+    fn read(left: &str) -> Option<Left> {
+        if left.trim().is_empty() {
+            return None;
         }
+        let mut read = Left::default();
+        for line in left.lines() {
+            if let Some(said) = line.strip_prefix("SoftPresenter ") {
+                read.version = Some(said.trim().chars().take(40).collect::<String>());
+            } else if let Some(at) = line.strip_prefix("started ") {
+                read.started = crate::when::read_rfc3339(at.trim()).map(|at| at.with_time_zone(TimeZone::system()));
+            } else if let Some(said) = line.strip_prefix("sign-in ") {
+                read.sign_in = Some(said.trim().to_owned());
+            } else if let Some(said) = line.strip_prefix("unfinished ") {
+                read.unfinished = said.trim().parse().unwrap_or(0);
+            } else {
+                match line.trim() {
+                    "crashed" => read.crashed = true,
+                    "starting" => read.starting = true,
+                    "opened" => read.opened = true,
+                    "quiet" => read.quiet = true,
+                    _ => {}
+                }
+            }
+        }
+        Some(read)
     }
-    let when = started.map(|at| {
-        let format = if at.date() == now.date() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
-        format!("started {}", crate::when::written(format, &at))
-    });
-    let about = match (version, when) {
-        (Some(version), Some(when)) => format!(" ({version}, {when})"),
-        (Some(said), None) | (None, Some(said)) => format!(" ({said})"),
-        (None, None) => String::new(),
-    };
-    let how = if crashed {
-        "it crashed".to_owned()
-    } else {
-        let outside = if cfg!(windows) {
-            "Task Manager"
-        } else if cfg!(target_os = "macos") {
-            "Force Quit"
-        } else {
-            "a kill"
+
+    /// How many starts in a row up to this one ended before the window was up: 0 when this one's
+    /// was, or it doesn't say, or what ended it was no crash. A panic noted is a crash whatever
+    /// else; without one, a quiet copy was killed by its test, and one of another sign-in, or from
+    /// before the computer last started, went with a shut-down, a restart or a sign-out.
+    fn unfinished_starts(&self, sign_in: Option<&str>, computer_started: impl FnOnce() -> Option<i64>) -> u32 {
+        if !self.starting || self.opened {
+            return 0;
+        }
+        if !self.crashed {
+            let another_sign_in = matches!((self.sign_in.as_deref(), sign_in), (Some(its), Some(this)) if its != this);
+            if self.quiet || another_sign_in {
+                return 0;
+            }
+            if let (Some(at), Some(computer)) = (&self.started, computer_started())
+                && at.timestamp().as_second() < computer
+            {
+                return 0;
+            }
+        }
+        self.unfinished.saturating_add(1)
+    }
+
+    /// What the log says of a run that left its file behind.
+    fn how_it_ended(&self, now: &ZonedDateTime) -> String {
+        let when = self.started.as_ref().map(|at| {
+            let format = if at.date() == now.date() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+            format!("started {}", crate::when::written(format, at))
+        });
+        let about = match (&self.version, when) {
+            (Some(version), Some(when)) => format!(" ({version}, {when})"),
+            (Some(said), None) => format!(" ({said})"),
+            (None, Some(said)) => format!(" ({said})"),
+            (None, None) => String::new(),
         };
-        format!("it crashed, or was closed from outside ({outside}, a shutdown)")
-    };
-    Some(format!("the last run{about} ended without quitting: {how}"))
+        let how = if self.crashed {
+            "it crashed".to_owned()
+        } else {
+            let outside = if cfg!(windows) {
+                "Task Manager"
+            } else if cfg!(target_os = "macos") {
+                "Force Quit"
+            } else {
+                "a kill"
+            };
+            format!("it crashed, or was closed from outside ({outside}, a shutdown)")
+        };
+        format!("the last run{about} ended without quitting: {how}")
+    }
 }
 
 #[cfg(test)]
@@ -204,9 +357,13 @@ mod tests {
         crate::when::read_rfc3339(time).unwrap().with_time_zone(TimeZone::system())
     }
 
+    fn this(version: &'static str, now: ZonedDateTime) -> This<'static> {
+        This { version, now, sign_in: Some("one".to_owned()), quiet: false }
+    }
+
     /// The start: the file held, and what the log said of the last run.
     fn start(folder: &Path, time: &str) -> (File, Option<String>) {
-        match begin_in(folder, "0.9.0-dev.7", at(time)) {
+        match begin_in(folder, &this("0.9.0-dev.7", at(time)), || None, |_| ()) {
             Begun::Held(file, said) => (file, said),
             Begun::InUse => panic!("the file was in use"),
             Begun::Failed => panic!("the file couldn't be made"),
@@ -255,7 +412,7 @@ mod tests {
         let started = at("2026-12-13T16:30:12-06:00");
         let next_week = started.checked_add(jiff::SignedDuration::from_hours(24 * 7)).unwrap();
         assert_eq!(
-            how_it_ended(left, &next_week).as_deref(),
+            Left::read(left).map(|left| left.how_it_ended(&next_week)).as_deref(),
             Some(
                 format!(
                     "the last run (0.9.0-dev.35, started {}) ended without quitting: {OUTSIDE}",
@@ -270,14 +427,14 @@ mod tests {
     fn a_run_that_panicked_crashed_and_one_from_another_day_says_its_date() {
         let folder = folder("crashed");
         let (mut file, _) = start(&folder, "2026-11-26T10:15:00+01:00");
-        note_crash(&mut file);
+        add(&mut file, "crashed");
         drop(file);
         let (file, said) = start(&folder, "2026-11-26T10:20:00+01:00");
         assert_eq!(said.as_deref(), Some(said_of("2026-11-26T10:15:00+01:00", "it crashed").as_str()));
         drop(file);
         let started = at("2026-11-26T10:20:00+01:00");
         let next_day = started.checked_add(jiff::SignedDuration::from_hours(24)).unwrap();
-        let said = match begin_in(&folder, "0.9.0-dev.8", next_day.clone()) {
+        let said = match begin_in(&folder, &this("0.9.0-dev.8", next_day.clone()), || None, |_| ()) {
             Begun::Held(_, said) => said.unwrap(),
             _ => panic!("the file was taken"),
         };
@@ -290,11 +447,74 @@ mod tests {
         );
         // A file that holds something else still says the run didn't quit; an empty one says nothing.
         assert_eq!(
-            how_it_ended("garbled\n", &next_day).as_deref(),
+            Left::read("garbled\n").map(|left| left.how_it_ended(&next_day)).as_deref(),
             Some(format!("the last run ended without quitting: {OUTSIDE}").as_str())
         );
-        assert_eq!(how_it_ended("", &next_day), None);
+        assert!(Left::read("").is_none());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// One start in `folder` by `this`: how many starts before it in a row it was told didn't
+    /// finish, with its file held.
+    fn told(folder: &Path, this: &This<'_>, computer_started: Option<i64>) -> (u32, File) {
+        let mut told = None;
+        match begin_in(folder, this, || computer_started, |unfinished| told = Some(unfinished)) {
+            Begun::Held(file, _) => (told.expect("told before the file is held"), file),
+            _ => panic!("the file was taken"),
+        }
+    }
+
+    #[test]
+    fn starts_that_end_before_the_window_is_up_are_counted_until_one_finishes() {
+        let folder = folder("unfinished");
+        let marker = folder.join(NAME);
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let (unfinished, file) = told(&folder, &run, None);
+        assert_eq!(unfinished, 0, "the first start of all");
+        // It ends there: a crash no panic noted, the file let go as it is.
+        drop(file);
+        let (unfinished, mut file) = told(&folder, &run, None);
+        assert_eq!(unfinished, 1);
+        add(&mut file, "crashed");
+        drop(file);
+        let (unfinished, file) = told(&folder, &run, None);
+        assert_eq!(unfinished, 2, "two in a row");
+        drop(file);
+        let (unfinished, mut file) = told(&folder, &run, None);
+        assert_eq!(unfinished, 3, "and on, until one finishes");
+        add(&mut file, "opened");
+        drop(file);
+        let (unfinished, file) = told(&folder, &run, None);
+        assert_eq!(unfinished, 0, "that one's window was up: whatever ended it wasn't the start");
+        // One that ends by itself (a quit, a failed start's message) leaves nothing.
+        end(file, &marker);
+        assert_eq!(told(&folder, &run, None).0, 0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_start_ended_by_a_shut_down_a_test_or_an_older_version_is_no_crash() {
+        let started = at("2026-12-23T10:00:00+01:00");
+        let second = started.timestamp().as_second();
+        let time = crate::when::rfc3339(&started);
+        let left = |lines: &str| Left::read(&format!("SoftPresenter 1.1.0\nstarted {time}\n{lines}")).unwrap();
+        let count = |lines: &str, sign_in: Option<&str>, computer| left(lines).unfinished_starts(sign_in, || computer);
+        assert_eq!(count("sign-in one\nstarting\n", Some("one"), None), 1, "the same sign-in: a crash");
+        assert_eq!(count("sign-in one\nstarting\n", Some("two"), None), 0, "another: signed out, or shut down");
+        assert_eq!(count("sign-in one\nstarting\n", None, None), 1, "not known now");
+        assert_eq!(count("starting\n", None, Some(second - 60)), 1, "the computer has run since before it");
+        assert_eq!(count("starting\n", None, Some(second + 60)), 0, "the computer started again after it");
+        assert_eq!(count("quiet\nstarting\n", None, None), 0, "a test's copy, killed");
+        // A panic is a crash whatever came after it, in a quiet copy too.
+        assert_eq!(count("sign-in one\nstarting\ncrashed\n", Some("two"), Some(second + 60)), 1);
+        assert_eq!(count("quiet\nunfinished 1\nstarting\ncrashed\n", None, None), 2);
+        // Version 1.0.0 and before never said whether the start finished.
+        assert_eq!(count("", None, None), 0);
+        assert_eq!(count("crashed\n", None, None), 0);
+        assert_eq!(count("unfinished many\nstarting\n", None, None), 1, "a count that can't be read");
+        assert_eq!(count(&format!("unfinished {}\nstarting\n", u32::MAX), None, None), u32::MAX);
+        assert_eq!(boot_time("{ sec = 1766380000, usec = 123456 } Mon Dec 22 01:46:40 2025\n"), Some(1_766_380_000));
+        assert_eq!(boot_time(""), None);
     }
 
     #[cfg(unix)]
@@ -304,7 +524,10 @@ mod tests {
         let other = self::folder("two-other");
         let (first, _) = start(&folder, "2026-11-26T10:15:00+01:00");
         assert!(
-            matches!(begin_in(&folder, "0.9.0-dev.99", ZonedDateTime::now()), Begun::InUse),
+            matches!(
+                begin_in(&folder, &this("0.9.0-dev.99", ZonedDateTime::now()), || None, |_| panic!("nothing is told")),
+                Begun::InUse
+            ),
             "the first copy holds it"
         );
         // Another data folder has a file of its own.

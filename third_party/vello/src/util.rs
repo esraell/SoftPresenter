@@ -39,6 +39,9 @@ pub struct RenderContext {
     /// tried, each with whether it can draw to the window asked for (one that can't is never
     /// tried): for the app's log. Where the choice is wgpu's own, only the one it chose.
     pub listed: Vec<(wgpu::AdapterInfo, bool)>,
+    /// SoftPresenter: whether the next `device_for_window` tries software graphics before the
+    /// usual choice (`software_first`).
+    software_first: bool,
 }
 
 /// SoftPresenter: the environment variables with which a person chooses the graphics
@@ -251,6 +254,17 @@ impl RenderContext {
         &mut self,
         make: impl Fn(&Instance) -> std::result::Result<Surface<'w>, wgpu::CreateSurfaceError>,
     ) -> std::result::Result<Option<(Surface<'w>, usize)>, wgpu::CreateSurfaceError> {
+        if std::mem::take(&mut self.software_first) {
+            if let Some(made) = self.software_device(&make) {
+                return Ok(Some(made));
+            }
+            // None here: the usual choice after all, from the start (`new`).
+            let (backends, later) =
+                backends_to_start(cfg!(windows), asked_by_env(), wgpu::Backends::from_env());
+            self.instance = instance_with(backends);
+            self.later_backends = later;
+            self.listed.clear();
+        }
         let surface = make(&self.instance)?;
         if self.later_backends.is_empty() {
             let id = ready_now(self.device(Some(&surface)));
@@ -359,7 +373,52 @@ impl RenderContext {
             later_backends: wgpu::Backends::empty(),
             later_started: false,
             listed: Vec::new(),
+            software_first: false,
         }
+    }
+
+    /// SoftPresenter: a context whose `device_for_window` tries software graphics (those that
+    /// work every picture out on the processor) before anything else, for a computer whose own
+    /// graphics just ended the program. On Windows only DirectX 12 is started for them, which
+    /// has Windows' own: no Vulkan or OpenGL driver is loaded. Where there are none that make a
+    /// device, the usual backends are started and the usual choice is made.
+    pub fn software_first() -> Self {
+        let backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::default()
+        };
+        let mut context = Self::with_instance(instance_with(backends));
+        context.software_first = true;
+        context
+    }
+
+    /// SoftPresenter: a device from the first software graphics of the instance that make one,
+    /// with the window's surface; no other adapter is asked for a device.
+    fn software_device<'w>(
+        &mut self,
+        make: &impl Fn(&Instance) -> std::result::Result<Surface<'w>, wgpu::CreateSurfaceError>,
+    ) -> Option<(Surface<'w>, usize)> {
+        let surface = match make(&self.instance) {
+            Ok(surface) => surface,
+            Err(error) => {
+                self.refused.push(format!("software graphics: {error}"));
+                return None;
+            }
+        };
+        let listed = ready_now(listed_in_order(&self.instance, Some(&surface)));
+        self.adapters_listed = Some(std::time::Instant::now());
+        self.note_listed(&listed);
+        for (adapter, draws) in listed {
+            let info = adapter.get_info();
+            if !draws || !runs_on_processor(&info.name, info.device_type) {
+                continue;
+            }
+            if let Some(id) = ready_now(self.new_device_on(adapter)) {
+                return Some((surface, id));
+            }
+        }
+        None
     }
 
     /// Creates a new surface for the specified window and dimensions.

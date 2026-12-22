@@ -71,5 +71,13 @@
   "dialogs.no_graphics.report": "Melden…",
   "dialogs.cant_start.other": "SoftPresenter konnte nicht starten. Was schiefging: {reason}",
   "dialogs.cant_start.again": "Ein erneuter Start kann helfen. Wenn nicht, kann ein Neustart des Computers helfen.",
-  "dialogs.cant_start.tell": "Wenn es immer wieder passiert, sag uns, welcher Computer das ist, und nenne den Text oben: {address}"
+  "dialogs.cant_start.tell": "Wenn es immer wieder passiert, sag uns, welcher Computer das ist, und nenne den Text oben: {address}",
+  "dialogs.unfinished_start.title": "SoftPresenter ist nicht fertig gestartet",
+  "dialogs.unfinished_start.once": "Beim letzten Mal wurde SoftPresenter beendet, bevor sein Fenster aufging. Jetzt startet es noch einmal.",
+  "dialogs.unfinished_start.again": "SoftPresenter wurde mehrmals hintereinander beendet, bevor sein Fenster aufging. Jetzt startet es noch einmal.",
+  "dialogs.unfinished_start.software": "Diesmal versucht es das ohne die Grafikkarte, das ist langsamer. Wenn es sich geöffnet hat, nutzt der nächste Start wieder die Grafikkarte.",
+  "dialogs.unfinished_start.log": "Was passiert ist, steht in SoftPresenter.log in diesem Ordner: {folder}",
+  "dialogs.unfinished_start.tell": "Wenn es immer wieder passiert, sag uns, welcher Computer das ist: {address}",
+  "dialogs.unfinished_start.continue": "Weiter",
+  "dialogs.unfinished_start.open_folder": "Ordner öffnen"
 }

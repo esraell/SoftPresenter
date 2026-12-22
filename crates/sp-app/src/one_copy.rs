@@ -135,7 +135,7 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
 /// The app's language, as well as a start that opens nothing can tell it: the Language setting
 /// saved, else the computer's (Windows' own display languages, asked at once; elsewhere none,
 /// which is English, as nothing here is shown elsewhere).
-fn learn_language() {
+pub(crate) fn learn_language() {
     // Only looked at: the copy running has the folder, and a file it can't read is its to keep.
     crate::i18n::set_choice(crate::i18n::Choice::from_code(&crate::service::peek_prefs().language));
     // Testing aid: SOFTPRESENTER_LANGUAGE stands in for the computer's language, as for the app

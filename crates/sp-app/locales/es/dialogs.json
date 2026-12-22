@@ -71,5 +71,13 @@
   "dialogs.no_graphics.report": "Informar…",
   "dialogs.cant_start.other": "SoftPresenter no pudo abrirse. Qué falló: {reason}",
   "dialogs.cant_start.again": "Volver a abrirlo puede solucionarlo. Si no, reiniciar el ordenador puede ayudar.",
-  "dialogs.cant_start.tell": "Si sigue pasando, dinos qué ordenador es: {address} e incluye el texto de arriba."
+  "dialogs.cant_start.tell": "Si sigue pasando, dinos qué ordenador es: {address} e incluye el texto de arriba.",
+  "dialogs.unfinished_start.title": "SoftPresenter no terminó de abrirse",
+  "dialogs.unfinished_start.once": "La última vez, SoftPresenter se cerró antes de que apareciera su ventana. Ahora se está abriendo otra vez.",
+  "dialogs.unfinished_start.again": "SoftPresenter se cerró antes de que apareciera su ventana, más de una vez seguida. Ahora se está abriendo otra vez.",
+  "dialogs.unfinished_start.software": "Esta vez prueba sin la tarjeta gráfica, que es más lento. Cuando se haya abierto, la próxima vez volverá a usar la tarjeta gráfica.",
+  "dialogs.unfinished_start.log": "Lo que pasó está en SoftPresenter.log, en esta carpeta: {folder}",
+  "dialogs.unfinished_start.tell": "Si sigue pasando, dinos qué ordenador es: {address}",
+  "dialogs.unfinished_start.continue": "Continuar",
+  "dialogs.unfinished_start.open_folder": "Abrir carpeta"
 }

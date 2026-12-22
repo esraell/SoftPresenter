@@ -970,6 +970,38 @@ fn a_run_that_was_closed_from_outside_is_said_once_at_the_next_start() {
     );
 }
 
+/// After two starts in a row that ended before the window was up, the next says so in the log
+/// (and in a message window, in a run that isn't quiet) and tries software graphics, except on a
+/// Mac, which has none; once it has started, the start after it is an ordinary one again.
+#[test]
+fn after_two_starts_that_never_finished_the_next_tries_software_graphics_once() {
+    let name = "after_two_starts_that_never_finished_the_next_tries_software_graphics_once";
+    let Some(run) = Run::new(name) else { return };
+    // What the second of two starts that crashed leaves.
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let left = "SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\nunfinished 1\nstarting\ncrashed\n";
+    std::fs::write(run.data.join("running"), left).expect("the note of the start before");
+    let this_start = |log: &str| log.rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+    let copy = run.start(&[]);
+    let log = this_start(&run.log());
+    assert!(log.contains("[start] unfinished starts: the last 2 times, "), "it says so{}", run.context());
+    assert_eq!(log.contains("This start tries software graphics first"), !cfg!(target_os = "macos"));
+    if !cfg!(target_os = "macos") {
+        let none = log.contains("[graphics] no software graphics here made a device");
+        // Windows always has its own (WARP); a Linux computer may have none.
+        assert!(!(none && cfg!(windows)), "Windows' software graphics made a device{}", run.context());
+        assert!(none || draws_in_software(&copy), "it draws with software graphics{}", run.context());
+        assert!(none || log.contains("Why: the last 2 starts ended before the window was up"), "{log}");
+    }
+    let note = std::fs::read_to_string(run.data.join("running")).expect("this run's note");
+    assert!(note.contains("\nstarting\n") && note.contains("\nopened\n"), "the start finished: {note:?}");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let log = this_start(&run.log());
+    assert!(!log.contains("unfinished start") && !log.contains("software graphics first"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_damaged_screens_file_is_kept_aside_and_said_at_the_start() {
     let Some(run) = Run::new("a_damaged_screens_file_is_kept_aside_and_said_at_the_start") else { return };

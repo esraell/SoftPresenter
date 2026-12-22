@@ -155,6 +155,9 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   field: when the adapters had been listed, for the app's log of how long each step of its
   start took. `RenderContext::with_instance` makes a context on an instance made elsewhere
   (the tests' own, on Linux), so that a new field is filled in one place.
+  `RenderContext::software_first` makes one that tries software graphics before the usual
+  choice (on Windows with DirectX 12 alone started), for a start after two in a row that ended
+  before the window was up; where none makes a device, the usual choice is made.
   On Windows the instance is made with Vulkan and DirectX 12 only, unless one of those three
   variables is set (`backends_to_start`): upstream starts every backend, and starting OpenGL
   loads `opengl32.dll` and makes a WGL context at every start. OpenGL is started, in a second
