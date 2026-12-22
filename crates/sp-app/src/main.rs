@@ -3580,6 +3580,10 @@ struct NextLineAt {
     continuous: bool,
     keys: usize,
     media: usize,
+    // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
+    // media playlist plays past those of its own.
+    unavailable: usize,
+    open_refused: bool,
     language: i18n::Language,
 }
 
@@ -3631,9 +3635,28 @@ impl NextLineAt {
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
+            unavailable: state.media_unavailable.len(),
+            open_refused: open_media_refused(show, state),
             language: i18n::current(),
         }
     }
+}
+
+/// Why a picture, video or video input can't be shown now, in words: missing, unreadable, or an
+/// input that isn't there. `None` when it can, and for an NDI source kept until NDI is ready.
+fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
+    if state.ndi.keeps_show_of(item) {
+        return None;
+    }
+    let unavailable = state.media_unavailable.get(&item.id).map(|why| why.refusal(&item.name));
+    unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
+}
+
+/// Whether the open item of the playlist in front is a picture or video that can't be shown now.
+fn open_media_refused(show: &Show, state: &HomeState) -> bool {
+    let open = state.services.chosen.and_then(|at| state.services.front().items.get(at));
+    let Some(service::Item::Media { id, .. }) = open else { return false };
+    show.media().iter().find(|item| item.id == *id).is_some_and(|item| media_refusal(state, item).is_some())
 }
 
 /// Clear the layers the screens took off and the operator has not since replaced.
@@ -4727,17 +4750,16 @@ impl App {
     }
 
     /// Plays a media playlist item after item on the media layer, starting with its first.
-    fn play_media_playlist(&mut self, id: Uuid) {
+    fn play_media_playlist(&mut self, id: Uuid) -> Result<(), String> {
         self.check_folders(true);
         let Some(first) = self.playlist_media(id).first().copied() else {
+            let why =
+                i18n::t("notices.media_playlist.empty", "That media playlist has nothing in it to play.").to_owned();
             if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.refuse(crate::i18n::t(
-                    "notices.media_playlist.empty",
-                    "That media playlist has nothing in it to play.",
-                ));
+                running.home_state.notices.refuse(why.clone());
                 running.home_window.request_redraw();
             }
-            return;
+            return Err(why);
         };
         self.media_cycle = Some(MediaCycle {
             playlist: id,
@@ -4755,6 +4777,7 @@ impl App {
         applog::event("media", &format!("playing media playlist {id}"));
         self.apply(vec![Command::ShowMedia(first)]);
         self.read_ahead_in_cycle();
+        Ok(())
     }
 
     /// The next item in a playing media playlist, in the same order as the next advance.
@@ -4882,12 +4905,7 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
-                let reason = state
-                    .media_unavailable
-                    .get(&item.id)
-                    .map(|why| why.refusal(&item.name))
-                    .or_else(|| state.ndi.media_reason(item).map(str::to_owned));
-                match reason {
+                match media_refusal(state, item) {
                     Some(why) => {
                         refused = Some(why);
                         false
@@ -7302,29 +7320,31 @@ impl App {
     /// Next (`forward`) or Previous, from a key, the menu or the command line: the keys act on
     /// the open item, and leave a slide picked for Enter (see `running`). Returns what was said
     /// instead, if anything was.
-    fn step_keys(&mut self, forward: bool) -> Option<running::Said> {
-        self.step_aimed(forward, None)
+    fn step_keys(&mut self, forward: bool) {
+        // A refusal is said in the window.
+        let _ = self.step_aimed(forward, None);
     }
 
     /// Next or Previous as `step_keys` does them, or, with `aim`, as if that item of the
     /// playlist in front were the open one and nothing were picked: for a remote page, which
     /// keeps its own open item and picks and must not move the window's. An item it starts goes
     /// on screen without becoming the window's open item.
-    pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Option<running::Said> {
-        match self.decide_step(forward, aim)? {
+    pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Result<Option<running::Said>, String> {
+        let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
+        match decided {
             running::Do::Show(command) => self.apply(vec![command]),
-            running::Do::Start { item, last } => self.start_item_as(item, last, aim.is_none()),
+            running::Do::Start { item, last } => self.start_item_as(item, last, aim.is_none())?,
             running::Do::Say(words) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.refuse(words.clone());
                     running.home_window.request_redraw();
                 }
-                return Some(running::Said { words, at_end: false });
+                return Ok(Some(running::Said { words, at_end: false }));
             }
             // At an end: nothing in the window, only words for a command's reply.
-            running::Do::Stay(end) => return Some(running::Said { words: end.words(), at_end: true }),
+            running::Do::Stay(end) => return Ok(Some(running::Said { words: end.words(), at_end: true })),
         }
-        None
+        Ok(None)
     }
 
     /// What Next (`forward`) or Previous would do now, as `step_aimed` (with `aim`, for a remote
@@ -7346,6 +7366,9 @@ impl App {
             let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
             let (stops, titles) = self.playlist_stops();
+            // One that would be refused is gone past, as an item with nothing to show is: the
+            // keys never stick on it.
+            let open = open.filter(|item| !self.item_refused(*item, &stops));
             let here = self.cursor_item(&stops);
             let builds_back = self.show.live().is_some() && self.show.build_step() > 0;
             let situation = running::Situation {
@@ -7591,12 +7614,15 @@ impl App {
     /// slide (its last when `last`), a picture or video shown, a media playlist played. It
     /// becomes the open item.
     fn start_item(&mut self, item: usize, last: bool) {
-        self.start_item_as(item, last, true);
+        // A refusal is said in the window.
+        let _ = self.start_item_as(item, last, true);
     }
 
     /// Puts an item of the playlist in front on screen as `start_item` does; it becomes the
     /// open item only when `open_it` (not when a remote page, which keeps its own, started it).
-    fn start_item_as(&mut self, item: usize, last: bool, open_it: bool) {
+    /// A picture, video or media playlist that can't be shown now changes nothing on the screens:
+    /// why is said in the window, and returned.
+    fn start_item_as(&mut self, item: usize, last: bool, open_it: bool) -> Result<(), String> {
         let (stops, _) = self.playlist_stops();
         // A picture, video or media playlist that belongs to the announcements plays there.
         if let Some((what, from)) = self.announced_item(item, &stops) {
@@ -7605,8 +7631,7 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            self.announce_clicked(what, from);
-            return;
+            return self.announce_clicked(what, from);
         }
         if let Some(running::Stop::MediaPlaylist(true)) = stops.get(item) {
             let id = self.running.as_ref().and_then(|r| match r.home_state.services.front().items.get(item) {
@@ -7618,13 +7643,33 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            if let Some(id) = id {
-                self.play_media_playlist(id);
-            }
-            return;
+            return id.map_or(Ok(()), |id| self.play_media_playlist(id));
         }
+        let refused = match (stops.get(item), self.running.as_ref()) {
+            (Some(running::Stop::Media(Some(at))), Some(running)) => {
+                self.show.media().get(*at).and_then(|item| media_refusal(&running.home_state, item))
+            }
+            _ => None,
+        };
+        // `apply` leaves out what is refused, and says why in the window.
         if let Some(commands) = self.start_commands(item, last, &stops, open_it) {
             self.apply(commands);
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Whether an item of the playlist in front is a picture, video or media playlist that would
+    /// be refused if it were started now.
+    fn item_refused(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let Some(running) = self.running.as_ref() else { return false };
+        match stops.get(item) {
+            Some(running::Stop::Media(Some(at))) => {
+                self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+            }
+            Some(running::Stop::MediaPlaylist(true)) => {
+                self.announced_item(item, stops).is_some_and(|(what, _)| self.first_to_announce(what).is_err())
+            }
+            _ => false,
         }
     }
 
@@ -8649,7 +8694,7 @@ impl App {
                             }
                             refresh |= self.remove_bin_item(index);
                             if let Some(playlist) = playing {
-                                self.play_media_playlist(playlist);
+                                let _ = self.play_media_playlist(playlist);
                             }
                         }
                         continue;
@@ -8672,7 +8717,7 @@ impl App {
                             self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
                         }
                         if let Some(playlist) = playing {
-                            self.play_media_playlist(playlist);
+                            let _ = self.play_media_playlist(playlist);
                         }
                     }
                 }
@@ -9242,7 +9287,8 @@ impl App {
         use home::MediaRequest;
         let Some(request) = self.running.as_mut().and_then(|r| r.home_state.media_request.take()) else { return };
         match request {
-            MediaRequest::PlayPlaylist(Some(id)) => self.play_media_playlist(id),
+            // A refusal is said in the window.
+            MediaRequest::PlayPlaylist(Some(id)) => drop(self.play_media_playlist(id)),
             MediaRequest::PlayPlaylist(None) => self.stop_media_playlist(),
             MediaRequest::WatchFolder(id, true) => {
                 let window = dialogs::Files::new(

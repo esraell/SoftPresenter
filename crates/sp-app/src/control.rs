@@ -2287,7 +2287,7 @@ impl crate::App {
                 }
                 let aim = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
                 let said = match word.as_str() {
-                    "next" => self.step_aimed(true, aim),
+                    "next" => self.step_aimed(true, aim)?,
                     "first" => {
                         self.apply(vec![Command::First]);
                         None
@@ -2296,7 +2296,7 @@ impl crate::App {
                         self.apply(vec![Command::Last]);
                         None
                     }
-                    _ => self.step_aimed(false, aim),
+                    _ => self.step_aimed(false, aim)?,
                 };
                 // Staying at an end is marked in the data, so a page can leave it unsaid as the
                 // window does.
@@ -3302,7 +3302,7 @@ impl crate::App {
                 self.with_state(|state| state.show_from_item(Some(item)));
                 self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: number - 1 })]);
             }
-            _ => self.start_item_as(item, false, false),
+            _ => self.start_item_as(item, false, false)?,
         }
         Ok(Reply::done(self.live_words()))
     }
@@ -4229,7 +4229,7 @@ impl crate::App {
                 if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
-                self.play_media_playlist(lists[at].0);
+                self.play_media_playlist(lists[at].0)?;
                 Ok(Reply::done(format!("Playing the media playlist {}.", names[at])))
             }
             Some("stop") => {

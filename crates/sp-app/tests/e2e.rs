@@ -4310,6 +4310,89 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
     assert_eq!(cleared, 4, "each clear reached the screens: {}", quitted.log);
 }
 
+/// A picture of a playlist that has gone missing is refused where it is asked for, and nothing on
+/// the screens changes: one of the announcements (another of its media playlist doesn't play in its
+/// place), an ordinary one, and a media playlist with nothing else in it. The command, `sp`'s or a
+/// remote page's, is told why. Next goes past it, on in what is on screen. One that is there plays
+/// on the Announcements layer.
+#[test]
+fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_past_it() {
+    let name = "a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_past_it";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    let pictures = ["Here.png", "Gone.png", "Plain.png"].map(|name| run.file(name));
+    for picture in &pictures {
+        write_png(picture, [200, 40, 30]);
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    for (name, holds) in [("Loop", &["Here.png", "Gone.png"][..]), ("Lost", &["Plain.png"])] {
+        copy.ok(&["media-playlist", "new", name]);
+        copy.ok(&[&["media-playlist", "add"], holds, &["to", name]].concat());
+    }
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "media-playlist", "Loop"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    for picture in ["Gone.png", "Here.png", "Plain.png"] {
+        copy.ok(&["playlist", "media", picture]);
+    }
+    copy.ok(&["playlist", "media-playlist", "Lost"]);
+    copy.quit().assert_clean(&run);
+    for picture in &pictures[1..] {
+        std::fs::remove_file(picture).expect("the picture goes");
+    }
+    let copy = run.start(&[]);
+    wait_until(&run, "the two pictures found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    // Alpha's first slide on screen, and Notices going round over it.
+    let start = || {
+        copy.ok(&["playlist", "go", "1", "1"]);
+        copy.ok(&["announce", "Notices"]);
+    };
+    let up = || {
+        let status = copy.status();
+        (status["live"]["slide"].clone(), status["announcements"].clone(), status["media"].clone())
+    };
+    start();
+    let before = (Value::from(1), Value::from("Notices, slide 1"), Value::Null);
+    assert_eq!(up(), before);
+    let missing = "isn't on this computer";
+    for (id, item, why) in [(1, "2", missing), (2, "4", missing), (3, "5", "nothing in it to play")] {
+        copy.refused(&["playlist", "go", item, "1"], why);
+        assert_eq!(up(), before, "sp playlist go {item} 1");
+        let why = if item == "5" { "nothing to show" } else { why };
+        copy.refused(&["go", "--aim", item, "1"], why);
+        let said = page.command(&mut socket, id, &["go", "--aim", item]);
+        assert_eq!(said["ok"], false, "{said}");
+        assert!(said["text"].as_str().is_some_and(|text| text.contains(why)), "{said}");
+        assert_eq!(up(), before, "a page's go --aim {item}");
+    }
+    // Next with such an item open, the window's and the page's own, goes on in the song on screen.
+    for (id, item) in [(10, "2"), (20, "4"), (30, "5")] {
+        start();
+        copy.ok(&["playlist", "go", item]);
+        let said = copy.ok(&["status"]).text;
+        assert!(said.contains("Next: Verse 2") || said.contains("Next: slide 2"), "with {item} open: {said}");
+        copy.ok(&["next"]);
+        assert_eq!(up().0, 2, "Next with {item} open");
+        let said = page.command(&mut socket, id, &["next", "--aim", item]);
+        assert_eq!((&said["ok"], up().0), (&Value::Bool(true), Value::from(3)), "{said}");
+    }
+    // One that is there plays, in its media playlist.
+    start();
+    assert_eq!(copy.ok(&["playlist", "go", "3", "1"]).text, "Playing Here.png on the Announcements layer.");
+    assert_eq!(up(), (1.into(), "Loop (Here.png)".into(), Value::Null));
+    start();
+    let said = page.command(&mut socket, 40, &["go", "--aim", "3", "1"]);
+    assert_eq!(said["ok"], true, "{said}");
+    assert_eq!(up(), (1.into(), "Loop (Here.png)".into(), Value::Null));
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the

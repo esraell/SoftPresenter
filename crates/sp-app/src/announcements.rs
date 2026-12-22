@@ -275,7 +275,7 @@ impl crate::App {
         let Some(state) = self.running.as_mut().map(|r| &mut r.home_state) else { return false };
         let (asked, clicked) = (state.announcement_request.take(), state.announcement_click.take());
         let started = match asked {
-            Some(Some(what)) => self.start_announcement(what),
+            Some(Some(what)) => self.start_announcement(what, None).is_ok(),
             Some(None) => {
                 self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
                 true
@@ -283,7 +283,8 @@ impl crate::App {
             None => true,
         };
         if let Some((what, from)) = clicked {
-            self.announce_clicked(what, from);
+            // A refusal is said in the window.
+            let _ = self.announce_clicked(what, from);
         }
         started
     }
@@ -301,63 +302,66 @@ impl crate::App {
 
     /// Plays on the layer what a click on a picture, video or media playlist that belongs to the
     /// announcements asked for (a media playlist from the item clicked, when one was), unless the
-    /// layer shows it already. Returns false when it was refused.
-    pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) -> bool {
+    /// layer shows it already. Refused, it says why, and returns it.
+    pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         let on = self.announcing.as_ref().map(|on| (on.what, on.item, on.on_slide_screens));
         if shows_already(on, what, from) {
-            return true;
+            return Ok(());
         }
-        let start_at = match (what, from) {
-            (Announce::MediaPlaylist(id), Some(item)) => {
-                let (items, all) =
-                    (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
-                let index = self.show.media().iter().position(|have| have.id == item);
-                // One switched off in the playlist is shown when it is clicked, as any of its
-                // items is; the playlist then goes on past it.
-                let place = |index: usize| {
-                    items.iter().position(|at| *at == index).or_else(|| all.contains(&index).then_some(0))
-                };
-                index.and_then(|index| place(index).map(|at| (at, index)))
-            }
-            _ => None,
-        };
-        match start_at {
-            Some((at, index)) => {
-                // A fresh start, so it is over the slides again.
-                self.announcing = None;
-                self.show_media_announcement(what, at, index);
-                true
-            }
-            None => self.start_announcement(what),
-        }
+        self.start_announcement(what, from)
     }
 
-    /// Puts something on the Announcements layer in place of what was there. Refused (and said), it
-    /// changes nothing: what plays there goes on. Returns whether it started.
-    fn start_announcement(&mut self, what: Announce) -> bool {
-        match self.first_to_announce(what) {
-            Ok(first) => {
+    /// Puts something on the Announcements layer in place of what was there: a media playlist from
+    /// its item `from`, when there is one. Refused, it changes nothing (what plays there goes on),
+    /// says why, and returns it.
+    fn start_announcement(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
+        match self.place_to_announce(what, from) {
+            Ok((at, first)) => {
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
                 match what {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
-                    Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, 0, first),
+                    Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, at, first),
                 }
-                true
+                Ok(())
             }
             Err(said) => {
                 if let Some(running) = self.running.as_mut() {
-                    running.home_state.notices.refuse(said);
+                    running.home_state.notices.refuse(said.clone());
                     running.home_window.request_redraw();
                 }
-                false
+                Err(said)
             }
         }
     }
 
+    /// Where `what` starts (a media playlist from its item `from`): its place in the media
+    /// playlist, and what [`Self::first_to_announce`] gives. Else why it can't play, in words.
+    fn place_to_announce(&self, what: Announce, from: Option<Uuid>) -> Result<(usize, usize), String> {
+        if let (Announce::MediaPlaylist(id), Some(from)) = (what, from)
+            && let Some(index) = self.show.media().iter().position(|have| have.id == from)
+        {
+            // One missing, or that can't be read, is refused: another of the playlist is not what
+            // was asked for.
+            let unavailable = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&from));
+            if let Some(why) = unavailable {
+                return Err(why.refusal(&self.show.media()[index].name));
+            }
+            let (items, all) =
+                (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
+            // One switched off in the playlist is shown when it is clicked, as any of its items
+            // is; the playlist then goes on past it.
+            let place = items.iter().position(|at| *at == index).or_else(|| all.contains(&index).then_some(0));
+            if let Some(at) = place {
+                return Ok((at, index));
+            }
+        }
+        self.first_to_announce(what).map(|first| (0, first))
+    }
+
     /// What the layer would show first of `what`: a song's slide, or a place in the media bin.
     /// Else why it can't play, in words.
-    fn first_to_announce(&self, what: Announce) -> Result<usize, String> {
+    pub(crate) fn first_to_announce(&self, what: Announce) -> Result<usize, String> {
         let said = match what {
             Announce::Song(song) => match self.next_announcement_slide(song, None) {
                 Some(first) => return Ok(first),
