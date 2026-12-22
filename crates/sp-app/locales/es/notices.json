@@ -331,6 +331,7 @@
   "notices.theme.other_inside": "El archivo del tema {name} contiene ahora otro tema.",
   "notices.outside.reloaded": "Se leyó {name} de nuevo desde su archivo.",
   "notices.outside.kept": "Se guardó la versión de SoftPresenter de {name}.",
+  "notices.words.in_a_copy": "{name} se cambió en otro sitio. La letra que escribiste está en {copy}.",
   "notices.reload.the_theme": "el tema {name}",
   "notices.pack.no_playlist": "No existe esa lista.",
   "notices.pack.no_songs": "No hay canciones que guardar en la colección.",

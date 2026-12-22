@@ -331,6 +331,7 @@
   "notices.theme.other_inside": "Die Datei des Designs {name} enthält jetzt ein anderes Design.",
   "notices.outside.reloaded": "{name}: neu aus der Datei geladen.",
   "notices.outside.kept": "{name}: Version von SoftPresenter gespeichert.",
+  "notices.words.in_a_copy": "{name} wurde anderswo geändert. Dein eingegebener Text steht in {copy}.",
   "notices.reload.the_theme": "Design {name}",
   "notices.pack.no_playlist": "Diesen Ablauf gibt es nicht.",
   "notices.pack.no_songs": "Keine Lieder für ein Liedpaket.",

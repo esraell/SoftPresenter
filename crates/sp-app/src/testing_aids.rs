@@ -53,6 +53,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_AUDIO_OPEN_SLOW",
     "SOFTPRESENTER_FIND_SONGS_SLOW",
     "SOFTPRESENTER_SONGBOOK_LOOK_UNTIL",
+    "SOFTPRESENTER_LIBRARY_LOOK",
     "SOFTPRESENTER_FIND_SONGS_FAIL",
     "SOFTPRESENTER_FIND_SONGS_CLOUD",
     // Acting by themselves: quitting, resizing, pressing, dropping, choosing, showing.
@@ -94,6 +95,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_OPEN_ITEM_WHEN",
     "SOFTPRESENTER_CHAIN_LIMIT",
     "SOFTPRESENTER_STATUS_WINDOW",
+    "SOFTPRESENTER_WORDS_DONE_WHEN",
     "SOFTPRESENTER_MOVE_OFFER",
     // Hardware hidden or made up.
     "SOFTPRESENTER_HIDE_NDI",

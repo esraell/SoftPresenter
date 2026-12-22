@@ -331,6 +331,7 @@
   "notices.theme.other_inside": "Файл теми {name} тепер містить іншу тему.",
   "notices.outside.reloaded": "{name} перечитано з файлу.",
   "notices.outside.kept": "Збережено версію SoftPresenter для {name}.",
+  "notices.words.in_a_copy": "{name} змінено деінде. Введені вами слова збережено в {copy}.",
   "notices.reload.the_theme": "тема {name}",
   "notices.pack.no_playlist": "Такого списку немає.",
   "notices.pack.no_songs": "Немає пісень для пакета.",

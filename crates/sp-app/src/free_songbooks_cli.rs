@@ -90,7 +90,7 @@ pub struct Installs {
     looked_tx: Sender<Looked>,
     looked_rx: Receiver<Looked>,
     /// Songbooks being removed, their songs still being looked through.
-    removing: Vec<&'static str>,
+    pub(crate) removing: Vec<&'static str>,
     /// Files of songs taken out that weren't moved to the Trash: they had changed meanwhile.
     stayed_tx: Sender<Vec<PathBuf>>,
     stayed_rx: Receiver<Vec<PathBuf>>,

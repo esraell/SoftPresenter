@@ -146,7 +146,7 @@
   "settings.cli.sp": "Der Befehl sp",
   "settings.song_files.title": "Lieddateien",
   "settings.song_files.changed": "Wenn ein Lied anderswo geändert wurde",
-  "settings.song_files.changed.about": "Eine Leiste bietet „Neu laden“ oder „Meine behalten“ an; ohne Rückfrage wird nichts ersetzt",
+  "settings.song_files.changed.about": "Die Änderung erscheint von selbst; ist das Lied in Gebrauch, wähle „Neu laden“ oder „Meine behalten“",
   "settings.about.whats_new.label": "Neuigkeiten",
   "settings.about.whats_new.about": "Die Änderungen in dieser Version",
   "settings.about.help": "Hilfe",

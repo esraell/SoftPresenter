@@ -1281,7 +1281,10 @@ fn song_files_page(ui: &mut egui::Ui, state: &mut HomeState) {
             row(
                 ui,
                 t("settings.song_files.changed", "When a song was changed elsewhere"),
-                t("settings.song_files.changed.about", "A bar offers Reload or Keep mine; nothing is swapped unasked"),
+                t(
+                    "settings.song_files.changed.about",
+                    "It comes in by itself; one in use waits for Reload or Keep mine",
+                ),
                 vec2(0.0, 30.0),
                 |_, _| {},
             );

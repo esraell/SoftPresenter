@@ -8628,6 +8628,10 @@ fn a_question_about_a_songs_file_goes_when_the_song_does() {
     copy.quit().assert_clean(&run);
 }
 
+/// Nobody looks at the library's folders in a copy started with this: a song's file changed
+/// outside the app is found only when the song is opened.
+const LOOK_OFF: (&str, &str) = ("SOFTPRESENTER_LIBRARY_LOOK", "off");
+
 /// Changes a song's file as another program would.
 fn change_outside(file: &Path, words: &str) {
     let was = std::fs::read_to_string(file).expect("the song's file");
@@ -8680,7 +8684,7 @@ fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
     let songs = [("laudate/1", "Three"), ("laudate/2", "Four"), ("laudate/3", "Five"), ("laudate/4", "Six")];
     let [asked, unseen, gone, deleted] =
         songs.map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
-    let copy = run.start(&[]);
+    let copy = run.start(&[LOOK_OFF]);
     copy.ok(&["go", "Three"]);
     change_outside(&asked, "Words of Three");
     copy.ok(&["select", "Three"]);
@@ -8729,7 +8733,7 @@ fn a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart(
     let Some(run) = Run::new(name) else { return };
     let files = [("laudate/1", "Three"), ("laudate/2", "Four")]
         .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
-    let copy = run.start(&[]);
+    let copy = run.start(&[LOOK_OFF]);
     copy.ok(&["go", "Three"]);
     change_outside(&files[0], "Words of Three");
     copy.ok(&["select", "Three"]);
@@ -8771,7 +8775,7 @@ fn a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash() {
     let [changed, gone, listed] = [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three")]
         .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
     let until = run.file("looked at");
-    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy())]);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy())]);
     copy.ok(&["playlist", "new", "Sunday"]);
     copy.ok(&["playlist", "add", "Three", "to", "Sunday"]);
     remove_songbook_while(&run, "laudate", &until, || {
@@ -8879,7 +8883,7 @@ fn a_songbook_removed_keeps_words_typed_over_songs_changed_since() {
     let Some(run) = Run::new(name) else { return };
     let [_, _, read_again, unread, plain] = ["Left", "Open", "Reread", "Unread", "Plain"]
         .map(|title| songbook_song(&run, &format!("laudate/{title}"), title, &format!("[Verse 1]\nWords of {title}")));
-    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
     for title in ["Left", "Reread", "Unread", "Open"] {
         copy.ok(&["view", "words", title]);
     }
@@ -8929,6 +8933,7 @@ fn undo_of_an_import_keeps_words_typed_over_a_song_changed_since() {
         });
         let paths = std::env::join_paths(paths).unwrap();
         let copy = run.start(&[
+            LOOK_OFF,
             ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
             ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
         ]);
@@ -10094,7 +10099,7 @@ fn a_song_read_at_start_is_saved_and_a_change_made_outside_after_it_is_kept() {
     assert!(!run.log().contains("[outside]"), "a file was taken for one changed outside{}", run.context());
     // Read at the start and put on screen, then changed outside: the app's change isn't saved
     // over it.
-    let copy = run.start(&[]);
+    let copy = run.start(&[LOOK_OFF]);
     copy.ok(&["go", "River", "1"]);
     let file = std::fs::read_dir(run.data.join("Songs"))
         .expect("the Songs folder")
@@ -11763,7 +11768,7 @@ fn a_press_from_a_page_that_is_behind_never_throws_the_show_back() {
 #[test]
 fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
-    let copy = run.start(&[]);
+    let copy = run.start(&[LOOK_OFF]);
     let added = copy.ok(&["song", "new", "Old Hymn", "--words", "The old hymn"]);
     let id = added.data["id"].as_str().expect("the song's id");
     let file = run.data.join("Songs").join(format!("{id}.sppres"));
@@ -16025,7 +16030,7 @@ fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
 #[test]
 fn a_song_read_again_keeps_a_change_not_saved_yet() {
     let Some(run) = Run::new("a_song_read_again_keeps_a_change_not_saved_yet") else { return };
-    let copy = run.start(&[]);
+    let copy = run.start(&[LOOK_OFF]);
     import_own_song(&run, &copy);
     copy.ok(&["select", "Own Song"]);
     let objects = || copy.ok(&["slide", "Own Song", "1"]).data["objects"].as_array().map_or(0, Vec::len);
@@ -16075,7 +16080,7 @@ fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
     use std::os::unix::fs::PermissionsExt;
     for broken in [true, false] {
         let Some(run) = Run::new("a_change_whose_save_failed_is_kept_when_the_file_changes_outside") else { return };
-        let copy = run.start(&[]);
+        let copy = run.start(&[LOOK_OFF]);
         import_own_song(&run, &copy);
         copy.ok(&["song", "reload", "Own Song", "--now"]);
         let folder = run.data.join("Songs");
@@ -16162,4 +16167,398 @@ fn a_song_whose_change_cannot_be_saved_is_not_read_again() {
     may(0o755);
     assert!(kept && asked.text.contains("couldn't be saved"), "{}{}", asked.text, run.context());
     copy.quit().assert_clean(&run);
+}
+
+// Songs and themes changed outside the app while it runs. (`song text` and `select` read a changed
+// file themselves, so what came in by itself is seen by the titles in `songs`, which don't.)
+
+/// The library's folders looked at often, so a test needn't wait long.
+const LOOK_OFTEN: (&str, &str) = ("SOFTPRESENTER_LIBRARY_LOOK", "200");
+const COMES_IN: Duration = Duration::from_secs(20);
+
+/// Writes a song's file, for a copy running or yet to start, whole at once.
+fn put_song(run: &Run, title: &str, words: &str) -> PathBuf {
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let file = songs.join(format!("{title}.sppres"));
+    let song = sp_model::parse_song_text(title, &format!("[Verse 1]\n{words}"));
+    std::fs::write(&file, sp_model::to_json(&song)).expect("the song's file");
+    file
+}
+
+/// Gives a song in its file another title and more words, as a script would.
+fn retitle(file: &Path, title: &str, words: &str) {
+    let text = std::fs::read_to_string(file).expect("the song's file");
+    let mut song = sp_model::from_json(&text).expect("a song").reflowed(&format!("[Verse 1]\n{words}"));
+    song.title = title.to_owned();
+    std::fs::write(file, sp_model::to_json(&song)).expect("changed outside");
+}
+
+fn has_song(copy: &Copy<'_>, title: &str) -> bool {
+    titles(copy).iter().any(|have| have == title)
+}
+
+/// Waits for another song's file to come in: what was written before it has been looked at.
+fn another_comes_in(run: &Run, copy: &Copy<'_>, title: &str) {
+    put_song(run, title, "Words of another");
+    wait_until(run, "another song's file", COMES_IN, || has_song(copy, title));
+}
+
+/// With the app as it is started: a song changed, added, renamed or deleted in the Songs folder.
+#[test]
+fn a_song_changed_added_or_deleted_outside_shows_by_itself() {
+    let Some(run) = Run::new("a_song_changed_added_or_deleted_outside_shows_by_itself") else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let beta = put_song(&run, "Beta", "Beta words");
+    let gamma = put_song(&run, "Gamma", "Gamma words");
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Beta", "Gamma"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    let began = Instant::now();
+    retitle(&alpha, "Alpha changed", "New words");
+    put_song(&run, "Delta", "Delta words");
+    wait_until(&run, "the changed song", COMES_IN, || has_song(&copy, "Alpha changed") && has_song(&copy, "Delta"));
+    println!("changed and added: shown after {:?}", began.elapsed());
+    assert!(!has_song(&copy, "Alpha"), "changed, not added");
+    assert!(song_says(&copy, "Alpha changed", "New words") && song_says(&copy, "Delta", "Delta words"));
+    // Deleted: it stays in the library and its playlist, and Keep mine writes it again.
+    std::fs::remove_file(&beta).expect("deleted outside");
+    wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1);
+    let listed = || copy.ok(&["playlist", "Sunday"]).text;
+    assert!(has_song(&copy, "Beta") && listed().contains("Beta"), "{}", listed());
+    copy.ok(&["song", "keep", "Beta"]);
+    wait_until(&run, "its file again", COMES_IN, || beta.is_file());
+    assert_eq!(asked_about_files(&copy), 0);
+    // Its file under another name: the same song, in its playlist.
+    let renamed = gamma.with_file_name("Gamma, renamed.sppres");
+    std::fs::rename(&gamma, &renamed).expect("renamed outside");
+    another_comes_in(&run, &copy, "Epsilon");
+    retitle(&renamed, "Gamma again", "More words");
+    wait_until(&run, "the renamed song", COMES_IN, || has_song(&copy, "Gamma again"));
+    assert!(!has_song(&copy, "Gamma") && listed().contains("Gamma again"), "{}", listed());
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// The Songs folder away (a disk, a synced folder): everything stays, and nothing is asked, then or
+/// when it is back. So too when a sync takes the files one by one.
+#[test]
+fn songs_stay_when_their_folder_goes_away() {
+    let Some(run) = Run::new("songs_stay_when_their_folder_goes_away") else { return };
+    let names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let files = names.map(|title| put_song(&run, title, &format!("Words of {title}")));
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in names {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    let all_there = |when: &str| {
+        let (have, listed) = (titles(&copy), copy.ok(&["playlist", "Sunday"]).text);
+        for title in names {
+            assert!(
+                have.iter().any(|have| have == title) && listed.contains(title),
+                "{title}, {when}: {have:?} {listed}"
+            );
+        }
+        assert_eq!(asked_about_files(&copy), 0, "{when}: {}", copy.ok(&["notices"]).text);
+    };
+    let (songs, away) = (run.data.join("Songs"), run.data.join("Songs, away"));
+    std::fs::rename(&songs, &away).expect("the folder away");
+    std::thread::sleep(Duration::from_secs(2));
+    all_there("away");
+    std::fs::rename(&away, &songs).expect("the folder back");
+    another_comes_in(&run, &copy, "Seven");
+    all_there("back");
+    let aside = run.file("aside");
+    std::fs::create_dir_all(&aside).expect("a folder");
+    let moved = |file: &PathBuf| aside.join(file.file_name().expect("a name"));
+    for file in &files {
+        std::fs::rename(file, moved(file)).expect("a file away");
+    }
+    another_comes_in(&run, &copy, "Eight");
+    all_there("files away");
+    for file in &files {
+        std::fs::rename(moved(file), file).expect("a file back");
+    }
+    another_comes_in(&run, &copy, "Nine");
+    all_there("files back");
+    copy.quit().assert_clean(&run);
+}
+
+/// A file half written, or one that can't be read, leaves the app's version alone, in the app and in
+/// what it saves; whole again, it comes in.
+#[test]
+fn a_song_file_half_written_waits_until_it_is_whole() {
+    let Some(run) = Run::new("a_song_file_half_written_waits_until_it_is_whole") else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let copy = run.start(&[LOOK_OFTEN]);
+    retitle(&alpha, "Alpha changed", "Words of the whole file");
+    let whole = std::fs::read(&alpha).expect("the whole file");
+    std::fs::write(&alpha, &whole[..whole.len() / 2]).expect("half of it");
+    let new = run.data.join("Songs").join("New.sppres");
+    std::fs::write(&new, "{").expect("a new file begun");
+    wait_for_log(&run, 0, "Alpha.sppres can't be read, and is left as it is", COMES_IN);
+    wait_for_log(&run, 0, "New.sppres can't be read, and is left as it is", COMES_IN);
+    assert!(has_song(&copy, "Alpha") && !has_song(&copy, "New"), "{:?}", titles(&copy));
+    assert_eq!(std::fs::read(&alpha).expect("the file").len(), whole.len() / 2, "nothing written over it");
+    std::fs::write(&alpha, &whole).expect("the rest");
+    put_song(&run, "New", "New words");
+    wait_until(&run, "both whole", COMES_IN, || has_song(&copy, "Alpha changed") && has_song(&copy, "New"));
+    assert!(song_says(&copy, "Alpha changed", "Words of the whole file"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A song on screen, or open in the Edit view, isn't changed under the operator: Reload or Keep mine
+/// is asked, by itself. Others come in meanwhile.
+#[test]
+fn a_song_in_use_is_asked_about_when_its_file_changes() {
+    for editing in [false, true] {
+        let Some(run) = Run::new("a_song_in_use_is_asked_about_when_its_file_changes") else { return };
+        let alpha = put_song(&run, "Alpha", "Alpha words");
+        let copy = run.start(&[LOOK_OFTEN]);
+        if editing {
+            copy.ok(&["select", "Alpha"]);
+            copy.ok(&["menu", "EditView"]);
+            wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+        } else {
+            copy.ok(&["go", "Alpha"]);
+        }
+        retitle(&alpha, "Alpha changed", "New words");
+        wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1);
+        another_comes_in(&run, &copy, "Beta");
+        assert!(
+            has_song(&copy, "Alpha") && !has_song(&copy, "Alpha changed"),
+            "editing {editing}: {:?}",
+            titles(&copy)
+        );
+        if !editing {
+            copy.assert_live("Alpha", 1);
+        }
+        assert_eq!(asked_about_files(&copy), 1, "once");
+        copy.ok(&["song", "reload", "Alpha", "--now"]);
+        assert!(has_song(&copy, "Alpha changed") && asked_about_files(&copy) == 0, "editing {editing}");
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// A change in the app that couldn't be saved stays when the file changes outside: it is asked about.
+#[cfg(unix)]
+#[test]
+fn a_song_with_changes_not_saved_is_asked_about_when_its_file_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(run) = Run::new("a_song_with_changes_not_saved_is_asked_about_when_its_file_changes") else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let beta = put_song(&run, "Beta", "Beta words");
+    let copy = run.start(&[LOOK_OFTEN]);
+    let folder = run.data.join("Songs");
+    let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+    may(0o555);
+    copy.sp(&["slide", "text", "Alpha", "1", "Only in the app"]);
+    retitle(&alpha, "Alpha changed", "New words");
+    retitle(&beta, "Beta changed", "New words");
+    wait_until(&run, "the other song", COMES_IN, || has_song(&copy, "Beta changed"));
+    wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1);
+    may(0o755);
+    assert!(has_song(&copy, "Alpha") && !has_song(&copy, "Alpha changed"), "{:?}", titles(&copy));
+    assert!(song_says(&copy, "Alpha", "Only in the app"));
+    assert!(std::fs::read_to_string(&alpha).expect("its file").contains("Alpha changed"), "not saved over");
+    // (The reply to Quit can end with "Not saved: …", and is then refused.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    assert!(kept_not_saved(&run, "Only in the app"), "{}", run.context());
+}
+
+/// The app's own saves, one after another while the folders are looked at, are never taken for a
+/// change made outside; a change really made outside is.
+#[test]
+fn the_apps_own_saves_are_not_taken_for_changes_outside() {
+    let Some(run) = Run::new("the_apps_own_saves_are_not_taken_for_changes_outside") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LIBRARY_LOOK", "20")]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["go", "River"]);
+    for n in 0..40 {
+        copy.ok(&["slide", "text", "River", "1", &format!("Saved {n} times")]);
+        std::thread::sleep(Duration::from_millis(n * 3));
+    }
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still"]);
+    copy.ok(&["song", "delete", "Lake", "--yes"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!run.log().contains("[outside]"), "{}", run.context());
+    assert_eq!(asked_about_files(&copy), 0);
+    another_comes_in(&run, &copy, "Harbour");
+    assert!(run.log().contains("[outside] added Harbour"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Two changes in a row, each shown; and Undo after one doesn't put the song as it was before it,
+/// in the app or its file.
+#[test]
+fn changes_outside_come_in_one_after_another_and_undo_leaves_them() {
+    let Some(run) = Run::new("changes_outside_come_in_one_after_another_and_undo_leaves_them") else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["slide", "text", "Alpha", "1", "Changed in the app"]);
+    let saved = || std::fs::read_to_string(&alpha).is_ok_and(|text| text.contains("Changed in the app"));
+    wait_until(&run, "the app's change saved", COMES_IN, saved);
+    for title in ["Alpha 1", "Alpha 2"] {
+        retitle(&alpha, title, &format!("Words of {title}"));
+        wait_until(&run, title, COMES_IN, || has_song(&copy, title));
+    }
+    // Two within one look: the last counts.
+    retitle(&alpha, "Alpha 3", "Words of Alpha 3");
+    retitle(&alpha, "Alpha 4", "Words of Alpha 4");
+    wait_until(&run, "the last of two", COMES_IN, || has_song(&copy, "Alpha 4"));
+    copy.sp(&["undo"]);
+    another_comes_in(&run, &copy, "Beta");
+    assert!(has_song(&copy, "Alpha 4") && song_says(&copy, "Alpha 4", "Words of Alpha 4"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+    assert!(std::fs::read_to_string(&alpha).expect("its file").contains("Words of Alpha 4"));
+}
+
+/// A script that changes 500 songs: all of them come in, and the app answers meanwhile.
+#[test]
+fn a_script_that_changes_500_songs_brings_them_all_in() {
+    let Some(run) = Run::new("a_script_that_changes_500_songs_brings_them_all_in") else { return };
+    let files: Vec<PathBuf> = (0..500).map(|n| put_song(&run, &format!("Hymn {n:03}"), "As it was")).collect();
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["go", "Hymn 007"]);
+    let began = Instant::now();
+    for (n, file) in files.iter().enumerate() {
+        retitle(file, &format!("Changed {n:03}"), "By a script");
+    }
+    println!("500 files written in {:?}", began.elapsed());
+    let mut slowest = Duration::ZERO;
+    let mut done = || {
+        let asked = Instant::now();
+        let changed = titles(&copy).iter().filter(|title| title.starts_with("Changed")).count();
+        slowest = slowest.max(asked.elapsed());
+        changed == 499
+    };
+    wait_until(&run, "all but the one on screen", Duration::from_secs(60), &mut done);
+    println!("all in after {:?}; the slowest answer meanwhile {slowest:?}", began.elapsed());
+    copy.assert_live("Hymn 007", 1);
+    assert_eq!(asked_about_files(&copy), 1, "the one on screen is asked about");
+    copy.quit().assert_clean(&run);
+}
+
+/// A theme's file changed or added outside shows by itself; one drawing what is on screen is asked
+/// about.
+#[test]
+fn a_theme_changed_or_added_outside_shows_by_itself() {
+    let Some(run) = Run::new("a_theme_changed_or_added_outside_shows_by_itself") else { return };
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "theme", "River", "Evening"]);
+    let folder = run.data.join("Themes");
+    let find = || {
+        let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        files.into_iter().find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
+    };
+    wait_until(&run, "the theme's file", COMES_IN, || find().is_some());
+    let file = find().expect("the theme's file");
+    let rename = |to: &str| {
+        let mut theme = sp_model::Theme::from_json(&std::fs::read_to_string(&file).expect("it")).expect("a theme");
+        theme.name = to.to_owned();
+        std::fs::write(&file, theme.to_json()).expect("changed outside");
+        theme
+    };
+    let has = |name: &str| copy.ok(&["themes"]).data.to_string().contains(&format!("\"{name}\""));
+    let mut theme = rename("Morning");
+    wait_until(&run, "the changed theme", COMES_IN, || has("Morning"));
+    assert!(!has("Evening"));
+    theme.id = sp_model::Uuid::new_v4();
+    theme.name = "Night".to_owned();
+    std::fs::write(folder.join(format!("{}.sptheme", theme.id)), theme.to_json()).expect("a theme added");
+    wait_until(&run, "the added theme", COMES_IN, || has("Night"));
+    copy.ok(&["go", "River"]);
+    rename("Noon");
+    wait_until(&run, "the question", COMES_IN, || copy.ok(&["notices"]).text.contains("changed outside SoftPresenter"));
+    another_comes_in(&run, &copy, "Beta");
+    assert!(has("Morning") && !has("Noon"), "{}", copy.ok(&["themes"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// Done in Edit Words on a song changed since it was opened there (in its file, by `sp`, or in its
+/// file while on screen, which waits on Reload or Keep mine): the change stays in the song, the words
+/// typed go in a copy, and a notice says so. Unchanged, they go in the song.
+#[test]
+fn done_in_edit_words_keeps_a_change_made_elsewhere_and_the_words_typed() {
+    for how in ["file", "sp", "on screen", "unchanged"] {
+        let Some(run) = Run::new("done_in_edit_words_keeps_a_change_made_elsewhere_and_the_words_typed") else {
+            return;
+        };
+        let alpha = put_song(&run, "Alpha", "Alpha words");
+        let press = run.file("press Done");
+        let press_done = press.to_string_lossy().into_owned();
+        let copy = run.start(&[
+            LOOK_OFTEN,
+            ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+            ("SOFTPRESENTER_WORDS_DONE_WHEN", &press_done),
+        ]);
+        if how == "on screen" {
+            copy.ok(&["go", "Alpha"]);
+        }
+        copy.ok(&["view", "words", "Alpha"]);
+        match how {
+            "sp" => drop(copy.ok(&["slide", "text", "Alpha", "1", "Words from elsewhere"])),
+            "unchanged" => {}
+            _ => {
+                change_outside(&alpha, "Alpha words");
+                another_comes_in(&run, &copy, "Beta");
+            }
+        }
+        std::fs::write(&press, "").expect("Done");
+        wait_until(&run, "Done", COMES_IN, || {
+            copy.status();
+            !press.exists()
+        });
+        let notices = copy.ok(&["notices"]).text;
+        if how == "unchanged" {
+            assert!(song_says(&copy, "Alpha", TYPED) && !has_song(&copy, "Alpha copy"), "{}", run.context());
+            assert!(!notices.contains("changed elsewhere"), "{notices}");
+            copy.quit().assert_clean(&run);
+            continue;
+        }
+        assert!(has_song(&copy, "Alpha copy"), "{how}: {:?}{}", titles(&copy), run.context());
+        assert!(notices.contains("was changed elsewhere. The words you typed are in"), "{how}: {notices}");
+        if how == "on screen" {
+            copy.assert_live("Alpha", 1);
+            assert_eq!(asked_about_files(&copy), 1, "{how}: its question stays: {notices}");
+            copy.ok(&["song", "reload", "Alpha", "--now"]);
+        }
+        assert_words_in_a_copy(&run, &copy, "Alpha", "Words from elsewhere");
+        copy.quit().assert_clean(&run);
+        // Nothing of it is made again at the quit.
+        let copy = run.start(&[]);
+        assert_words_in_a_copy(&run, &copy, "Alpha", "Words from elsewhere");
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// With nothing typed, Done on a song changed since changes nothing: the song is as changed.
+#[test]
+fn done_in_edit_words_with_nothing_typed_leaves_a_change_made_elsewhere() {
+    let name = "done_in_edit_words_with_nothing_typed_leaves_a_change_made_elsewhere";
+    let Some(run) = Run::new(name) else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let press = run.file("press Done");
+    let press_done = press.to_string_lossy().into_owned();
+    let copy = run.start(&[LOOK_OFTEN, ("SOFTPRESENTER_WORDS_DONE_WHEN", &press_done)]);
+    copy.ok(&["view", "words", "Alpha"]);
+    retitle(&alpha, "Alpha changed", "Words from elsewhere");
+    wait_until(&run, "the change", COMES_IN, || has_song(&copy, "Alpha changed"));
+    std::fs::write(&press, "").expect("Done");
+    wait_until(&run, "Done", COMES_IN, || {
+        copy.status();
+        !press.exists()
+    });
+    assert!(song_says(&copy, "Alpha changed", "Words from elsewhere"));
+    assert!(!titles(&copy).iter().any(|title| title.ends_with(" copy")), "{:?}", titles(&copy));
+    assert!(!copy.ok(&["notices"]).text.contains("changed elsewhere"));
+    copy.quit().assert_clean(&run);
+    assert!(std::fs::read_to_string(&alpha).expect("its file").contains("Words from elsewhere"));
 }

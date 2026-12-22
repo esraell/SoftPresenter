@@ -331,6 +331,7 @@
   "notices.theme.other_inside": "В файле темы {name} теперь другая тема.",
   "notices.outside.reloaded": "{name}: перечитано из файла.",
   "notices.outside.kept": "{name}: сохранена версия SoftPresenter.",
+  "notices.words.in_a_copy": "{name}: изменено в другом месте. Набранные вами слова сохранены в {copy}.",
   "notices.reload.the_theme": "тема {name}",
   "notices.pack.no_playlist": "Такого списка нет.",
   "notices.pack.no_songs": "Нет песен для набора.",

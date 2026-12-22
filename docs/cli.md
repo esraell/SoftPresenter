@@ -1723,17 +1723,21 @@ or an agent may change one while the app runs:
   such a song is held, not written: the reply ends with "Not saved: … sp song reload SONG --now
   takes the file's version; sp song keep SONG saves this one." and exits 1. The window asks, with
   Reload and Keep mine, in its notices and under the song's title bar.
-- **A changed file is read again** when a command names the song, or when it is opened, unless
+- **A changed file is read again by itself** within a few seconds, once it has stayed the same
+  for a second and reads properly, and at once when a command names the song or it is opened, unless
   the song is on screen, on the Announcements layer, in the editor, or holding changes not
   saved; then it waits for Reload or Keep mine. `songs` marks it "(changed outside
-  SoftPresenter)".
+  SoftPresenter)". Themes follow the same rule. Song and theme files added to the library's folders
+  come in by themselves too. To change a file safely from a script, write it under another name and
+  rename it into place.
 - `sp song reload` reads every changed song (and themes, when the theme editor is closed), and
   adds song files new in the folder; `sp song reload SONG --now` takes the file's version even
   for a song in use (a change in the app not saved yet is saved first; if the
   file changed outside, SoftPresenter's version goes in the Not saved folder and the reply says
   so); `sp song keep SONG` writes the app's version.
-- A broken file is reported and the app keeps its version; `song keep` writes it back. A deleted
-  file waits; `song keep` saves it again.
+- A broken file changes nothing: the log says why it can't be read, opening the song reports it,
+  and `song keep` writes the app's version back. A song whose file is deleted stays in the library
+  and its playlists while the app runs; `song keep` saves it again.
 - **Nothing is lost on quitting:** a change still held is written to
   `~/Documents/SoftPresenter/Not saved/TITLE DATE TIME.sppres`.
 

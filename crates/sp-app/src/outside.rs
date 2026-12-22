@@ -3,11 +3,13 @@
 //! can tell a file changed since:
 //! - it never saves over such a file; it offers Reload (take the file's version) or Keep mine
 //!   (write the app's version over it);
-//! - a song is read again from its file when it is opened, unless it is on screen, open in the
-//!   editor, or holds changes not yet saved (then Reload is offered instead).
+//! - a changed song or theme comes in by itself within a few seconds, and a song at once when it
+//!   is opened, unless it is on screen, open in an editor, or holds changes not yet saved (then
+//!   Reload is offered instead).
 //!
-//! No folder is watched: a change comes in when the song is opened or reloaded, never in the
-//! middle of a slide that is on screen.
+//! The library's folders are looked at every two seconds on a thread of their own (`look`), and
+//! what it finds is taken in on the window's thread, which reads no file for it
+//! (`outside_changes.rs`).
 //!
 //! The app's own saves are written a moment later, on the library writer's thread (`writer`):
 //! while one of a file is on its way, the file counts as unchanged (what is on disk is about to
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::writer::Guard;
+
+pub mod look;
 
 /// A file's modification time and size.
 pub type Stamp = (SystemTime, u64);
@@ -55,6 +59,8 @@ pub struct Stamps {
     seen: HashMap<PathBuf, Stamp>,
     /// Files with a save of the app's on its way, by the number the writer gave the last one.
     writing: HashMap<PathBuf, u64>,
+    /// Tells the look at the folders each stamp noted.
+    tell: look::Tell,
 }
 
 impl Stamps {
@@ -69,7 +75,19 @@ impl Stamps {
         self.set(path, stamp);
     }
 
+    /// Every stamp noted so far, for the look at the folders, which is told each one noted from
+    /// here on through what `start` gives.
+    pub fn followed_by<T>(
+        &mut self,
+        start: impl FnOnce(HashMap<PathBuf, Stamp>) -> std::io::Result<(look::Tell, T)>,
+    ) -> std::io::Result<T> {
+        let (tell, rest) = start(self.seen.clone())?;
+        self.tell = tell;
+        Ok(rest)
+    }
+
     fn set(&mut self, path: &Path, now: Option<Stamp>) {
+        self.tell.seen(path, now);
         match now {
             Some(now) => self.seen.insert(path.to_path_buf(), now),
             None => self.seen.remove(path),
@@ -101,6 +119,14 @@ impl Stamps {
     /// Doesn't ask the system.
     pub fn found_changed(&self, path: &Path, then: Option<Stamp>, found: Option<Stamp>) -> bool {
         found.is_some() && !self.writing.contains_key(path) && found != then && found != self.last_seen(path)
+    }
+
+    /// Whether a difference the look at the folders found is still one: the app has neither read
+    /// nor written the file since the look was told of it, and isn't writing it. Doesn't ask the
+    /// system.
+    pub fn still_differs(&self, change: &look::Change) -> bool {
+        let last = self.last_seen(&change.path);
+        !self.writing.contains_key(&change.path) && last == change.then && last != change.found
     }
 
     /// Whether a save of the app's is on its way to the file.

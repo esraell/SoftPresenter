@@ -83,6 +83,7 @@ mod on_screen;
 mod one_copy;
 mod output;
 mod outside;
+mod outside_changes;
 mod pack;
 mod pptx;
 mod private_folder;
@@ -1034,6 +1035,9 @@ enum AppEvent {
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
     FindSongs,
+    /// The look at the library's folders found files changed outside the app (see
+    /// `outside_changes`).
+    OutsideFound,
     /// The library's writer wrote everything handed to it, or a file couldn't be written (see
     /// `writer`).
     Saved,
@@ -1085,6 +1089,7 @@ impl AppEvent {
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
             AppEvent::FindSongs => "FindSongs",
+            AppEvent::OutsideFound => "OutsideFound",
             AppEvent::Saved => "Saved",
             AppEvent::UpdateChecked => "UpdateChecked",
             AppEvent::UpdateStepped => "UpdateStepped",
@@ -3977,6 +3982,8 @@ struct App {
     /// How each song and theme file was when the app last read or wrote it, so a file changed
     /// outside the app is never saved over (see `outside`).
     stamps: outside::Stamps,
+    /// What is found changed outside the app and not taken in yet.
+    outside: outside_changes::OutsideChanges,
     /// The thread that writes songs, playlists, libraries and the media bin, so the window never
     /// waits for the disk (see `writer`).
     writer: writer::Writer,
@@ -9681,11 +9688,38 @@ impl App {
         self.unsaved_since = Some(Instant::now());
     }
 
-    /// Rebuilds a song from the words finished in the Reflow editor.
-    fn handle_reflow(&mut self) {
-        let Some((index, text)) = self.running.as_mut().and_then(|r| r.home_state.reflow_done.take()) else { return };
+    /// Done in Edit Words: the words typed go in their song. If the song's words were changed some
+    /// other way since they were opened (in its file, from a phone, by `sp` or an assistant), it
+    /// stays as it is now, and the words typed go in a copy beside it, as at a quit.
+    pub(crate) fn handle_reflow(&mut self) {
+        let Some(words) = self.running.as_mut().and_then(|r| r.home_state.reflow_done.take()) else { return };
+        // A change of the last moments, not found by the look at the folders yet, counts too; and
+        // one that waits on Reload or Keep mine, the song being on screen.
+        self.freshen(words.song, false);
+        let file = self.sources.get(words.song).and_then(|source| source.as_deref()).map(load::song_file_for);
+        let waits = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
+        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
+        if !waits && now.is_none_or(|now| words.fits(&now)) {
+            self.put_words(words.song, &words.typed);
+            return;
+        }
+        let name = self.show.presentations().get(words.song).map(|song| crate::i18n::quoted(&song.title));
+        let Some((name, copy)) = name.zip(self.keep_words_in_a_copy(&words)) else { return };
+        self.save_unsaved();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.info(crate::i18n::tf(
+                "notices.words.in_a_copy",
+                "{name} was changed elsewhere. The words you typed are in {copy}.",
+                &[("name", &name), ("copy", &crate::i18n::quoted(&copy))],
+            ));
+            running.home_window.request_redraw();
+        }
+    }
+
+    /// Rebuilds a song from words typed in Edit Words.
+    fn put_words(&mut self, index: usize, text: &str) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
-        let mut rebuilt = song.reflowed(&text);
+        let mut rebuilt = song.reflowed(text);
         // Words edited as text: the chorus is sung after each verse (`chorus_after.rs`).
         rebuilt.follow_parts_as_text(&home::chorus_after_name());
         if rebuilt == *song {
@@ -9715,10 +9749,7 @@ impl App {
         if now.as_deref().is_some_and(|now| !words.fits(now)) {
             return Some(words);
         }
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.reflow_done = Some((words.song, words.typed));
-        }
-        self.handle_reflow();
+        self.put_words(words.song, &words.typed);
         None
     }
 
@@ -9726,16 +9757,21 @@ impl App {
     /// named as Duplicate names it; the song stays as it is. No copy is made of words that are
     /// the song's own now, nor of those Edit Words opened with (with blank lines typed, say). The
     /// copy is the operator's: a song from TimelyChurch or the catalog has one with no mark of
-    /// where it came from, so no update or song use takes it for theirs.
-    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) {
-        let Some(song) = self.show.presentations().get(words.song) else { return };
+    /// where it came from, so no update or song use takes it for theirs. What is open and picked
+    /// out in the window stays so. Returns the copy's title, when one was made.
+    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) -> Option<String> {
+        let song = self.show.presentations().get(words.song)?;
         let made = |words: &str| sp_model::to_song_text(&song.reflowed(words));
         let typed = made(&words.typed);
         if typed == sp_model::to_song_text(song) || words.from.as_deref().is_some_and(|from| made(from) == typed) {
-            return;
+            return None;
         }
-        let state = self.running.as_mut().map(|running| &mut running.home_state);
-        let Some((at, _)) = duplicate_song(&mut self.show, state, words.song, None) else { return };
+        let mut state = self.running.as_mut().map(|running| &mut running.home_state);
+        let picked = state.as_ref().map(|state| (state.picked_songs.clone(), state.song_anchor, state.picking));
+        let (at, _) = duplicate_song(&mut self.show, state.as_deref_mut(), words.song, None)?;
+        if let (Some(state), Some(picked)) = (state, picked) {
+            (state.picked_songs, state.song_anchor, state.picking) = picked;
+        }
         let copy = &self.show.presentations()[at];
         let mut typed = copy.reflowed(&words.typed);
         typed.follow_parts_as_text(&home::chorus_after_name());
@@ -9747,10 +9783,11 @@ impl App {
         applog::event(
             "words",
             &format!(
-                "words typed in Edit Words and never finished are in the song {title}, a copy: \
-                 their song's own words were changed since"
+                "words typed in Edit Words are in the song {title}, a copy: their song's own words \
+                 were changed since"
             ),
         );
+        Some(title)
     }
 
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
@@ -10627,14 +10664,8 @@ impl App {
                 &[("title", &title), ("why", &why)],
             )
         })?;
-        // One kept as the church's own when its free songbook was removed stays so: its file, not
-        // written then as it had changed, still marks it as the songbook's. (Before the two are
-        // compared: the mark alone is no change to keep.)
-        let own = free_songbooks::songbook_of(&song).is_some()
-            && self.show.presentations().get(index).is_some_and(|have| have.catalog.is_none());
-        if own {
-            song.catalog = None;
-        }
+        // (Before the two are compared: the mark alone is no change to keep.)
+        let own = self.keep_as_the_churchs_own(index, &mut song);
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -10661,9 +10692,21 @@ impl App {
         Ok((title, kept))
     }
 
+    /// A song kept as the church's own when its free songbook was removed stays so when it is read
+    /// again: its file, not written then as it had changed, still marks it as the songbook's. True
+    /// when `song`, as read, had the mark, which is taken off.
+    pub(crate) fn keep_as_the_churchs_own(&self, index: usize, song: &mut sp_model::Presentation) -> bool {
+        let own = free_songbooks::songbook_of(song).is_some()
+            && self.show.presentations().get(index).is_some_and(|have| have.catalog.is_none());
+        if own {
+            song.catalog = None;
+        }
+        own
+    }
+
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
     /// goes, as does its undo history, and the editor on it starts again from this version.
-    /// Returns its title.
+    /// Slides of it picked out are let go: they may be others now. Returns its title.
     fn take_version(&mut self, index: usize, song: Arc<sp_model::Presentation>, file: PathBuf) -> String {
         let key = song_ids::key_for(Some(&file), song.id, &song.title);
         let title = song.title.clone();
@@ -10679,6 +10722,11 @@ impl App {
                 *have = key;
             }
             state.notices.settle(outside::Waiting::Song(index));
+            state.picked_slides.retain(|at| at.presentation != index);
+            state.picked.take_if(|picked| picked.at.presentation == index);
+            if let Some(song) = self.show.presentations().get(index) {
+                state.words_follow(index, || sp_model::to_song_text(song));
+            }
             // The editor on the song starts again from the file's version.
             let open = state.editing.as_ref().map(|draft| draft.at).filter(|at| at.presentation == index);
             if let Some(open) = open {
@@ -10759,15 +10807,28 @@ impl App {
                 &[("name", &theme_store::shown_theme_name(theme))],
             ));
         }
+        let now = outside::stamp(&file);
+        Ok(self.take_theme(index, read, &file, now))
+    }
+
+    /// Puts a theme as its file (`file`, now `found`) has it in place of the app's. Returns its
+    /// name.
+    fn take_theme(
+        &mut self,
+        index: usize,
+        read: sp_model::Theme,
+        file: &std::path::Path,
+        found: Option<outside::Stamp>,
+    ) -> String {
         let name = theme_store::shown_theme_name(&read).into_owned();
         self.themes[index] = read;
-        self.stamps.note(&file);
+        self.stamps.note_as(file, found);
         self.held_themes.retain(|at| *at != index);
         self.themes_unsaved.retain(|at| *at != index);
         self.stop_waiting(outside::Waiting::Theme(index));
         self.themes_changed();
         self.refresh_output();
-        Ok(name)
+        name
     }
 
     /// Writes the app's version of a theme over its file, which changed outside the app (by way
@@ -10990,27 +11051,14 @@ impl App {
         new_files.sort();
         for path in new_files {
             let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&path));
-            let Some(mut song) = loaded.pop().map(|loaded| loaded.song) else {
+            let Some(song) = loaded.pop().map(|loaded| loaded.song) else {
                 let shown = path.display().to_string();
                 done.problems.extend(problems.into_iter().map(|problem| problem.replace(&shown, &file_name(&path))));
                 continue;
             };
-            // A copy of a song already here gets an id of its own, written back to its file.
-            let copy = self.show.presentations().iter().any(|have| have.id == song.id);
-            if copy {
-                song.id = Uuid::new_v4();
-            }
-            self.stamps.note(&path);
-            let key = song_ids::key_for(Some(&path), song.id, &song.title);
             done.added.push(song.title.clone());
-            let index = self.show.add_presentation(Arc::new(song));
-            self.sources.push(Some(path.clone()));
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.song_keys.push(key);
-            }
-            if copy {
-                self.write_song(index, path, false, None);
-            }
+            let now = outside::stamp(&path);
+            self.add_song_file(path, song, now);
         }
         // Themes, with the Theme editor closed.
         if self.running.as_ref().is_some_and(|r| r.home_state.theme_edit.is_none()) {
@@ -16942,7 +16990,9 @@ impl App {
         // Then the songs made as copies for words that can't go in their own, and the libraries
         // that name them: the computer may be shutting down, and everything else comes first.
         if !for_copies.is_empty() {
-            for_copies.iter().for_each(|words| self.keep_words_in_a_copy(words));
+            for words in &for_copies {
+                self.keep_words_in_a_copy(words);
+            }
             self.save_unsaved();
             self.hand_over_lists(true);
         }
@@ -17583,6 +17633,8 @@ impl ApplicationHandler<AppEvent> for App {
                 self.tick_find_songs();
                 return;
             }
+            // Taken in by `tick_outside`, as the loop waits.
+            AppEvent::OutsideFound => return,
             AppEvent::Saved => {
                 self.finish_saves();
                 return;
@@ -18425,6 +18477,8 @@ impl ApplicationHandler<AppEvent> for App {
         let keep_awake_at = self.tick_keep_awake();
         // The media bin's missing files, looked for now and then until they are back.
         let missing_at = self.tick_missing_media();
+        // Songs and themes changed outside the app, as they are found.
+        let outside_at = self.tick_outside();
         // A Theme Editor left with the window not being drawn (minimised, covered), where the
         // drawing that would close it never comes: closed here, and its theme saved.
         if self.running.as_ref().is_some_and(|running| running.home_state.theme_editor_is_left()) {
@@ -18507,6 +18561,7 @@ impl ApplicationHandler<AppEvent> for App {
             (end_session_at, "a testing aid's log-off"),
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
+            (outside_at, "changes made outside"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
         let now = Instant::now();
@@ -19404,6 +19459,7 @@ fn main() -> ExitCode {
         announcing: None,
         announcement_not_started: None,
         stamps,
+        outside: outside_changes::OutsideChanges::default(),
         writer: {
             let proxy = event_loop.create_proxy();
             writer::Writer::start(move || {
@@ -19491,6 +19547,7 @@ fn main() -> ExitCode {
     stall::watch();
     app.wake_for_updates();
     app.start_updates();
+    app.start_outside_look();
     if let Err(e) = event_loop.run_app(&mut app) {
         let said = format!("The window system stopped: {e}");
         if app.opened {

@@ -87,8 +87,9 @@ resolves, the leftover "New Song" item shows as missing, and a second start chan
   including song files added to the folder while the app runs. The same rule for a song on screen
   or in the editor applies.
 - Themes follow the same rule (never saved over; re-read with `sp song reload all`).
-- No live folder watching: a change appears when the song is opened or reloaded, never in the
-  middle of a slide that is on screen.
+- Changes come in by themselves since December 2026 (first they came in only when the song was
+  opened or reloaded): the folders are looked at every two seconds, and a change is never taken in
+  the middle of a slide that is on screen (`outside/look.rs`, `outside_changes.rs`).
 
 ## 4. Song packs (`.sppack`)
 

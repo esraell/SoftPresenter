@@ -906,6 +906,12 @@ pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
     read_song(path, false).map(|loaded| loaded.song).map_err(|why| why.words())
 }
 
+/// Reads a song file on a thread, for the look at the library's folders (`outside::look`). With
+/// why it couldn't be read: whether the system didn't give the file, and the reason, for the log.
+pub fn read_song_on_a_thread(path: &Path) -> Result<Presentation, (bool, String)> {
+    read_song(path, false).map(|loaded| loaded.song).map_err(|why| (matches!(why, NotRead::System(_)), why.words()))
+}
+
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
 /// library's readers says nothing, and the calling thread says it in its language.
 pub(crate) enum NotRead {

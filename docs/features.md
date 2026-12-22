@@ -139,15 +139,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   cursor is), and one cut short with … or set on two lines shows whole on one line while it is
   typed. A box in Edit without a name of its own is listed by its first line of words and is
   renamed from its own name. Return or a click elsewhere keeps it; Escape puts the old name back.
-- **Songs changed outside the app** (in a text editor, by a script or an agent) come in when the
-  song is next opened: chosen in the list or a playlist, opened in the editor, or named in an
-  `sp` command. The app never saves over a song or theme file changed since it read it: it asks,
+- **Songs and themes changed outside the app** (in a text editor, by a script or an agent, by a
+  synced folder) come in by themselves within a few seconds, and so do song and theme files added
+  to the library's folders; a song also comes in at once when it is opened or named in an `sp`
+  command. The folders are looked at every two seconds on a thread of their own (`outside/look.rs`),
+  less often on a slow disk, and a file is taken once it has stayed the same for a second and reads
+  properly; one that can't be read changes nothing. A song whose file is deleted stays in the
+  library and in every playlist until SoftPresenter starts again: a few gone are asked about (Keep
+  mine writes the file again), and when more go at once, or the whole folder does, a disk or synced
+  folder is taken to be away and nothing is asked. A song file renamed is still the same song. The app never saves over a song or theme file changed since it read it: it asks,
   with **Reload** (the file's version) or **Keep mine** (SoftPresenter's written over it), as a
   question in the notices (the NOTICES key's lamp turns amber, with "?"; the list never opens by
   itself), and for a song also in an amber-tinted strip under its title bar in the Service view:
   "This song was changed outside SoftPresenter. Read it again from its file, or keep
   SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
-  never swapped unasked; the question offers it instead. Answered in either place, it goes,
+  never swapped unasked, nor is a theme drawing one of those; the question offers it instead. Answered in either place, it goes,
   and the answer is noted in the list. File › Reload Songs from Their Files (`sp song reload`) reads
   every changed song and theme again and adds song files put in the Songs folder (a copy of one
   already there gets an id of its own). `sp song reload SONG [--now]` and `sp song keep SONG` do
@@ -2574,8 +2580,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Escape, closes it without keeping what was typed, and clears nothing on the screens. Done
   with nothing typed changes nothing. Words left there without Done, as another song opened,
   come back when the song's Edit Words opens again. At quit, words typed there and not finished
-  are put in the song; if its words were changed some other way since,
-  they go in a copy beside it ("Song copy") and the song keeps its own.
+  are put in the song. If its words were changed some other way since they were opened (in its
+  file, from a phone, by `sp` or an assistant), Done and a quit both put the words typed in a copy
+  beside it ("Song copy") and the song keeps its own; after Done a notice says so.
 - **Cmd+N** makes a new song. HTML character references such as `&#39;` become ordinary
   characters in a new song's title and words, in imported text lyrics, and when pasted into
   a slide's text or Edit Words. Existing library songs are repaired when the app starts.

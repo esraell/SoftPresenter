@@ -602,7 +602,7 @@ pub struct HomeState {
     /// The song's words Edit Words opened with, while it is open (`None` when not known).
     pub reflow_from: Option<String>,
     /// Words finished in the Reflow editor, for the app to rebuild the song from.
-    pub reflow_done: Option<(usize, String)>,
+    pub reflow_done: Option<WordsLeft>,
     /// Words typed in Edit Words and left there, neither Done nor Cancel, as something else
     /// opened in its place: not put in their songs, but shown again when a song's Edit Words
     /// opens again, and kept at quit as Done keeps them (`HomeState::leave_words`).
@@ -3285,10 +3285,20 @@ impl HomeState {
         (from.as_deref() != Some(typed.as_str())).then_some(WordsLeft { song, typed, from })
     }
 
-    /// Done in Edit Words: the words typed go in the song (`App::handle_reflow`); with nothing
-    /// typed, nothing does.
-    fn finish_words(&mut self) {
-        self.reflow_done = self.close_words().map(|words| (words.song, words.typed));
+    /// Done in Edit Words: the words typed go in the song, or in a copy of it when its own were
+    /// changed since (`App::handle_reflow`); with nothing typed, nothing does.
+    pub(crate) fn finish_words(&mut self) {
+        self.reflow_done = self.close_words();
+    }
+
+    /// A song's words are now `words`, from its file: with nothing typed, Edit Words open on it
+    /// shows them, so what is typed next is typed over them.
+    pub fn words_follow(&mut self, song: usize, words: impl FnOnce() -> String) {
+        let Some((open, shown)) = self.reflow.as_mut() else { return };
+        if *open == song && self.reflow_from.as_ref() == Some(shown) {
+            *shown = words();
+            self.reflow_from = Some(shown.clone());
+        }
     }
 
     /// Whether an outside source's update (the catalog's, TimelyChurch's) leaves this song for
@@ -23883,7 +23893,8 @@ mod tests {
         let typed_over = [left(Some("its saved words"))];
         assert_eq!(state.words_to_keep(), typed_over, "typed, left and opened again");
         // Done puts words typed in the song, and with nothing typed nothing.
-        for (open, done) in [(typed(), typed()), (Some((1, "its saved words".to_owned())), None)] {
+        let from = left(Some("its saved words"));
+        for (open, done) in [(typed(), Some(from)), (Some((1, "its saved words".to_owned())), None)] {
             state.open_words(1, || "its saved words".to_owned());
             state.reflow = open;
             state.finish_words();
@@ -23925,6 +23936,16 @@ mod tests {
         state.open_words(1, || "its words changed since".to_owned());
         assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
         assert!(state.words_left.is_empty());
+        // Its file changed while it is open: shown, unless something is typed.
+        state.words_follow(2, || "another song's".to_owned());
+        assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
+        state.words_follow(1, || "its file's words".to_owned());
+        assert_eq!(state.reflow, Some((1, "its file's words".to_owned())));
+        assert!(!state.words_wait(1), "still nothing typed");
+        state.reflow = typed();
+        state.words_follow(1, || "its file's words again".to_owned());
+        assert_eq!(state.reflow, typed());
+        assert_eq!(state.words_to_keep(), [left(Some("its file's words"))]);
         // An update from outside leaves a song for later while its words are open or left there,
         // and no longer: not once they are cancelled, or left with nothing typed.
         let mut state = HomeState::default();
