@@ -15,6 +15,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 ### Fixed
 
 - **Words typed in Edit Words.** If you close SoftPresenter with words typed in Edit Words, and the song was changed some other way meanwhile, the song keeps that change and your words go in a copy beside it: "Amazing Grace copy" beside "Amazing Grace". Before, one of the two was lost. Done with nothing typed changes nothing.
+- **A Bible passage shown from a phone.** Showing a passage from a phone, a button, an assistant or `sp` no longer changes the view, the playlist, the passage on the Bible page, what is typed there or an open editor at the computer. Next and Previous go through the passage verse by verse.
 - **Missing pictures and videos in a playlist.** Next goes past one that is missing while words are on screen. With no words on screen, or at the end of the song with Continuous off, it says why it can't be shown and leaves the screens as they are. Before, Next could stay stuck on it or put up something else, and `sp` and the phone page answered as if it were showing.
 - **Deleted songs come off the Announcements layer.** Deleting a song that plays there now stops it, and the question before says so. It used to keep going round.
 - **Undoing an import into All Presentations.** The imported songs come off the screens, and Next no longer brings them back. A song with words typed in Edit Words stays, and SoftPresenter says so.
