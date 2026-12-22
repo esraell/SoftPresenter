@@ -278,12 +278,13 @@ pub fn write_saved(folder: &Path, saved: &Saved) -> std::io::Result<()> {
 
 /// Off written over the old settings, in the room they have: without its line breaks it is shorter,
 /// and spaces make up the rest, which every version reads. (A version before this one reads an
-/// empty file as no choice made.)
+/// empty file as no choice made.) It begins as the old ones do, so that wherever the writing stops, what
+/// is there says off or can't be read, and never that no choice was made.
 fn off_in_place(path: &Path, saved: &Saved) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
     let room = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
-    let mut text = serde_json::to_string(saved)?;
+    let mut text = serde_json::to_string(saved)?.replacen('{', "{\n  ", 1);
     if text.len() > room || room > 4096 {
         return Err(std::io::Error::other("the old settings are of another length"));
     }

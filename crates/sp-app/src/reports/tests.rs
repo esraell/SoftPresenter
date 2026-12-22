@@ -986,18 +986,22 @@ fn off_is_written_over_the_old_settings_where_no_new_file_fits() {
     let root = folder("over");
     let (path, part) = (root.join("settings.json"), root.join("settings.json.part"));
     let on = Saved { enabled: Some(true), seen: true, install_id: random_hex() };
-    write_saved(&root, &on).unwrap();
-    let old = std::fs::read(&path).unwrap();
-    std::fs::create_dir(&part).unwrap();
     let off = Saved { enabled: Some(false), ..on.clone() };
-    write_saved(&root, &off).unwrap();
-    let new = std::fs::read(&path).unwrap();
-    assert_eq!(new.len(), old.len());
-    assert_eq!(serde_json::from_slice::<Saved>(&new).unwrap(), off, "plain JSON, as 1.0.0 reads it");
-    for at in 0..=new.len() {
-        std::fs::write(&path, [&new[..at], &old[at..]].concat()).unwrap();
-        let same = std::fs::read(&path).unwrap() == old;
-        assert!(same || read_saved(&root).enabled == Some(false), "stopped after {at} bytes");
+    // Over On, and over no choice made.
+    for before in [on.clone(), Saved { enabled: None, ..on.clone() }] {
+        let _ = std::fs::remove_dir(&part);
+        write_saved(&root, &before).unwrap();
+        let old = std::fs::read(&path).unwrap();
+        std::fs::create_dir(&part).unwrap();
+        write_saved(&root, &off).unwrap();
+        let new = std::fs::read(&path).unwrap();
+        assert_eq!(new.len(), old.len());
+        assert_eq!(serde_json::from_slice::<Saved>(&new).unwrap(), off, "plain JSON, as 1.0.0 reads it");
+        for at in 0..=new.len() {
+            std::fs::write(&path, [&new[..at], &old[at..]].concat()).unwrap();
+            let same = std::fs::read(&path).unwrap() == old;
+            assert!(same || read_saved(&root).enabled == Some(false), "stopped after {at} bytes");
+        }
     }
     // On isn't written that way: it says that it couldn't be kept.
     assert!(write_saved(&root, &on).is_err());
