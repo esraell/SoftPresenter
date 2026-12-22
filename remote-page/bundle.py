@@ -49,7 +49,7 @@ def app_js(sample):
         if name == 'data.js':
             text += BIBLE + CATALOG
     if sample:
-        text += '\n' + read(SAMPLE / 'remote-fixture.js')
+        text += '\n' + read(SAMPLE / 'remote-fixture.js') + '\n' + read(SAMPLE / 'answers.js')
     return text
 
 

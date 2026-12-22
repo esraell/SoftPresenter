@@ -3290,7 +3290,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
-   body.ph2 is on unless ?phone=old. Clear All, Prev and Next keep their place in every one of the four. */
+   body.ph2 is on unless ?phone=old. Prev and Next keep their place in every one of the four; Clear All is first on the Screen tab. */
 .ph-nav { display: none; }
 @media (max-width: 720px) {
   body.ph2 .mobilebar { grid-template-rows: 50px 58px; row-gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -3312,7 +3312,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="live"] .main { grid-template-rows: minmax(0, 1fr); }
   body.ph2[data-ph="live"] .right { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
   body.ph2[data-ph="live"] .layers { display: grid !important; grid-template-columns: repeat(3, 1fr); padding: 12px 0 0; }
-  body.ph2[data-ph="live"] .layers .clearall { display: none; }      /* Clear All is in the bar under it */
+  body.ph2[data-ph="live"] .layers .clearall { grid-column: 1 / -1; order: -1; height: 52px; }      /* Clear All is here, first, not in the bar under it */
   body.ph2[data-ph="live"] .tabs { display: flex !important; }
   body.ph2[data-ph="live"] .tabbody { display: flex !important; overflow: visible; padding-left: 0; padding-right: 0; }
   /* what is on screen: one slim line, a small picture and what it is. A tap on the picture makes it wide, another makes it small again.
@@ -3601,6 +3601,23 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-live .ph-cap { margin: 6px 4px 0; }
   body.ph2 .ph-live .ph-layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
   body.ph2 .ph-live .ph-layers .layer { min-height: 52px; width: auto; }
+  /* Clear All waits on the Screen tab, first, as wide as the column: in the bar under the tabs it sat between Prev and Next,
+     where a thumb in a hurry could hit it and empty the screens in the middle of a song. Prev and Next take the bar's width. */
+  body.ph2 .mobilebar { grid-template-columns: 1fr 1fr; }
+  body.ph2 .ph-live .ph-live-rest { display: contents; }
+  body.ph2 .ph-live .ph-clearall { width: 100%; height: 52px; margin: 0 0 6px; white-space: normal; line-height: 1.1; }
+  body.ph2 .ph-live .ph-clearall[hidden] { display: none; }
+  /* A long name (Ankündigungen, Оголошення, Diapositiva, Повідомлення) goes onto a second line, hyphenated where the browser
+     knows the language, instead of being cut off or running into the key beside it; a short name stays on one line, as before.
+     A row’s Clear key and arrow are a little narrower, so a name like Nachrichten keeps to one line. A tab whose name is long
+     (German Fernbedienung) takes the room it needs and the others share the rest; when all fit, the three are as wide. */
+  body.ph2 .ph-live .ph-layers .layer { height: auto; }
+  body.ph2 .ph-live .ph-layers .layer .nm { min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.15; letter-spacing: .02em; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: anywhere; }
+  body.ph2 .ph-row .ph-open .nm { min-width: 0; padding: 6px 0; line-height: 1.15; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: anywhere; }
+  body.ph2 .ph-row .ph-open { padding-right: 8px; }
+  body.ph2 .ph-row .ph-clr { padding: 0 12px; }
+  body.ph2 .ph-row .ph-go { width: 36px; }      /* the whole row opens the same part, so its arrow needs no width of its own */
+  body.ph2 .ph-nav button { padding: 0 8px; white-space: nowrap; }
   body.ph2 .ph-row .led { background: var(--dim); opacity: .35; box-shadow: none; }
   body.ph2 .ph-row.on .led { opacity: 1; }
 }
@@ -3730,7 +3747,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-three:is([data-ph="slides"], [data-ph="media"]):not(:has(.findwrap:focus-within)):not(:has(#pgFoot > .vd-handle.open)) .ph-back.ph-back-svc { display: block; }
 }
 @media (max-width: 720px) {
-  body.ph2.ph-three .ph-nav { grid-template-columns: repeat(3, 1fr); }
+  body.ph2.ph-three .ph-nav { grid-template-columns: repeat(3, minmax(max-content, 1fr)); }
 }
 @media (max-width: 720px) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
 
@@ -4012,7 +4029,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2.role-room .ph-roomkey i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
   body.ph2.role-room .ph-svc, body.ph2.role-room .ph-view .ph-edkey, body.ph2.role-room [data-a="phBAdd"], body.ph2.role-room #left .sh-panel .sect-h .iconbtn,
   body.ph2.role-room #left .sh-src.lib:not(:has([data-a="src:lib,all"])), body.ph2.role-room #left .sh-src.cat, body.ph2.role-room #left .sect-h:has(+ .sh-src.cat) { display: none !important; }
-  body.ph2.role-room .ph-nav { grid-template-columns: repeat(3, 1fr); }
+  body.ph2.role-room .ph-nav { grid-template-columns: repeat(3, minmax(max-content, 1fr)); }
   body.ph2.role-room:not([data-room=""]) .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(156px + env(safe-area-inset-bottom)); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
   body.ph2.role-room .ph-roomband b { font: 700 16px/1.25 var(--font); } body.ph2.role-room .ph-roomband span { font: 400 14px/1.4 var(--font); color: #e8cf9c; }
   /* without the room the keys do nothing, and look it; the page can still be read */

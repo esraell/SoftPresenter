@@ -2246,7 +2246,7 @@ function renderRight() {
     else put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
       html`<button class="clearall ${on || state.stageMsg ? '' : 'idle'}" data-a="clear:all">Clear All</button>`); }
   put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
-  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button>${document.body.classList.contains('ph2') ? '' : html`<button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button>`}<button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
 
   if (typeof phLiveDraw === 'function') phLiveDraw();
   if (typeof phRemoteDraw === 'function') requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } });
@@ -6268,6 +6268,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Ton wieder ein",
    "Run this macro now": "Dieses Makro jetzt ausführen",
    "On stage": "Auf der Bühne",
+   "Switch the audience screens off?": "Bildschirme im Saal ausschalten?",
+   "Switch the stage screens off?": "Bildschirme auf der Bühne ausschalten?",
+   "The congregation sees nothing on them until they are switched on again.": "Die Gemeinde sieht darauf nichts, bis sie wieder eingeschaltet werden.",
+   "The people on the stage see nothing on them until they are switched on again.": "Die Leute auf der Bühne sehen darauf nichts, bis sie wieder eingeschaltet werden.",
+   "Switch Off": "Ausschalten",
+   "Look Up": "Suchen",
+   "Looked up": "Zuletzt gesucht",
+   "Look it up": "Nachschlagen",
+   "A book, chapter and verse": "Buch, Kapitel und Vers",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Gib Buch, Kapitel und Vers in einer der Sprachen der App ein, etwa Johannes 3,16 oder John 3:16. Die Verse erscheinen in den am Computer gewählten Übersetzungen.",
+   "Tap to show it": "Zum Zeigen tippen",
+   "In the Service": "Im Ablauf",
+   "Open it in Service": "Im Ablauf öffnen",
+   "Next item": "Nächster Eintrag",
+   "Looking…": "Suche …",
+   "Previous Track": "Vorheriger Track",
+   "Next Track": "Nächster Track",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6286,9 +6303,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "Zu „{1}“ wurde nichts gefunden. Gib Buch, Kapitel und Vers ein.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, dann 1 bis 9 für das, was darin ist)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Einträge: {1} · zum Abspielen klicken",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Einträge: {1} · zum Abspielen tippen",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -6996,6 +7028,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Volver a activar el sonido",
    "Run this macro now": "Ejecutar esta macro ahora",
    "On stage": "En el escenario",
+   "Switch the audience screens off?": "¿Apagar las pantallas del público?",
+   "Switch the stage screens off?": "¿Apagar las pantallas del escenario?",
+   "The congregation sees nothing on them until they are switched on again.": "La congregación no verá nada en ellas hasta que se vuelvan a encender.",
+   "The people on the stage see nothing on them until they are switched on again.": "Los que están en el escenario no verán nada en ellas hasta que se vuelvan a encender.",
+   "Switch Off": "Apagar",
+   "Look Up": "Buscar",
+   "Looked up": "Buscados",
+   "Look it up": "Buscarlo",
+   "A book, chapter and verse": "Un libro, un capítulo y un versículo",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Escribe un libro, un capítulo y un versículo en cualquiera de los idiomas del programa, como Juan 3:16 o John 3:16. Los versículos salen en las traducciones elegidas en el ordenador.",
+   "Tap to show it": "Toca para mostrarlo",
+   "In the Service": "En el culto",
+   "Open it in Service": "Abrir en Culto",
+   "Next item": "Siguiente elemento",
+   "Looking…": "Buscando…",
+   "Previous Track": "Pista anterior",
+   "Next Track": "Pista siguiente",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7014,9 +7063,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "No se encontró nada para “{1}”. Escribe un libro, un capítulo y un versículo.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, luego del 1 al 9 para lo que contiene)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Elementos: {1} · haz clic para reproducirlos en bucle",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Elementos: {1} · toca para reproducirlos en bucle",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -7724,6 +7788,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Включить звук",
    "Run this macro now": "Запустить этот макрос сейчас",
    "On stage": "На сцене",
+   "Switch the audience screens off?": "Выключить экраны для зала?",
+   "Switch the stage screens off?": "Выключить экраны для сцены?",
+   "The congregation sees nothing on them until they are switched on again.": "Церковь ничего на них не увидит, пока их снова не включат.",
+   "The people on the stage see nothing on them until they are switched on again.": "Те, кто на сцене, ничего на них не увидят, пока их снова не включат.",
+   "Switch Off": "Выключить",
+   "Look Up": "Найти",
+   "Looked up": "Вы искали",
+   "Look it up": "Найти",
+   "A book, chapter and verse": "Книга, глава и стих",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введите книгу, главу и стих на любом из языков программы, например Иоанна 3:16 или John 3:16. Стихи показываются в переводах, выбранных на компьютере.",
+   "Tap to show it": "Нажмите, чтобы показать",
+   "In the Service": "В служении",
+   "Open it in Service": "Открыть в Служении",
+   "Next item": "Следующий пункт",
+   "Looking…": "Поиск…",
+   "Previous Track": "Предыдущий трек",
+   "Next Track": "Следующий трек",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7742,9 +7823,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "По запросу «{1}» ничего не найдено. Введите книгу, главу и стих.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, затем 1 … 9 внутри вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -8452,6 +8548,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Увімкнути звук",
    "Run this macro now": "Запустити цей макрос зараз",
    "On stage": "На сцені",
+   "Switch the audience screens off?": "Вимкнути екрани для залу?",
+   "Switch the stage screens off?": "Вимкнути екрани для сцени?",
+   "The congregation sees nothing on them until they are switched on again.": "Церква нічого на них не бачитиме, доки їх знову не ввімкнуть.",
+   "The people on the stage see nothing on them until they are switched on again.": "Ті, хто на сцені, нічого на них не бачитимуть, доки їх знову не ввімкнуть.",
+   "Switch Off": "Вимкнути",
+   "Look Up": "Знайти",
+   "Looked up": "Ви шукали",
+   "Look it up": "Знайти",
+   "A book, chapter and verse": "Книга, розділ і вірш",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введіть книгу, розділ і вірш будь-якою з мов програми, як-от Івана 3:16 чи John 3:16. Вірші показуються в перекладах, вибраних на компʼютері.",
+   "Tap to show it": "Торкніться, щоб показати",
+   "In the Service": "У служінні",
+   "Open it in Service": "Відкрити в Служінні",
+   "Next item": "Наступний пункт",
+   "Looking…": "Пошук…",
+   "Previous Track": "Попередній трек",
+   "Next Track": "Наступний трек",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8470,9 +8583,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "За запитом «{1}» нічого не знайдено. Введіть книгу, розділ і вірш.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, потім 1 … 9 усередині вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктів: {1} · клацніть, щоб відтворювати по колу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктів: {1} · торкніться, щоб відтворювати по колу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -9299,6 +9427,7 @@ class FixtureSocket extends EventTarget {
     if (a[0] === 'menu') return reply(es && F.refusedSpanish ? F.refusedSpanish : F.replies.refused);
     if (a[0] === 'settings' && /^language=/.test(String(a[2] || ''))) return reply(F.refusedLanguageFromPage || { ok: false, text: 'The app’s language is chosen at the computer.' });
     if (first && a[0] === 'playlist' && a[1] === 'open' && a[2] === 'Service') return reply(first.refusedOpenServiceSpanish || { ok: false, text: 'No playlist called “Service”.' });
+    const more = F.answers && (F.answers[a.join(' ')] || F.answers[a.slice(0, 2).join(' ')]); if (more) return reply(more);      // sample/answers.js
     if (a[0] === 'slides' && a[1] === 'item') return reply(a[2] === '2' ? F.replies.slidesItem2 : { ok: true, text: '', data: [] });
     if (a[0] === 'slides' && a[1] === ((F.replies.songs.data || []).find(x => x.title === 'Harbour Lights') || {}).id) return reply(F.replies.slidesItem2);      // Harbour Lights, by its id
     if (a[0] === 'playlist' && a.length === 1) return reply(F.replies.playlist);
@@ -9353,7 +9482,7 @@ document.addEventListener('change', e => {
   try { if (C[name]) C[name](el.type === 'checkbox' ? el.checked : el.value, args, el); } finally { fromField = false; }
 });
 A.nav = () => document.body.classList.toggle('nav-open');
-// PROPOSED, 15 December: the phone has four places, named in a row over Prev, Clear All and Next (?phone=old is the phone as it was:
+// PROPOSED, 15 December: the phone has four places, named in a row over Prev and Next, with Clear All first on the Screen tab (?phone=old is the phone as it was:
 // what is on screen, the slides and the three keys, with the playlist in a drawer).
 // PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
@@ -9598,12 +9727,16 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
+  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
+  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
+    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
   document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
-  put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,

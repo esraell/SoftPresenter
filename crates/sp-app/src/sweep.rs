@@ -40,6 +40,9 @@ const START_AFTER: Duration = Duration::from_secs(5);
 pub const LAST_RUN_FILE: &str = ".last-tidy";
 /// The folder a song pack is unpacked into while it is opened (see `open_pack` in main.rs).
 const OPENING_PACK: &str = ".opening-pack-";
+/// The folder a removed songbook's songs are moved into, on their way to the Trash together (see
+/// `free_songbooks_cli.rs`), each time with an id of its own.
+pub const REMOVING_SONGBOOK: &str = ".removing-songbook-";
 /// Folders at the top of the library that hold no names of pictures: the two tidied, the
 /// Bibles, the command line's socket, presentations being turned into slides, and the NDI
 /// downloaded on Linux.
@@ -670,7 +673,8 @@ fn note_text(text: &str, names: &mut Names) -> Result<(), String> {
 }
 
 /// Moves to the Trash what a crash or a quit left behind, more than a day old: song pack folders
-/// that were being opened, and files half-written by a save that was cut short, when the file
+/// that were being opened, a removed songbook's songs that hadn't got there yet (one being removed
+/// now has a folder made or changed within the day), and files half-written by a save that was cut short, when the file
 /// they were to become is there and was saved after them. One that may hold the only copy of
 /// something stays, and the log says so.
 fn tidy_leftovers(
@@ -692,6 +696,17 @@ fn tidy_leftovers(
             && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
         if is_pack && folder_unchanged_for(&path, now, LEFT_FOR) {
             found.push(path);
+        }
+    }
+    // A removed songbook's songs, in the folder named after it: that goes, as it would have, and
+    // the hidden one it is in with it.
+    let mut emptied: Vec<PathBuf> = Vec::new();
+    for path in listed(library) {
+        let is_songbook = file_name(&path).starts_with(REMOVING_SONGBOOK)
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if is_songbook && folder_unchanged_for(&path, now, LEFT_FOR) {
+            found.extend(listed(&path));
+            emptied.push(path);
         }
     }
     // Half-written files: settings at the top, themes, Bibles, and songs.
@@ -723,6 +738,10 @@ fn tidy_leftovers(
                 return;
             }
         }
+    }
+    // (Only an empty folder is ever taken away.)
+    for folder in emptied {
+        let _ = std::fs::remove_dir(folder);
     }
 }
 
@@ -1080,6 +1099,32 @@ mod tests {
         write(&library.join("services.json"), "{}");
         let (outcome, moved) = tidy(&library, SystemTime::now());
         assert!(moved.is_empty(), "{outcome:?}");
+    }
+
+    /// A quit part of the way through removing a songbook leaves its songs in a hidden folder: they
+    /// go to the Trash together a day later, never while the songbook may still be being removed.
+    #[test]
+    fn a_removed_songbooks_songs_left_behind_go_once_a_day_old() {
+        let library = library("removed-songbook");
+        let songbook = "Laudate (removed songbook)";
+        let left = library.join(format!("{REMOVING_SONGBOOK}1"));
+        write(&left.join(songbook).join("a.sppres"), &song_naming("nothing.png"));
+        // One whose songs went, and only the folder was left.
+        let empty = library.join(format!("{REMOVING_SONGBOOK}2"));
+        std::fs::create_dir_all(&empty).unwrap();
+        // Within the day, both stay.
+        let (outcome, moved) = tidy(&library, SystemTime::now() + DAY / 2);
+        assert!(moved.is_empty() && left.join(songbook).join("a.sppres").is_file() && empty.is_dir(), "{outcome:?}");
+        // One being removed now stays while the others go: a song was moved into it just now.
+        let using = library.join(format!("{REMOVING_SONGBOOK}3"));
+        write(&using.join("Kancional (removed songbook)/b.sppres"), &song_naming("nothing.png"));
+        let song = using.join("Kancional (removed songbook)/b.sppres");
+        let file = std::fs::File::options().write(true).open(&song).unwrap();
+        file.set_modified(month_on() - DAY / 2).unwrap();
+        let (outcome, moved) = tidy(&library, month_on());
+        assert_eq!(moved, [songbook], "{outcome:?}");
+        assert!(!left.exists() && !empty.exists() && song.is_file());
+        assert_eq!(outcome.notice().as_deref(), Some("Tidied the library: 1 leftover file went to the Trash."));
     }
 
     #[test]

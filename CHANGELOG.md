@@ -5,9 +5,26 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
+Words you are typing in Edit Words are kept, even when the song is changed some other way or its songbook is removed. You can remove a free songbook while something is on screen, and Next no longer gets stuck on a missing picture or video.
+
 ### Better
 
+- **Removing a free songbook.** You can remove a songbook while something is on screen, and the screens carry on while its songs are looked through. A song of it that is on a slide or the Announcements layer comes off when it goes, and the question says so first. Songs you changed stay as yours, now including those with words still being typed in Edit Words and those changed outside SoftPresenter.
+- **Announcements that can't play say why.** When a macro or `sp` asks the Announcements layer to play a video input, SoftPresenter names it and says it can't play there. `sp playlist go` no longer says an announcement is playing when it was refused.
+- **Long words on a phone.** On the Remote Control page on a phone, a long name on the Screen tab (Ankündigungen, Оголошення, Diapositiva) goes onto a second line, hyphenated, instead of being cut off, and names such as Nachrichten no longer run into the Clear key beside them.
+- **Clear All on a phone.** On the Remote Control page on a phone, Clear All has moved from between Prev and Next to the top of the Screen tab, so a thumb aiming for Next can no longer empty the screens by mistake. Prev and Next share the bar under the tabs.
 - **Audience and Stage ask before switching off on a phone.** On the Remote Control page on a phone, a tap on Audience or Stage asks before it switches those screens off, so a thumb that lands there by mistake no longer leaves the congregation looking at nothing. Switching them on again is one tap, and a keyboard's keys still switch at once.
+
+### Fixed
+
+- **Words typed in Edit Words.** If you close SoftPresenter with words typed in Edit Words, and the song was changed some other way meanwhile, the song keeps that change and your words go in a copy beside it: "Amazing Grace copy" beside "Amazing Grace". Before, one of the two was lost. Done with nothing typed changes nothing.
+- **Missing pictures and videos in a playlist.** Next goes past one that is missing while words are on screen. With no words on screen, or at the end of the song with Continuous off, it says why it can't be shown and leaves the screens as they are. Before, Next could stay stuck on it or put up something else, and `sp` and the phone page answered as if it were showing.
+- **Deleted songs come off the Announcements layer.** Deleting a song that plays there now stops it, and the question before says so. It used to keep going round.
+- **Undoing an import into All Presentations.** The imported songs come off the screens, and Next no longer brings them back. A song with words typed in Edit Words stays, and SoftPresenter says so.
+- **Songs changed outside SoftPresenter.** Reading a song again from its file no longer loses a change that wasn't saved yet. The change is saved first, or, if the file was changed too, SoftPresenter's version goes in the Not saved folder.
+- **TimelyChurch playlists.** A new playlist you delete while other updates from TimelyChurch are waiting stays deleted. It used to come back.
+- **Tidying the library.** If SoftPresenter quit while it was removing a songbook, some of its songs could stay in a hidden folder. The library's tidy now moves them to the Trash once they are a day old.
+- **`sp` on Windows.** When SoftPresenter is too busy to take another command, or a command is too long, `sp` shows the reason. On Windows it could show "forcibly closed by the remote host" instead.
 
 ## 1.0.0 — 22 December 2026
 
@@ -29,6 +46,8 @@ Next on a phone always goes on from what is on screen. Deleting a song leaves yo
 - **Installing NDI on Windows with something on screen.** Install NDI, Install Update and Download are no longer greyed while anything is on screen, since they only download. NDI's installer resets the computer's network settings, so it still never opens with something on screen, and Install asks to clear the screens first.
 - **No crash at the start on older Windows PCs.** On a PC whose graphics are slow to get ready, SoftPresenter could close seconds after it opened. Now it waits for them, and its log notes any long wait.
 - **Timers on the phone page after sleep.** After the computer slept, timers on the phone page and paired button panels were off by as long as it had slept, until SoftPresenter restarted. They now follow the computer's clock again.
+- **Words typed in Edit Words are kept.** If you left Edit Words without Done and an update from TimelyChurch or the song catalog then changed that song, what you had typed was lost when SoftPresenter closed. Updates now leave the song alone until your words are done or cancelled.
+- **Edit Words left open.** Quitting with Edit Words open and nothing typed in it no longer undoes a change made to the song since.
 - **A box placed at an impossible number.** Typing something like `inf` as a box's place could lose the stage layouts or props at the next start. Such a number is no longer kept.
 - **`sp` behind a silent program.** `sp` no longer waits behind a program that connected and said nothing.
 - **Connecting too often.** A device refused for connecting too often is told when to try again.

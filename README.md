@@ -439,6 +439,7 @@ Not able to give? Telling another church about it, reporting a problem or transl
 
 ## Contributing, security and conduct
 
+Questions go in [Discussions](https://github.com/esraell/SoftPresenter/discussions).
 Bug reports, ideas and Bible requests go in [Issues](https://github.com/esraell/SoftPresenter/issues/new/choose);
 changes are welcome as pull requests, as [CONTRIBUTING.md](CONTRIBUTING.md) describes. Report
 security problems privately, as [SECURITY.md](SECURITY.md) says. What the app sends, and what it

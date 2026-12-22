@@ -21,7 +21,9 @@ Run them from the repository's root. On Windows, type `py` in place of `python3`
 
 `run.py` packs the page again each time you load it, so save a file in `src/` and reload. Only your
 own computer can open it. A small stand-in plays the app from recorded answers, and it knows only a
-few: Next shows the second slide of "Harbour Lights" and then stays there. Some addresses to try:
+few: Next shows the second slide of "Harbour Lights" and then stays there. "Morning Hills" and the
+passage in the playlist have slides too, and `bible text` answers for John 3:16 and John 3:16-18,
+typed in any of the five languages (`sample/answers.js`). Some addresses to try:
 
 - `/?fixture=es`: the page in Spanish. For German, Russian or Ukrainian, type `UI.set('de')`, `'ru'`
   or `'uk'` in the browser's console.
@@ -64,7 +66,7 @@ Try 390 × 844 and 430 × 932 (iPhones), 375 × 667 (a small iPhone), and 360 ×
 | `src/remote-lang.js`, `src/remote-words.js` | The page in the app's language |
 | `src/settings.js`, `src/bible.js`, `src/edit.js`, `src/setup.js`, `src/logos.js`, `src/drag.js`, `src/files.js`, `src/data.js` | The rest of the window. Much of it waits for the app to take changes from a page |
 | `src/login.html`, `src/login.js` | The sign-in page |
-| `sample/` | The recorded answers and the checks. None of it goes into the app |
+| `sample/` | The recorded answers, those written by hand (`answers.js`), and the checks. None of it goes into the app |
 
 A control carries its action in `data-a="name:value"`, and `A.name` does it. To find the code
 behind a key, look up its `data-a` in the browser's inspector and search for `A.` and that name.
@@ -78,10 +80,10 @@ behind it, `ph-app`; `data-ph` on the body says which part shows.
 | Part | Where |
 |---|---|
 | The three tabs, Remote, Service and Screen | `PH_TABS` and `phGo()` in `main.js`; drawn in `live.js` (`put('mobilebar', …)`) |
-| Prev, Clear All and Next under them | The same line of `live.js` |
+| Prev and Next under them | The same line of `live.js` |
 | Remote: what is on screen, and the large Next pad | `phRemoteDraw()` in `main.js` (`.phr-now`, `.phr-next`). What the pad says comes next is `nextPeek()` in `core.js`, which knows nothing while the app runs the show, so there the pad says only "Next" |
 | Service: the items, then a song's slides | `renderShowLeft()` and `renderShowCentre()` in `show.js`; the slides as a list or as pictures is `phView()` in `main.js` |
-| Screen: what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js`; each part's own page is in `TAB` in `live.js` |
+| Screen: Clear All first, what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js` (Clear All is drawn once there, then only switched); each part's own page is in `TAB` in `live.js` |
 | What is left out because the app can't take it from a page yet | `phApp()` and `phAtComputer()` in `main.js`; `.ph-app` in `styles.css` |
 | The styles | `styles.css`, in the `@media (max-width: 720px)` blocks. Nearly all come after the comment "the phone has four places", and their rules start with `body.ph2` |
 
