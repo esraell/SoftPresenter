@@ -574,14 +574,20 @@ mod tests {
 
     /// The same, with whether it tries software graphics.
     fn told_all(folder: &Path, this: &This<'_>, computer_started: Option<i64>) -> (Told, File) {
-        let mut said = None;
-        let tell = |told| {
-            said = Some(told);
-            true
-        };
-        match begin_in(folder, this, || computer_started, tell) {
-            Begun::Held(file, _) => (said.expect("told before the file is held"), file),
-            _ => panic!("the file was taken"),
+        // The start before let the file go, but a program another test starts at that moment has it
+        // too, until it runs: its lock goes a moment later.
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut said = None;
+            let tell = |told| {
+                said = Some(told);
+                true
+            };
+            match begin_in(folder, this, || computer_started, tell) {
+                Begun::Held(file, _) => return (said.expect("told before the file is held"), file),
+                Begun::InUse if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+                _ => panic!("the file was taken"),
+            }
         }
     }
 

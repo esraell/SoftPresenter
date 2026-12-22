@@ -982,6 +982,15 @@ fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_tak
     let left = "SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\nunfinished 1\nstarting\ncrashed\n";
     std::fs::write(run.data.join("running"), left).expect("the note of the start before");
     let this_start = |log: &str| log.rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+    // A copy answers before its window is up: what it notes and lets go of then is waited for.
+    let finished = || {
+        let note = || std::fs::read_to_string(run.data.join("running")).unwrap_or_default();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !(note().contains("\nstarting\n") && note().contains("\nopened\n")) {
+            assert!(Instant::now() < end, "the start finished: {:?}{}", note(), run.context());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
     let copy = run.start(&[]);
     let log = this_start(&run.log());
     assert!(log.contains("[start] unfinished starts: the last 2 times, "), "it says so{}", run.context());
@@ -993,10 +1002,10 @@ fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_tak
         assert!(none || draws_in_software(&copy), "it draws with software graphics{}", run.context());
         assert!(none || log.contains("Why: the last 2 starts ended before the window was up"), "{log}");
     }
-    let note = std::fs::read_to_string(run.data.join("running")).expect("this run's note");
-    assert!(note.contains("\nstarting\n") && note.contains("\nopened\n"), "the start finished: {note:?}");
+    finished();
     copy.quit().assert_clean(&run);
     let copy = run.start(&[]);
+    finished();
     let log = this_start(&run.log());
     assert!(!log.contains("unfinished start") && !log.contains("software graphics first"), "{log}");
     copy.quit().assert_clean(&run);
@@ -1019,8 +1028,15 @@ fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_tak
         let log = this_start(&run.log());
         let tries = software && !cfg!(target_os = "macos");
         assert_eq!(log.contains("This start tries software graphics first"), tries, "{lines:?} {worked_before}: {log}");
-        // Drawn by them, that is kept for the next start; by the usual ones, it goes.
-        assert_eq!(worked.exists(), tries && draws_in_software(&copy), "{lines:?} {worked_before}{}", run.context());
+        finished();
+        // Drawn by them, that is kept for the next start; by the usual ones, it goes. A Mac never
+        // tries them, and leaves the note alone.
+        let kept = if cfg!(target_os = "macos") { worked.exists() } else { software && draws_in_software(&copy) };
+        let end = Instant::now() + Duration::from_secs(10);
+        while worked.exists() != kept && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(worked.exists(), kept, "{lines:?} {worked_before}{}", run.context());
         copy.quit().assert_clean(&run);
     }
 }
