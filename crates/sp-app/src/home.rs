@@ -2833,6 +2833,15 @@ impl HomeState {
         }
     }
 
+    /// Whether an outside source's update (the catalog's, TimelyChurch's) leaves this song for
+    /// later: it is open in the Edit view, or its words are open in Edit Words or were left there
+    /// (`words_left`), typed over the song as it is now.
+    pub fn update_waits(&self, song: usize) -> bool {
+        self.editing.as_ref().is_some_and(|draft| draft.at.presentation == song)
+            || self.reflow.as_ref().is_some_and(|(open, _)| *open == song)
+            || self.words_left.iter().any(|left| left.song == song)
+    }
+
     /// For a quit: the words open in Edit Words (put in the song whatever happened to it, as
     /// Done would) and those left there for other songs (`leave_words`), all taken.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
@@ -23387,6 +23396,19 @@ mod tests {
         assert!(left(Some("its saved words")).fits("its saved words"));
         assert!(!left(Some("its saved words")).fits("its words changed since"));
         assert!(left(None).fits("anything"));
+        // An update from outside leaves a song for later while its words are open or left there,
+        // and no longer: not once they are cancelled, or left with nothing typed.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        assert!(state.update_waits(1) && !state.update_waits(2), "open");
+        state.reflow = typed();
+        state.open_words(2, || "the other song's words".to_owned());
+        assert!(state.update_waits(1) && state.update_waits(2), "left, and the other open");
+        state.leave_words();
+        assert!(state.update_waits(1) && !state.update_waits(2), "the other left with nothing typed");
+        state.open_words(1, || "its saved words".to_owned());
+        (state.reflow, state.reflow_from) = (None, None);
+        assert!(!state.update_waits(1), "opened again and cancelled");
         // A song found by its words and opened (Gamma's "Harbour lantern"), and a song of the
         // catalog looked at (the row under it).
         for (name, down) in [("words-kept-found", false), ("words-kept-catalog", true)] {

@@ -22052,6 +22052,7 @@ mod tests {
             assert_eq!((state.selected_slide, state.spotlight, &state.renaming_song), (None, None, &None));
             assert!(state.editing.is_none() && state.pending_edit.is_none(), "{picking:?}");
             assert_eq!(state.pick(&keyboard.show), None);
+            assert!(state.update_waits(alpha) && !state.update_waits(beta), "{picking:?}: updates from outside");
             assert_eq!(state.words_to_keep(), [left(alpha)], "{picking:?}: at a quit");
             keyboard.state.picked_slides.clear();
             keyboard.draw();

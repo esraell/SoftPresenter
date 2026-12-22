@@ -11653,3 +11653,274 @@ fn the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten
     copy.quit().assert_clean(&run);
     assert!(prefs().get("backdrop").is_none());
 }
+
+/// What a stand-in source answers to a request's target, before or after its songs changed: the
+/// status line's end and the body.
+type SourceAnswer = fn(&str, bool) -> (&'static str, Vec<u8>);
+
+/// A stand-in for a source of songs (TimelyChurch, the song catalog) on a port of this computer,
+/// whose songs change when `change` is called. It notes what it was asked for.
+struct SourceStandIn {
+    port: u16,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SourceStandIn {
+    fn serve(answer: SourceAnswer) -> SourceStandIn {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let port = listener.local_addr().expect("its port").port();
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (new, stopping, noted) = (changed.clone(), stop.clone(), asked.clone());
+        let thread = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length = head
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                let _ = stream.read_exact(&mut vec![0u8; length.min(1 << 20)]);
+                let target = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let (status, body) = answer(&target, new.load(Ordering::Relaxed));
+                if let Ok(mut noted) = noted.lock() {
+                    noted.push(target);
+                }
+                let length = body.len();
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n");
+                let _ = stream.write_all(&body);
+            }
+        });
+        SourceStandIn { port, changed, asked, stop, thread: Some(thread) }
+    }
+
+    fn change(&self) {
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// How many times something ending so was asked for.
+    fn asked_for(&self, ending: &str) -> usize {
+        self.asked.lock().map_or(0, |asked| asked.iter().filter(|target| target.ends_with(ending)).count())
+    }
+}
+
+impl Drop for SourceStandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A church with one service of two songs. Every word in it was written for these tests.
+fn church_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    let at = if changed { "2026-11-24T08:00:00Z" } else { "2026-11-20T08:00:00Z" };
+    let path = target.split('?').next().unwrap_or("");
+    let json = |status: &'static str, value: Value| (status, value.to_string().into_bytes());
+    if path.ends_with("/devices/pair") {
+        let token = format!("tcw_demo{:036}", 1);
+        return json(
+            "201 Created",
+            serde_json::json!({"token": token, "token_type": "Bearer", "device": {"id": 1, "label": "Test"},
+                "church": {"id": 7, "name": "Demo Church"}, "scopes": ["worship:read"], "expires_after_idle_days": 90}),
+        );
+    }
+    let songs = [(101, "Quiet Harbour"), (102, "Open Field")];
+    if path.ends_with("/services") {
+        let item = |(order, (id, title)): (usize, &(i32, &str))| {
+            serde_json::json!({"order": order + 1, "type": "song", "title": title, "song_id": id,
+                "arrangement_id": null, "arrangement": null, "key": "G", "capo": null, "notes": null,
+                "worship_spot": null, "reference": null, "song_updated_at": at})
+        };
+        let items: Vec<Value> = songs.iter().enumerate().map(item).collect();
+        // The app asks from today on.
+        let query = target.split_once('?').map_or("", |(_, query)| query);
+        let today = query.split('&').find_map(|part| part.strip_prefix("from=")).unwrap_or("");
+        return json(
+            "200 OK",
+            serde_json::json!({"from": today, "to": today, "next_cursor": null, "services": [
+                {"id": "setlist-501", "type": "setlist", "name": "Sunday (Demo)", "date": today, "time": "10:00",
+                 "event_id": null, "updated_at": at, "items": items}]}),
+        );
+    }
+    let Some((id, title)) = songs.iter().find(|(id, _)| path.ends_with(&format!("/songs/{id}"))) else {
+        return json("404 Not Found", serde_json::json!({"error": "not_found", "message": "Not found."}));
+    };
+    let line = if changed { "The newer line" } else { "The first line" };
+    json(
+        "200 OK",
+        serde_json::json!({"id": id, "title": title, "artist": "Demo Writer", "composer": null,
+            "authors": ["Demo Writer"], "ccli_number": null, "copyright_info": null, "default_key": "G", "key": "G",
+            "bpm": null, "arrangement": {"id": id * 10, "name": "Default", "key": "G", "is_default": true},
+            "arrangements": [{"id": id * 10, "name": "Default", "key": "G", "is_default": true}],
+            "sections": [{"name": "Verse 1", "lines": [line]}], "sequence": ["Verse 1"], "translations": [],
+            "updated_at": at}),
+    )
+}
+
+/// The song catalog's pack of the same two songs (a zip of song files).
+fn catalog_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    if !target.ends_with("/uk.qsp") {
+        return ("404 Not Found", Vec::new());
+    }
+    let line = if changed { "The newer line" } else { "The first line" };
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for title in ["Quiet Harbour", "Open Field"] {
+        let section = |name: &str, words: &str| {
+            format!("<section title=\"{name}\" capitalise=\"true\"><lyrics>{words}\n</lyrics></section>")
+        };
+        let words = section("Verse 1", &format!("{title} opens")) + &section("Verse 2", line);
+        let song = format!("<song><title>{title}</title><author>Demo Writer</author><lyrics>{words}</lyrics></song>");
+        zip.start_file(format!("uk/{title}.xml"), zip::write::SimpleFileOptions::default()).expect("a song file");
+        zip.write_all(song.as_bytes()).expect("its words");
+    }
+    ("200 OK", zip.finish().expect("the pack").into_inner())
+}
+
+/// Waits for something to hold, a minute and a half at the most.
+fn wait_for(run: &Run, what: &str, holds: &dyn Fn() -> bool) {
+    let began = Instant::now();
+    while !holds() {
+        assert!(began.elapsed() < Duration::from_secs(90), "{what}{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether a song's words hold these.
+fn song_says(copy: &Copy<'_>, song: &str, words: &str) -> bool {
+    copy.sp(&["song", "text", song]).text.contains(words)
+}
+
+/// A song of the person's own, whose Edit Words is opened to leave another song's.
+fn import_own_song(run: &Run, copy: &Copy<'_>) {
+    let own = run.file("Own Song.txt");
+    std::fs::write(&own, song_text(&[("Verse 1", "Words of its own")])).expect("a song");
+    copy.ok(&["song", "import", &own.to_string_lossy()]);
+}
+
+/// Pairs the copy with the stand-in church and waits for its two songs.
+fn pair_with_the_church(run: &Run, copy: &Copy<'_>) {
+    let mut pairing = run.program();
+    pairing.args(["timelychurch", "connect"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut pairing = pairing.spawn().expect("sp timelychurch connect");
+    pairing.stdin.take().expect("its input").write_all(b"DEMO-2026\n").expect("the code");
+    assert!(pairing.wait().expect("its end").success());
+    wait_for(run, "the church's songs never came", &|| {
+        ["Quiet Harbour", "Open Field"].iter().all(|song| song_says(copy, song, "The first line"))
+    });
+}
+
+const TYPED: &str = "Typed and never finished";
+const WORDS_TYPED: &str = "\n\n[Verse 9]\nTyped and never finished\n";
+
+/// An update from TimelyChurch leaves a song alone while words typed for it wait in Edit Words,
+/// open or left there without Done, as it does one open in the Edit view. After a quit they are
+/// in the song, which the church's version is then only offered for. (The update went in, and the
+/// quit then dropped the words left.) Checks meanwhile don't fetch the song again.
+#[test]
+fn a_timelychurch_update_waits_for_words_typed_in_edit_words() {
+    for left in [true, false] {
+        let Some(run) = Run::new("a_timelychurch_update_waits_for_words_typed_in_edit_words") else { return };
+        let church = SourceStandIn::serve(church_answer);
+        let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+        let church_at = ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str());
+        let copy = run.start(&[church_at, ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+        import_own_song(&run, &copy);
+        pair_with_the_church(&run, &copy);
+        copy.ok(&["view", "words", "Quiet Harbour"]);
+        if left {
+            copy.ok(&["view", "words", "Own Song"]);
+        }
+        church.change();
+        copy.ok(&["timelychurch", "check"]);
+        // The other song takes the update in the same pass.
+        wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+        assert!(song_says(&copy, "Quiet Harbour", "The first line"), "left {left}: updated{}", run.context());
+        // Two more checks while it waits.
+        for _ in 0..2 {
+            let lists = || church.asked.lock().map_or(0, |all| all.iter().filter(|t| t.contains("/services")).count());
+            let before = lists();
+            copy.ok(&["timelychurch", "check"]);
+            wait_for(&run, "no check", &|| lists() > before);
+        }
+        assert_eq!(church.asked_for("/songs/101"), 2, "fetched once before the change and once after");
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[church_at]);
+        let words = copy.ok(&["song", "text", "Quiet Harbour"]).text;
+        assert!(words.contains(TYPED) && words.contains("The first line"), "left {left}: {words}{}", run.context());
+        // Its own change: the church's version is offered, and the song stays as it is.
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, "never offered", &|| copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour"));
+        assert!(song_says(&copy, "Quiet Harbour", TYPED), "left {left}: {}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Once Edit Words lets go of a song with nothing changed, the update that waited comes in by
+/// itself, in the same run.
+#[test]
+fn a_timelychurch_update_that_waited_comes_once_the_words_are_let_go() {
+    let Some(run) = Run::new("a_timelychurch_update_that_waited_comes_once_the_words_are_let_go") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    import_own_song(&run, &copy);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under Edit Words{}", run.context());
+    // Another song's Edit Words opens: nothing was typed for this one, so nothing is left.
+    copy.ok(&["view", "words", "Own Song"]);
+    wait_for(&run, "the update that waited never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    assert!(copy.ok(&["timelychurch", "newer"]).text.contains("Nothing"), "taken, not offered");
+    copy.quit().assert_clean(&run);
+}
+
+/// The song catalog's update waits the same way.
+#[test]
+fn a_catalog_update_waits_for_words_typed_in_edit_words() {
+    let Some(run) = Run::new("a_catalog_update_waits_for_words_typed_in_edit_words") else { return };
+    let source = SourceStandIn::serve(catalog_answer);
+    let address = format!("http://127.0.0.1:{}", source.port);
+    let copy =
+        run.start(&[("SOFTPRESENTER_CATALOG_URL", address.as_str()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    copy.ok(&["catalog", "download", "uk", "--wait"]);
+    let listed = copy.ok(&["catalog", "list", "uk"]);
+    let keys: Vec<&str> =
+        listed.data["hits"].as_array().expect("songs").iter().filter_map(|hit| hit["key"].as_str()).collect();
+    assert_eq!(keys.len(), 2, "{}", listed.text);
+    for key in keys {
+        copy.ok(&["catalog", "add", key]);
+    }
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    source.change();
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under the words left{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let words = copy.ok(&["song", "text", "Quiet Harbour"]).text;
+    assert!(words.contains(TYPED) && words.contains("The first line"), "{words}{}", run.context());
+    copy.quit().assert_clean(&run);
+}

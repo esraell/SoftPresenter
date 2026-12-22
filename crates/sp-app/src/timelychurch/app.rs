@@ -167,8 +167,6 @@ impl crate::App {
     fn timelychurch_apply(&mut self) -> bool {
         let Some(fetched) = self.timelychurch.waiting.clone() else { return true };
         let full = !self.show.anything_live();
-        let editing =
-            self.running.as_ref().and_then(|r| r.home_state.editing.as_ref().map(|draft| draft.at.presentation));
         let church = self.timelychurch.church();
         let when = now();
         // Cleared only where something has to wait.
@@ -190,7 +188,7 @@ impl crate::App {
                     crate::applog::event("timelychurch", &said);
                 }
                 Some(at) => {
-                    if !full || editing == Some(at) {
+                    if !full || self.running.as_ref().is_some_and(|r| r.home_state.update_waits(at)) {
                         complete = false;
                         continue;
                     }
