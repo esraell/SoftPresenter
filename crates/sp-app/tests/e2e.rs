@@ -7692,6 +7692,112 @@ fn a_songbook_removed_leaves_the_songs_with_words_typed_in_edit_words() {
     copy.quit().assert_clean(&run);
 }
 
+/// The words of a song and of its copy after a quit that kept words typed over it, the song having
+/// been changed another way since: the song has the change alone (`changed`), and its one copy the
+/// words typed.
+fn assert_words_in_a_copy(run: &Run, copy: &Copy<'_>, title: &str, changed: &str) {
+    let song = copy.ok(&["song", "text", title]).text;
+    assert!(song.contains(changed) && !song.contains(TYPED), "{title}: {song}{}", run.context());
+    let beside = format!("{title} copy");
+    let have = titles(copy);
+    assert_eq!(have.iter().filter(|have| **have == beside).count(), 1, "{have:?}{}", run.context());
+    let words = copy.ok(&["song", "text", &beside]).text;
+    assert!(words.contains(TYPED) && !words.contains(changed), "{beside}: {words}{}", run.context());
+}
+
+/// A free songbook's songs with words typed in Edit Words, changed another way since (in the app, or
+/// in their files), when the songbook is removed: they stay, and after a quit the change is in the
+/// song and the words in its copy, neither of them the songbook's. One whose file nobody read
+/// again keeps the file's words, and SoftPresenter's version, with those typed, is in Not saved.
+#[test]
+fn a_songbook_removed_keeps_words_typed_over_songs_changed_since() {
+    let name = "a_songbook_removed_keeps_words_typed_over_songs_changed_since";
+    let Some(run) = Run::new(name) else { return };
+    let [_, _, read_again, unread, plain] = ["Left", "Open", "Reread", "Unread", "Plain"]
+        .map(|title| songbook_song(&run, &format!("laudate/{title}"), title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    for title in ["Left", "Reread", "Unread", "Open"] {
+        copy.ok(&["view", "words", title]);
+    }
+    for title in ["Left", "Open"] {
+        copy.ok(&["slide", "text", title, "1", "Changed in the app"]);
+    }
+    change_outside(&read_again, "Words of Reread");
+    change_outside(&unread, "Words of Unread");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    wait_until(&run, "the unchanged song's file gone", Duration::from_secs(20), || !plain.exists());
+    copy.ok(&["song", "reload", "Reread", "--now"]);
+    let mut have = titles(&copy);
+    have.retain(|title| ["Left", "Open", "Reread", "Unread", "Plain"].contains(&title.as_str()));
+    have.sort();
+    assert_eq!(have, ["Left", "Open", "Reread", "Unread"]);
+    // (The reply to Quit says that Unread was not saved over its file, so it is refused.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    // A second quit makes no other copy.
+    for _ in 1..=2 {
+        let copy = run.start(&[]);
+        for (title, changed) in
+            [("Left", "Changed in the app"), ("Open", "Changed in the app"), ("Reread", "Words from elsewhere")]
+        {
+            assert_words_in_a_copy(&run, &copy, title, changed);
+        }
+        let unread = copy.ok(&["song", "text", "Unread"]).text;
+        assert!(unread.contains("Words from elsewhere") && !unread.contains(TYPED), "{unread}{}", run.context());
+        assert!(kept_not_saved(&run, TYPED), "{}", run.context());
+        assert!(!songbook_installed(&copy, "laudate"), "they are the church's own{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// An import undone with words typed over one of its songs, whose file was changed outside the app
+/// since and read again: the song stays, and after a quit it has the file's words and its copy the
+/// words typed. The import's other song is gone for good.
+#[test]
+fn undo_of_an_import_keeps_words_typed_over_a_song_changed_since() {
+    for left in [true, false] {
+        let name = "undo_of_an_import_keeps_words_typed_over_a_song_changed_since";
+        let Some(run) = Run::new(name) else { return };
+        let paths = ["Harbour", "Lantern"].map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+            file
+        });
+        let paths = std::env::join_paths(paths).unwrap();
+        let copy = run.start(&[
+            ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
+            ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+        ]);
+        copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["menu", "Import"]);
+        copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+        // Read again once, so its file is written.
+        copy.ok(&["song", "reload", "Harbour", "--now"]);
+        let file = std::fs::read_dir(run.data.join("Songs"))
+            .expect("the songs")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour words")))
+            .expect("the song's file");
+        copy.ok(&["view", "words", "Harbour"]);
+        if left {
+            copy.ok(&["view", "words", "Alpha"]);
+        }
+        change_outside(&file, "Harbour words");
+        copy.ok(&["song", "reload", "Harbour", "--now"]);
+        let undone = copy.ok(&["undo"]).text;
+        assert!(undone.contains("Harbour\u{201d} has changed since"), "{undone}");
+        copy.quit().assert_clean(&run);
+        for _ in 1..=2 {
+            let copy = run.start(&[]);
+            assert_words_in_a_copy(&run, &copy, "Harbour", "Words from elsewhere");
+            assert!(!titles(&copy).iter().any(|have| have == "Lantern"), "{}", run.context());
+            copy.quit().assert_clean(&run);
+        }
+    }
+}
+
 /// While a songbook being removed is looked through, nothing has gone yet: its song stays on the
 /// screens, Next goes on in it, and a second Remove is refused. A song edited or opened in Edit
 /// Words meanwhile stays; the rest go, and come off the screens, together, and Next doesn't bring
