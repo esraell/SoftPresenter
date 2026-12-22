@@ -578,7 +578,7 @@ impl crate::App {
     /// already made ready. Their files are written by the library's writer, which finds out on its
     /// own thread whether one was changed outside the app since: a songbook has thousands, and
     /// they may all stay. One known to have been (`outside`) isn't written: its file is read again
-    /// when it is opened, or at Reload, as ever.
+    /// when it is opened, or at Reload, as ever, and the settings note that it is the church's.
     fn keep_as_own(&mut self, kept: &[usize], mut looked: HashMap<usize, LookedSong>, outside: &HashSet<usize>) {
         let songs_folder = crate::bible_store::data_dir().map(|dir| dir.join("Songs"));
         let mut written: HashSet<usize> = HashSet::new();
@@ -593,6 +593,7 @@ impl crate::App {
             // Only its mark changes, so nothing on the screens or in the pictures of its slides does.
             self.show.replace_presentation(at, own);
             if outside.contains(&at) {
+                self.note_own_song(at);
                 continue;
             }
             match self.song_file(at) {
@@ -611,6 +612,37 @@ impl crate::App {
             }
         }
         self.unsaved.retain(|at| !written.contains(at));
+    }
+
+    /// Notes in the settings that a song is the church's own (it isn't marked as a songbook's),
+    /// though its file, changed outside the app and not written over, may still say otherwise.
+    pub(crate) fn note_own_song(&mut self, at: usize) {
+        let Some(song) = self.show.presentations().get(at).filter(|song| song.catalog.is_none()) else { return };
+        if let Some(running) = self.running.as_mut()
+            && !running.home_state.own_songs.contains(&song.id)
+        {
+            running.home_state.own_songs.push(song.id);
+        }
+    }
+
+    /// At start: takes a songbook's mark off the songs noted as the church's own (`noted`), their
+    /// files' words and all else as read, and saves them so. One no longer marked needs no note.
+    pub(crate) fn settle_own_songs(&mut self, noted: &mut Vec<sp_model::Uuid>) {
+        if noted.is_empty() {
+            return;
+        }
+        for at in 0..self.show.presentations().len() {
+            let song = &self.show.presentations()[at];
+            let Some(place) = noted.iter().position(|id| *id == song.id) else { continue };
+            if free_songbooks::songbook_of(song).is_some() {
+                let own = own_song(song);
+                self.show.replace_presentation(at, own);
+                self.unsaved.push(at);
+                self.unsaved_since.get_or_insert_with(Instant::now);
+            } else {
+                noted.remove(place);
+            }
+        }
     }
 
     /// The file a song is saved in, if it has one.

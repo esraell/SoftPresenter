@@ -363,6 +363,8 @@ pub struct HomeState {
     /// The fonts chosen last in the editor's Font menu, the newest first (`recent_fonts`); kept
     /// with the settings, and listed at the top of the menu.
     pub recent_fonts: Vec<String>,
+    /// Songs that are the church's own whatever their files say (`Prefs::own_songs`).
+    pub own_songs: Vec<sp_model::Uuid>,
     /// True while the Bible page is showing in place of the slide grid.
     pub bible_open: bool,
     /// A slide cut or copied from its menu, for Paste.
@@ -2409,6 +2411,7 @@ impl Default for HomeState {
             live_edit: false,
             fonts: std::sync::Arc::default(),
             recent_fonts: Vec::new(),
+            own_songs: Vec::new(),
             bible_open: false,
             screen_details_open: false,
             displays: Vec::new(),
@@ -3683,6 +3686,7 @@ impl HomeState {
             language: crate::i18n::choice().code().to_owned(),
             interface_size: self.interface_size.code(),
             recent_fonts: self.recent_fonts.clone(),
+            own_songs: self.own_songs.clone(),
             backdrop: self.backdrop.clone(),
             ..crate::service::Prefs::default()
         }
@@ -3747,6 +3751,7 @@ impl HomeState {
         crate::i18n::set_choice(crate::i18n::Choice::from_code(&prefs.language));
         self.interface_size = crate::interface_size::InterfaceSize::from_code(&prefs.interface_size);
         self.recent_fonts = prefs.recent_fonts.clone();
+        self.own_songs = prefs.own_songs.clone();
         // With Always Stays Up off it went when the app quit; a copy that never got to quit
         // (a crash, the power) forgets it here.
         self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());

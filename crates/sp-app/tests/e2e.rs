@@ -7572,6 +7572,47 @@ fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
     copy.quit().assert_clean(&run);
 }
 
+/// One changed outside the app that nobody has read again before the app quits, whether it was
+/// asked about or not, is the church's own at the next start too: the songbook isn't installed
+/// again, and the file keeps the words it was given.
+#[test]
+fn a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart() {
+    let name = "a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart";
+    let Some(run) = Run::new(name) else { return };
+    let files = [("laudate/1", "Three"), ("laudate/2", "Four")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Three"]);
+    change_outside(&files[0], "Words of Three");
+    copy.ok(&["select", "Three"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    change_outside(&files[1], "Words of Four");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit().assert_clean(&run);
+    let read = |file: &Path| std::fs::read_to_string(file).expect("the song's file");
+    for file in &files {
+        let song = read(file);
+        assert!(song.contains("Words from elsewhere") && song.contains("free-songbooks"), "as it was left: {song}");
+    }
+
+    // The second start has their files saved without the mark, and the third needs no note.
+    for start in ["next", "one after"] {
+        let copy = run.start(&[]);
+        assert!(!songbook_installed(&copy, "laudate"), "the {start}{}", run.context());
+        for title in ["Three", "Four"] {
+            assert!(song_says(&copy, title, "Words from elsewhere"), "{title}, the {start}{}", run.context());
+        }
+        copy.quit().assert_clean(&run);
+        for file in &files {
+            let song = read(file);
+            assert!(song.contains("Words from elsewhere") && !song.contains("free-songbooks"), "{song}");
+        }
+    }
+    let settings = read(&run.data.join("preferences.json"));
+    assert!(!settings.contains("own_songs"), "{settings}");
+}
+
 /// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
 /// when the songbook is removed, and the words are in it after a quit.
 #[test]

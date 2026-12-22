@@ -9909,6 +9909,7 @@ impl App {
                             && source.as_ref().is_some_and(|source| load::song_file_for(source) == path)
                     });
                     if let Some(index) = song {
+                        self.note_own_song(index);
                         self.hold_song(index);
                     }
                     // A theme, found by its file (the places in the list may have moved since).
@@ -16761,6 +16762,7 @@ impl ApplicationHandler<AppEvent> for App {
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                self.settle_own_songs(&mut running.home_state.own_songs);
                 // The copies of pictures that are the backdrop no longer (changed, removed, or
                 // not kept past the last quit) are deleted.
                 backdrop::sweep(running.home_state.backdrop.as_ref());
