@@ -2067,7 +2067,7 @@ Notices (the list under the status button)
 
 Anonymous reports (Settings › About)
   reports                      whether they are on, and how many have gone this run
-  reports show                 the next report, exactly as it would be sent
+  reports show                 the next regular report, as it stands now
   reports on | reports off     switch them (off stops at once and deletes what was waiting)
   reports reset-id             a new random anonymous id
 
