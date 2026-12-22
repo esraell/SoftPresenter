@@ -4527,6 +4527,96 @@ fn a_live_lock_yes_for_what_cant_be_seen_before_ends_with_an_edit() {
     copy.quit();
 }
 
+/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
+/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
+/// playlists as they are.
+#[test]
+fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
+    let name = "a_live_lock_yes_to_another_track_is_for_the_one_named";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    // Two minutes of silence each (mono, 16 bits, 8000 samples a second): none ends in the test.
+    for track in ["Prelude", "Organ", "Choir"] {
+        let (path, bytes) = (run.root.join(format!("{track}.wav")), 120 * 16000u32);
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        for field in [16u32.to_le_bytes(), [1, 0, 1, 0], 8000u32.to_le_bytes(), 16000u32.to_le_bytes(), [2, 0, 16, 0]] {
+            wav.extend(field);
+        }
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(44 + bytes as usize, 0);
+        std::fs::write(&path, wav).expect("the sound");
+        copy.ok(&["audio", "add", &path.to_string_lossy()]);
+    }
+    let plays = copy.sp(&["audio", "play", "Prelude"]);
+    if !plays.ok() && plays.text().contains("sound output") {
+        let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({})", plays.text());
+        copy.quit();
+        return;
+    }
+    assert!(plays.ok(), "{}{}", plays.reply, run.context());
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    let next = ["audio", "next"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &next));
+    assert!(question.contains("next track, \u{201c}Organ\u{201d}"), "{question}");
+    allow(&copy, &question);
+    let moved = unhurried(&copy, &token, &["audio", "track", "move", "Choir", "to", "2"]);
+    assert_eq!(moved["ok"], true, "no yes is asked of it: {moved}");
+    let late = confirmed(&copy, &token, &next, &first);
+    assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{late}");
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Prelude");
+    let (again, question) = waits_on_a_yes(&unhurried(&copy, &token, &next));
+    assert!(question.contains("\u{201c}Choir\u{201d}"), "{question}");
+    allow(&copy, &question);
+    let done = confirmed(&copy, &token, &next, &again);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Choir");
+    copy.ok(&["audio", "shuffle", "on"]);
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &next));
+    assert!(question.contains("Shuffle is on"), "{question}");
+    allow(&copy, &question);
+    copy.ok(&["audio", "track", "move", "Organ", "to", "1"]);
+    let late = confirmed(&copy, &token, &next, &first);
+    assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{late}");
+    copy.quit();
+}
+
+/// Live lock's question for a media playlist says how many items it plays and which comes first, on
+/// either layer; a macro's step that announces a song shows how its words start.
+#[test]
+fn a_live_lock_question_says_what_a_playlist_and_an_announcement_hold() {
+    let Some(run) = Run::new("a_live_lock_question_says_what_a_playlist_and_an_announcement_hold") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["media-playlist", "new", "Before Church"]);
+    for (name, rgb) in [("Olive", [90, 100, 40]), ("Sky", [80, 140, 210])] {
+        let path = run.root.join(format!("{name}.png"));
+        image::RgbImage::from_pixel(64, 36, image::Rgb(rgb)).save(&path).expect("the picture");
+        copy.ok(&["media", "add", &path.to_string_lossy()]);
+        copy.ok(&["media-playlist", "add", &format!("{name}.png"), "to", "Before Church"]);
+    }
+    copy.ok(&["song", "new", "Notices", "--words", "Tea is served\n\nSecond slide"]);
+    copy.ok(&["macro", "new", "Open"]);
+    copy.ok(&["macro", "add", "Open", "announce Notices"]);
+    let (token, _) = hello(&copy, "claude-code");
+    copy.ok(&["agents", "live-lock", "on"]);
+    for (words, layer) in [
+        (["media-playlist", "play", "Before Church"], "behind the words"),
+        (["announce", "media-playlist", "Before Church"], "Announcements layer"),
+    ] {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &words));
+        assert!(question.contains("\u{201c}Before Church\u{201d}") && question.contains(layer), "{question}");
+        assert!(question.contains("2 items, \u{201c}Olive"), "{question}");
+    }
+    let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, &["macro", "run", "Open"]));
+    assert!(question.contains("Tea is served") && !question.contains("Second slide"), "{question}");
+    copy.quit();
+}
+
 /// The window's question shows a slide's words whole, however many lines they take, and one with
 /// more than it shows says how many more letters there are.
 #[test]

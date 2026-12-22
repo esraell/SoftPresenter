@@ -100,7 +100,9 @@ The yes is for what was asked about, and nothing else. It is tied to:
   screen after it. (`clear slide`, `clear media` and `clear all` are still good when what they take
   off, a slide or a media playlist that advances on its own, has gone on by itself.)
 - what would come of it: the slide that would go up, by its song's id and revision, whichever
-  playlist it is in;
+  playlist it is in; for `audio next` and `audio previous`, the track the question names (with
+  Shuffle on, which one Next picks can't be known, and the yes is for the audio playlists as they
+  are);
 - for a macro, for a slide that does something of its own, and for whatever can't be seen before it
   is done (a passage, a picture or a media playlist started; words that don't say plainly what they
   name), everything it may put up: the messages, props, macros, songs, playlists, themes, timers and

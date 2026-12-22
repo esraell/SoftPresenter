@@ -32,7 +32,7 @@ use crate::commands::resolve::Parsed;
 use crate::commands::show;
 use crate::control::Reply;
 use crate::control::revs::{Reader, rev_of, song_rev};
-use crate::i18n::tf;
+use crate::i18n::{t, tf, tn};
 
 /// The most letters the steps of a macro, or of a slide, may take in a question: about a hundred
 /// lines of the window's list, which scrolls. More than that isn't asked about, but refused.
@@ -293,7 +293,7 @@ impl crate::App {
             crate::control::forget_noted();
             let Some(steps) = self.steps_asked(&made.actions) else { return too_many_steps() };
             let steps = match steps.is_empty() {
-                true => crate::i18n::t("mcp.confirm.no_steps", "(it has no steps)").to_owned(),
+                true => t("mcp.confirm.no_steps", "(it has no steps)").to_owned(),
                 false => steps,
             };
             let said = tf(
@@ -324,6 +324,14 @@ impl crate::App {
         }
         if said.is_none() {
             said = self.asked_without_a_plan(&parsed, quoted);
+        }
+        // Another track, which no plan names: by its id, not only by the name the question has.
+        if let ("audio.next" | "audio.previous", Some(state)) =
+            (spec.id, self.running.as_ref().map(|running| &running.home_state))
+            && let Some(playing) = state.audio_playing.track
+            && let Some((asked, tie)) = track_asked(&state.audio, playing, spec.id == "audio.next")
+        {
+            (said, then) = (Some(asked), tie);
         }
         crate::control::forget_noted();
         let said = said.unwrap_or_else(|| spelt_out(Some(spec), args, &self.names_of(&parsed)));
@@ -356,7 +364,11 @@ impl crate::App {
     /// The song and first slide a "Go to Presentation" step puts on, found as running it finds them.
     fn step_slide(&self, step: &ShowAction) -> Option<sp_engine::SlideRef> {
         let ShowAction::Song { .. } = step else { return None };
-        let at = crate::macros::step_song(&self.show, &self.running.as_ref()?.home_state, step)?;
+        self.first_slide(crate::macros::step_song(&self.show, &self.running.as_ref()?.home_state, step)?)
+    }
+
+    /// The first slide of a song that is shown.
+    fn first_slide(&self, at: usize) -> Option<sp_engine::SlideRef> {
         let song = self.show.presentations().get(at)?;
         let slide = song.order().into_iter().find(|slide| song.slide(*slide).is_some_and(|(_, one)| one.enabled))?;
         Some(sp_engine::SlideRef { presentation: at, slide })
@@ -388,6 +400,10 @@ impl crate::App {
                 ShowAction::Prop { id, show: true } => {
                     let prop = state.props.iter().find(|prop| prop.id == *id);
                     prop.map(|prop| show::words_line(&prop.slide))
+                }
+                ShowAction::Announce { .. } => {
+                    let song = crate::macros::step_song(&self.show, state, step);
+                    song.and_then(|at| self.first_slide(at)).map(|at| show::slide_line(&self.show, at))
                 }
                 _ => goes_to.map(|at| show::slide_line(&self.show, at)),
             };
@@ -439,8 +455,9 @@ impl crate::App {
         songs
     }
 
-    /// What two rows not on plan and apply would put up: a passage's first verse, and a picture
-    /// or video of the media bin.
+    /// What rows not on plan and apply would put up: a passage's first verse, a picture or video
+    /// of the media bin, a media playlist with how much it holds and what comes first; and the
+    /// switcher's macro by its name.
     fn asked_without_a_plan(&self, parsed: &Parsed, quoted: impl Fn(&str) -> String) -> Option<String> {
         match parsed.spec.id {
             "bible" if parsed.words.iter().any(|word| word == "--show") => {
@@ -456,6 +473,42 @@ impl crate::App {
                 let bin = self.show.media();
                 let item = bin.get(crate::control::find_media(bin, &parsed.rest().join(" ")).ok()?)?;
                 Some(tf("mcp.confirm.media", "Show {item} behind the words.", &[("item", &quoted(&item.name))]))
+            }
+            "media-playlist.play" | "announce.media-playlist" => {
+                let lists = &self.running.as_ref()?.home_state.media_playlists;
+                let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
+                let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
+                let typed = parsed.rest().join(" ");
+                let list = lists.get(crate::commands::ids::find("media playlist", &names, &ids, &typed).ok()?)?;
+                let layer = parsed.spec.id == "announce.media-playlist";
+                let items = match layer {
+                    true => self.announcement_playlist_media(list.id, false),
+                    false => self.playlist_media(list.id),
+                };
+                let first = self.show.media().get(*items.first()?)?;
+                let (key, one, more) = match layer {
+                    true => (
+                        "mcp.confirm.announce_playlist",
+                        "Play the media playlist {playlist} on the Announcements layer: {n} item, {first}.",
+                        "Play the media playlist {playlist} on the Announcements layer: {n} items, {first} first.",
+                    ),
+                    false => (
+                        "mcp.confirm.media_playlist",
+                        "Play the media playlist {playlist} behind the words: {n} item, {first}.",
+                        "Play the media playlist {playlist} behind the words: {n} items, {first} first.",
+                    ),
+                };
+                let named = [("playlist", quoted(&list.name)), ("first", quoted(&first.name))];
+                Some(tn(key, items.len() as u64, one, more, &[(named[0].0, &named[0].1), (named[1].0, &named[1].1)]))
+            }
+            "atem.macro-run" => {
+                let known = self.gear.atem.known().filter(|known| known.status == crate::atem::Status::Connected)?;
+                let (number, name) = crate::atem::Action::macro_named(parsed.rest(), &known.state)?;
+                Some(tf(
+                    "mcp.confirm.atem_macro",
+                    "Run the ATEM's macro {number}, {macro}.",
+                    &[("number", &number.to_string()), ("macro", &quoted(&name))],
+                ))
             }
             _ => None,
         }
@@ -565,6 +618,30 @@ impl crate::App {
     }
 }
 
+/// What `audio next` (`forward`) or `audio previous` would play with `playing` on, for the question,
+/// and what a yes to it is tied to: that track; or, for Next with Shuffle on, whose pick isn't made
+/// before, the audio playlists as they are. Previous starts the track playing again once it is
+/// more than 3 seconds in, and a yes is tied to no clock: the question says both.
+fn track_asked(audio: &crate::audio::Library, playing: sp_model::Uuid, forward: bool) -> Option<(String, Value)> {
+    if forward && audio.shuffle {
+        audio.next_by_hand(playing, |_| 0)?;
+        let said =
+            t("mcp.confirm.audio_shuffled", "Play another track. Shuffle is on, so which one can't be known before.");
+        return Some((said.to_owned(), json!(["shuffled", rev_of(audio)])));
+    }
+    let next = if forward { audio.next_by_hand(playing, |_| 0) } else { audio.before(playing) }?;
+    let track = quoted_in_window(&next.name);
+    let said = match forward {
+        true => tf("mcp.confirm.audio_next", "Play the next track, {track}.", &[("track", &track)]),
+        false => tf(
+            "mcp.confirm.audio_previous",
+            "Play the track before, {track}; or {playing} from its start, if it is more than 3 seconds in.",
+            &[("track", &track), ("playing", &quoted_in_window(&audio.track(playing)?.name))],
+        ),
+    };
+    Some((said, json!(["track", rev_of(next), audio.shuffle])))
+}
+
 /// The answer to a command whose steps don't fit in the question: nothing is asked or done.
 fn too_many_steps() -> Outlook {
     crate::control::forget_noted();
@@ -640,6 +717,42 @@ mod tests {
             assert!(leans_on(id).is_some_and(|parts| !parts.is_empty()), "{id} takes off what is up");
         }
         assert!(plan_stands("value.next") && plan_stands("media.next"));
+    }
+
+    /// `audio next` and `audio previous` say the track they would play, and the yes is for it:
+    /// another put next, or a shuffle switched on, makes it another; an edit elsewhere doesn't.
+    /// Shuffled, Next's track can't be known, and its yes is for the playlists as they are.
+    #[test]
+    fn a_yes_to_another_track_is_for_the_track_the_question_names() {
+        use crate::audio::{Library, Track};
+        let mut audio = Library::default();
+        audio.playlists[0].tracks =
+            ["One", "Two", "Three", "Four"].iter().map(|name| Track::of(format!("/m/{name}.mp3").into())).collect();
+        let playing = audio.playlists[0].tracks[0].id;
+        let (said, tie) = track_asked(&audio, playing, true).expect("asked");
+        assert_eq!(said, "Play the next track, \u{201c}Two\u{201d}.");
+        let (back, back_tie) = track_asked(&audio, playing, false).expect("asked");
+        assert!(back.contains("\u{201c}Four\u{201d}") && back.contains("\u{201c}One\u{201d} from its start"), "{back}");
+        // Two others change places: nothing to do with what comes next.
+        let mut moved = audio.clone();
+        moved.playlists[0].tracks.swap(2, 3);
+        assert_eq!(track_asked(&moved, playing, true), Some((said.clone(), tie.clone())));
+        assert_ne!(track_asked(&moved, playing, false).expect("asked").1, back_tie, "another is before it now");
+        // `audio track move Three to 2`.
+        let mut moved = audio.clone();
+        moved.playlists[0].tracks.swap(1, 2);
+        let (other, other_tie) = track_asked(&moved, playing, true).expect("asked");
+        assert!(other.contains("Three") && other_tie != tie, "{other}");
+        // Another of the same name in its place: the question reads the same, the tie doesn't.
+        let mut same = audio.clone();
+        same.playlists[0].tracks[1] = Track::of("/other/Two.mp3".into());
+        let (again, again_tie) = track_asked(&same, playing, true).expect("asked");
+        assert!(again == said && again_tie != tie);
+        audio.shuffle = true;
+        let (said, shuffled) = track_asked(&audio, playing, true).expect("asked");
+        assert!(said.contains("Shuffle is on") && shuffled != tie, "{said}");
+        audio.playlists[0].tracks.swap(2, 3);
+        assert_ne!(track_asked(&audio, playing, true).expect("asked").1, shuffled);
     }
 
     /// What a yes is tied to by name is read without the playlists' order sent with the words, which

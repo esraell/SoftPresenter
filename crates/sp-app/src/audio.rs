@@ -210,6 +210,13 @@ impl Library {
         self.following(id, pick, true, &[])
     }
 
+    /// The track before `id` in its playlist, round to the last from the first, shuffled or not.
+    pub fn before(&self, id: Uuid) -> Option<&Track> {
+        let (playlist, at) = self.place_of(id)?;
+        let count = playlist.tracks.len();
+        playlist.tracks.get((at + count).checked_sub(1)? % count.max(1))
+    }
+
     /// The track after `id` in its playlist, leaving out `failed`: the next, or with shuffle one
     /// not yet played this time round. After the last (with shuffle, once every track has
     /// played), round to the first again (a fresh order, never the track that just played

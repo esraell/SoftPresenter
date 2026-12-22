@@ -602,17 +602,12 @@ impl crate::App {
             self.handle_audio();
             return Ok(Reply::done(format!("Back to the start of {name}.")));
         }
-        let (list, at) = state.audio.place_of(playing).ok_or("The track playing isn't in a playlist.")?;
-        let tracks = &list.tracks;
-        if tracks.is_empty() {
-            return Err("The track playing isn't in a playlist.".to_owned());
-        }
         // Forward as the Next key goes (with shuffle, the next of this time round's order);
         // back, the one before in the playlist.
         let pick = |count: usize| (sp_model::Uuid::new_v4().as_u128() % count as u128) as usize;
         let next = match forward {
             true => state.audio.next_by_hand(playing, pick),
-            false => Some(&tracks[(at + tracks.len() - 1) % tracks.len()]),
+            false => state.audio.before(playing),
         };
         let next = next.ok_or("The track playing isn't in a playlist.")?;
         let (id, name) = (next.id, next.name.clone());
