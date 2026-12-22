@@ -7397,12 +7397,10 @@ fn a_free_songbook_removed_comes_off_the_screens() {
 }
 
 /// The question whether to read a song again, its file changed outside the app while it was on
-/// screen, goes with the song: neither answer could do anything once its songbook is removed, or
-/// its import undone.
+/// screen, goes with the song when its import is undone: neither answer could do anything then.
 #[test]
 fn a_question_about_a_songs_file_goes_when_the_song_does() {
     let Some(run) = Run::new("a_question_about_a_songs_file_goes_when_the_song_does") else { return };
-    let of_a_book = songbook_song(&run, "laudate/1", "Three", "[Verse 1]\nWords of Three");
     let text = run.file("Harbour.txt");
     std::fs::write(&text, song_text(&[("Verse 1", "Harbour words")])).expect("the song's file");
     let paths = std::env::join_paths([&text]).unwrap();
@@ -7419,38 +7417,179 @@ fn a_question_about_a_songs_file_goes_when_the_song_does() {
     };
     wait_until(&run, "the song's file", Duration::from_secs(10), || imported().is_some());
     let imported = imported().expect("the song's file");
-    let asked = || copy.ok(&["notices"]).data.to_string().contains("was changed outside SoftPresenter");
-    let removals: [(&str, &Path, &str, &[&str]); 2] = [
-        ("Harbour", &imported, "Harbour words", &["undo"]),
-        ("Three", &of_a_book, "Words of Three", &["songbook", "remove", "laudate", "--yes"]),
-    ];
-    for (title, file, words, remove) in removals {
-        copy.ok(&["go", title]);
-        let was = std::fs::read_to_string(file).expect("the song's file");
-        std::fs::write(file, was.replace(words, "Words from elsewhere")).expect("changed outside");
-        // Its file is looked at when it is opened: on screen, it is asked about, not read again.
-        copy.ok(&["select", title]);
-        assert!(asked(), "nothing is asked about {title}: {}", copy.ok(&["notices"]).text);
-        copy.ok(remove);
-        assert!(copy.status()["live"].is_null(), "{title} came off");
-        assert!(!asked(), "the question about {title} is still there: {}", copy.ok(&["notices"]).text);
+    copy.ok(&["go", "Harbour"]);
+    change_outside(&imported, "Harbour words");
+    // Its file is looked at when it is opened: on screen, it is asked about, not read again.
+    copy.ok(&["select", "Harbour"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    copy.ok(&["undo"]);
+    assert!(copy.status()["live"].is_null(), "it came off");
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// Changes a song's file as another program would.
+fn change_outside(file: &Path, words: &str) {
+    let was = std::fs::read_to_string(file).expect("the song's file");
+    assert!(was.contains(words), "{was}");
+    std::fs::write(file, was.replace(words, "Words from elsewhere")).expect("changed outside");
+}
+
+/// How many songs the notices ask about, their files changed outside the app.
+fn asked_about_files(copy: &Copy<'_>) -> usize {
+    copy.ok(&["notices"]).data.to_string().matches("was changed outside SoftPresenter").count()
+}
+
+/// The titles of the songs in the library.
+fn titles(copy: &Copy<'_>) -> Vec<String> {
+    let songs = copy.ok(&["songs"]).data;
+    let songs = songs.as_array().expect("the songs");
+    songs.iter().map(|song| song["title"].as_str().unwrap_or_default().to_owned()).collect()
+}
+
+/// Whether the app counts a free songbook as installed.
+fn songbook_installed(copy: &Copy<'_>, id: &str) -> bool {
+    let books = copy.ok(&["songbooks"]).data;
+    let books = books["songbooks"].as_array().expect("the songbooks");
+    books.iter().any(|book| book["id"] == id && book["installed"] == true)
+}
+
+/// A free songbook's song whose file was changed outside the app stays when the songbook is
+/// removed, as one changed in the app does: on the screens, with the question about it, or, when
+/// nobody has opened it since, read again as it is opened. Either is the church's own from then
+/// on, in its file too.
+#[test]
+fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
+    let name = "a_song_changed_outside_the_app_stays_when_its_songbook_is_removed";
+    let Some(run) = Run::new(name) else { return };
+    let [asked, unseen, gone] = [("laudate/1", "Three"), ("laudate/2", "Four"), ("laudate/3", "Five")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Three"]);
+    change_outside(&asked, "Words of Three");
+    copy.ok(&["select", "Three"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    change_outside(&unseen, "Words of Four");
+
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    copy.assert_live("Three", 1);
+    assert_eq!(asked_about_files(&copy), 1, "its question stays: {}", copy.ok(&["notices"]).text);
+    wait_until(&run, "the unchanged song's file gone", Duration::from_secs(20), || !gone.exists());
+    let have = titles(&copy);
+    let has = |title: &str| have.iter().any(|have| have == title);
+    assert!(has("Three") && has("Four") && !has("Five"), "{have:?}");
+    for file in [&asked, &unseen] {
+        let song = std::fs::read_to_string(file).expect("a changed song's file stays");
+        assert!(song.contains("Words from elsewhere"), "not written over: {song}");
     }
+    assert!(!songbook_installed(&copy, "laudate"));
+
+    // Read again, by the answer to the question and by opening it, they are the church's own.
+    copy.ok(&["song", "reload", "Three", "--now"]);
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.ok(&["select", "Four"]);
+    for title in ["Three", "Four"] {
+        assert!(song_says(&copy, title, "Words from elsewhere"), "{title}{}", run.context());
+    }
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!songbook_installed(&copy, "laudate"), "nor after a restart");
+    assert!(song_says(&copy, "Three", "Words from elsewhere") && song_says(&copy, "Four", "Words from elsewhere"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
+/// when the songbook is removed, and the words are in it after a quit.
+#[test]
+fn a_songbook_removed_leaves_the_songs_with_words_typed_in_edit_words() {
+    let name = "a_songbook_removed_leaves_the_songs_with_words_typed_in_edit_words";
+    let Some(run) = Run::new(name) else { return };
+    for (key, title) in [("laudate/1", "Left"), ("laudate/2", "Open"), ("laudate/3", "Plain")] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    copy.ok(&["view", "words", "Left"]);
+    copy.ok(&["view", "words", "Open"]);
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(song_says(&copy, "Left", "Words of Left") && song_says(&copy, "Open", "Words of Open"));
+    assert!(!song_says(&copy, "Plain", "Words of Plain"), "nothing typed, it went");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    for title in ["Left", "Open"] {
+        let words = copy.ok(&["song", "text", title]).text;
+        assert!(words.contains(TYPED) && words.contains(&format!("Words of {title}")), "{words}{}", run.context());
+    }
+    assert!(!songbook_installed(&copy, "laudate"), "they are the church's own");
+    copy.quit().assert_clean(&run);
+}
+
+/// While a songbook being removed is looked through, nothing has gone yet: its song stays on the
+/// screens, Next goes on in it, and a second Remove is refused. A song edited or opened in Edit
+/// Words meanwhile stays; the rest go, and come off the screens, together, and Next doesn't bring
+/// them back.
+#[test]
+fn a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go() {
+    let name = "a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go";
+    let Some(run) = Run::new(name) else { return };
+    for (key, title) in [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three"), ("laudate/4", "Four")] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}\n\n[Verse 2]\nMore of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_LOOK_SLOW", "10000"), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    copy.ok(&["go", "One"]);
+    let from = run.log().len();
+    std::thread::scope(|scope| {
+        let removing = scope.spawn(|| copy.ok(&["songbook", "remove", "laudate", "--yes"]));
+        wait_for_log(&run, from, "looking through 4 songs of laudate", Duration::from_secs(20));
+        copy.assert_live("One", 1);
+        copy.ok(&["next"]);
+        copy.assert_live("One", 2);
+        copy.ok(&["slide", "text", "Two", "1", "Changed meanwhile"]);
+        copy.ok(&["view", "words", "Three"]);
+        copy.refused(&["songbook", "remove", "laudate", "--yes"], "is being removed already");
+        copy.assert_live("One", 2);
+        assert!(!removing.is_finished(), "removed before all that was tried{}", run.context());
+        removing.join().expect("the songbook removed");
+    });
+    assert!(copy.status()["live"].is_null(), "it came off as it went: {}", copy.status());
+    let have = titles(&copy);
+    let has = |title: &str| have.iter().any(|have| have == title);
+    assert!(has("Two") && has("Three"), "changed meanwhile, they stay: {have:?}");
+    assert!(!has("One") && !has("Four"), "{have:?}");
+    assert!(song_says(&copy, "Two", "Changed meanwhile"));
+    copy.sp(&["next"]);
+    assert_ne!(copy.status()["live"]["song"], "One", "Next doesn't bring it back");
+    copy.refused(&["songbook", "remove", "laudate", "--yes"], "isn't installed");
     copy.quit().assert_clean(&run);
 }
 
 /// Measures how long removing a songbook of 3,300 songs holds the app's main thread, a video
 /// looping meanwhile: the app's own figure (its log's `removed` line), and the longest `sp status`
-/// waited. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
+/// waited. Once with all of them going, and once with all of them staying, another library naming
+/// them. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn how_long_removing_a_big_songbook_holds_the_app() {
+    for listed in [false, true] {
+        measure_removing_a_big_songbook(listed);
+    }
+}
+
+/// The measurement, with the songs in another library too (`listed`) or not.
+fn measure_removing_a_big_songbook(listed: bool) {
     let name = "how_long_removing_a_big_songbook_holds_the_app";
     let Some(run) = Run::new(name) else { return };
     // As long as most hymns: four verses of four lines and a chorus.
     let part = |name: &str| format!("[{name}]\n{}", "A line of a made-up hymn, sung slowly\n".repeat(4));
     let words = ["Verse 1", "Chorus", "Verse 2", "Verse 3", "Verse 4"].map(part).join("\n");
-    for n in 1..=3300 {
-        songbook_song(&run, &format!("pv3300/{n}"), &format!("{n}. A song made up"), &words);
+    let keys: Vec<String> = (1..=3300)
+        .map(|n| songbook_song(&run, &format!("pv3300/{n}"), &format!("{n}. A song made up"), &words))
+        .map(|file| file.file_stem().expect("the song's id").to_string_lossy().into_owned())
+        .collect();
+    if listed {
+        let library = serde_json::json!({ "id": sp_model::Uuid::new_v4(), "name": "Ours", "songs": keys });
+        let file = serde_json::json!({ "format": "softpresenter-libraries", "version": 2, "libraries": [library] });
+        std::fs::write(run.data.join("libraries.json"), file.to_string()).expect("the libraries' file");
     }
     if let Some(folder) = std::env::var_os("SOFTPRESENTER_KEEP_SONGBOOK").map(PathBuf::from) {
         std::fs::create_dir_all(&folder).expect("the folder to keep them in");
@@ -7480,9 +7619,10 @@ fn how_long_removing_a_big_songbook_holds_the_app() {
         done.store(true, Ordering::Relaxed);
         asking.join().expect("the status asked for")
     });
-    let quitted = copy.quit();
+    // The songs that stay are all written before it quits.
+    let quitted = copy.quit_within(Duration::from_secs(600));
     let line = quitted.log.lines().find(|line| line.contains("removed pv3300")).unwrap_or("no line in the log");
-    say(&format!("{line}; the longest sp status took {longest:?}"));
+    say(&format!("in another library too: {listed}; {line}; the longest sp status took {longest:?}"));
 }
 
 /// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so

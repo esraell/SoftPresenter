@@ -10155,7 +10155,7 @@ impl App {
             ));
         }
         let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&target));
-        let song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
+        let mut song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
             let why = problems.join(" ").replace(&target.display().to_string(), &file_name(&target));
             crate::i18n::tf(
                 "notices.reload.unreadable",
@@ -10163,6 +10163,14 @@ impl App {
                 &[("title", &title), ("why", &why)],
             )
         })?;
+        // One kept as the church's own when its free songbook was removed stays so: its file, not
+        // written then as it had changed, still marks it as the songbook's. (Before the two are
+        // compared: the mark alone is no change to keep.)
+        let own = free_songbooks::songbook_of(&song).is_some()
+            && self.show.presentations().get(index).is_some_and(|have| have.catalog.is_none());
+        if own {
+            song.catalog = None;
+        }
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -10181,7 +10189,12 @@ impl App {
         // trying to save it.
         self.retries.done(&target);
         self.stamps.note(&target);
-        Ok((self.take_version(index, Arc::new(song), target), kept))
+        let title = self.take_version(index, Arc::new(song), target);
+        if own {
+            self.unsaved.push(index);
+            self.unsaved_since.get_or_insert_with(Instant::now);
+        }
+        Ok((title, kept))
     }
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved

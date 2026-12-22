@@ -21,6 +21,7 @@ use crate::control::Reply;
 use crate::free_songbooks::{self, Ask, Offered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
+use crate::outside::{self, Stamp};
 
 /// How often songs waiting for the screens to clear are looked at again.
 const HOLD_RETRY: Duration = Duration::from_secs(2);
@@ -32,14 +33,49 @@ struct Done {
     result: Result<Vec<Presentation>, String>,
 }
 
-/// A songbook's songs looked through on a thread of their own, for Remove to take out: each with
-/// its place among the app's songs, as it was then, and whether nobody had changed it.
+/// A songbook's songs looked through on a thread of their own, for Remove to take out.
 struct Looked {
     book: &'static Offered,
     job: Option<u64>,
-    songs: Vec<(usize, Arc<Presentation>, bool)>,
+    songs: Vec<LookedSong>,
     /// How long that took.
     took: Duration,
+}
+
+/// A song looked through for Remove: how it was then, and what was found.
+struct LookedSong {
+    /// Its place among the app's songs.
+    at: usize,
+    was: Arc<Presentation>,
+    /// Its file, if it has one, with its stamp as the app had last seen it.
+    file: Option<(PathBuf, Option<Stamp>)>,
+    /// A playlist or another library named it: it stays, unless that changes.
+    used: bool,
+    /// Nobody had changed it in the app.
+    untouched: bool,
+    /// Its file's stamp as found.
+    found: Option<Stamp>,
+    /// The song as the church's own, made ready where it looked like staying.
+    own: Option<Arc<Presentation>>,
+}
+
+impl LookedSong {
+    /// Looks the song through: reads the disk, and takes a while for thousands.
+    fn look(&mut self) {
+        self.untouched = free_songbooks::untouched(&self.was);
+        let then = self.file.as_ref().and_then(|(_, then)| *then);
+        self.found = self.file.as_ref().and_then(|(file, _)| outside::stamp(file));
+        if self.used || !self.untouched || self.found != then {
+            self.own = Some(own_song(&self.was));
+        }
+    }
+}
+
+/// A songbook's song as the church's own: the same song, no longer marked as the songbook's.
+fn own_song(song: &Presentation) -> Arc<Presentation> {
+    let mut own = song.clone();
+    own.catalog = None;
+    Arc::new(own)
 }
 
 /// The free songbooks' downloads and removals in the app.
@@ -275,10 +311,14 @@ impl crate::App {
     /// library names, stay as the church's own (no longer marked as the songbook's), so it can be
     /// installed again. A song that goes comes off the screens first, as a deleted one does.
     ///
+    /// A song counts as changed when it was changed in the app, when words typed for it wait in
+    /// Edit Words, or when its file was changed outside the app (a question about that stays with
+    /// it).
+    ///
     /// Telling which songs nobody changed takes a while for the thousands a songbook has, so it is
-    /// done on a thread of its own, and the songs go when it is done ([`App::take_out_songbook`]):
-    /// slides that go on by themselves and videos don't wait for it. How it went is `job`'s
-    /// result, or, for the window, a notice.
+    /// done on a thread of its own, and the songs go, and come off the screens, when it is done
+    /// ([`App::take_out_songbook`]): slides that go on by themselves and videos don't wait for it.
+    /// How it went is `job`'s result, or, for the window, a notice.
     pub(crate) fn remove_free_songbook(&mut self, book: &'static Offered, job: Option<u64>) -> Result<(), String> {
         if self.free_songbooks.under_way(book.id) {
             return Err(tf(
@@ -290,29 +330,43 @@ impl crate::App {
         if self.free_songbooks.removing.contains(&book.id) {
             return Err(tf("freesongbooks.removing", "{name} is being removed already.", &[("name", book.name)]));
         }
-        if self.running.is_none() {
+        let Some(running) = self.running.as_ref() else {
             return Err("The window isn't open yet.".to_owned());
-        }
-        let songs: Vec<(usize, Arc<Presentation>)> = self
+        };
+        let used = songs_used(book, &running.home_state);
+        let keys = &running.home_state.song_keys;
+        let mut songs: Vec<LookedSong> = self
             .songbook_songs()
             .into_iter()
             .filter(|(_, song)| free_songbooks::songbook_of(song) == Some(book))
-            .map(|(at, song)| (at, song.clone()))
+            .map(|(at, song)| LookedSong {
+                at,
+                was: song.clone(),
+                file: self.song_file(at).map(|file| {
+                    let then = self.stamps.last_seen(&file);
+                    (file, then)
+                }),
+                used: keys.get(at).is_some_and(|key| used.contains(key)),
+                untouched: false,
+                found: None,
+                own: None,
+            })
             .collect();
         if songs.is_empty() {
             return Err(tf("freesongbooks.not_installed", "{name} isn\u{2019}t installed.", &[("name", book.name)]));
         }
-        let up = self.songbook_songs_up(book);
-        self.take_off_screens(&up);
+        let count = songs.len();
+        // Testing aid: SOFTPRESENTER_SONGBOOK_LOOK_SLOW=<ms> makes looking through them take that
+        // much longer, to try what is done meanwhile.
+        let slow = crate::testing_aids::var("SOFTPRESENTER_SONGBOOK_LOOK_SLOW")
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .map(|ms| Duration::from_millis(ms.min(60_000)));
         let look = move || {
             let started = Instant::now();
-            let songs = songs
-                .into_iter()
-                .map(|(at, song)| {
-                    let untouched = free_songbooks::untouched(&song);
-                    (at, song, untouched)
-                })
-                .collect();
+            songs.iter_mut().for_each(LookedSong::look);
+            if let Some(slow) = slow {
+                std::thread::sleep(slow);
+            }
             Looked { book, job, songs, took: started.elapsed() }
         };
         let (tx, waker) = (self.free_songbooks.looked_tx.clone(), self.waker.clone());
@@ -326,27 +380,46 @@ impl crate::App {
             return Err(t("freesongbooks.remove_not_started", "Could not start removing the songbook.").to_owned());
         }
         self.free_songbooks.removing.push(book.id);
+        crate::applog::event("songbooks", &format!("looking through {count} songs of {} to remove it", book.id));
         Ok(())
     }
 
     /// Takes out of the library the songs of a songbook being removed, once they have been looked
-    /// through. What has changed since (a song edited, or put in a playlist, or on screen) counts
-    /// as it is now.
+    /// through, and off the screens. What has changed since (a song edited, words typed for it, or
+    /// put in a playlist, or on screen) counts as it is now.
     fn take_out_songbook(&mut self, looked: Looked) {
         let Looked { book, job, songs, took } = looked;
         self.free_songbooks.removing.retain(|id| *id != book.id);
         let started = Instant::now();
-        let looked: HashMap<usize, (Arc<Presentation>, bool)> =
-            songs.into_iter().map(|(at, song, untouched)| (at, (song, untouched))).collect();
-        let songs: Vec<(usize, bool)> = self
-            .songbook_songs()
-            .into_iter()
-            .filter(|(_, song)| free_songbooks::songbook_of(song) == Some(book))
-            .map(|(at, song)| {
-                let as_it_was = looked.get(&at).filter(|(was, _)| Arc::ptr_eq(was, song));
-                (at, as_it_was.map_or_else(|| free_songbooks::untouched(song), |(_, untouched)| *untouched))
-            })
-            .collect();
+        let looked: HashMap<usize, LookedSong> = songs.into_iter().map(|song| (song.at, song)).collect();
+        // Those whose file was changed outside the app, and those with a question about that, or
+        // changes held for one.
+        let mut outside: HashSet<usize> = HashSet::new();
+        let mut songs: Vec<(usize, bool)> = Vec::new();
+        for (at, song) in self.songbook_songs() {
+            if free_songbooks::songbook_of(song) != Some(book) {
+                continue;
+            }
+            // One that isn't the song looked at any more is looked at here: a few at most.
+            let as_it_was = looked.get(&at).filter(|looked| Arc::ptr_eq(&looked.was, song));
+            let (untouched, changed) = match as_it_was {
+                Some(looked) => {
+                    let file = looked.file.as_ref();
+                    let changed = file.is_some_and(|(file, then)| self.stamps.found_changed(file, *then, looked.found));
+                    (looked.untouched, changed)
+                }
+                None => {
+                    let file = self.song_file(at);
+                    let changed = file.is_some_and(|file| self.stamps.check(&file) == outside::Now::Changed);
+                    (free_songbooks::untouched(song), changed)
+                }
+            };
+            let changed = changed || self.asked_or_held(at);
+            if changed {
+                outside.insert(at);
+            }
+            songs.push((at, untouched && !changed));
+        }
         let Some(running) = self.running.as_ref() else { return };
         let Going { taken, moving, kept } = self.songbook_songs_going(book, &running.home_state, &songs);
         // The songs' files go into a folder of their own (a move on the same disk), and that
@@ -370,13 +443,7 @@ impl crate::App {
             places.iter_mut().for_each(|list| list.at.clear());
             self.history.forget_songs(&songs, &places);
         }
-        for &at in &kept {
-            if let Some(song) = self.show.presentations().get(at) {
-                let mut own_song = song.as_ref().clone();
-                own_song.catalog = None;
-                self.replace_song_quietly(at, own_song);
-            }
-        }
+        self.keep_as_own(&kept, looked, &outside);
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
@@ -488,20 +555,7 @@ impl crate::App {
                 untouched: *untouched,
             })
             .collect();
-        // What else names a song: a playlist, or a library other than the songbook's own.
-        let mut used: HashSet<String> = HashSet::new();
-        for list in &state.services.list {
-            for item in &list.items {
-                if let crate::service::Item::Song { key, .. } = item {
-                    used.insert(key.clone());
-                }
-            }
-        }
-        for library in state.libraries.iter().filter(|library| library.name != book.name) {
-            used.extend(library.songs.iter().cloned());
-        }
-        let editing = state.editing.as_ref().map(|draft| draft.at.presentation);
-        let (gone, kept) = free_songbooks::removal(&songs, &used, editing);
+        let (gone, kept) = free_songbooks::removal(&songs, &songs_used(book, state), |at| state.update_waits(at));
         let own = crate::bible_store::data_dir().map(|dir| dir.join("Songs"));
         let mut going = Going { kept, ..Going::default() };
         for at in gone {
@@ -519,8 +573,64 @@ impl crate::App {
         going
     }
 
+    /// Keeps songs of a songbook being removed (`kept`) as the church's own, no longer marked as
+    /// the songbook's: not a step to undo. `looked` are the songs looked through, with those
+    /// already made ready. Their files are written by the library's writer, which finds out on its
+    /// own thread whether one was changed outside the app since: a songbook has thousands, and
+    /// they may all stay. One known to have been (`outside`) isn't written: its file is read again
+    /// when it is opened, or at Reload, as ever.
+    fn keep_as_own(&mut self, kept: &[usize], mut looked: HashMap<usize, LookedSong>, outside: &HashSet<usize>) {
+        let songs_folder = crate::bible_store::data_dir().map(|dir| dir.join("Songs"));
+        let mut written: HashSet<usize> = HashSet::new();
+        for &at in kept {
+            let Some(song) = self.show.presentations().get(at) else { continue };
+            let own = looked
+                .remove(&at)
+                .filter(|looked| Arc::ptr_eq(&looked.was, song))
+                .and_then(|looked| looked.own)
+                .unwrap_or_else(|| own_song(song));
+            self.history.forget(at);
+            // Only its mark changes, so nothing on the screens or in the pictures of its slides does.
+            self.show.replace_presentation(at, own);
+            if outside.contains(&at) {
+                continue;
+            }
+            match self.song_file(at) {
+                Some(file) => {
+                    let in_songs_folder = songs_folder.as_deref().is_some_and(|folder| file.parent() == Some(folder));
+                    self.write_song(at, file, in_songs_folder, None);
+                    written.insert(at);
+                }
+                // It is given a file as it is saved.
+                None => {
+                    if !self.unsaved.contains(&at) {
+                        self.unsaved.push(at);
+                    }
+                    self.unsaved_since.get_or_insert_with(Instant::now);
+                }
+            }
+        }
+        self.unsaved.retain(|at| !written.contains(at));
+    }
+
+    /// The file a song is saved in, if it has one.
+    fn song_file(&self, at: usize) -> Option<PathBuf> {
+        self.sources.get(at)?.as_deref().map(crate::load::song_file_for)
+    }
+
+    /// Whether a question about a song's file, changed outside the app, waits for an answer, or
+    /// changes to the song are held for one.
+    fn asked_or_held(&self, at: usize) -> bool {
+        self.held_songs.contains(&at)
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.home_state.notices.asks_about(outside::Waiting::Song(at)))
+    }
+
     /// The songs of a songbook that are on a slide or the Announcements layer now, and would go if
-    /// it were removed.
+    /// it were removed, as far as is known without looking at their files (asked at each drawing
+    /// while the question is open).
     fn songbook_songs_up(&self, book: &Offered) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let up = [
@@ -532,7 +642,7 @@ impl crate::App {
             .songbook_songs()
             .into_iter()
             .filter(|(at, song)| up.contains(&Some(*at)) && free_songbooks::songbook_of(song) == Some(book))
-            .map(|(at, song)| (at, free_songbooks::untouched(song)))
+            .map(|(at, song)| (at, free_songbooks::untouched(song) && !self.asked_or_held(at)))
             .collect();
         if songs.is_empty() {
             return Vec::new();
@@ -699,6 +809,23 @@ impl crate::App {
             _ => Err(usage.to_owned()),
         }
     }
+}
+
+/// The keys of the songs something else names: a playlist, or a library other than the songbook's
+/// own.
+fn songs_used(book: &Offered, state: &HomeState) -> HashSet<String> {
+    let mut used: HashSet<String> = HashSet::new();
+    for list in &state.services.list {
+        for item in &list.items {
+            if let crate::service::Item::Song { key, .. } = item {
+                used.insert(key.clone());
+            }
+        }
+    }
+    for library in state.libraries.iter().filter(|library| library.name != book.name) {
+        used.extend(library.songs.iter().cloned());
+    }
+    used
 }
 
 /// What `sp songbook remove` says without `--yes`, with what it says of the screens (as the

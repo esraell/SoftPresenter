@@ -1121,6 +1121,29 @@ mod tests {
         assert_eq!(crate::studio::listed_songs(&show, &mut state).shown, [0], "the library there is, listed");
     }
 
+    /// A song taken off the screens as it goes (`App::take_off_screens`, then
+    /// [`HomeState::take_songs_away`]) is brought back by neither Show Again nor Next.
+    #[test]
+    fn a_song_gone_from_the_screens_is_not_shown_again() {
+        use sp_engine::{Command, Layer, SlideRef};
+        let songs =
+            ["Alpha", "Beta"].map(|title| sp_model::parse_song_text(title, "[Verse 1]\nWords\n\n[Verse 2]\nMore\n"));
+        let mut show = Show::new(songs.map(std::sync::Arc::new).to_vec());
+        let mut state = HomeState { song_keys: ["a", "b"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        show.apply(Command::Select(1));
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        // While it is in the library, Show Again brings it back.
+        show.apply(Command::Clear(Layer::Slides));
+        show.apply(Command::ShowAgain);
+        assert_eq!(show.live().map(|at| at.presentation), Some(1));
+        show.apply(Command::Clear(Layer::Slides));
+        state.take_songs_away(&mut show, &[1], |_, state| state.removed_songs.push(1));
+        for key in [Command::ShowAgain, Command::Next] {
+            show.apply(key);
+            assert!(show.live().is_none_or(|at| at.presentation != 1), "{:?}", show.live());
+        }
+    }
+
     #[test]
     fn each_delete_goes_at_once_and_undo_puts_it_back_where_it_was() {
         let mut state = three_of_each();

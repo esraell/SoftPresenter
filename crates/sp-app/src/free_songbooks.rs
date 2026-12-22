@@ -568,17 +568,22 @@ pub struct InLibrary {
     pub at: usize,
     /// The key playlists and libraries name it by.
     pub key: String,
-    /// Nobody has changed it.
+    /// Nobody has changed it, in the app or in its file.
     pub untouched: bool,
 }
 
 /// Which of a songbook's songs Remove takes out of the library, and which stay as the church's
 /// own: a song goes only when nobody has changed it, no playlist or other library names it
-/// (`used`), and it isn't open in the Edit view (`editing`).
-pub fn removal(songs: &[InLibrary], used: &HashSet<String>, editing: Option<usize>) -> (Vec<usize>, Vec<usize>) {
+/// (`used`), and it isn't being changed (`changing`: open in the Edit view, or with words typed in
+/// Edit Words waiting, `HomeState::update_waits`).
+pub fn removal(
+    songs: &[InLibrary],
+    used: &HashSet<String>,
+    changing: impl Fn(usize) -> bool,
+) -> (Vec<usize>, Vec<usize>) {
     let (mut gone, mut kept) = (Vec::new(), Vec::new());
     for song in songs {
-        if song.untouched && !used.contains(&song.key) && editing != Some(song.at) {
+        if song.untouched && !used.contains(&song.key) && !changing(song.at) {
             gone.push(song.at);
         } else {
             kept.push(song.at);
@@ -1164,7 +1169,7 @@ mod tests {
             [copy(3, "a", true), copy(4, "b", false), copy(5, "c", true), copy(6, "d", true), copy(7, "e", true)];
         // "c" is in a playlist or another library; 6 is open in the Edit view; 4 was changed.
         let used: HashSet<String> = ["c".to_owned()].into();
-        let (gone, kept) = removal(&copies, &used, Some(6));
+        let (gone, kept) = removal(&copies, &used, |at| at == 6);
         assert_eq!(gone, [3, 7]);
         assert_eq!(kept, [4, 5, 6]);
     }
