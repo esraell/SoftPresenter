@@ -7545,27 +7545,33 @@ fn remove_songbook_while(run: &Run, id: &str, until: &Path, meanwhile: impl FnOn
 /// A free songbook's song whose file was changed outside the app stays when the songbook is
 /// removed, as one changed in the app does: on the screens, with the question about it, or, when
 /// nobody has opened it since, read again as it is opened. Either is the church's own from then
-/// on, in its file too.
+/// on, in its file too. So does one whose file was deleted, while the question about it waits.
 #[test]
 fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
     let name = "a_song_changed_outside_the_app_stays_when_its_songbook_is_removed";
     let Some(run) = Run::new(name) else { return };
-    let [asked, unseen, gone] = [("laudate/1", "Three"), ("laudate/2", "Four"), ("laudate/3", "Five")]
-        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let songs = [("laudate/1", "Three"), ("laudate/2", "Four"), ("laudate/3", "Five"), ("laudate/4", "Six")];
+    let [asked, unseen, gone, deleted] =
+        songs.map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
     let copy = run.start(&[]);
     copy.ok(&["go", "Three"]);
     change_outside(&asked, "Words of Three");
     copy.ok(&["select", "Three"]);
     assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
     change_outside(&unseen, "Words of Four");
+    std::fs::remove_file(&deleted).expect("a file deleted outside");
+    copy.ok(&["select", "Six"]);
+    assert_eq!(asked_about_files(&copy), 2, "{}", copy.ok(&["notices"]).text);
 
     copy.ok(&["songbook", "remove", "laudate", "--yes"]);
     copy.assert_live("Three", 1);
-    assert_eq!(asked_about_files(&copy), 1, "its question stays: {}", copy.ok(&["notices"]).text);
+    assert_eq!(asked_about_files(&copy), 2, "their questions stay: {}", copy.ok(&["notices"]).text);
+    // They never left the list, to be brought back into it.
+    assert!(run.log().contains("removed laudate: 1 songs gone, 3 kept"), "{}", run.context());
     wait_until(&run, "the unchanged song's file gone", Duration::from_secs(20), || !gone.exists());
     let have = titles(&copy);
     let has = |title: &str| have.iter().any(|have| have == title);
-    assert!(has("Three") && has("Four") && !has("Five"), "{have:?}");
+    assert!(has("Three") && has("Four") && has("Six") && !has("Five"), "{have:?}");
     for file in [&asked, &unseen] {
         let song = std::fs::read_to_string(file).expect("a changed song's file stays");
         assert!(song.contains("Words from elsewhere"), "not written over: {song}");
@@ -7574,7 +7580,7 @@ fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
 
     // Read again, by the answer to the question and by opening it, they are the church's own.
     copy.ok(&["song", "reload", "Three", "--now"]);
-    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
     copy.ok(&["select", "Four"]);
     for title in ["Three", "Four"] {
         assert!(song_says(&copy, title, "Words from elsewhere"), "{title}{}", run.context());
