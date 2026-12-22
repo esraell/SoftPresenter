@@ -2843,11 +2843,15 @@ impl HomeState {
     }
 
     /// For a quit: the words open in Edit Words (put in the song whatever happened to it, as
-    /// Done would) and those left there for other songs (`leave_words`), all taken.
+    /// Done would) and those left there for other songs (`leave_words`), all taken. Words open
+    /// just as they were opened, with nothing typed, are not kept: the song may have been changed
+    /// since, in the Edit view say, and they would undo that.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
         let mut kept: Vec<WordsLeft> = Vec::new();
-        self.reflow_from = None;
-        if let Some((song, typed)) = self.reflow.take() {
+        let from = self.reflow_from.take();
+        if let Some((song, typed)) = self.reflow.take()
+            && from.as_deref() != Some(typed.as_str())
+        {
             kept.push(WordsLeft { song, typed, from: None });
         }
         kept.append(&mut self.words_left);
@@ -23368,6 +23372,17 @@ mod tests {
         let mut state = HomeState { reflow: typed(), ..HomeState::default() };
         assert_eq!(state.words_to_keep(), [left(None)]);
         assert!(state.reflow.is_none() && state.reflow_done.is_none());
+        // Open with nothing typed, or typed and changed back: not kept, as the song may have been
+        // changed since. Typed, also after they were left and opened again: kept.
+        let mut state = HomeState::default();
+        state.open_words(1, || "its saved words".to_owned());
+        assert!(state.words_to_keep().is_empty(), "nothing typed");
+        assert!(state.reflow.is_none() && state.reflow_from.is_none());
+        state.open_words(1, || "its saved words".to_owned());
+        state.reflow = typed();
+        state.leave_words();
+        state.open_words(1, || "its words changed since".to_owned());
+        assert_eq!(state.words_to_keep(), [left(None)], "typed, left and opened again");
         // Nothing open: nothing to keep.
         assert!(HomeState::default().words_to_keep().is_empty());
         // Opened on a song and typed in, then opened on another song: the words typed for the

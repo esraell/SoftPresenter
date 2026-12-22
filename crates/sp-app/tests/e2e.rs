@@ -11924,3 +11924,26 @@ fn a_catalog_update_waits_for_words_typed_in_edit_words() {
     assert!(words.contains(TYPED) && words.contains("The first line"), "{words}{}", run.context());
     copy.quit().assert_clean(&run);
 }
+
+/// Edit Words left open on a song, nothing typed in it, never puts its words back over a slide
+/// changed since in the Edit view: the change is there after a quit. By the window's own menu.
+#[test]
+fn edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since() {
+    let Some(run) = Run::new("edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    copy.ok(&["select", "Own Song"]);
+    copy.ok(&["menu", "ReflowView"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "UpperCase"]);
+    wait_for(&run, "the slide never changed", &|| song_says(&copy, "Own Song", "WORDS OF ITS OWN"));
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let words = copy.ok(&["song", "text", "Own Song"]).text;
+    println!("{} app starts; after the restart: {words:?}", run.started.load(Ordering::SeqCst));
+    assert!(words.contains("WORDS OF ITS OWN"), "{words}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
