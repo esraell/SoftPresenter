@@ -255,7 +255,17 @@ without touching the copy someone is using, start a quiet test copy and give the
 variables ([cli.md](cli.md#trying-it-safely)):
 
     claude mcp add softpresenter-test --env SOFTPRESENTER_DATA=/path/to/test-library \
-      --env SOFTPRESENTER_CONTROL_SOCKET=/tmp/sp-test/ctl.sock -- ~/.local/bin/sp mcp
+      --env SOFTPRESENTER_CONTROL_SOCKET=/tmp/sp-test/ctl.sock -- /path/to/the/build/softpresenter mcp
+
+Give it the program of the build you are trying, not the installed `sp`: the server's tools,
+descriptions and skills are that program's own.
+
+A new data folder lets no assistant in. Choose the level in the copy's own window, or, before it
+starts, write `ai-assistants.json` in its data folder: `{"allowed": true, "screens": false}` is
+Prepare, and `{"allowed": true, "screens": true}` Prepare and run the screens. `sp agents` says
+which it is. Full control isn't set by writing that file: it is chosen in the window, with the
+pointer, or, in a test copy of a build with debug assertions (`cargo build`, never a release), by starting
+it with `SOFTPRESENTER_FULL_CONTROL_TEST=1`.
 
 A test copy (quiet, its own data folder, or a capture run) never reads or changes a real
 assistant's settings: the card's list and `sp mcp connect` look only under
@@ -298,8 +308,8 @@ screens now?") and goes ahead only on Yes.
 | `set_video_level` | How loud every video plays, on either layer, from 0 to 100, as VOLUME under the preview sets it | both switches; asks |
 | `show_message` | A message kept in SoftPresenter, or a few words given, over the slides (words given are kept as SoftPresenter's quick message, in place of the words it had, as the words typed at the top of the Messages tab are) | both switches; asks |
 | `set_live_value`, `clear_live_value` | Sets an existing live value, or a part of it such as `fundraiser.raised`, to `value` (at most 500 characters and 10 lines, all of it shown in the question); or empties it | both switches; asks |
-| `list_commands` | Every `sp` command the switches let this assistant send now, from the command catalog (`sp help --json`): each with its usage, what it does, whether it asks first, and the example forms open now; `query` keeps those whose id, words or summary hold it | the first switch |
-| `describe_command` | One command of the catalog by its `id` (`playlist.add`): its words, parameters and their types, examples, what it changes, what `sp undo` does with it, who may send it, and whether this assistant may now and with a question or not | the first switch |
+| `list_commands` | Every `sp` command the switches let this assistant send now, from the command catalog (`sp help --json`): each with its usage, what it does, whether it asks first, and the example forms open now; `query` keeps those whose id, words or summary hold it. With Full control it still lists only what Prepare and run the screens opens; `run_command` with `dry_run` tells of any other | the first switch |
+| `describe_command` | One command of the catalog by its `id` (`playlist.add`): its words, parameters and their types, examples, what it changes, what `sp undo` does with it, who may send it, and whether this assistant may now and with a question or not (as of Prepare and run the screens, with Full control too) | the first switch |
 | `run_command` | Any `sp` command, as `words` (`["go", "River Song", "2"]`), a `command` line (`go "River Song" 2`), or a `cmd` and `params` (`{"cmd": "go", "params": {"song": "River Song", "slide": 2}}`; `id` is taken the same). With `dry_run`, it is only checked. It is held to the same rules as the tools above: see [Every command](#every-command-run_command) | the first switch; asks for what changes the screens or takes something out |
 
 Each tool answers in words and, where it has them, with the same facts as JSON
@@ -392,7 +402,9 @@ The app decides, not the assistant. The server marks every request it sends as c
 assistant, and the app checks it against the switches and a list of what an assistant may do
 (`crates/sp-app/src/mcp/policy.rs`), the way it checks a remote page's
 ([remote-api.md](remote-api.md)). Anything not on the list is refused, so a command added to `sp`
-later stays closed to assistants until it is looked at.
+later stays closed to assistants until it is looked at. What follows is so at Prepare and at
+Prepare and run the screens; what [Full control](#ai-assistants-mcp) opens besides, and what it
+never does, is under it.
 
 - **With the first switch off, everything**: "AI assistants are switched off in SoftPresenter."
 - **With the screens switch off, anything that changes the screens**, even after the person said
@@ -401,13 +413,18 @@ later stays closed to assistants until it is looked at.
   the assistant's question. An assistant that can't ask questions (its client doesn't offer MCP
   elicitation) is refused, with a sentence saying so; the person can do it in SoftPresenter, or
   use an assistant that asks, such as Claude Code.
-- **Never, whatever the switches say:** quitting the app or choosing from the menu bar; Settings;
+- **Never, at any level:** quitting the app or choosing from the menu bar; Remote Control and its
+  password; connecting VoxLive, Canva or TimelyChurch, or anything holding a key or a sign-in;
+  sending a screen over NDI or renaming its NDI output; importing or exporting files, or anything
+  that names a file or folder on the computer (an assistant's words are only ever words: the disk
+  is never looked at for them); web pages on slides.
+- **Not without Full control:** adding NDI inputs; changing Settings, themes, or a song, slide or
+  playlist already made;
   adding or deleting screens, switching one back on, choosing a different display or kind of
-  output, or changing other screen settings; Remote Control and its password; connecting VoxLive, Canva or TimelyChurch,
-  or anything holding a key or a sign-in; deleting songs, libraries, playlists, themes or Bibles;
-  importing or exporting files, or anything that names a file or folder on the computer (an
-  assistant's words are only ever words: the disk is never looked at for them); web pages on
-  slides or adding NDI inputs.
+  output, or changing other screen settings; deleting songs, libraries, playlists, themes or
+  Bibles. A deletion Undo can't take back (a song, a theme, a Bible) then waits on the person's
+  yes [in the window](#what-cant-be-undone-a-yes-in-the-window); one it can (a playlist, a
+  library) is done at once.
 - **A Bible SoftPresenter doesn't offer**: `install_bible` takes the short name of one that
   `list_bibles` lists to download (ASV, or НПУ in any case); any other name, or a file's path, is
   refused as not offered, pointing to `list_bibles`.

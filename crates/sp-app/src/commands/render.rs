@@ -2146,7 +2146,8 @@ Who may send each:
 - **Room**: a phone joined to the room by its code.
 - **Read**: a program paired to read.
 - **Assistants**: an AI assistant through `sp mcp`, only in the shapes its tools send, once Settings ›
-  AI assistants lets it in, and after a yes where its tool asks for one.
+  AI assistants lets it in, and after a yes where its tool asks for one. With Full control chosen
+  there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 \"Some shapes\" means the role may send some of the command's shapes and not others: a playlist by
 its number but not its name, say, or a transition with no direction.

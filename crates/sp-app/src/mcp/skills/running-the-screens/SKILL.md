@@ -29,7 +29,9 @@ slowly and only when asked.
    undone, and for each change to the screens while Live lock is on (a deletion and a screen's
    setup among them), SoftPresenter asks the person at the computer itself (Allow or Don't
    Allow), and the reply's `confirm` holds the question and a token. Tell the person the question is waiting in SoftPresenter's notices.
-   Once they say they have answered, send the same call again with `confirm` set to the token.
+   Once they say they have answered, send the same call again with `confirm` set to the token: it
+   is good for two minutes, and for one while Live lock is on, so tell them at once. With Live
+   lock on, the person answers twice, your question and the window's; warn them of it.
    Never treat `--yes`, or a yes in this chat, as that answer. If they chose Don't Allow, stop.
 6. **One step at a time.** One slide, one item, one clear. Never step through slides in a loop
    or on a timer; the person, or the operator, decides when the next slide goes up.
@@ -55,9 +57,10 @@ The screens are made of layers, from the back: **media** (a picture or video beh
 
 ## Setting up a screen
 
-`set_screen` asks the person before changing one screen's name, its existing NDI name or
+`set_screen` asks the person before changing one screen's name, its existing NDI output's
 frame rate, its existing DeckLink output's format, or switching it off. The operator uses
-SoftPresenter to switch a screen back on, change where it goes, or change its other settings.
+SoftPresenter to switch a screen back on, change where it goes, or change its other settings, an
+NDI output's name among them.
 
 ## Going through a service
 
@@ -93,5 +96,7 @@ SoftPresenter to switch a screen back on, change where it goes, or change its ot
 - **A wrong slide went up:** say so at once, and offer the fix (`previous_slide`, or clearing
   the slide); let the person choose. Don't stack more changes on top.
 - **SoftPresenter isn't open:** say so. Never try to start it.
+- **`held`:** the operator has put assistants on hold. Say so and wait to be told it is off; you
+  may go on preparing. (A dry run doesn't tell you of a hold.)
 - **"Not done" or a refusal:** read the reason to the person. Don't retry the same thing in a
   loop, and don't try a different tool to get round it.

@@ -8,7 +8,9 @@ description: Prepare a church service in SoftPresenter from a set list - find th
 SoftPresenter is the church's presentation app: it puts song words, Bible verses, pictures and
 videos on the screens the congregation sees. A service is prepared as a **playlist**: its items
 in the order of the service. Preparing never changes what is on the screens; it only changes the
-library and the playlists, which the operator sees in SoftPresenter's window.
+library and the playlists, which the operator sees in SoftPresenter's window. (With nothing on
+the screens, the window opens a song you make, and its Next would start there: when you have
+finished, tell the operator to open the item the service begins with.)
 
 ## Before you start
 
@@ -70,8 +72,28 @@ for line. Leave `translation` out for a song in one language.
 - `list_bibles` shows the Bibles installed and those that can be downloaded; `install_bible`
   downloads one of those offered (it takes a little while).
 
-## What you can't do here
+## Changing what is already there
 
-Deleting songs or playlists, importing files, and changing themes or Settings
-are done by the person at the computer: say so plainly. Taking an item out of a playlist asks the
-person first, and SoftPresenter's Undo puts it back.
+Taking an item out of a playlist asks the person first, and SoftPresenter's Undo puts it back.
+
+Moving a playlist's items, correcting a song's words, changing a slide's look or a song's theme,
+keeping a new message, changing Settings and deleting are open only when the person has chosen
+**Full control** in SoftPresenter's Settings › AI assistants. `list_commands` and
+`describe_command` don't show what Full control opens (they may say you can't use a command that
+you can), so when the person asks for one of these:
+
+1. Find the command with `describe_command`: `playlist.move`, `slide.text`, `slide.style`,
+   `song.theme`, `message.new`.
+2. Send it through `run_command` with `dry_run`. If it is refused, say that it is done at the
+   computer, or by you once they choose Full control, and stop.
+3. If it isn't, tell the person what it would change, and send it for real once they agree.
+
+`undo` through `run_command` takes back your own newest change to a song or a slide, or your own
+newest deletion, one at a time. It names the song, not the change, so count the changes you made
+and undo no more than that. It stops where someone else has changed the same song since: tell the
+person, and leave it. New songs, playlists and messages, a moved item and Settings aren't undone
+by it; change them back yourself. Undoing a playlist's deletion also opens that playlist in the
+operator's window: don't do it during a service without saying so.
+
+Deleting a song waits on the person's yes in SoftPresenter's own window (`needs_confirmation`),
+whatever they said to you. Importing files is always done at the computer.

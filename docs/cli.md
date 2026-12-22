@@ -2480,7 +2480,8 @@ a remote page (a remote page can answer the question in the notices).
 Desktop and other AI assistants: the assistant starts it, and it passes the assistant's tool
 calls to the running app as `sp` commands. It never starts SoftPresenter. Nothing works until
 **Settings › AI assistants** lets assistants in (Prepare); changing the screens needs Prepare and
-run the screens there and the person's yes each time. [mcp.md](mcp.md) says how to connect each
+run the screens there and the person's yes each time. Full control, chosen in the window only,
+also opens most other commands. [mcp.md](mcp.md) says how to connect each
 assistant, what each tool does and what is refused.
 
 With **Prepare**, the assistant's `get_status` can read the figures from `sp status`. Its
@@ -2492,11 +2493,11 @@ the source's receivers. Counts still unknown are given as `null` in JSON.
 
 With **Prepare and run the screens**, the assistant's `set_screen` asks about the changes to
 one screen and goes ahead only on Yes. It can send `screen set SCREEN` with `name=TEXT`,
-`output=ndi:NAME` or `rate=29.97|30|59.94|60|25|50` on an existing NDI output,
+`rate=29.97|30|59.94|60|25|50` on an existing NDI output,
 `mode=FORMAT` on an existing DeckLink output, or `output=off`. Use SoftPresenter's Screens
-settings to switch it back on. Adding and deleting screens, changing the display or output
-kind, and changing any other screen setting stay at the computer, as do Settings, Remote
-Control, keys, sign-ins and files.
+settings to switch it back on. Without Full control, adding and deleting screens, changing the
+display or output kind, any other screen setting, and Settings stay at the computer. An NDI
+output's name, Remote Control, keys, sign-ins and files stay there at every level.
 
 These are answered by `sp` itself, in English, with the app open or not, as the card's buttons
 are (only when typed; never by an assistant or a remote page):

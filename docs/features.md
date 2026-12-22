@@ -4254,8 +4254,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Context Protocol server in the app's own program, which Claude Code or Claude Desktop starts
   and which passes each request to the running app as `sp` commands (it never starts the app:
   with it closed, every tool says "SoftPresenter isn't open"). Off until **Settings › AI
-  assistants** lets assistants in: How much it may do is one choice of three over two switches,
-  **Off**, **Prepare** or **Prepare and run the screens** (Off turns both off), drawn as keys with a
+  assistants** lets assistants in: How much it may do is one choice of four,
+  **Off**, **Prepare**, **Prepare and run the screens** or **Full control**, drawn as keys with a
   small picture, with what Prepare allows and what is never allowed under them. Connect one has a
   tile for Claude (Claude Desktop and Claude Code), ChatGPT (Codex, which the ChatGPT app shares),
   Gemini (Antigravity) and Grok (Grok Build), each with its logo place (initials until a logo is
@@ -4279,16 +4279,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to it in order, and download an offered Bible. With the second, **Let them change what's on
   the screens**, it can put a song, a playlist item, a passage or a message on the screens, go to
   the next or previous slide and clear a layer. It can also rename one screen, set an existing
-  NDI output's NDI name or frame rate, set an existing DeckLink output's format, or switch that
+  NDI output's frame rate, set an existing DeckLink output's format, or switch that
   screen off. Each time it asks the person first through the
   assistant ("Put “Amazing Grace” on the screens now?"), in words the server writes from what the
   app found, and only Yes goes ahead. Taking an item out of a playlist asks too. The app decides,
   not the assistant: each request is marked as an assistant's and checked against the switches
   and a list of what an assistant may do. Switching a screen back on, adding or deleting
   screens, moving a screen to another display or kind of output, and its other settings stay
-  with the operator. Quitting, the menu bar, Settings, Remote Control, connections, keys and
-  sign-ins, deleting, and anything that names a file are never
-  open to it. The log has a line for each change it makes and each request refused, and why,
+  with the operator, as do Settings, themes and deleting, unless Full control is chosen. Quitting,
+  the menu bar, Remote Control, connections, keys and sign-ins, and anything that names a file are
+  never open to it. The log has a line for each change it makes and each request refused, and why,
   never their words. Two skills (preparing a service; running the screens safely) come with it,
   for assistants that load skills from a server, and a Bible download is a task for those that
   take tasks. With Full control, a deletion or a disconnection that can't be undone and that the
