@@ -11,6 +11,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 
 - **Removing a free songbook.** You can remove a songbook while something is on screen, and the screens carry on while its songs are looked through. A song of it that is on a slide or the Announcements layer comes off when it goes, and the question says so first. Songs you changed stay as yours, now including those with words still being typed in Edit Words and those changed outside SoftPresenter.
 - **Announcements that can't play say why.** When a macro or `sp` asks the Announcements layer to play a video input, SoftPresenter names it and says it can't play there. `sp playlist go` no longer says an announcement is playing when it was refused.
+- **Long words on a phone.** On the Remote Control page on a phone, a long name on the Screen tab (Ankündigungen, Оголошення, Diapositiva) goes onto a second line, hyphenated, instead of being cut off, and names such as Nachrichten no longer run into the Clear key beside them.
 
 ### Fixed
 
