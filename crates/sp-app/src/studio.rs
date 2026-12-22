@@ -11180,7 +11180,7 @@ pub mod tests {
 
         // The readout under the preview: the slide's group, then a song too long for the room.
         let title = "The Long Road Home Through the Quiet Valley";
-        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text(title, "One\n\nTwo\n"))]);
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text(title, "[Verse 1]\nOne\n\nTwo\n"))]);
         show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let group = show.presentations()[0].slides().next().map(|(group, _)| group.name.clone()).expect("a group");
         let mut state = HomeState::default();
@@ -11202,7 +11202,7 @@ pub mod tests {
         );
         // A short one fits: whole, with no ellipsis, and its hover only says what a click does.
         let show = {
-            let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Evening", "One\n\nTwo\n"))]);
+            let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Evening", "[Verse 1]\nOne\n\nTwo\n"))]);
             show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
             show
         };
