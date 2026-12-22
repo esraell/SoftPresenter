@@ -7667,6 +7667,43 @@ fn a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash() {
     copy.quit().assert_clean(&run);
 }
 
+/// A songbook whose songs are still being looked through as the app quits isn't removed: its songs
+/// keep their files, and are in its library at the next start, where it can be removed.
+#[test]
+fn a_songbook_isnt_removed_once_the_app_is_quitting() {
+    let Some(run) = Run::new("a_songbook_isnt_removed_once_the_app_is_quitting") else { return };
+    let files = [("laudate/1", "One"), ("laudate/2", "Two")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let until = run.file("looked at");
+    // Slow to write, so the quit is still waiting for the new songs' files as the look ends.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy()),
+        ("SOFTPRESENTER_SLOW_WRITES", "1500"),
+    ]);
+    let from = run.log().len();
+    let mut command = run.program();
+    command.args(["songbook", "remove", "laudate", "--yes"]).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut removing = command.spawn().expect("the remove asked for");
+    wait_for_log(&run, from, "looked through them; waiting for", Duration::from_secs(60));
+    for title in ["Amber", "Birch", "Cedar"] {
+        copy.ok(&["song", "new", title, "--words", "New words"]);
+    }
+    copy.sp(&["menu", "Quit"]);
+    wait_for_log(&run, from, "files to be written before quitting", Duration::from_secs(30));
+    std::fs::write(&until, "").expect("the look's end");
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    let _ = removing.wait();
+    assert!(run.log()[from..].contains("laudate stays: SoftPresenter is quitting"), "{}", run.context());
+    assert!(files.iter().all(|file| file.exists()), "its songs' files are where they were{}", run.context());
+    let copy = run.start(&[]);
+    assert!(songbook_installed(&copy, "laudate"));
+    let have = titles(&copy);
+    assert!(["One", "Two", "Amber"].iter().all(|title| have.iter().any(|have| have == title)), "{have:?}");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(!songbook_installed(&copy, "laudate"), "removed when asked again");
+    copy.quit().assert_clean(&run);
+}
+
 /// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
 /// when the songbook is removed, and the words are in it after a quit.
 #[test]

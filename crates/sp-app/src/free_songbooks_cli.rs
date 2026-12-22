@@ -223,7 +223,18 @@ impl crate::App {
     /// until nothing is on screen, and its songs then come into the library. Called from the idle
     /// loop and when a download's thread wakes the app; returns when it next wants to be called.
     pub(crate) fn tick_free_songbooks(&mut self) -> Option<Instant> {
+        // The libraries and playlists are saved as a quit begins, and not again: a songbook's songs
+        // neither go nor come after that, or the next start would list songs that are gone, or have
+        // them in no library. One being removed stays, to be removed another time.
+        let quitting = self.quitting.is_some();
         while let Ok(looked) = self.free_songbooks.looked_rx.try_recv() {
+            if quitting {
+                self.free_songbooks.removing.retain(|id| *id != looked.book.id);
+                crate::applog::event("songbooks", &format!("{} stays: SoftPresenter is quitting", looked.book.id));
+                let said = format!("{} wasn\u{2019}t removed: SoftPresenter is quitting.", looked.book.name);
+                self.finish_songbook_job(looked.job, Err(said));
+                continue;
+            }
             self.take_out_songbook(looked);
         }
         while let Ok(files) = self.free_songbooks.stayed_rx.try_recv() {
@@ -249,7 +260,7 @@ impl crate::App {
                 }
             }
         }
-        if self.free_songbooks.held.is_empty() {
+        if self.free_songbooks.held.is_empty() || quitting {
             return None;
         }
         if self.show.anything_live() || self.running.is_none() {
