@@ -2987,7 +2987,7 @@ pub(crate) fn find_in_order(kind: &str, names: &[String], typed: &str, pinned: b
 /// Which slides differ between two versions of a song, as words to follow its name:
 /// ", slide 2", ", slides 2 and 5", ", its slides (now 6)", or nothing when only the song's
 /// other settings changed.
-fn changed_slides(before: &sp_model::Presentation, after: &sp_model::Presentation) -> String {
+pub(crate) fn changed_slides(before: &sp_model::Presentation, after: &sp_model::Presentation) -> String {
     use crate::i18n::tf;
 
     if before.slide_count() != after.slide_count() {

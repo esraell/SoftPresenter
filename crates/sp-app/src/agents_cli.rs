@@ -211,6 +211,52 @@ impl crate::App {
         }
     }
 
+    /// What an assistant's own `undo` would take back now, for its dry run: its newest change, or
+    /// the refusal it would get. Nothing is taken back.
+    pub(crate) fn assistant_undo_foreseen(&mut self, session: Option<&str>) -> Result<String, Reply> {
+        if self.song_editing() {
+            return Err(Reply::refused(
+                Code::EditingAtComputer,
+                "A song is open in the Edit view at the computer: Undo there is the person's.",
+            ));
+        }
+        self.keep_removed();
+        let presentations: Vec<_> = self.show.presentations().iter().map(|song| song.id).collect();
+        let session = session.unwrap_or_default();
+        let plan = self.history.plan_undo_by(session, |index| presentations.get(index).copied());
+        let step = plan.take.first().and_then(|when| self.history.undo.iter().find(|(_, at, _)| at == when));
+        if let Some((step, _, _)) = step {
+            return Ok(self.undo_label(step));
+        }
+        Err(Reply::refused(
+            Code::NothingDone,
+            match plan.stopped {
+                Some(at) => format!(
+                    "Undo would stop at {at}: someone else changed the same kind of thing since, so it and older changes stay."
+                ),
+                None => "There is nothing to undo: the history keeps no change by this session.".to_owned(),
+            },
+        ))
+    }
+
+    /// A step of the history as undoing it now says it, in English: the song and which of its
+    /// slides go back ("a change to River, slide 2"), or what was deleted.
+    fn undo_label(&self, step: &crate::ShowStep) -> String {
+        let label = label_of(step);
+        let crate::ShowStep::Song(index, kept) = step else { return label };
+        let Some(now) = self.show.presentations().get(*index) else { return label };
+        let slides =
+            crate::i18n::with_language(crate::i18n::Language::English, || crate::control::changed_slides(now, kept));
+        let title = crate::i18n::with_language(crate::i18n::Language::English, || {
+            crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &now.title)])
+        });
+        match (slides.is_empty(), now.title == kept.title) {
+            (false, _) => format!("{title}{slides}"),
+            (true, false) => format!("{title}, its title (\u{201c}{}\u{201d} again)", kept.title),
+            (true, true) => format!("{title}, its settings"),
+        }
+    }
+
     /// Takes back at most `most` of `session`'s changes, newest first, and says which.
     fn undo_session(&mut self, session: &str, most: usize) -> Reply {
         let presentations: Vec<_> = self.show.presentations().iter().map(|song| song.id).collect();
@@ -227,7 +273,7 @@ impl crate::App {
         let mut taken = false;
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
-            let label = self.history.undo.last().map(|(step, _, _)| label_of(step)).unwrap_or_default();
+            let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
             match self.step_show(false) {
                 Some(Ok(())) => {
                     taken = true;

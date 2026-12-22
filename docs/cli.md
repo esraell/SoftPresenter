@@ -2530,7 +2530,7 @@ at any level):
 | `sp agents undo SESSION` | Takes back one assistant session's changes (by its id, or a start of it of 4 characters or more that names one alone), newest first, each as Undo would, until one whose thing someone else (a person, a page or another session) changed after it: that one and older ones stay. Only what Undo can take back is taken: changes to songs, deletions, objects. Settings, screen setup and new things aren't. Redo is emptied after it. `nothing_done` when nothing could be taken back; `editing_at_computer` while a song is open in the Edit view |
 
     $ sp agents undo 3f9a
-    Undid 2 changes of session 3f9a1c22d0e4b517: the playlist Sunday deleted; a change to River.
+    Undid 2 changes of session 3f9a1c22d0e4b517: the playlist Sunday deleted; a change to River, slide 2.
 
 Or by hand:
 

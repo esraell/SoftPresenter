@@ -355,9 +355,25 @@ impl crate::App {
                                     refused.map(|refused| refused.reply())
                                 })
                                 .map(|refused| crate::control::dry::marked(refused, crate::control::dry::KIND));
-                            refused
-                                .or_else(|| in_window(self, kind, asks_first))
-                                .unwrap_or_else(|| tried(self, kind, asks_first))
+                            refused.or_else(|| in_window(self, kind, asks_first)).unwrap_or_else(|| {
+                                let mut tried = tried(self, kind, asks_first);
+                                // Which change it would take back: its session's newest.
+                                if tried.ok && policy::first_word_is(&request.args, "undo") {
+                                    let id = session.as_ref().map(|who| who.id.as_str());
+                                    match self.assistant_undo_foreseen(id) {
+                                        Ok(what) => {
+                                            tried.text = format!(
+                                                "This would undo {what}. Nothing was done: this was a dry run."
+                                            );
+                                            tried.put("would_undo", serde_json::json!(what));
+                                        }
+                                        Err(refused) => {
+                                            tried = crate::control::dry::marked(refused, crate::control::dry::KIND);
+                                        }
+                                    }
+                                }
+                                tried
+                            })
                         }
                         Err((code, why, word)) => {
                             crate::applog::event("mcp", &format!("{tool}: refused ({word})"));

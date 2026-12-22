@@ -89,8 +89,9 @@ these:
 3. Send it for real once they agree.
 
 `undo` through `run_command` takes back your own newest change to a song or a slide, or your own
-newest deletion, one at a time. It names the song, not the change, so count the changes you made
-and undo no more than that. It stops where someone else has changed the same song since: tell the
+newest deletion, one at a time. It says which: the song and the slides that went back, or what was
+deleted. Send it with `dry_run` first to see what it would take back, and undo no more than you
+changed. It stops where someone else has changed the same song since: tell the
 person, and leave it. New songs, playlists and messages, a moved item and Settings aren't undone
 by it; change them back yourself. Undoing a playlist's deletion also opens that playlist in the
 operator's window: don't do it during a service without saying so.

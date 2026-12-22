@@ -49,7 +49,8 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     take something off, delete something or set up a screen; more are refused with
     `rate_limited` and `retry_after_ms`.
   - Its `undo` takes back only its own session's newest change (not one a person made after it
-    of the same kind), and empties Redo; `redo` is the person's, and refused.
+    of the same kind), says which ("a change to River, slide 2"; its dry run says what it would
+    take back), and empties Redo; `redo` is the person's, and refused.
   - Whether a macro runs when SoftPresenter opens, and the steps of one that does, are set at the
     computer: they would run when no session holds full control (every session ends at quit).
 

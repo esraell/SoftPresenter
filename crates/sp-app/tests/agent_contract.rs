@@ -4098,6 +4098,32 @@ fn a_check_of_a_step_says_what_it_would_do() {
     copy.quit();
 }
 
+/// An assistant's `undo` says which change it took back, the song and its slide, and its dry run
+/// says which it would, or that there is none, and takes nothing back.
+#[test]
+fn an_assistants_undo_and_its_dry_run_say_which_change() {
+    let Some(run) = Run::new("an_assistants_undo_and_its_dry_run_say_which_change") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    copy.ok(&["song", "new", "River", "--words", "The river flows\n\nThe river runs"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let dry = || {
+        copy.raw(&json!({"v": 4, "args": ["undo"], "dry_run": true,
+            "mcp": {"tool": "run_command", "check": true, "dry_run": true, "session": token}}))
+    };
+    let none = dry();
+    assert_eq!((&none["ok"], &none["code"]), (&json!(false), &json!("nothing_done")), "{none}");
+    let edited = assistant(&copy, Some(&token), "run_command", &["slide", "text", "River", "2", "The river bends"]);
+    assert_eq!(edited["ok"], true, "{edited}");
+    let would = dry();
+    assert_eq!(would["data"]["would_undo"], "a change to River, slide 2", "{would}");
+    let undone = assistant(&copy, Some(&token), "run_command", &["undo"]);
+    assert_eq!(undone["data"]["undone"], json!(["a change to River, slide 2"]), "{undone}{}", run.context());
+    let slides = copy.ok(&["slides", "River"]);
+    assert_eq!(slides.data()[1]["words"], "The river runs", "the dry run took nothing back, the undo did");
+    copy.quit();
+}
+
 /// Whether the copy's notices say Full control is on as it started, kept from before.
 fn says_full_control_kept(copy: &Copy<'_>) -> bool {
     let listed = copy.ok(&["notices"]);
