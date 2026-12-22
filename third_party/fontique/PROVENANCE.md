@@ -90,17 +90,18 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   still reads font files whole.
 - **`Cargo.toml`:** `rustix` (with `fs` and `std`) on Unix, enabled by the `std` feature, for
   `fstatfs`. SoftPresenter already ships that version of `rustix` through another library.
-- **`src/font.rs`:** `FontInfo::from_source` reads a font file where it mapped it. The
-  DirectWrite (Windows) and fontconfig (Linux) backends call it the first time a family is
-  looked up.
+- **`src/font.rs`:** `FontInfo::from_source` reads a font file where it mapped it, and only the
+  tables it looks at (new: `info_data`), each at its own place in data as long as the file. The
+  DirectWrite (Windows) and fontconfig (Linux) backends call it for each face of a family, the
+  first time the family is looked up. Until 2026-12-22 it read the whole file each time.
 - **`src/scan.rs`:** not changed, only commented. Looking for the computer's fonts still maps
   each file while its names and a few small tables are read, and lets the mapping go before the
   next file: there are about a gigabyte of font files on a Mac, too many to read. Nothing kept
   from a scan holds any of the file's data. A file cut short during the moment it is being
   scanned can still kill the process; SoftPresenter scans once, as it starts, on a thread that
   doesn't draw the screens.
-- **`src/lib.rs`:** exports `SourceLoader`, and `map_unchanging`, `MappedFrom` and
-  `COPY_SUFFIX`.
+- **`src/lib.rs`:** exports `SourceLoader`, `map_unchanging`, `MappedFrom` and `COPY_SUFFIX`,
+  and `info_data` for SoftPresenter's tests.
 
 Changing this copy removes two of upstream's `unsafe` blocks (the two maps above) and adds one:
 the map in `src/mapped.rs`, of files nothing else can change, which says why it is sound. The

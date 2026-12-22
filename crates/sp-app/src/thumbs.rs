@@ -7,6 +7,7 @@ use sp_model::{Slide, Theme, Uuid};
 use sp_render::{Fonts, Layers, Painter, Picture, build_layers, target_texture, wgpu};
 
 use crate::Gpu;
+use crate::thumb_scenes::{Answer, Asked, Made, Scenes};
 
 /// Thumbnails are drawn at this size and scaled by the interface to whatever is displayed; the
 /// window's own, larger where it draws at more pixels to the point (see [`Thumbs::set_scale`]).
@@ -52,6 +53,8 @@ struct Thumb<Texture> {
     /// When drawing it failed: it is left blank, and tried again a while later rather than on
     /// every frame.
     failed: Option<std::time::Instant>,
+    /// What it shows has changed: it is shown until it has been drawn again.
+    outdated: bool,
     // Kept alive for as long as the interface may show it.
     _texture: Texture,
 }
@@ -69,16 +72,14 @@ impl<Texture> SlidePictures<Texture> {
         Self { cache: HashMap::new(), preview_pending: HashSet::new(), canvas_pending: HashSet::new(), deferred: false }
     }
 
-    fn picture_read(&mut self, file: &str, mut free: impl FnMut(&egui::TextureId)) -> (bool, bool, bool) {
-        let before = self.cache.len();
-        self.cache.retain(|_, thumb| {
-            let waiting = thumb.pending_pictures.contains(file);
-            if waiting {
-                free(&thumb.id);
-            }
-            !waiting
-        });
-        (self.preview_pending.remove(file), self.canvas_pending.remove(file), self.cache.len() != before)
+    fn picture_read(&mut self, file: &str) -> (bool, bool, bool) {
+        let mut waited = false;
+        for thumb in self.cache.values_mut().filter(|thumb| thumb.pending_pictures.contains(file)) {
+            thumb.pending_pictures.clear();
+            thumb.outdated = true;
+            waited = true;
+        }
+        (self.preview_pending.remove(file), self.canvas_pending.remove(file), waited)
     }
 
     fn pending(&self) -> bool {
@@ -115,6 +116,8 @@ pub struct Thumbs {
     painted: u64,
     rest_at: Option<Instant>,
     fonts: Fonts,
+    /// What the thumbnails of slides draw, worked out on a thread of its own.
+    scenes: Scenes,
     pictures: SlidePictures<wgpu::Texture>,
     /// The new thumbnails drawn in this frame, and the time they took.
     drawn_this_frame: usize,
@@ -131,8 +134,8 @@ pub struct Thumbs {
     thumb_size: (u32, u32),
     preview_size: (u32, u32),
     max_cached: usize,
-    /// A thumbnail of the size before was shown in this frame: the window is drawn again, so
-    /// it is drawn at the new size soon.
+    /// A thumbnail of the size before was shown in this frame, or a slide's is being worked
+    /// out: the window is drawn again, so the new one is shown soon.
     stale_shown: bool,
     /// The timers a thumbnail's boxes show the time of ([`crate::links::at_rest`]), and what
     /// that time was worked out from ([`crate::links::timers_said`]).
@@ -151,6 +154,7 @@ impl Thumbs {
             painted: 0,
             rest_at: None,
             fonts: Fonts::new(),
+            scenes: Scenes::new(),
             pictures: SlidePictures::new(),
             drawn_this_frame: 0,
             spent_this_frame: Duration::ZERO,
@@ -172,16 +176,17 @@ impl Thumbs {
     /// from, never its name (see [`crate::links::at_rest`]). When a timer is made, deleted or
     /// set to count another way, the thumbnails that show one are drawn again; as they run,
     /// nothing is.
-    pub fn set_timers(&mut self, timers: &[crate::timers::Timer], egui_renderer: &mut egui_wgpu::Renderer) {
+    pub fn set_timers(&mut self, timers: &[crate::timers::Timer]) {
         let said = crate::links::timers_said(timers);
         if self.timers_said == Some(said) {
             return;
         }
         self.timers_said = Some(said);
         self.timers = timers.to_vec();
+        self.scenes.all_changed();
         let gone: Vec<Uuid> = self.pictures.cache.iter().filter(|(_, thumb)| thumb.timer).map(|(id, _)| *id).collect();
         for id in gone {
-            self.forget(id, egui_renderer);
+            self.forget(id);
         }
     }
 
@@ -195,7 +200,8 @@ impl Thumbs {
         self.max_cached = ((MAX_CACHED as f32 / (scale * scale)).round() as usize).max(PER_FRAME * 4);
     }
 
-    /// True when a thumbnail of the size before was shown in this frame (see `set_scale`).
+    /// True when a thumbnail of the size before was shown in this frame (see `set_scale`), or
+    /// one is being worked out.
     pub fn stale_shown(&self) -> bool {
         self.stale_shown
     }
@@ -212,6 +218,7 @@ impl Thumbs {
         self.frame += 1;
         self.stale_shown = false;
         self.pictures.deferred = false;
+        self.scenes.begin_frame();
     }
 
     /// Call whenever the app is about to wait. A second after the last thumbnail, preview or
@@ -320,7 +327,7 @@ impl Thumbs {
     /// The thumbnail kept under `key`, when there is one to show, without drawing anything.
     pub fn kept(&mut self, key: Uuid) -> Option<(egui::TextureId, bool)> {
         let thumb = self.pictures.cache.get_mut(&key)?;
-        if thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER) {
+        if thumb.outdated || thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER) {
             return None;
         }
         thumb.last_used = self.frame;
@@ -380,20 +387,12 @@ impl Thumbs {
         Some(id)
     }
 
-    /// Drops one thumbnail so it is drawn again, for when a slide's words change, with the
-    /// pictures of it in theme versions.
-    pub fn forget(&mut self, key: Uuid, egui_renderer: &mut egui_wgpu::Renderer) {
-        let gone: Vec<Uuid> = self
-            .pictures
-            .cache
-            .iter()
-            .filter(|(have, thumb)| **have == key || thumb.of == key)
-            .map(|(have, _)| *have)
-            .collect();
-        for have in gone {
-            if let Some(thumb) = self.pictures.cache.remove(&have) {
-                egui_renderer.free_texture(&thumb.id);
-            }
+    /// Has one thumbnail drawn again, for when a slide's words change, with the pictures of it
+    /// in theme versions. Each is shown as it was until then.
+    pub fn forget(&mut self, key: Uuid) {
+        self.scenes.changed(key);
+        for (_, thumb) in self.pictures.cache.iter_mut().filter(|(have, thumb)| **have == key || thumb.of == key) {
+            thumb.outdated = true;
         }
     }
 
@@ -414,14 +413,18 @@ impl Thumbs {
         if let Some(thumb) = self.pictures.cache.get_mut(&key) {
             let retry = thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER);
             let new_picture = media.is_some_and(|picture| thumb.media.as_ref().is_none_or(|old| !old.same_as(picture)));
-            let resized = thumb.size != self.thumb_size;
+            // Out of date, or of the size before: either is shown until it is drawn again.
+            let resized = thumb.outdated || thumb.size != self.thumb_size;
             match kept_thumb(live, (resized, new_picture), (thumb.failed.is_some(), retry), may_draw) {
                 Kept::Shown { stale } => {
                     thumb.last_used = self.frame;
                     self.stale_shown |= stale;
+                    self.pictures.deferred |= stale;
                     return Some((thumb.id, thumb.overflow));
                 }
                 Kept::DrawnOver => {}
+                // A slide's is shown until the new one is there.
+                Kept::DrawnAgain if layers.slide.is_some() => {}
                 Kept::DrawnAgain => {
                     if let Some(thumb) = self.pictures.cache.remove(&key) {
                         egui_renderer.free_texture(&thumb.id);
@@ -429,19 +432,41 @@ impl Thumbs {
                 }
             }
         }
-        if !may_draw {
+        let (w, h) = self.thumb_size;
+        let timer = layers.slide.is_some_and(crate::links::shows_a_timer);
+        let made = match layers.slide {
+            Some(slide) => {
+                let asked = || Asked {
+                    // A box showing a timer shows the time it starts from, not the words it keeps.
+                    slide: crate::links::at_rest(slide, &self.timers).into_owned(),
+                    media: layers.media.map(|picture| (picture.clone(), layers.media_fit)),
+                    theme: theme.clone(),
+                    size: (w, h),
+                };
+                self.scenes.get((key, of), (w, h), may_draw, || web_pages(Some(slide), theme), asked)
+            }
+            None if may_draw => Answer::Here,
+            None => Answer::Later,
+        };
+        if matches!(made, Answer::Later) || !may_draw {
             self.pictures.deferred = true;
-            return None;
+            self.stale_shown |= layers.slide.is_some();
+            let old = self.pictures.cache.get_mut(&key)?;
+            old.last_used = self.frame;
+            return Some((old.id, old.overflow));
         }
         self.drawn_this_frame += 1;
         let drawing = Instant::now();
-        let (w, h) = self.thumb_size;
-        // A box showing a timer shows the time it starts from, not the words it keeps.
-        let still = layers.slide.map(|slide| crate::links::at_rest(slide, &self.timers));
-        let timer = layers.slide.is_some_and(crate::links::shows_a_timer);
-        let layers = &Layers { slide: still.as_deref(), ..*layers };
-        let (built, pending_pictures) =
-            sp_render::with_async_pictures(|| build_layers(&mut self.fonts, layers, theme, w, h));
+        let Made { built, pending: pending_pictures, outdated } = match made {
+            Answer::Ready(made) => *made,
+            Answer::Here | Answer::Later => {
+                let still = layers.slide.map(|slide| crate::links::at_rest(slide, &self.timers));
+                let layers = &Layers { slide: still.as_deref(), ..*layers };
+                let (built, pending) =
+                    sp_render::with_async_pictures(|| build_layers(&mut self.fonts, layers, theme, w, h));
+                Made { built, pending, outdated: false }
+            }
+        };
         let texture = target_texture(&gpu.device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // One that can't be drawn is kept blank (a new texture is clear), so the window doesn't
@@ -483,6 +508,7 @@ impl Thumbs {
             pending_pictures,
             timer,
             failed,
+            outdated,
             media: media.cloned(),
             _texture: texture,
         };
@@ -518,12 +544,11 @@ impl Thumbs {
         Ok(self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, THUMB_W, THUMB_H).ok().map(|()| texture))
     }
 
-    /// Forgets thumbnails drawn without this picture. Returns whether the window's preview,
+    /// Has the thumbnails drawn without this picture drawn again. Returns whether the window's preview,
     /// canvas or any thumbnail was waiting for it.
-    pub fn picture_read(&mut self, egui_renderer: &mut egui_wgpu::Renderer, file: &str) -> (bool, bool, bool) {
-        self.pictures.picture_read(file, |id| {
-            egui_renderer.free_texture(id);
-        })
+    pub fn picture_read(&mut self, file: &str) -> (bool, bool, bool) {
+        self.scenes.picture_read(file);
+        self.pictures.picture_read(file)
     }
 
     /// Whether a capture still needs pictures for the preview, the canvas or the thumbnails.
@@ -533,7 +558,8 @@ impl Thumbs {
 
     /// Forgets the thumbnails that show a web page box whose address `shows` says yes to, so
     /// they are drawn again (with the page's picture in place of the placeholder).
-    pub fn forget_showing(&mut self, egui_renderer: &mut egui_wgpu::Renderer, shows: impl Fn(&str) -> bool) {
+    pub fn forget_showing(&mut self, shows: impl Fn(&str) -> bool) {
+        self.scenes.page_changed(&shows);
         let gone: Vec<Uuid> = self
             .pictures
             .cache
@@ -542,16 +568,19 @@ impl Thumbs {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
-            self.forget(id, egui_renderer);
+            self.forget(id);
         }
     }
 
     /// Forgets the thumbnails of slides that are no longer shown, for when another song is
     /// selected. `keep` says which ones to hold on to (the media bin's).
     pub fn clear_except(&mut self, egui_renderer: &mut egui_wgpu::Renderer, keep: impl Fn(&Uuid) -> bool) {
+        self.scenes.clear_except(&keep);
         let gone: Vec<Uuid> = self.pictures.cache.keys().filter(|id| !keep(id)).copied().collect();
         for id in gone {
-            self.forget(id, egui_renderer);
+            if let Some(thumb) = self.pictures.cache.remove(&id) {
+                egui_renderer.free_texture(&thumb.id);
+            }
         }
     }
 
@@ -745,6 +774,200 @@ fn to_evict(ages: &[(Uuid, u64)], max: usize, current_frame: u64) -> Vec<Uuid> {
 mod tests {
     use super::*;
 
+    /// While a slide's words wait for the disk (a font no slide has used yet), the window's
+    /// frames go on: no thumbnail first, then the one there was, until the new one is painted.
+    /// Where there is no graphics card, this isn't tried.
+    #[test]
+    fn the_window_never_waits_for_a_slides_words() {
+        let mut cx = sp_render::vello::util::RenderContext::new();
+        let Some(id) = pollster::block_on(cx.device(None)) else { return };
+        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        // Its thread works nothing out until it is told to: a disk that doesn't answer.
+        let (scenes, disk_answers) = crate::thumb_scenes::tests::slow(&[]);
+        thumbs.scenes = scenes;
+        let song = crate::parse_song_text("Song", "Morning light");
+        let (slide, theme) = (&song.groups[0].slides[0], Theme::builtin());
+        let mut frame = |thumbs: &mut Thumbs| {
+            std::thread::sleep(Duration::from_millis(5));
+            thumbs.begin_frame();
+            thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme).map(|(id, _)| id)
+        };
+        for _ in 0..5 {
+            assert_eq!(frame(&mut thumbs), None);
+            assert!(thumbs.stale_shown() && thumbs.pictures_pending(), "the window is drawn again");
+        }
+        disk_answers.send(()).expect("its thread");
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut first = None;
+        while first.is_none() && Instant::now() < until {
+            first = frame(&mut thumbs);
+        }
+        assert!(first.is_some());
+        assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "nothing more to come");
+        // The slide's words change: the thumbnail there was stays, however long the new one takes.
+        thumbs.forget(slide.id);
+        for _ in 0..50 {
+            assert_eq!(frame(&mut thumbs), first);
+            assert!(thumbs.stale_shown() && thumbs.pictures_pending());
+        }
+        disk_answers.send(()).expect("its thread");
+        while thumbs.stale_shown() && Instant::now() < until {
+            assert!(frame(&mut thumbs).is_some(), "never a gap");
+        }
+        assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "the new one is there");
+    }
+
+    /// The window's frames while 50 presentations are chosen one after another, timed off the
+    /// screen: the thumbnails in sight are asked for as the window asks, a frame at a time, until
+    /// all are there. SP_BUSY: another thread draws four 4K screens meanwhile. SP_FONTS: each
+    /// presentation in a font of its own, from this list. SP_GAP: ms between choices.
+    #[test]
+    #[ignore = "needs a GPU, and is for measuring"]
+    fn choosing_fifty_presentations_time() {
+        use sp_render::vello::util::RenderContext;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let said = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let gap = said("SP_GAP").and_then(|v| v.parse().ok()).unwrap_or(1500);
+        let mut cx = RenderContext::new();
+        cx.memory_hints_for = Some(Box::new(crate::gpu_memory_hints()));
+        let id = pollster::block_on(cx.device(None)).expect("a GPU");
+        let info = cx.devices[id].adapter().get_info();
+        println!("{} {:?} {:?} {}", info.name, info.backend, info.device_type, info.driver_info);
+        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            &gpu.device,
+            wgpu::TextureFormat::Bgra8Unorm,
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let words = "river morning light over hills gentle water stone garden early singing harvest road evening";
+        let words: Vec<&str> = words.split(' ').collect();
+        let odd = [
+            (5, "🙏🎵"),
+            (9, "我们一起唱歌"),
+            (14, "함께 노래해요"),
+            (19, "שירו יחד"),
+            (23, "نغني معا"),
+            (27, "♪ ♫ ✝"),
+            (31, "みんなで歌おう"),
+            (36, "ร้องเพลง"),
+            (41, "हम साथ गाते हैं"),
+            (45, "𝄞 ☩ ✠"),
+        ];
+        let songs: Vec<sp_model::Presentation> = (0..50usize)
+            .map(|n| {
+                let slides: Vec<String> = (0..[4, 8, 12, 24][n % 4])
+                    .map(|s| {
+                        let mut lines: Vec<String> = (0..[2, 4, 6][(n + s) % 3])
+                            .map(|l| {
+                                (0..3 + (n + l) % 6)
+                                    .map(|w| words[(n * 7 + s * 5 + l * 3 + w) % words.len()])
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .collect();
+                        if s == 1
+                            && let Some((_, more)) = odd.iter().find(|(at, _)| *at == n)
+                        {
+                            lines.push((*more).to_owned());
+                        }
+                        lines.join("\n")
+                    })
+                    .collect();
+                crate::parse_song_text(&format!("Choice {n}"), &slides.join("\n\n"))
+            })
+            .collect();
+        let plain = Theme::builtin();
+        let fonts: Vec<String> =
+            said("SP_FONTS").map(|v| v.split(',').map(str::to_owned).collect()).unwrap_or_default();
+        let theme_of = |n: usize| -> Theme {
+            let Some(font) = fonts.get(n % fonts.len().max(1)) else { return plain.clone() };
+            let text = serde_json::to_string(&plain).expect("json");
+            let from = serde_json::to_string(sp_model::DEFAULT_FONT_FAMILY).expect("json");
+            serde_json::from_str(&text.replace(&from, &serde_json::to_string(font).expect("json"))).expect("theme")
+        };
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let screens = said("SP_BUSY").map(|_| {
+            let (stop, device, queue, theme) = (stop.clone(), gpu.device.clone(), gpu.queue.clone(), plain.clone());
+            let slide = songs[2].groups[0].slides[0].clone();
+            std::thread::spawn(move || {
+                let mut painter = Painter::new(&device).expect("painter");
+                let mut fonts = Fonts::new();
+                let views: Vec<_> = (0..4)
+                    .map(|_| target_texture(&device, 3840, 2160).create_view(&wgpu::TextureViewDescriptor::default()))
+                    .collect();
+                while !stop.load(Ordering::Acquire) {
+                    let began = Instant::now();
+                    for view in &views {
+                        let layers = Layers { slide: Some(&slide), ..Layers::default() };
+                        let built = build_layers(&mut fonts, &layers, &theme, 3840, 2160);
+                        let _ = painter.paint(&device, &queue, &built.scene, view, 3840, 2160);
+                    }
+                    std::thread::sleep(Duration::from_millis(16).saturating_sub(began.elapsed()));
+                }
+            })
+        });
+        let (mut frames, mut firsts, mut whole, mut worst) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for pass in 0..2 {
+            for (n, song) in songs.iter().enumerate() {
+                let theme = theme_of(n);
+                thumbs.clear_except(&mut egui_renderer, |_| false);
+                let slides: Vec<&Slide> = song.groups.iter().flat_map(|group| group.slides.iter()).take(16).collect();
+                let chosen = Instant::now();
+                for frame in 0..200 {
+                    thumbs.begin_frame();
+                    let began = Instant::now();
+                    let there = slides
+                        .iter()
+                        .filter(|slide| thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme).is_some())
+                        .count();
+                    let took = began.elapsed().as_secs_f64() * 1000.0;
+                    frames.push(took);
+                    if frame == 0 {
+                        firsts.push(took);
+                    }
+                    worst.push((took, format!("pass {pass} choice {n} frame {frame}")));
+                    if there == slides.len() {
+                        whole.push(chosen.elapsed().as_secs_f64() * 1000.0);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let until = Instant::now() + Duration::from_millis(gap);
+                while Instant::now() < until {
+                    thumbs.rest_when_settled(Instant::now());
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
+        }
+        stop.store(true, Ordering::Release);
+        if let Some(screens) = screens {
+            screens.join().expect("the screens' thread");
+        }
+        for (what, times) in [
+            ("every frame", &mut frames),
+            ("first frame after a choice", &mut firsts),
+            ("until every thumbnail is there", &mut whole),
+        ] {
+            times.sort_by(f64::total_cmp);
+            let at = |part: f64| times[((times.len() as f64 * part) as usize).min(times.len() - 1)];
+            println!(
+                "{what}: {} of them, median {:.1} ms, 99th {:.1}, longest {:.1}",
+                times.len(),
+                at(0.5),
+                at(0.99),
+                at(1.0)
+            );
+        }
+        worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (took, what) in worst.iter().take(12) {
+            println!("  {took:.1} ms, {what}");
+        }
+    }
+
     #[test]
     fn picture_read_invalidates_only_the_drawings_that_were_waiting() {
         let mut pictures = SlidePictures::new();
@@ -762,6 +985,7 @@ mod tests {
             pending_pictures: files.iter().map(|file| (*file).to_owned()).collect(),
             timer: false,
             failed: None,
+            outdated: false,
             _texture: (),
         };
         pictures.cache.insert(slide, thumb(1, slide, &["clip.mp4", "photo.png"]));
@@ -771,21 +995,19 @@ mod tests {
         pictures.canvas_pending.insert("clip.mp4".to_owned());
         assert!(pictures.pending());
 
-        let mut freed = Vec::new();
-        assert_eq!(pictures.picture_read("missing.png", |id| freed.push(*id)), (false, false, false));
-        assert!(freed.is_empty());
-        assert_eq!(pictures.picture_read("clip.mp4", |id| freed.push(*id)), (true, true, true));
-        assert_eq!(HashSet::from_iter(freed), HashSet::from([egui::TextureId::User(1), egui::TextureId::User(2)]));
-        assert_eq!(pictures.cache.len(), 1);
-        assert!(pictures.cache.contains_key(&unrelated));
-        assert_eq!(pictures.picture_read("clip.mp4", |_| panic!("freed twice")), (false, false, false));
+        assert_eq!(pictures.picture_read("missing.png"), (false, false, false));
+        let outdated = |pictures: &SlidePictures<()>| {
+            [slide, version, unrelated]
+                .map(|key| pictures.cache.get(&key).expect("shown until it is drawn again").outdated)
+        };
+        assert_eq!(outdated(&pictures), [false; 3]);
+        assert_eq!(pictures.picture_read("clip.mp4"), (true, true, true));
+        assert_eq!(outdated(&pictures), [true, true, false]);
+        assert_eq!(pictures.picture_read("clip.mp4"), (false, false, false));
         assert!(pictures.pending());
-        assert_eq!(pictures.picture_read("photo.png", |_| panic!("no thumbnail waited")), (true, false, false));
+        assert_eq!(pictures.picture_read("photo.png"), (true, false, false));
         assert!(pictures.pending(), "the other thumbnail is still waiting");
-        assert_eq!(
-            pictures.picture_read("other.png", |id| assert_eq!(*id, egui::TextureId::User(3))),
-            (false, false, true)
-        );
+        assert_eq!(pictures.picture_read("other.png"), (false, false, true));
         assert!(!pictures.pending());
     }
 
@@ -833,6 +1055,7 @@ mod tests {
                 pending_pictures: HashSet::from(["thumbnail.mp4".to_owned()]),
                 timer: false,
                 failed: None,
+                outdated: false,
                 _texture: (),
             },
         );

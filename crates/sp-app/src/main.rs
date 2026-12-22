@@ -123,6 +123,7 @@ mod testing_aids;
 mod theme_cli;
 mod theme_preview;
 mod theme_store;
+mod thumb_scenes;
 mod thumbs;
 mod tidy_cli;
 mod timelychurch;
@@ -6132,7 +6133,7 @@ impl App {
             // A page's first picture replaces its placeholder in the thumbnails that show it,
             // drawn again; the others are kept.
             if !first.is_empty() {
-                running.thumbs.forget_showing(&mut running.egui_renderer, |url| shows(&first, url));
+                running.thumbs.forget_showing(|url| shows(&first, url));
                 running.home_window.request_redraw();
             }
             if canvas_shows {
@@ -6368,11 +6369,11 @@ impl App {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
             if ndi_in::is_capture(source) {
                 if self.ndi_card_pictures.remove(source).is_some() {
-                    running.thumbs.forget(video_inputs::card_key(source), &mut running.egui_renderer);
+                    running.thumbs.forget(video_inputs::card_key(source));
                 }
                 for item in self.show.media().iter().filter(|item| item.ndi_source() == Some(source.as_str())) {
                     self.ndi_media_thumbnails.remove(&item.id);
-                    running.thumbs.forget(item.id, &mut running.egui_renderer);
+                    running.thumbs.forget(item.id);
                 }
                 running.home_window.request_redraw();
             }
@@ -6395,7 +6396,7 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         if running.home_state.choosing_input.is_none() {
             for (source, _) in self.ndi_card_pictures.drain() {
-                running.thumbs.forget(video_inputs::card_key(&source), &mut running.egui_renderer);
+                running.thumbs.forget(video_inputs::card_key(&source));
             }
             return;
         }
@@ -6822,7 +6823,7 @@ impl App {
                 let gone = follow_voxlive_item(&mut self.show, self.voxlive_slot, item, &mut places);
                 if let Some(running) = self.running.as_mut() {
                     places.give_back(&mut running.home_state);
-                    running.thumbs.forget(voxlive::ITEM_ID, &mut running.egui_renderer);
+                    running.thumbs.forget(voxlive::ITEM_ID);
                     if let Some(name) = gone {
                         applog::event(
                             "voxlive",
@@ -9244,11 +9245,11 @@ impl App {
     /// behind their words), so they are drawn again with its picture as it is now.
     fn forget_thumbs_showing(&mut self, id: Uuid) {
         let Some(running) = self.running.as_mut() else { return };
-        running.thumbs.forget(id, &mut running.egui_renderer);
+        running.thumbs.forget(id);
         for song in self.show.presentations() {
             for (_, slide) in song.slides() {
                 if home::media_of(slide) == Some(id) {
-                    running.thumbs.forget(slide.id, &mut running.egui_renderer);
+                    running.thumbs.forget(slide.id);
                 }
             }
         }
@@ -9273,7 +9274,7 @@ impl App {
             state.media_removed(index);
             state.media_lengths.remove(&id);
             state.media_unavailable.remove(&id);
-            running.thumbs.forget(id, &mut running.egui_renderer);
+            running.thumbs.forget(id);
         }
         self.remote_bin_changed();
         // One that couldn't be shown, deleted from the bin: the notice's count follows.
@@ -9932,7 +9933,7 @@ impl App {
                     self.refresh_output();
                 }
                 if let Some(running) = self.running.as_mut() {
-                    running.thumbs.forget(id, &mut running.egui_renderer);
+                    running.thumbs.forget(id);
                     running.home_window.request_redraw();
                 }
             }
@@ -10041,7 +10042,7 @@ impl App {
         }
         self.unsaved_since = Some(Instant::now());
         if let Some(running) = self.running.as_mut() {
-            running.thumbs.forget(slide_id, &mut running.egui_renderer);
+            running.thumbs.forget(slide_id);
             running.home_window.request_redraw();
         }
         if changes.slides {
@@ -11917,7 +11918,7 @@ impl App {
             }
             self.unsaved_since = Some(Instant::now());
             for id in ids {
-                running.thumbs.forget(id, &mut running.egui_renderer);
+                running.thumbs.forget(id);
             }
             running.home_window.request_redraw();
         }
@@ -13120,7 +13121,7 @@ impl App {
                     sp_render::forget_picture(&file);
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.remove(&slide);
-                        running.thumbs.forget(slide, &mut running.egui_renderer);
+                        running.thumbs.forget(slide);
                         running.home_window.request_redraw();
                     }
                 }
@@ -14868,7 +14869,7 @@ impl App {
             [(points.x * scale).round() as u32, (points.y * scale).round() as u32]
         });
         thumbs.begin_frame();
-        thumbs.set_timers(&running.home_state.timers, egui_renderer);
+        thumbs.set_timers(&running.home_state.timers);
         running.home_state.bible.keep_read_ahead();
         // The output gone (not taken away for quitting) is trouble, said once.
         if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
@@ -14988,7 +14989,7 @@ impl App {
                 }
                 ThumbOf::Own(slide, own, again) => {
                     if again {
-                        thumbs.forget(slide.id, egui_renderer);
+                        thumbs.forget(slide.id);
                     }
                     thumbs.get(gpu, egui_renderer, slide, None, own)
                 }
@@ -16005,7 +16006,7 @@ impl App {
                 // Their pictures are made again.
                 if let Some(running) = self.running.as_mut() {
                     for (_, slide) in edits {
-                        running.thumbs.forget(slide.id, &mut running.egui_renderer);
+                        running.thumbs.forget(slide.id);
                     }
                 }
                 (changed, None)
@@ -17662,7 +17663,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::SlidePictureRead(file) => {
                 self.remote.picture_read(&file);
                 if let Some(running) = self.running.as_mut() {
-                    let affected = running.thumbs.picture_read(&mut running.egui_renderer, &file);
+                    let affected = running.thumbs.picture_read(&file);
                     if redraw_after_picture_read(affected, &mut running.canvas_for, || {
                         running.home_window.request_redraw()
                     }) {

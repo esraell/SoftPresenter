@@ -646,7 +646,7 @@ mod tests {
     use std::time::Duration;
 
     use parley::PositionedLayoutItem;
-    use parley::fontique::{FallbackKey, MappedFrom, Script};
+    use parley::fontique::{FallbackKey, MappedFrom, Script, info_data};
     use sp_model::{Object, Role, Slide, Theme};
 
     use super::*;
@@ -665,6 +665,105 @@ mod tests {
     /// How a font file was had: `None` if it never was, `Some(None)` if it was read whole.
     fn how(path: &Path) -> Option<Option<MappedFrom>> {
         HOW.lock().ok()?.as_ref()?.get(path).copied()
+    }
+
+    /// A font file that counts how much of it is read.
+    struct Counted<F>(F, u64);
+
+    impl<F: std::io::Read> std::io::Read for Counted<F> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read(into)?;
+            self.1 += read as u64;
+            Ok(read)
+        }
+    }
+
+    impl<F: std::io::Seek> std::io::Seek for Counted<F> {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    /// What Fontique keeps of a face, from this data.
+    fn face_from(data: Vec<u8>, index: u32) -> Option<String> {
+        let source = SourceInfo::new(SourceId::new(), SourceKind::Memory(Blob::new(Arc::new(data))));
+        let info = FontInfo::from_source(source, index)?;
+        assert_eq!(info.index(), index);
+        Some(format!(
+            "{:?} {:?} {:?} {:?} {:?}",
+            info.width(),
+            info.style(),
+            info.weight(),
+            info.axes(),
+            info.charmap_index()
+        ))
+    }
+
+    /// Looking a family up reads of each face only the tables it needs, and finds the same as in
+    /// the whole file. A family of Chinese letters was read whole for each face, 20 MB a time,
+    /// while the window waited to lay out one slide.
+    #[test]
+    fn looking_up_a_face_reads_little_of_its_file_and_finds_the_same() {
+        for data in BUNDLED {
+            let mut file = Counted(std::io::Cursor::new(data), 0);
+            let part = info_data(&mut file, 0).expect("a font");
+            assert_eq!(part.len(), data.len());
+            assert!(file.1 * 4 < data.len() as u64, "read {} of {}", file.1, data.len());
+            assert_eq!(face_from(part, 0).expect("a face"), face_from(data.to_vec(), 0).expect("a face"));
+        }
+        // The computer's own fonts, collections and all.
+        let mut only = Fonts::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in only.family_names() {
+            let Some(family) = only.font_cx.collection.family_by_name(&name) else { continue };
+            files.extend(family.fonts().iter().filter_map(|font| match font.source().kind() {
+                SourceKind::Path(path) => Some(path.to_path_buf()),
+                SourceKind::Memory(_) => None,
+            }));
+        }
+        files.sort();
+        files.dedup();
+        let (mut faces, mut read, mut whole) = (0, 0, 0);
+        for path in files {
+            let Ok(data) = std::fs::read(&path) else { continue };
+            for index in 0..64 {
+                let expected = face_from(data.clone(), index);
+                let mut file = Counted(std::io::Cursor::new(&data), 0);
+                let found = info_data(&mut file, index).and_then(|part| face_from(part, index));
+                assert_eq!(found, expected, "face {index} of {}", path.display());
+                if expected.is_none() || !data.starts_with(b"ttcf") {
+                    break;
+                }
+                (faces, read, whole) = (faces + 1, read + file.1, whole + data.len() as u64);
+            }
+        }
+        println!("{faces} faces in collections: {read} bytes read, where whole files are {whole}");
+    }
+
+    /// A file that is no font, or is cut short anywhere, is looked up without a panic, and
+    /// gives nothing that isn't in it.
+    #[test]
+    fn looking_up_a_face_in_a_damaged_file_is_safe() {
+        assert!(info_data(&mut std::io::Cursor::new(b"not a font at all"), 0).is_none());
+        assert!(info_data(&mut std::io::Cursor::new(b""), 0).is_none());
+        let font = BUNDLED[0];
+        for len in (0..600).chain((600..font.len()).step_by(4999)) {
+            let part = info_data(&mut std::io::Cursor::new(&font[..len]), 0);
+            assert_eq!(part.and_then(|part| face_from(part, 0)), face_from(font[..len].to_vec(), 0), "{len}");
+        }
+        // Records of tables that say they are anywhere at all.
+        for at in 12..12 + 16 * 8 {
+            let mut data = font.to_vec();
+            data[at] = 0xff;
+            let part = info_data(&mut std::io::Cursor::new(&data), 0);
+            assert_eq!(part.and_then(|part| face_from(part, 0)), face_from(data, 0), "{at}");
+        }
+        // A collection with fewer faces than asked for.
+        let mut few = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        few.extend([0xff; 8]);
+        for index in [0, 1, 2, u32::MAX] {
+            assert_eq!(info_data(&mut std::io::Cursor::new(&few), index).and_then(|part| face_from(part, index)), None);
+        }
     }
 
     /// SoftPresenter Sans is in every collection, with all four of its faces, and comes first in
