@@ -75,7 +75,8 @@ file, so the two can't drift apart.
   next report is also kept on disk as it stands, written again once a minute and within fifteen
   seconds of a freeze (at once for the first), with a few empty files that say how the run
   stands: still starting, frozen now, a panic in the last minute, quit. The app deletes them as
-  it quits. A start that finds them takes them away and sends that report, with one more event
+  it quits; a kept report that the quit left no time to queue stays, and the next start sends it
+  with no such event. A start that finds them takes them away and sends that report, with one more event
   that says how the run ended (`ended_…`, below), at once; for a run that had kept no report yet
   it sends one with only that event, the app's version, the system's name and architecture and
   the number of cores. Each end is sent once at the most. A run that ended so while reports were

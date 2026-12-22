@@ -94,7 +94,8 @@ One report every fifteen minutes while the app runs (sooner after a freeze, but 
 minutes of the last), one as it quits or fails to start, one after a crash, and, when the app ended
 without quitting, one at the next start with what had not been sent.
 For that last one, the next report is kept on your computer while the app runs, written again about
-once a minute; it is deleted as the app quits, and when you turn reports off.
+once a minute; it is deleted as the app quits (or once the next start has sent it, if quitting left
+no time), and when you turn reports off.
 With no network reports wait on disk (a quarter of a megabyte at the most) and go later. Sending
 never holds up the screens or the window.
 
