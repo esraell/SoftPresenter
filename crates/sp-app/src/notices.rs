@@ -934,6 +934,30 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
     }
 }
 
+/// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
+/// press: an assistant can ask another at any moment, or end one, and the list moves under the
+/// pointer. A press meant for the question just read never allows one that took its place.
+const ALLOW_WAIT: f64 = 1.0;
+
+/// Whether the key `id` has been drawn at `at`, pass after pass, for [`ALLOW_WAIT`]: moved, new, or
+/// back in a list opened again, it waits anew.
+fn settled(ui: &egui::Ui, id: egui::Id, at: Rect) -> bool {
+    let ctx = ui.ctx();
+    let (now, pass) = (ctx.input(|input| input.time), ctx.cumulative_pass_nr());
+    let key = id.with("settled");
+    let was: Option<(egui::Pos2, f64, u64)> = ctx.data(|data| data.get_temp(key));
+    let since = match was {
+        Some((place, since, last)) if place.distance(at.min) < 1.0 && pass <= last + 1 => since,
+        _ => now,
+    };
+    ctx.data_mut(|data| data.insert_temp(key, (at.min, since, pass)));
+    let left = ALLOW_WAIT - (now - since);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    left <= 0.0
+}
+
 /// One entry of the list. Returns the answer clicked, if one was.
 fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock::TimeForm) -> Option<String> {
     const SIDE: f32 = 14.0;
@@ -988,7 +1012,8 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
         // The first answer is the main one (Reload): the ink, with dark words.
         let look = if place == 0 { crate::studio::Flat::Main } else { crate::studio::Flat::Plain };
         let id = list_id().with((notice.id, place));
-        let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, true);
+        let enabled = action.id != AGENT_ALLOW || settled(ui, id, at);
+        let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, enabled);
         let button = if action.id == keychain::RETRY { button.hint(keychain::retry_hint()) } else { button };
         if button.clicked() {
             clicked = Some(action.id.clone());
@@ -1361,6 +1386,68 @@ mod tests {
         assert!(notices.asks_about(Waiting::Agent(3)));
         notices.settle(Waiting::Agent(3));
         assert_eq!(notices.entries().count(), 0);
+    }
+
+    /// Allow under the pointer takes no press until its question has been where it is for a moment:
+    /// one asked in place of the one being read, or moved under the pointer, isn't allowed by the
+    /// click meant for the other. Don't Allow is never held back.
+    #[test]
+    fn allow_waits_until_its_question_has_been_on_show_where_it_is() {
+        let ctx = egui::Context::default();
+        let form = crate::clock::TimeForm::default();
+        let asked = |number: u64| {
+            let mut notices = Notices { next: number * 10, ..Notices::default() };
+            notices.ask_for_agent(number, "\u{201c}Claude Code\u{201d} asks: Delete \u{201c}Old Hymn\u{201d}?");
+            notices.entries().next().unwrap().clone()
+        };
+        let (one, other) = (asked(1), asked(2));
+        assert_ne!(one.id, other.id);
+        // One frame at `time`, the pointer at `at`, pressed or let go or neither; the answer clicked.
+        let frame = |notice: &Notice, down: f32, time: f64, at: egui::Pos2, press: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            events.extend(press.map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))),
+                time: Some(time),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut clicked = None;
+            ctx.run_ui(input, |ui| {
+                ui.add_space(down);
+                clicked = row(ui, notice, false, &form).or(clicked.take());
+            })
+            .drop_without_applying_deltas();
+            clicked
+        };
+        let place = |notice: &Notice, which: usize| {
+            ctx.read_response(list_id().with((notice.id, which))).expect("drawn").rect.center()
+        };
+        let click = |notice: &Notice, down: f32, time: f64, at: egui::Pos2| {
+            frame(notice, down, time, at, Some(true));
+            frame(notice, down, time + 0.02, at, Some(false))
+        };
+        let away = pos2(590.0, 590.0);
+        frame(&one, 0.0, 0.0, away, None);
+        frame(&one, 0.0, 0.05, away, None);
+        let (allow, deny) = (place(&one, 0), place(&one, 1));
+        assert_eq!(click(&one, 0.0, 0.5, allow), None, "just asked");
+        frame(&one, 0.0, 1.2, away, None);
+        assert_eq!(click(&one, 0.0, 1.3, allow).as_deref(), Some(AGENT_ALLOW), "read");
+        // Another in its place, as the click comes.
+        frame(&other, 0.0, 1.5, allow, None);
+        assert_eq!(click(&other, 0.0, 1.6, allow), None, "the question that took its place");
+        assert_eq!(click(&other, 0.0, 1.8, deny).as_deref(), Some(AGENT_DENY), "no is never held back");
+        frame(&other, 0.0, 2.6, allow, None);
+        assert_eq!(click(&other, 0.0, 2.7, allow).as_deref(), Some(AGENT_ALLOW));
+        // The same question moved down the list: it waits where it is now.
+        frame(&other, 60.0, 3.0, away, None);
+        assert_eq!(click(&other, 60.0, 3.1, allow + vec2(0.0, 60.0)), None, "moved under the pointer");
     }
 
     #[test]
