@@ -993,8 +993,8 @@ act "on the open item" are told which item:
 - `["go", "<song id>", "2"]`: a song's slide from the library.
 
 A press from a page that is a moment behind never throws the show back. When Next or Previous is
-aimed at an item that was on screen in the state the page has received, or has been since, and the
-show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
+aimed at an item whose slide was on screen in the state the page has received, or has been since,
+and the show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
 presses go two steps, and so do two phones pressing at once. The app learns what a page has
 received from WebSocket pings with the state's version in them, sent after each `snapshot` and each
 change of `live`. Browsers and WebSocket libraries answer pings by themselves; a program that
