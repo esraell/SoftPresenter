@@ -24,7 +24,7 @@ const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
 const ID = /^[\w-]{1,64}$/, okId = x => typeof x === 'string' && ID.test(x), okColour = c => /^#[0-9a-f]{6}$/i.test(String(c)) ? c : '#808080';
-const ANSWERS = new Set(['outside:reload', 'outside:keep']);
+const ANSWERS = new Set(['outside:reload', 'outside:keep', 'mirror:allow', 'mirror:deny']);
 // An id from a name, with nothing in it an action could split on (a name may hold a comma or a colon).
 const nameId = (p, name) => p + [...String(name)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 2166136261).toString(36);
 const REASON = { bible: 'Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.', edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
@@ -208,8 +208,11 @@ function songObject(key, title, more) {
 function remoteInputs() {
   const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
   NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
-  for (const x of found) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
-  for (const m of DOC.media) if (m.input && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  // AirPlay's entry is no NDI source (a slide's NDI box can't take it): one input of its own, with whether it is on and who shows
+  const air = found.find(x => x.airplay), A2 = X.airplay || {};
+  state.airplay = air ? { id: air.id, on: !!A2.on, how: String(A2.how || ''), device: A2.device ? String(A2.device) : '' } : null;
+  for (const x of found) if (!x.airplay) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
+  for (const m of DOC.media) if (m.input && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
   state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
   state.ndiEmpty = false; state.noCards = true;
   state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
@@ -350,11 +353,10 @@ function remoteNotices() {
   for (const n of list) if (n.kind !== 'ask' && Number.isSafeInteger(n.id)) NOTES.push({ id: n.id, kind: n.kind, text: n.text, time: new Date((n.time || 0) * 1000), seen: !!n.seen, action: null });
 }
 // questions from the app, with its own answers as buttons
-// A question the page may not answer shows without its buttons, saying where it is answered (a device is let onto the screens
-// only at the computer: the app refuses mirror:allow from a page)
+// A question the page may not answer shows without its buttons, saying where it is answered. A device that wants to show its
+// screen is let in from here too, as at the computer; the app refuses whoever may not, and says why.
 const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'ask' && Number.isSafeInteger(n.id)).map(n => { const acts = n.actions || [], ok = acts.filter(a => ANSWERS.has(a.id));
-  const atComputer = !ok.length && acts.some(a => /^mirror:/.test(String(a.id)));      // its own words, so they can be put in the app's language
-  return { kind: 'ask', text: n.text, html: atComputer ? html`${n.text} <span class="sub">Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.</span>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
+  return { kind: 'ask', text: n.text, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
 function remoteLive() {

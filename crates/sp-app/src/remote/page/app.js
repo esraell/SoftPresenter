@@ -1882,15 +1882,15 @@ function renderShowCentre() {
 // The two Add tiles after the last item: Add Media opens the file picker at once, Add Video Input the window that chooses one. A
 // phone on the real page has them too (the owner, 16 December: "shouldnt i be able to add media and add ndi inputs to display via phone?").
 const binAddTiles = () => [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
-      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''];
+      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI, or an iPhone, iPad or Mac screen" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''];
 function renderMediaStrip() {
   const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks(), ups = remoteUploadTiles();      /* files being sent from this device (the real page) */
   const list = (mv ? mv.items.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck), mt = DOC.mediaTransition;
   put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
-    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
+    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.kind === 'airplay' ? (mi.live ? `AirPlay: ${mi.device}` : mi.off ? 'AirPlay is switched off' : mi.how) : mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi && mi.wait ? html`<span class="ap-how">${mi.how}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.kind === 'airplay' ? html`<span class="rm-content">${mi.device}</span>` : mi.plug}${m.mute ? ' · muted' : ''}` : mi.kind === 'airplay' ? (mi.off ? 'AirPlay is off' : 'Waiting for a device') : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
            /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? (mv && state.mediaLook !== 3 ? html`<p class="ph-empty">This media playlist is empty</p>` : binAddTiles())      /* a phone on the real page: the two Add tiles, as the desktop page draws them */
       : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
@@ -1919,8 +1919,12 @@ const CARD_INPUTS = [      /* the sample's capture inputs; the app lists what it
 const NDI_BG = ['linear-gradient(160deg,#2b3a4a,#11161c 70%)', 'linear-gradient(200deg,#4a3a2b,#1c1611 70%)', 'linear-gradient(140deg,#2b4a3c,#111c17 70%)', 'linear-gradient(170deg,#3d2b4a,#16111c 70%)', 'linear-gradient(150deg,#4a2b33,#1c1114 70%)', 'linear-gradient(190deg,#2b424a,#11181c 70%)'];
 const ndiFound = () => ndiState() === 'found' && !state.ndiEmpty ? NDI_SOURCES.filter(n => !n.own && !(state.ndiLost || []).includes(n.id)) : [];
 const cardInputs = () => state.noCards ? [] : CARD_INPUTS;
-/* every input there is now, in one shape: { id, kind: 'ndi' | 'card', name, from, plug, fmt, live, look } */
-const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: typeof REMOTE !== 'undefined' && REMOTE.on ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true }))      /* the real page has no format: the app sends names only */, ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
+/* AirPlay (the owner, 23 December: an iPhone, iPad or Mac screen is a video input like the others): one input for whoever shows a
+   screen, with a picture while somebody does. off and wait say why it has none; how says what to do on the phone. */
+const airplayInput = () => { const real = typeof REMOTE !== 'undefined' && REMOTE.on, a = real ? state.airplay : { id: 'airplay', on: mirrorSet().on, how: `On the iPhone: Control Center, Screen Mirroring, ${mirrorSet().name}`, device: state.mirrorDevice }; if (!a) return [];
+  return [{ id: a.id, kind: 'airplay', name: 'AirPlay', from: 'iPhone, iPad or Mac screen', plug: 'AirPlay', fmt: '', live: !!(a.on && a.device), off: !a.on, wait: !!a.on && !a.device, how: a.how, device: a.device || '' }]; };
+/* every input there is now, in one shape: { id, kind: 'ndi' | 'card' | 'airplay', name, from, plug, fmt, live, look } */
+const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: typeof REMOTE !== 'undefined' && REMOTE.on ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true }))      /* the real page has no format: the app sends names only */, ...cardInputs(), ...airplayInput()].map(x => ({ ...x, look: inputLook(x.id) }));
 const inputLook = id => { const n = [...NDI_SOURCES.map(x => x.id), ...CARD_INPUTS.map(x => x.id)].indexOf(id); return Math.max(0, n) % NDI_BG.length; };
 /* a media item's input as it is now; an NDI one that left the network, or a card pulled out, is still named, with gone: why */
 const inputOf = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x; const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
@@ -1942,8 +1946,8 @@ A.addMedia = () => pickFiles('image/*,video/*', addMediaFiles);
    quiet line under the grid, with its key. With id, the same window changes that tile's input. */
 const inputSheet = id => { const m = id && mediaById(id), now = inputOf(m), st = ndiState(), all = videoInputs();
   const card = x => { const on = !!m && m.input === x.id, used = !m && inputUsed(x.id); return html`<button class="ndi-card ${on ? 'on' : ''}" data-a="inputPick:${x.id}" title="${m ? `Show ${x.name} in this tile` : `Add ${x.name} to the media strip`}${x.fmt ? ` (${x.fmt})` : ''}${used ? '. It is already in the strip' : ''}">
-      <span class="ndi-pic ${x.live ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live ? NDI_BG[x.look] : '#0c0c0c'}">${x.live ? html`<i class="ndi-fig"></i>` : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
-      <span class="ndi-nm"><i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i><b>${x.name}</b></span><span class="ndi-sub">${x.plug} · ${x.from.replace(' · ', ', ')}</span></button>`; };
+      <span class="ndi-pic ${x.live ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live ? NDI_BG[x.look] : '#0c0c0c'}">${x.live ? html`<i class="ndi-fig"></i>` : x.kind === 'airplay' ? '' : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
+      <span class="ndi-nm"><i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i><b>${x.name}</b></span><span class="ndi-sub">${x.kind === 'airplay' ? x.from : `${x.plug} · ${x.from.replace(' · ', ', ')}`}</span></button>`; };
   openSheet({ key: 'inputPick', wide: true, cls: 'ndi-sheet', inputFor: id || null, title: m ? `Choose the input for “${m.name}”` : 'Add a video input',
     body: html`${now && now.gone ? html`<div class="ndi-lost"><i class="nk ask">!</i><span><b>${now.name}</b>: ${now.gone.charAt(0).toLowerCase() + now.gone.slice(1)}. The tile shows it again as soon as it is back; or choose another.</span></div>` : ''}
       ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>${typeof REMOTE !== 'undefined' && REMOTE.on ? 'A camera or computer sending over NDI shows here as soon as it is there.' : 'A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.'}</span></div>`}
@@ -5766,7 +5770,7 @@ const REMOTE_WORDS = {
    "Actions": "Aktionen",
    "Add a Bible passage": "Bibelstelle hinzufügen",
    "Add a header": "Überschrift hinzufügen",
-   "Add a live video input: a camera or computer sending over NDI": "Eine Live-Quelle hinzufügen: eine Kamera oder einen Computer, der über NDI sendet",
+   "Add a live video input: a camera or computer sending over NDI, or an iPhone, iPad or Mac screen": "Eine Live-Quelle hinzufügen: eine Kamera oder einen Computer, der über NDI sendet, oder den Bildschirm eines iPhone, iPad oder Mac",
    "Add a song": "Lied hinzufügen",
    "Add a track to this playlist": "Füge dieser Liste einen Track hinzu",
    "Add a video input": "Videoeingang hinzufügen",
@@ -6238,7 +6242,6 @@ const REMOTE_WORDS = {
    "Year": "Jahr",
    "Your languages": "Deine Sprachen",
    "Zoom In": "Hineinzoomen",
-   "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Ob ein Handy, iPad oder Mac seinen Bildschirm zeigen darf, entscheidest du am Computer, nicht über die Fernsteuerung.",
    "There is no track to play. Add music at the computer.": "Es gibt keinen Track zum Abspielen. Füge am Computer Musik hinzu.",
    "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Finde ein Lied, eine Textzeile oder einen Bibelvers. Drück /, um zu tippen.",
@@ -6348,6 +6351,10 @@ const REMOTE_WORDS = {
    "Already in the strip": "Schon in der Leiste",
    "It has a picture now": "Hat gerade ein Bild",
    "No picture now": "Hat gerade kein Bild",
+   "iPhone, iPad or Mac screen": "Bildschirm von iPhone, iPad oder Mac",
+   "AirPlay is off": "AirPlay ist aus",
+   "Waiting for a device": "Wartet auf ein Gerät",
+   "AirPlay is switched off": "AirPlay ist ausgeschaltet",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6600,7 +6607,7 @@ const REMOTE_WORDS = {
    "Actions": "Acciones",
    "Add a Bible passage": "Añadir un pasaje de la Biblia",
    "Add a header": "Añadir un encabezado",
-   "Add a live video input: a camera or computer sending over NDI": "Añade una entrada de vídeo en directo: una cámara o un ordenador que envía por NDI",
+   "Add a live video input: a camera or computer sending over NDI, or an iPhone, iPad or Mac screen": "Añade una entrada de vídeo en directo: una cámara o un ordenador que envía por NDI, o la pantalla de un iPhone, iPad o Mac",
    "Add a song": "Añadir una canción",
    "Add a track to this playlist": "Añade una pista a esta lista",
    "Add a video input": "Añadir una entrada de vídeo",
@@ -7072,7 +7079,6 @@ const REMOTE_WORDS = {
    "Year": "Año",
    "Your languages": "Tus idiomas",
    "Zoom In": "Acercar",
-   "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Dejar que un teléfono, iPad o Mac muestre su pantalla se decide en el ordenador, no desde la página remota.",
    "There is no track to play. Add music at the computer.": "No hay ninguna pista para reproducir. Añade música en el ordenador.",
    "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Busca una canción, una línea de su letra o un versículo. Pulsa / para empezar a escribir.",
@@ -7182,6 +7188,10 @@ const REMOTE_WORDS = {
    "Already in the strip": "Ya está en la tira",
    "It has a picture now": "Ahora tiene imagen",
    "No picture now": "Ahora no tiene imagen",
+   "iPhone, iPad or Mac screen": "Pantalla de iPhone, iPad o Mac",
+   "AirPlay is off": "AirPlay desactivado",
+   "Waiting for a device": "Esperando un dispositivo",
+   "AirPlay is switched off": "AirPlay está desactivado",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7434,7 +7444,7 @@ const REMOTE_WORDS = {
    "Actions": "Действия",
    "Add a Bible passage": "Добавить отрывок из Библии",
    "Add a header": "Добавить заголовок",
-   "Add a live video input: a camera or computer sending over NDI": "Добавить видеовход для прямого показа: камеру или компьютер, передающий по NDI",
+   "Add a live video input: a camera or computer sending over NDI, or an iPhone, iPad or Mac screen": "Добавить видеовход для прямого показа: камеру или компьютер, передающий по NDI, или экран iPhone, iPad или Mac",
    "Add a song": "Добавить песню",
    "Add a track to this playlist": "Добавьте трек в этот список",
    "Add a video input": "Добавить видеовход",
@@ -7906,7 +7916,6 @@ const REMOTE_WORDS = {
    "Year": "Год",
    "Your languages": "Ваши языки",
    "Zoom In": "Приближение",
-   "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Разрешить телефону, iPad или Mac показывать свой экран можно только за компьютером, а не со страницы пульта.",
    "There is no track to play. Add music at the computer.": "Нет трека для воспроизведения. Добавьте музыку за компьютером.",
    "Not connected to SoftPresenter.": "Нет связи с SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Найдите песню, строку её текста или стих Библии. Нажмите /, чтобы начать ввод.",
@@ -8016,6 +8025,10 @@ const REMOTE_WORDS = {
    "Already in the strip": "Уже в ленте медиа",
    "It has a picture now": "Сейчас изображение есть",
    "No picture now": "Сейчас изображения нет",
+   "iPhone, iPad or Mac screen": "Экран iPhone, iPad или Mac",
+   "AirPlay is off": "AirPlay выключен",
+   "Waiting for a device": "Ждём устройство",
+   "AirPlay is switched off": "AirPlay выключен",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -8268,7 +8281,7 @@ const REMOTE_WORDS = {
    "Actions": "Дії",
    "Add a Bible passage": "Додати уривок з Біблії",
    "Add a header": "Додати заголовок",
-   "Add a live video input: a camera or computer sending over NDI": "Додати відеовхід для показу наживо: камеру чи компʼютер, що передає через NDI",
+   "Add a live video input: a camera or computer sending over NDI, or an iPhone, iPad or Mac screen": "Додати відеовхід для показу наживо: камеру чи компʼютер, що передає через NDI, або екран iPhone, iPad чи Mac",
    "Add a song": "Додати пісню",
    "Add a track to this playlist": "Додайте трек до цього списку",
    "Add a video input": "Додати відеовхід",
@@ -8740,7 +8753,6 @@ const REMOTE_WORDS = {
    "Year": "Рік",
    "Your languages": "Ваші мови",
    "Zoom In": "Наближення",
-   "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Дозволити телефону, iPad чи Mac показувати свій екран можна лише за компʼютером, не зі сторінки пульта.",
    "There is no track to play. Add music at the computer.": "Немає треку для відтворення. Додайте музику за компʼютером.",
    "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Знайдіть пісню, рядок її тексту або вірш Біблії. Натисніть /, щоб почати введення.",
@@ -8850,6 +8862,10 @@ const REMOTE_WORDS = {
    "Already in the strip": "Уже у стрічці медіа",
    "It has a picture now": "Зараз зображення є",
    "No picture now": "Зараз зображення немає",
+   "iPhone, iPad or Mac screen": "Екран iPhone, iPad чи Mac",
+   "AirPlay is off": "AirPlay вимкнено",
+   "Waiting for a device": "Чекаємо на пристрій",
+   "AirPlay is switched off": "AirPlay вимкнено",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -9199,7 +9215,7 @@ const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
 const ID = /^[\w-]{1,64}$/, okId = x => typeof x === 'string' && ID.test(x), okColour = c => /^#[0-9a-f]{6}$/i.test(String(c)) ? c : '#808080';
-const ANSWERS = new Set(['outside:reload', 'outside:keep']);
+const ANSWERS = new Set(['outside:reload', 'outside:keep', 'mirror:allow', 'mirror:deny']);
 // An id from a name, with nothing in it an action could split on (a name may hold a comma or a colon).
 const nameId = (p, name) => p + [...String(name)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 2166136261).toString(36);
 const REASON = { bible: 'Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.', edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
@@ -9383,8 +9399,11 @@ function songObject(key, title, more) {
 function remoteInputs() {
   const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
   NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
-  for (const x of found) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
-  for (const m of DOC.media) if (m.input && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  // AirPlay's entry is no NDI source (a slide's NDI box can't take it): one input of its own, with whether it is on and who shows
+  const air = found.find(x => x.airplay), A2 = X.airplay || {};
+  state.airplay = air ? { id: air.id, on: !!A2.on, how: String(A2.how || ''), device: A2.device ? String(A2.device) : '' } : null;
+  for (const x of found) if (!x.airplay) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
+  for (const m of DOC.media) if (m.input && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
   state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
   state.ndiEmpty = false; state.noCards = true;
   state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
@@ -9525,11 +9544,10 @@ function remoteNotices() {
   for (const n of list) if (n.kind !== 'ask' && Number.isSafeInteger(n.id)) NOTES.push({ id: n.id, kind: n.kind, text: n.text, time: new Date((n.time || 0) * 1000), seen: !!n.seen, action: null });
 }
 // questions from the app, with its own answers as buttons
-// A question the page may not answer shows without its buttons, saying where it is answered (a device is let onto the screens
-// only at the computer: the app refuses mirror:allow from a page)
+// A question the page may not answer shows without its buttons, saying where it is answered. A device that wants to show its
+// screen is let in from here too, as at the computer; the app refuses whoever may not, and says why.
 const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'ask' && Number.isSafeInteger(n.id)).map(n => { const acts = n.actions || [], ok = acts.filter(a => ANSWERS.has(a.id));
-  const atComputer = !ok.length && acts.some(a => /^mirror:/.test(String(a.id)));      // its own words, so they can be put in the app's language
-  return { kind: 'ask', text: n.text, html: atComputer ? html`${n.text} <span class="sub">Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.</span>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
+  return { kind: 'ask', text: n.text, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
 function remoteLive() {

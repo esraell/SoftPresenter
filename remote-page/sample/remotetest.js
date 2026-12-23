@@ -258,6 +258,25 @@
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: was.bin, media: was.media } }); await wait(60);
     ok('and nothing is left of them after', !state.mediaOn && !q('#vSeek') && !q('#mediaCountdown'));
   });
+  await run('AirPlay is a video input', async () => {
+    const wasBin = REMOTE.parts.bin, wasInputs = REMOTE.parts.inputs, wasAsks = REMOTE.parts.notices, how = 'On the iPhone: Control Center, Screen Mirroring, Youth Hall';
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    const air = more => ({ ndi: 'none', sources: [{ id: 'in0air', source: 'AirPlay', name: 'AirPlay', computer: '', airplay: true }], airplay: { on: true, how, device: null, ...more } });
+    const tile = q => document.querySelector('.clip[data-a="media:airtile"]' + (q ? ' ' + q : '')), text = () => tile().textContent;
+    try {
+      change({ inputs: air({ on: false }) }); let i = REMOTE.sent.length; A.addInput([]); await wait(20);
+      ok('it is offered beside the others, without NDI too, and is no NDI source', all('#sheet .ndi-card').length === 1 && /AirPlay.*iPhone, iPad or Mac screen/.test(q('#sheet .ndi-card').textContent) && !NDI_SOURCES.length);
+      click('inputPick:in0air'); ok('and a click adds its tile', sentSince(i).includes('media input add in0air') && !state.sheet);
+      change({ bin: { ...wasBin, items: [...((wasBin || {}).items || []), { id: 'airtile', number: 92, name: 'AirPlay', kind: 'picture', poster: null, input: { id: 'in0air', name: 'AirPlay', computer: '' } }] } });
+      ok('switched off, the tile says so', /AirPlay is off/.test(text()) && !tile('.ap-how') && tile().classList.contains('ndi-off'));
+      change({ inputs: air({}) }); ok('on, it says how to show a screen', tile('.ap-how').textContent === how && /Waiting for a device/.test(text()));
+      change({ inputs: air({ device: 'Anna’s <b>iPhone</b>' }) }); ok('and then whose screen it is, as plain text', /Anna’s <b>iPhone<\/b>/.test(text()) && !tile('b') && !tile('.ap-how') && !tile().classList.contains('ndi-off'));
+      i = REMOTE.sent.length; click('media:airtile'); ok('a click shows it, like any other input', sentSince(i).some(x => /^media show /.test(x)));
+      change({ notices: [{ id: 31, kind: 'ask', text: 'Anna’s iPhone wants to show its screen.', actions: [{ id: 'mirror:allow', label: 'Allow' }, { id: 'mirror:deny', label: 'Don’t Allow' }] }] });
+      ok('a device that asks can be answered from here', remoteAsks().length === 1 && remoteAsks()[0].actions.map(x => x[0]).join('|') === 'Allow|Don’t Allow');
+      i = REMOTE.sent.length; A.remoteAnswer(['31', 'mirror:allow']); ok('and the answer goes to the app', sentSince(i).join('|') === 'notices answer 31 mirror:allow');
+    } finally { change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] }, notices: wasAsks || [] }); if (state.sheet) closeSheet(); }
+  });
   await run('What the app’s test of the page found (14 December)', async () => {
     const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };
     // 1. the typed message, as the app keeps it: marked quick, under a name in the app's language
