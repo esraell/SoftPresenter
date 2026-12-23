@@ -270,10 +270,10 @@ fn a_file_with_another_number_is_read_from_its_file() {
     assert_eq!(numbers.len(), SONGS, "each file has its own");
     let mut pack = Pack::read(&library.place(), &folder_key(&library.songs())).unwrap();
     let file = &files[14];
-    assert!(read_one(file, Some(&pack)).unwrap().packed);
+    assert!(read_one(file, Some(&pack)).is_ok_and(|read| read.packed));
     let copied = pack.songs.iter_mut().find(|song| Some(song.name.as_str()) == file.name()).unwrap();
     copied.look.number ^= 1;
-    assert!(!read_one(file, Some(&pack)).unwrap().packed);
+    assert!(read_one(file, Some(&pack)).is_ok_and(|read| !read.packed));
 }
 
 #[test]

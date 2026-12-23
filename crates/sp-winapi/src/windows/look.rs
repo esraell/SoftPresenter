@@ -108,11 +108,11 @@ fn can_tell(path: &Path, file_system: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
 
     use super::*;
 
-    /// Every change is told, at once: written through a handle still open, written again at the old
+    /// Every change is told, at once: written, time after time, through a handle still open, written again at the old
     /// length with the old written time put back, given a second name, written through that.
     #[test]
     fn a_file_asked_itself_tells_of_every_change_at_once() {
@@ -134,10 +134,15 @@ mod tests {
 
         pause();
         let mut held = File::options().write(true).open(&file).unwrap();
-        held.write_all(&[b'b'; 42]).unwrap();
-        let open = look_of(&file).unwrap();
-        assert!(open.changed > first.changed && open.size == 42, "still open: {first:?}, {open:?}");
-        pause();
+        let mut open = first;
+        for byte in *b"bcd" {
+            held.seek(SeekFrom::Start(0)).unwrap();
+            held.write_all(&[byte; 42]).unwrap();
+            let now = look_of(&file).unwrap();
+            assert!(now.changed > open.changed && now.size == 42, "still open: {open:?}, {now:?}");
+            open = now;
+            pause();
+        }
         held.set_modified(written).unwrap();
         drop(held);
         let put_back = look_of(&file).unwrap();
