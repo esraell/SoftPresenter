@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::deck::{Controls, Deck, Order};
 use super::resample::{Frame, Resampler, fold};
+use super::ring::EDGE;
 use super::stream::{AHEAD_KEEP, LIVE_KEEP, Shared};
 
 #[derive(Default)]
@@ -130,8 +131,6 @@ impl Live {
             keep,
             align,
             trimmed: Vec::new(),
-            skip: 0,
-            skipped: Vec::new(),
             end: [0.0; 2],
             joined: Vec::new(),
         }))
@@ -194,18 +193,10 @@ pub struct Writer {
     trimmed: Vec<Frame>,
     /// The most kept waiting.
     keep: Duration,
-    /// Frames still to be left out ([`Move::Skip`]), and the first of those left out, which the
-    /// ones after them are faded in over.
-    skip: usize,
-    skipped: Vec<Frame>,
     /// The last frame put in the ring.
     end: Frame,
     joined: Vec<Frame>,
 }
-
-/// How long the edge of a piece left out, or of a silence put in, is faded: two milliseconds at
-/// 48 kHz, enough for no click.
-const EDGE: usize = 96;
 
 impl Writer {
     pub fn frame(&mut self, frame: &sp_ndi::Audio<'_>) {
@@ -227,7 +218,7 @@ impl Writer {
         ring.set_cap(1);
         ring.put_latest(&[[0.0; 2]]);
         ring.set_cap((self.keep.as_secs_f64() * f64::from(self.stream.rate)).round() as usize);
-        (self.skip, self.end, self.resampler) = (0, [0.0; 2], None);
+        (self.end, self.resampler) = ([0.0; 2], None);
         if let Some(align) = &mut self.align {
             (align.off, align.trim) = (None, Trim::default());
         }
@@ -294,19 +285,13 @@ impl Writer {
         let dry = self.stream.dry_runs.load(Ordering::Relaxed);
         let frames = match self.align.as_mut() {
             Some(align) => {
-                // (While a piece is left out the ring drains to where it should be: not measured.)
-                let step = if self.skip > 0 {
-                    1.0
-                } else {
-                    align.step(self.stream.rate, waiting, dry, frames.len(), now, stamped, picture)
-                };
+                let step = align.step(self.stream.rate, waiting, dry, frames.len(), now, stamped, picture);
                 self.trimmed.clear();
                 align.trim.push(frames, step, &mut self.trimmed);
-                let silence = match align.far_off(self.stream.rate, waiting, self.skip > 0) {
+                let silence = match align.far_off(self.stream.rate, waiting) {
                     Move::Stay => 0,
                     Move::Skip(frames) => {
-                        self.skip = frames;
-                        self.skipped.clear();
+                        self.stream.ring.leave_out(frames);
                         0
                     }
                     Move::Wait(frames) => frames,
@@ -322,25 +307,6 @@ impl Writer {
                         let level = at.min(EDGE) as f32 / EDGE as f32;
                         frame.map(|sample| sample * level)
                     }));
-                    &self.joined
-                } else if self.skip > 0 {
-                    let left_out = self.skip.min(self.trimmed.len());
-                    self.skip -= left_out;
-                    let bridge = EDGE.saturating_sub(self.skipped.len()).min(left_out);
-                    self.skipped.extend_from_slice(&self.trimmed[..bridge]);
-                    self.joined.extend_from_slice(&self.trimmed[left_out..]);
-                    // Too little left of this block to fade over: the next has enough.
-                    if self.skip == 0 && self.joined.len() < EDGE {
-                        self.joined.clear();
-                        self.skip = 1;
-                    }
-                    if self.skip == 0 {
-                        for (at, (frame, before)) in self.joined.iter_mut().zip(&self.skipped).enumerate() {
-                            let level = at as f32 / EDGE as f32;
-                            *frame = [0, 1].map(|side| before[side] * (1.0 - level) + frame[side] * level);
-                        }
-                        align.off = None;
-                    }
                     &self.joined
                 } else {
                     &self.trimmed
@@ -396,7 +362,7 @@ impl Writer {
 /// behind it.
 ///
 /// Sound that must be in step on every computer ([`Live::start_in_step`]) is moved at once when it
-/// is more than [`FAR`] off its picture: at the pace alone that would take most of a minute. It is
+/// is more than [`FAR`] off its picture, what waits thrown away where it is late: at the pace alone that would take most of a minute. It is
 /// always the sound that moves, never the picture: a picture held back would show whoever holds
 /// the phone a lag.
 struct Align {
@@ -497,20 +463,22 @@ impl Align {
     }
 
     /// Whether the sound is so far off its picture that it is moved at once, with `waiting` frames
-    /// in the ring. What waits there can't be taken back, so late sound can be brought forward by
-    /// no more than that, less the floor; `skipping` says that is being done.
-    fn far_off(&mut self, rate: u32, waiting: usize, skipping: bool) -> Move {
-        let (true, false, Some(off)) = (self.moves, skipping, self.off) else { return Move::Stay };
+    /// in the ring: late sound can be brought forward by no more than that, less the floor.
+    fn far_off(&mut self, rate: u32, waiting: usize) -> Move {
+        let (true, Some(off)) = (self.moves, self.off) else { return Move::Stay };
+        // By how far off it is now: the smoothed one has only begun to follow a jump.
+        let by = (self.said.0 - self.said.1) / 1000.0;
         let frames = |seconds: f64| (seconds * f64::from(rate)) as usize;
         if off > FAR {
             let most = waiting as f64 / f64::from(rate.max(1)) - self.floor - LIVE_MARGIN;
-            let skip = off.min(most);
+            let skip = by.min(most);
             if skip >= LEAST_SKIP {
+                self.off = None;
                 return Move::Skip(frames(skip));
             }
-        } else if off < -FAR && off > -HELD_MOST {
+        } else if off < -FAR && (-HELD_MOST..0.0).contains(&by) {
             self.off = None;
-            return Move::Wait(frames(-off));
+            return Move::Wait(frames(-by));
         }
         Move::Stay
     }
@@ -879,26 +847,32 @@ mod tests {
 
     #[test]
     fn sound_far_behind_its_picture_is_brought_forward_at_once_without_a_click() {
-        // The sound waits 35 ms; from the third second its picture comes 200 ms sooner than before.
-        let (mut live, mut deck) = rig(48_000);
-        let mut writer = live.start_in_step().unwrap().expect("open");
-        let began = Instant::now();
-        let tone = |at: u64| (std::f64::consts::TAU * 100.0 * at as f64 / 48_000.0).sin() as f32 * 0.5;
-        let mut played = Vec::new();
-        for n in 0..500 {
-            let now = began + Duration::from_millis(n * 10);
-            let samples: Vec<f32> = (0..480).map(|at| tone(n * 480 + at)).collect();
-            let picture = Some(Duration::from_millis(if n < 300 { 300 } else { 100 }));
-            writer.push(48_000, [&samples[..], &samples[..]].into_iter(), now, Some(now), picture);
-            played.extend(take(&mut deck, 480));
-            if n == 290 {
-                assert!(writer.align.as_ref().unwrap().off.unwrap().abs() < 0.05);
+        // The pictures fell behind, and from the third second they come sooner: what was behind
+        // is left out. Then once more behind, and the sound waits for them again.
+        for (behind, soon) in [(300, 100), (2000, 80)] {
+            let (mut live, mut deck) = rig(48_000);
+            let mut writer = live.start_in_step().unwrap().expect("open");
+            let began = Instant::now();
+            let tone = |at: u64| (std::f64::consts::TAU * 100.0 * at as f64 / 48_000.0).sin() as f32 * 0.5;
+            let (mut played, mut back) = (Vec::new(), None);
+            for n in 0..1600 {
+                let now = began + Duration::from_millis(n * 10);
+                let samples: Vec<f32> = (0..480).map(|at| tone(n * 480 + at)).collect();
+                let picture = Duration::from_millis(if (300..900).contains(&n) { soon } else { behind });
+                writer.push(48_000, [&samples[..], &samples[..]].into_iter(), now, Some(now), Some(picture));
+                played.extend(take(&mut deck, 480));
+                let off = writer.align.as_ref().unwrap().off.unwrap_or(f64::MAX);
+                if n > 300 && back.is_none() && off.abs() < 0.05 {
+                    back = Some((n - 300) * 10);
+                }
+                assert!(!matches!(n, 290 | 890 | 1590) || off.abs() < 0.05, "{off} s off at {n}, {behind} ms");
             }
+            let back = back.expect("back on the picture");
+            assert!(back <= 500, "{behind} ms behind took {back} ms");
+            assert_eq!(writer.stream.dry_runs.load(Ordering::Relaxed), 0);
+            assert_eq!(clicks(&played), 0);
+            assert!(played.iter().all(|frame| frame[0].abs() <= 0.51), "no louder than it was");
         }
-        let off = writer.align.as_ref().unwrap().off.unwrap() * 1000.0;
-        assert!(off.abs() < 50.0, "{off} ms off two seconds after");
-        assert_eq!(writer.stream.dry_runs.load(Ordering::Relaxed), 0);
-        assert_eq!(clicks(&played), 0);
     }
 
     #[test]

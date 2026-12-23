@@ -11,6 +11,7 @@
 //! audience's screens, as the Media layer's input or in a box on the slide. Anything else that
 //! comes is thrown away.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -27,9 +28,10 @@ const SOONEST: f64 = 0.020;
 const LATEST: f64 = 2.0;
 /// What is this far from its time has another clock altogether: the device started its clock again.
 const OTHER_CLOCK: f64 = 10.0;
-/// How far one picture moves what is known of when pictures are shown, at most: one that was held
-/// up for a second does not drag the sound along.
-const SLEW: f64 = 0.002;
+/// How many pictures say when pictures are shown: the middle one does. One that was held up for a
+/// second does not drag the sound along, and pictures that all come sooner or later from now on
+/// (what was behind is left out) take it along once they are the more, half a second of them.
+const LATELY: usize = 31;
 
 /// The device's clock on this computer's ([`Instant`], which never jumps): one moment of each,
 /// which the rest are counted from. Pictures and sound share it, so whatever it is off by, they
@@ -37,11 +39,18 @@ const SLEW: f64 = 0.002;
 #[derive(Debug, Default)]
 struct SenderClock {
     same: Option<(u64, Instant)>,
-    /// How long after its time a picture is shown, in seconds.
-    shown: Option<f64>,
+    /// How long after its time each of the last pictures was shown, in seconds.
+    lately: VecDeque<f64>,
 }
 
 impl SenderClock {
+    /// How long after its time a picture is shown now, in seconds.
+    fn shown(&self) -> Option<f64> {
+        let mut lately: Vec<f64> = self.lately.iter().copied().collect();
+        let middle = lately.len() / 2;
+        (!lately.is_empty()).then(|| *lately.select_nth_unstable_by(middle, f64::total_cmp).1)
+    }
+
     /// This time of the device's, and how long ago that was at `now`, in seconds.
     fn at(&self, stamp: u64, now: Instant) -> Option<(Instant, f64)> {
         let (first, at) = self.same?;
@@ -68,7 +77,7 @@ impl SenderClock {
         match self.at(stamp, now) {
             Some((at, late)) if late.abs() < OTHER_CLOCK => Some(at),
             _ => {
-                self.shown = None;
+                self.lately.clear();
                 self.begin(stamp, now)
             }
         }
@@ -83,11 +92,11 @@ impl SenderClock {
             Some((at, late)) if late.abs() < OTHER_CLOCK => {
                 // The clocks have drifted this far apart, or the first thing came late. What is
                 // known moves with the clock, so the sound stays beside the pictures. (One picture
-                // held up for seconds says nothing of the clock: `shown` then has not followed.)
+                // held up for seconds says nothing of the clock: the middle one then has not followed.)
                 let ahead = if late < SOONEST {
                     late - FIRST_AFTER
                 } else if late > LATEST {
-                    self.shown.unwrap_or(late) - FIRST_AFTER
+                    self.shown().unwrap_or(late) - FIRST_AFTER
                 } else {
                     0.0
                 };
@@ -95,17 +104,19 @@ impl SenderClock {
                 let at = if ahead >= 0.0 { at.checked_add(moved) } else { at.checked_sub(moved) }?;
                 if ahead != 0.0 {
                     self.same = Some((stamp, at));
-                    self.shown = self.shown.map(|shown| shown - ahead);
+                    self.lately.iter_mut().for_each(|shown| *shown -= ahead);
                 }
                 (at, late - ahead)
             }
             _ => {
-                self.shown = None;
+                self.lately.clear();
                 (self.begin(stamp, now)?, FIRST_AFTER)
             }
         };
-        let shown = self.shown.get_or_insert(late);
-        *shown += (0.05 * (late - *shown)).clamp(-SLEW, SLEW);
+        if self.lately.len() == LATELY {
+            self.lately.pop_front();
+        }
+        self.lately.push_back(late);
         Some(at)
     }
 }
@@ -164,8 +175,12 @@ impl DeviceSound {
     fn of(&self, session: u32) -> Option<std::sync::MutexGuard<'_, Sounding>> {
         let mut now = self.0.lock().ok()?;
         if now.session != session {
-            // Another device: another clock. What is heard stays as the app last said.
-            let writer = now.writer.take();
+            // Another device: another clock, and nothing of the last one's sound. Whether it is
+            // heard stays as the app last said.
+            let mut writer = now.writer.take();
+            if let Some(writer) = &mut writer {
+                writer.forget();
+            }
             *now = Sounding { session, writer, ..Sounding::default() };
         }
         Some(now)
@@ -193,7 +208,7 @@ impl DeviceSound {
         if sp_video::sync_tracing()
             && let Some((_, late)) = clock.at(stamp, came)
         {
-            traced.came(late, came, clock.shown);
+            traced.came(late, came, clock.shown());
         }
         sides.iter_mut().for_each(Vec::clear);
         for [a, b, c, d, e, f, g, h] in pairs {
@@ -205,7 +220,7 @@ impl DeviceSound {
             }
         }
         if let Some(writer) = writer {
-            let shown = clock.shown.and_then(|shown| Duration::try_from_secs_f64(shown).ok());
+            let shown = clock.shown().and_then(|shown| Duration::try_from_secs_f64(shown).ok());
             writer.stamped(rate, [&sides[0], &sides[1]], at, shown);
         }
     }
@@ -362,23 +377,35 @@ mod tests {
             let picture = clock.picture(taken, now).unwrap();
             assert_eq!(clock.sound(taken, now), Some(picture));
             let late = now.duration_since(picture).as_secs_f64();
-            let shown = clock.shown.unwrap();
+            let shown = clock.shown().unwrap();
             assert!((late - shown).abs() < 0.001, "{late} {shown} at {n}");
             moved += u32::from(same.replace(clock.same.unwrap().0) != same);
         }
         assert!((2..8).contains(&moved), "moved {moved} times");
-        // One picture held up for a second hardly moves it.
+        // Pictures held up for a second, fewer than half of the last, hardly move it.
         let now = began + Duration::from_secs(18_000);
         let taken = 7 * second + 180_000 * 100_000_000 / 1_000_000 * 999_700;
         let shown_at =
-            |clock: &SenderClock| clock.at(taken, now).unwrap().0 + Duration::from_secs_f64(clock.shown.unwrap());
+            |clock: &SenderClock| clock.at(taken, now).unwrap().0 + Duration::from_secs_f64(clock.shown().unwrap());
         let before = shown_at(&clock);
-        clock.picture(taken, now + Duration::from_secs(1));
+        for _ in 0..15 {
+            clock.picture(taken, now + Duration::from_secs(1));
+        }
         let after = shown_at(&clock);
-        assert!(after.max(before) - after.min(before) <= Duration::from_secs_f64(SLEW + 1e-6));
+        assert!(after.max(before) - after.min(before) < Duration::from_millis(1));
+        // One more, and that is when pictures are shown now; and back as soon.
+        for _ in 0..16 {
+            clock.picture(taken, now + Duration::from_secs(1));
+        }
+        assert!(shown_at(&clock) - before > Duration::from_millis(990));
+        for _ in 0..16 {
+            clock.picture(taken, now);
+        }
+        let again = shown_at(&clock);
+        assert!(again.max(before) - again.min(before) < Duration::from_millis(60));
         // The device begins its clock again.
         assert_eq!(clock.sound(3, now), now.checked_sub(Duration::from_secs_f64(FIRST_AFTER)));
-        assert!(clock.shown.is_none());
+        assert!(clock.shown().is_none());
         assert!(clock.sound(u64::MAX, now).is_some());
         assert_eq!((clock.sound(0, now), clock.picture(0, now)), (None, None));
     }
@@ -386,10 +413,15 @@ mod tests {
     /// Another device's session: its clock is its own.
     #[test]
     fn the_next_device_begins_afresh() {
+        let (mut live, mut deck) = Live::without_a_card(RATE);
         let sound = DeviceSound::default();
+        // Half a second of the first one's sound still waits.
+        sound.sync(&mut live, true);
+        send(&sound, 1, 0, 50);
         assert!(sound.picture(1, 5_000_000_000).is_some());
-        assert!(sound.0.lock().unwrap().clock.shown.is_some());
+        assert!(sound.0.lock().unwrap().clock.shown().is_some());
         send(&sound, 2, 0, 1);
-        assert!(sound.0.lock().unwrap().clock.shown.is_none());
+        assert!(sound.0.lock().unwrap().clock.shown().is_none());
+        assert!(deck.by_ref().take(48_000).filter(|sample| sample.abs() > 0.45).count() < 960, "only the second's");
     }
 }
