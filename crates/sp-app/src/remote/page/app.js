@@ -8969,7 +8969,7 @@ function remoteStart(mode = REMOTE_MODE) {
 function remoteWatch() {
   const ws = REMOTE.socket, now = Date.now(); if (!ws) return;
   if (now - (REMOTE.status === 'on' ? REMOTE.lastBeat : REMOTE.since) <= (ws.readyState === 0 ? OPEN_WITHIN : SILENT_FOR)) return;
-  remoteGone(ws, 0); ws.close();
+  ws.letGo = true; remoteGone(ws, 0); ws.close();
 }
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
@@ -8987,7 +8987,12 @@ function remoteConnect() {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
     remoteTake(m);
   });
-  ws.addEventListener('close', e => remoteGone(ws, e.code));
+  ws.addEventListener('close', e => {
+    // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
+    // maybe once it has connected again. It counts all the same, or Disconnect would last until the Wi-Fi is back.
+    if (ws.letGo && REMOTE.socket !== ws && (e.code === 4000 || e.code === 4401)) { const since = REMOTE.socket; REMOTE.socket = ws; if (since) since.close(); }
+    remoteGone(ws, e.code);
+  });
 }
 function remoteGone(ws, code) {
   if (REMOTE.socket !== ws) return;
