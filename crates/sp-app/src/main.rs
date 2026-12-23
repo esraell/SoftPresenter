@@ -18957,6 +18957,11 @@ fn main() -> ExitCode {
     // `softpresenter ctl …` (or just `softpresenter next`, `softpresenter status`…) controls
     // the running app, and nothing else: no window, no log.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The anonymous reports' watcher is this program started with this argument beside the app
+    // (`reports::watcher::run`): it waits for the app to end and opens nothing.
+    if args.first().map(String::as_str) == Some(reports::watcher::WATCH) {
+        return reports::watcher::run(&args[1..]);
+    }
     // An update is put in place through a copy of this program started with this argument
     // (`updates::install::apply_update`); it opens no window and nothing else.
     #[cfg(windows)]
@@ -19154,6 +19159,7 @@ fn main() -> ExitCode {
     // that copy keeps of its run would be taken for a run that is over.
     if !options.list_displays {
         reports::start(options.capture_home.is_some(), hold.is_some());
+        reports::watcher::end_badly_if_asked();
     }
     // Whether this copy keeps the videos' FFmpeg in a folder of its own (Windows), worked out
     // before anything looks for FFmpeg.

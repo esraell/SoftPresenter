@@ -120,6 +120,14 @@ pub fn read_report(file: &Path) -> Option<Vec<u8>> {
     (report.len() <= MAX_SENT).then_some(report)
 }
 
+/// The report the program with this number has kept, looked at and left where it is, for the watcher
+/// (`watcher`): what it says of the computer is so of a crash that ended that program too.
+pub fn kept_by(reports: &Path, program: u32) -> Option<Vec<u8>> {
+    let folder = folder(reports);
+    let noted = std::fs::read_to_string(folder.join(PID)).ok()?;
+    (noted == program.to_string()).then(|| read_report(&folder.join(REPORT)))?
+}
+
 /// Makes this run's folder. `starting`: its window isn't up yet. Where a folder is there already
 /// (one that couldn't be taken), nothing is kept of this run rather than mixed with it.
 pub fn begin(reports: &Path, starting: bool) {

@@ -29,7 +29,7 @@ fn fixtures() -> Value {
     serde_json::from_str(FIXTURES).expect("the fixtures are JSON")
 }
 
-fn folder(name: &str) -> PathBuf {
+pub fn folder(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "sp-reports-{name}-{}-{}",
         std::process::id(),
@@ -39,7 +39,7 @@ fn folder(name: &str) -> PathBuf {
     path
 }
 
-fn gunzip(body: &[u8]) -> Value {
+pub fn gunzip(body: &[u8]) -> Value {
     serde_json::from_reader(flate2::read::GzDecoder::new(body)).expect("a report is gzipped JSON")
 }
 
@@ -655,13 +655,13 @@ fn the_settings_file_is_the_one_1_0_0_reads_and_writes() {
 // ---------------------------------------------------------------------------------------------
 // Sending
 
-struct Received {
+pub struct Received {
     headers: std::collections::HashMap<String, String>,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 /// A server on this computer that answers each request with the next status in `replies`.
-fn serve(replies: Vec<u16>) -> (String, Arc<Mutex<Vec<Received>>>) {
+pub fn serve(replies: Vec<u16>) -> (String, Arc<Mutex<Vec<Received>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}{ROUTE}", listener.local_addr().unwrap().port());
     let got = Arc::new(Mutex::new(Vec::new()));
@@ -694,7 +694,7 @@ fn serve(replies: Vec<u16>) -> (String, Arc<Mutex<Vec<Received>>>) {
     (url, got)
 }
 
-fn reporter(url: Option<&str>, root: &Path, enabled: bool, seen: bool) -> Reporter {
+pub(super) fn reporter(url: Option<&str>, root: &Path, enabled: bool, seen: bool) -> Reporter {
     let saved = Saved { enabled: Some(enabled), seen, install_id: random_hex() };
     let shared = Arc::new(Shared::new(
         State {

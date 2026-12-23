@@ -2349,6 +2349,97 @@ fn a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash() {
     assert_eq!(it.ends(), ["ended_unknown"], "{}", it.run.context());
 }
 
+/// The watchers running for the app with this process number (`reports/watcher.rs`).
+fn watchers_of(app: u32) -> usize {
+    let wanted = format!("--report-watcher {app}");
+    #[cfg(unix)]
+    let listed = Command::new("ps").args(["-axo", "command="]).output();
+    #[cfg(windows)]
+    let listed = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg("Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }")
+        .output();
+    let listed = listed.expect("the list of processes");
+    String::from_utf8_lossy(&listed.stdout).lines().filter(|line| line.trim_end().ends_with(&wanted)).count()
+}
+
+/// The reports of crashes that have come.
+fn crashes(it: &Reporting) -> Vec<Value> {
+    let reports = it.server.reports().into_iter().filter_map(|text| serde_json::from_str::<Value>(&text).ok());
+    reports.filter(|report| report["kind"] == "crash").collect()
+}
+
+/// A panic that ends the app: its report comes though the app is never opened again, from the watcher,
+/// which is then gone. The next start says once how the run ended, and doesn't send the crash again.
+/// (Testing aid: SOFTPRESENTER_END_BADLY.)
+#[test]
+fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
+    let name = "a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let mut copy = it
+        .run
+        .launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_END_BADLY", "panic@8")]);
+    let app = copy.child.id();
+    let status = copy.ended_within(Duration::from_secs(60)).expect("it ended");
+    assert_eq!(status.code(), Some(101), "{}", it.run.context());
+    it.wait("the crash's report comes", || !crashes(&it).is_empty());
+    it.wait("the watcher is gone", || watchers_of(app) == 0);
+    let crash = &crashes(&it)[0];
+    assert_eq!(crash["install_id"], "0123456789abcdef0123456789abcdef");
+    assert!(crash["crash"]["location"].as_str().is_some_and(|at| at.contains("watcher.rs")), "{crash:#}");
+    assert_eq!(it.ends(), [""; 0], "how it ended is the next start's to say");
+    // (Not `assert_clean`: the log has the panic.)
+    for _ in 0..2 {
+        assert!(it.start().quit().status.success(), "{}", it.run.context());
+    }
+    assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
+}
+
+/// Where the watcher may be, and that it does nothing but send a crash: it runs while the app does,
+/// and is gone after a quit, after Off, and after a kill, which sends nothing. With reports off there is none.
+#[test]
+fn the_reports_watcher_goes_with_the_app_and_sends_nothing_without_a_crash() {
+    let name = "the_reports_watcher_goes_with_the_app_and_sends_nothing_without_a_crash";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let copy = it.start();
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(watchers_of(app), 0, "gone with an app that quit");
+    let queue = it.this_run.with_file_name("queue");
+    let mut copy = it.start();
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    it.wait("what the quit may have left has gone", || {
+        !std::fs::read_dir(&queue).is_ok_and(|mut waiting| waiting.next().is_some())
+    });
+    let sent = it.server.reports().len();
+    copy.kill();
+    it.wait("the watcher is gone after a kill", || watchers_of(app) == 0);
+    assert_eq!(it.server.reports().len(), sent, "a kill is no crash: the next start says it");
+    assert!(it.this_run.is_dir(), "and what is kept of the run is left for it");
+    let mut copy = it.start();
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    copy.ok(&["reports", "off"]);
+    copy.ok(&["reports", "on"]);
+    std::thread::sleep(Duration::from_secs(1));
+    it.wait("off and on again at once, it has one again", || watchers_of(app) == 1);
+    copy.ok(&["reports", "off"]);
+    it.wait("the watcher is gone as reports are turned off", || watchers_of(app) == 0);
+    // Written as reports were on, by a panic just before Off, say.
+    let crash = it.this_run.with_file_name("crash-1.json");
+    let record = r#"{"message": "", "location": "crates/a.rs:1:1", "thread": "main", "backtrace": "", "uptime_s": 1}"#;
+    std::fs::write(crash, record).expect("a crash that waits");
+    copy.kill();
+    drop(copy);
+    let copy = it.start();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(watchers_of(copy.child.id()), 0, "none with reports off");
+    copy.quit().assert_clean(&it.run);
+    assert!(crashes(&it).is_empty(), "{}", it.run.context());
+}
+
 #[test]
 fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
     let Some(it) = Reporting::new("a_run_that_quits_is_never_reported_as_ended_without_quitting", true) else { return };

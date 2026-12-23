@@ -65,7 +65,7 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (once the app has ended, by the watcher below, or at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash or a report that waits and the report at quit
   go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
   to no sooner than five minutes after the last one, and not while reports already wait for the
@@ -90,6 +90,16 @@ file, so the two can't drift apart.
   off, or before the person was told, left nothing and is never told of. Turning reports off, or
   asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
   lists the files.)
+- **A crash that ends the app** is sent within seconds of the end by a watcher
+  (`crates/sp-app/src/reports/watcher.rs`): the app's own program, started beside it in a mode that
+  opens nothing, once the reporter may send. The two are joined by a pipe. After a quit, or as reports
+  are turned off, the app says so on it and the watcher ends having done nothing (the quit waits for that
+  six tenths of a second at the most). When it closes
+  without a word, the watcher reads the settings again and, only if reports are still on and the person
+  was told, sends the crash records that wait, each as the crash report below, and ends (ten seconds
+  after the app at the very most). It sends nothing else: how the run ended, and what it had gathered,
+  are the next start's to send. What it says of the computer is what the run's kept report says; a run
+  too short to have kept one gives no graphics or displays.
 - A problem line is sent only from the areas of the log that are about the computer and the
   drawing (`gpu`, `output`, `window`, `video`), and
   only if it holds no quotation, no file name, no path, nothing the log's cleaner would

@@ -20,7 +20,8 @@
 //! stops at once and deletes what was waiting. A test copy never sends (`environment`).
 //!
 //! **A run that ends without quitting** loses at most its last minute: the next report is kept on
-//! disk as it grows, and the next start sends it, with how the run ended (`this_run`).
+//! disk as it grows, and the next start sends it, with how the run ended (`this_run`). The report of a
+//! panic that ended it goes within seconds (`watcher`).
 //!
 //! **Off holds:** the choice is followed in memory at once, and kept on disk by a thread of its own
 //! (`keeper`), which waits for no network and tries again until it is kept. A choice that is on disk
@@ -41,6 +42,7 @@ pub mod scrub;
 pub mod stats;
 pub mod this_run;
 pub mod ui;
+pub mod watcher;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -465,6 +467,7 @@ fn choose(shared: &Shared, enabled: bool) {
     if !enabled {
         ACTIVE.store(false, Ordering::Relaxed);
         stats::switch_off();
+        watcher::stop_soon();
         state.start_anew();
     }
     state.by_person = true;
@@ -807,6 +810,7 @@ pub fn start_failed(kind: &'static str, line: Option<(&str, &str)>) {
 /// run ended without quitting. Where the last report had no time to be queued, the kept one stays for
 /// the next start, unless reports are off or the number was reset, and it only waits to be deleted.
 pub fn ended() {
+    watcher::quit();
     if let Some(shared) = SHARED.get() {
         let state = lock(shared);
         let stays = state.enabled && !state.clear;
@@ -1120,6 +1124,10 @@ impl Reporter {
             FROZE.store(false, Ordering::Relaxed);
             (self.freeze_unkept, self.freeze_waits) = (false, false);
         }
+        // Also where they are on again already: that Off ended the watcher, and `keep` starts another.
+        if was && (anew || !active) {
+            watcher::stop();
+        }
         // Off, or the person not told: whatever an earlier run left waiting is never sent.
         let first = !std::mem::replace(&mut self.looked, true);
         if !may && (first || was) {
@@ -1165,6 +1173,11 @@ impl Reporter {
         // Nothing is made or sent while what is to go is still there, a crash's file included.
         if !active || !(waited || self.told_before) || !self.still() {
             return;
+        }
+        // From here reports may go: also a crash's that ends this run. (Not in this file's tests, where
+        // the program is the tests' own.)
+        if !cfg!(test) && self.alone && !quit {
+            watcher::keep();
         }
         let crashed = crash_files(&self.shared.folder);
         let due = waited && self.last_report.is_none_or(|at| at.elapsed() >= self.next_after());
@@ -1419,7 +1432,10 @@ impl Reporter {
 
     fn queue_crash(&mut self, file: &Path, facts: &Facts) {
         let text = std::fs::read_to_string(file).ok();
-        let _ = std::fs::remove_file(file);
+        // The watcher of the run before may be sending it.
+        if !watcher::claim(file) {
+            return;
+        }
         let Some(record) = text.and_then(|text| serde_json::from_str::<format::CrashRecord>(&text).ok()) else {
             return;
         };
@@ -1446,16 +1462,7 @@ impl Reporter {
         if !self.still() {
             return;
         }
-        let folder = queue_folder(&self.shared.folder);
-        if std::fs::create_dir_all(&folder).is_err() {
-            return;
-        }
-        let name = format!("{:016}-{}.json.gz", jiff::Timestamp::now().as_microsecond(), &random_hex()[..6]);
-        let part = folder.join(format!("{name}.part"));
-        if std::fs::write(&part, body).is_ok() {
-            let _ = std::fs::rename(part, folder.join(name));
-        }
-        trim_queue(&folder, QUEUE_LIMIT);
+        put_in_queue(&self.shared.folder, body);
     }
 
     /// Whether reports are on, nothing was turned off or reset since this round began, and what was
@@ -1529,6 +1536,17 @@ impl Reporter {
 
 pub fn queue_folder(folder: &Path) -> PathBuf {
     folder.join("queue")
+}
+
+/// Writes a report into the queue, which is kept to its limit. Its file, if it could be written.
+fn put_in_queue(folder: &Path, body: &[u8]) -> Option<PathBuf> {
+    let folder = queue_folder(folder);
+    std::fs::create_dir_all(&folder).ok()?;
+    let name = format!("{:016}-{}.json.gz", jiff::Timestamp::now().as_microsecond(), &random_hex()[..6]);
+    let (part, file) = (folder.join(format!("{name}.part")), folder.join(name));
+    let written = std::fs::write(&part, body).and_then(|()| std::fs::rename(part, &file));
+    trim_queue(&folder, QUEUE_LIMIT);
+    written.ok().map(|()| file)
 }
 
 /// Crash records waiting in the folder, oldest first; more than a few are old news.

@@ -131,8 +131,8 @@ A report can also wait on your computer:
   If that start is over too before your computer has answered, the report can go without it.
 
 Turning reports off, or resetting your anonymous id, deletes all of these files. Sending never holds
-up the screens or the window while SoftPresenter runs. Closing SoftPresenter can wait up to two
-seconds for the last report. If SoftPresenter can't start, it can wait up to three seconds before it
+up the screens or the window while SoftPresenter runs. Closing SoftPresenter can wait a little over
+two seconds for the reports to finish. If SoftPresenter can't start, it can wait up to three seconds before it
 says so, to know whether reports are on, and up to three more for the report before it ends.
 
 ## Reporting a problem or asking for something

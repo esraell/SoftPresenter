@@ -72,7 +72,16 @@ impl Sampler {
 
     /// Takes a reading now. The first call has nothing to compare with and gives zero percentages.
     pub fn sample(&mut self) -> Option<Sample> {
-        let reading = read()?;
+        #[allow(unused_mut)]
+        let mut reading = read()?;
+        // The reports' own watcher is not one of the programs the app runs for its work (the videos'
+        // FFmpeg): its few megabytes stay out of their sum. (Windows leaves it out as it counts.)
+        #[cfg(not(windows))]
+        for proc in &mut reading.procs {
+            if proc.pid == super::watcher::pid() && proc.role == Role::Kid {
+                proc.role = Role::Other;
+            }
+        }
         Some(self.compare(Instant::now(), &reading))
     }
 

@@ -80,6 +80,9 @@ pub fn process_stats() -> Option<crate::ProcessStats> {
     })
 }
 
+/// The process [`crate::leave_out_of_stats`] named, or 0.
+pub static LEFT_OUT_OF_STATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The processor time and private memory of every process this one started, and theirs in turn,
 /// added up (FFmpeg, mostly).
 fn children_figures() -> (f64, u64) {
@@ -114,7 +117,8 @@ fn children_figures() -> (f64, u64) {
         }
     }
     let (mut seconds, mut bytes) = (0.0, 0u64);
-    for pid in family.into_iter().skip(1) {
+    let left_out = LEFT_OUT_OF_STATS.load(std::sync::atomic::Ordering::Relaxed);
+    for pid in family.into_iter().skip(1).filter(|pid| *pid != left_out) {
         // SAFETY: OpenProcess takes plain values and answers null when it may not open it.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {

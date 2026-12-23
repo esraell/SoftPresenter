@@ -668,6 +668,15 @@ pub struct ProcessStats {
     pub total_bytes: Option<u64>,
 }
 
+/// The process with this number, though this program started it, is not one of the programs it runs
+/// for its work: [`process_stats`] leaves it out of what those use.
+pub fn leave_out_of_stats(pid: u32) {
+    #[cfg(windows)]
+    windows::LEFT_OUT_OF_STATS.store(pid, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 /// The figures above, or `None` where they can't be asked (every system but Windows).
 pub fn process_stats() -> Option<ProcessStats> {
     #[cfg(windows)]
