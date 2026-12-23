@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sp_model::{ImageFit, Slide, Theme, Uuid};
@@ -65,6 +66,9 @@ pub struct Scenes {
     jobs: HashMap<Uuid, Job>,
     asked: Option<Sender<(Uuid, u64, Asked)>>,
     made: Receiver<(Uuid, u64, Made)>,
+    /// The numbers of the jobs still wanted: its thread passes over the others, so the slides in
+    /// sight never wait behind those of songs gone past.
+    wanted: Arc<Mutex<HashSet<u64>>>,
     number: u64,
     frame: u64,
 }
@@ -78,10 +82,15 @@ impl Scenes {
     fn made_by(mut make: impl FnMut(&Asked) -> Made + Send + 'static) -> Scenes {
         let (asked, asked_for) = channel::<(Uuid, u64, Asked)>();
         let (finished, made) = channel();
+        let wanted = Arc::new(Mutex::new(HashSet::new()));
+        let still = wanted.clone();
         let started = std::thread::Builder::new().name("thumbnails".to_owned()).spawn(move || {
             // As the window's own thread draws a web page box with no picture yet.
             sp_render::show_placeholders(true);
             for (key, number, asked) in asked_for {
+                if !still.lock().unwrap_or_else(PoisonError::into_inner).contains(&number) {
+                    continue;
+                }
                 if finished.send((key, number, make(&asked))).is_err() {
                     break;
                 }
@@ -90,7 +99,7 @@ impl Scenes {
         if let Err(error) = &started {
             crate::applog::problem("window", &format!("Thumbnails are worked out by the window itself: {error}"));
         }
-        Scenes { jobs: HashMap::new(), asked: started.is_ok().then_some(asked), made, number: 0, frame: 0 }
+        Scenes { jobs: HashMap::new(), asked: started.is_ok().then_some(asked), made, wanted, number: 0, frame: 0 }
     }
 
     /// Call once at the start of each frame: takes in what is finished, and lets go of what was
@@ -100,6 +109,13 @@ impl Scenes {
         self.take_in();
         let frame = self.frame;
         self.jobs.retain(|_, job| job.wanted + 2 >= frame);
+        self.say_wanted();
+    }
+
+    fn say_wanted(&self) {
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        wanted.clear();
+        wanted.extend(self.jobs.values().map(|job| job.number));
     }
 
     fn take_in(&mut self) {
@@ -140,6 +156,7 @@ impl Scenes {
         }
         self.number += 1;
         let number = self.number;
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner).insert(number);
         if self.asked.as_ref().is_none_or(|tx| tx.send((key, number, asked())).is_err()) {
             // Its thread has ended (a panic, which the log has): the window works them out.
             self.asked = None;
@@ -194,6 +211,7 @@ impl Scenes {
     /// Lets go of the scenes `keep` doesn't say to keep.
     pub fn clear_except(&mut self, keep: impl Fn(&Uuid) -> bool) {
         self.jobs.retain(|key, _| keep(key));
+        self.say_wanted();
     }
 }
 
@@ -363,6 +381,38 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(shown, HashMap::from([(first, "one at last".to_owned()), (second, "two".to_owned())]));
+    }
+
+    /// Songs gone past quickly aren't worked out: the one in sight comes next.
+    #[test]
+    fn what_was_gone_past_is_not_worked_out() {
+        let (go, wait) = channel::<()>();
+        let (says, said) = channel();
+        let mut fonts = Fonts::bundled_only();
+        let mut scenes = Scenes::made_by(move |asked| {
+            let _ = says.send(asked.slide.id);
+            let _ = wait.recv();
+            make(&mut fonts, asked)
+        });
+        let choose = |scenes: &mut Scenes| {
+            scenes.clear_except(|_| false);
+            scenes.begin_frame();
+            let (key, asked) = (Uuid::new_v4(), asked());
+            let slide = asked.slide.id;
+            assert!(matches!(scenes.get((key, key), SIZE, true, Vec::new, || asked), Answer::Later));
+            slide
+        };
+        let first = choose(&mut scenes);
+        let within = Duration::from_secs(20);
+        assert_eq!(said.recv_timeout(within), Ok(first), "begun");
+        for _ in 0..5 {
+            choose(&mut scenes);
+        }
+        let last = choose(&mut scenes);
+        for _ in 0..7 {
+            go.send(()).expect("its thread");
+        }
+        assert_eq!(said.recv_timeout(within), Ok(last));
     }
 
     #[test]
