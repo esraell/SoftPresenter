@@ -8519,6 +8519,8 @@ fn a_free_songbook_removed_comes_off_the_screens() {
 #[test]
 fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     const SONGS: usize = 300;
+    /// Kept on Windows without it.
+    const ON: [(&str, &str); 1] = [("SOFTPRESENTER_SONG_PACK", "on")];
     const WRITTEN: Duration = Duration::from_secs(60);
     let Some(run) = Run::new("a_large_library_starts_from_its_packed_copy_and_shows_every_change") else { return };
     let songs = run.data.join("Songs");
@@ -8539,7 +8541,7 @@ fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     };
     let written = |run: &Run| run.log().matches("the packed copy of ").count();
 
-    let copy = run.start(&[]);
+    let copy = run.start(&ON);
     assert!(packed_said(&run).starts_with("songs: 0 of 300 files taken from the packed copy (not used"));
     wait_until(&run, "the copy written", WRITTEN, || written(&run) == 1);
     copy.ok(&["slide", "text", "Field 001", "1", "The evening the app wrote"]);
@@ -8554,7 +8556,7 @@ fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     assert_eq!(std::fs::metadata(&files[2]).expect("a song's file").len(), meta.len());
     std::fs::remove_file(&files[3]).expect("a song deleted");
 
-    let copy = run.start(&[]);
+    let copy = run.start(&ON);
     assert!(packed_said(&run).starts_with("songs: 297 of 299 files"), "{}", packed_said(&run));
     let live = |copy: &Copy<'_>, song: &str| {
         copy.ok(&["go", song]);

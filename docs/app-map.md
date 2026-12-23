@@ -463,11 +463,9 @@ first, before the program's own folder. `ffmpeg.part` beside it holds a copy or 
 way, and is gone once it is over. A test copy with `SOFTPRESENTER_FFMPEG_FETCH_URL` uses
 `ffmpeg/` in its data folder instead.
 
-With 256 song files or more, `songs-at-start.cache` holds a copy of the text of every song file,
+On Windows, with 256 song files or more, `songs-at-start.cache` holds a copy of the text of every song file,
 so a start opens one file instead of thousands (`song_pack.rs`). It is in
-`~/Library/Caches/SoftPresenter` on a Mac, `%LOCALAPPDATA%\SoftPresenter` on Windows,
-`softpresenter` in the caches folder on Linux, and the data folder itself with
-`SOFTPRESENTER_DATA`. It is only a copy, and can be deleted at any time: the song files are the
+`%LOCALAPPDATA%\SoftPresenter`, or in the data folder with `SOFTPRESENTER_DATA`. It is only a copy, and can be deleted at any time: the song files are the
 library, and a file that isn't as it was when it was copied is read itself. A song deleted leaves
 it the next time it is written, a few seconds after a start that found something changed.
 

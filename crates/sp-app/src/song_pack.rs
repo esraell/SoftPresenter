@@ -14,7 +14,8 @@
 //!   damaged, it is cut short, or it is from another version or for another folder.
 //!
 //! What it can't notice: a disk that says nothing of a change. FAT and exFAT keep no change time:
-//! on Windows such files are always opened; a Mac or Linux gives the written time for it there.
+//! on Windows such files are always opened. (A Mac or Linux gives the written time for it there;
+//! they keep no copy unless a testing switch asks for one, [`kept`].)
 //!
 //! The copy is written a few seconds after the start, on a thread of its own, from the texts just
 //! read, and only when something differs. A file joins it only if its look is the same before its
@@ -140,23 +141,31 @@ fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
 }
 
 /// Where the copy is kept: on this computer, not in the library, which may be shared between
-/// computers; in a test copy's own data folder. `None` where there is no place, or it is switched
-/// off.
+/// computers; in a test copy's own data folder. `None` where there is no place, or none is kept.
 pub fn place() -> Option<PathBuf> {
     // Testing aid: SOFTPRESENTER_SONG_PACK=off has every song file opened, and no copy read or
-    // written.
-    if crate::testing_aids::any_copy_var("SOFTPRESENTER_SONG_PACK").as_deref() == Some("off") {
+    // written; `on` has one kept on a Mac or Linux too.
+    if !kept(crate::testing_aids::any_copy_var("SOFTPRESENTER_SONG_PACK").as_deref(), cfg!(windows)) {
         return None;
     }
-    place_on(std::env::consts::OS, |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
+    place_on(cfg!(windows), |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-fn place_on(system: &str, var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
-    let folder = match (var("SOFTPRESENTER_DATA"), system) {
-        (Some(data), _) => data,
-        (None, "macos") => var("HOME")?.join("Library/Caches/SoftPresenter"),
-        (None, "windows") => var("LOCALAPPDATA")?.join("SoftPresenter"),
-        (None, _) => var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?.join("softpresenter"),
+/// Whether a copy is kept: on Windows, where opening a file is slow. On a Mac 10,000 songs opened
+/// one by one took 0.1 s, and the copy saved nothing.
+fn kept(switch: Option<&str>, windows: bool) -> bool {
+    match switch {
+        Some("off") => false,
+        Some("on") => true,
+        _ => windows,
+    }
+}
+
+fn place_on(windows: bool, var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let folder = match var("SOFTPRESENTER_DATA") {
+        Some(data) => data,
+        None if windows => var("LOCALAPPDATA")?.join("SoftPresenter"),
+        None => return None,
     };
     Some(folder.join("songs-at-start.cache"))
 }

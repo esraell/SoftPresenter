@@ -293,19 +293,23 @@ fn only_this_user_may_read_the_copy() {
 }
 
 #[test]
+fn a_copy_is_kept_on_windows_unless_switched_off() {
+    assert!(kept(None, true) && !kept(None, false));
+    assert!(!kept(Some("off"), true) && !kept(Some("off"), false));
+    assert!(kept(Some("on"), true) && kept(Some("on"), false));
+}
+
+#[test]
 fn the_copy_is_kept_on_this_computer_and_a_test_copys_in_its_own_folder() {
-    let at = |system: &str, vars: &[(&str, &str)]| {
-        let vars: Vec<(String, PathBuf)> = vars.iter().map(|(k, v)| (k.to_string(), PathBuf::from(v))).collect();
-        place_on(system, |name| Some(vars.iter().find(|(k, _)| k == name)?.1.clone()))
+    let at = |windows: bool, vars: &[(&str, &str)]| {
+        place_on(windows, |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| PathBuf::from(value)))
     };
     let in_folder = |folder: &str| Some(PathBuf::from(folder).join("songs-at-start.cache"));
-    assert_eq!(at("macos", &[("HOME", "home")]), in_folder("home/Library/Caches/SoftPresenter"));
-    assert_eq!(at("windows", &[("LOCALAPPDATA", "local"), ("APPDATA", "roaming")]), in_folder("local/SoftPresenter"));
-    assert_eq!(at("windows", &[("APPDATA", "roaming")]), None);
-    assert_eq!(at("linux", &[("HOME", "home")]), in_folder("home/.cache/softpresenter"));
-    assert_eq!(at("linux", &[("HOME", "home"), ("XDG_CACHE_HOME", "caches")]), in_folder("caches/softpresenter"));
-    for system in ["macos", "windows", "linux"] {
+    assert_eq!(at(true, &[("LOCALAPPDATA", "local"), ("APPDATA", "roaming")]), in_folder("local/SoftPresenter"));
+    assert_eq!(at(true, &[("APPDATA", "roaming")]), None);
+    assert_eq!(at(false, &[("HOME", "home")]), None);
+    for windows in [true, false] {
         let vars = [("HOME", "home"), ("LOCALAPPDATA", "local"), ("SOFTPRESENTER_DATA", "own")];
-        assert_eq!(at(system, &vars), in_folder("own"));
+        assert_eq!(at(windows, &vars), in_folder("own"));
     }
 }
