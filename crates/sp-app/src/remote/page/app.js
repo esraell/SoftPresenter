@@ -6287,6 +6287,7 @@ const REMOTE_WORDS = {
    "Looking…": "Suche …",
    "Previous Track": "Vorheriger Track",
    "Next Track": "Nächster Track",
+   "Announcements": "Ankündigungen",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6310,9 +6311,24 @@ const REMOTE_WORDS = {
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} lang · danach das nächste Element",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, dann 1 bis 9 für das, was darin ist)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} lang · wird danach ausgeblendet",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} lang · stoppt danach",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -7047,6 +7063,7 @@ const REMOTE_WORDS = {
    "Looking…": "Buscando…",
    "Previous Track": "Pista anterior",
    "Next Track": "Pista siguiente",
+   "Announcements": "Anuncios",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7070,9 +7087,24 @@ const REMOTE_WORDS = {
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} de duración · luego el siguiente elemento",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, luego del 1 al 9 para lo que contiene)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} de duración · luego se quita",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} de duración · luego se detiene",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -7807,6 +7839,7 @@ const REMOTE_WORDS = {
    "Looking…": "Поиск…",
    "Previous Track": "Предыдущий трек",
    "Next Track": "Следующий трек",
+   "Announcements": "Объявления",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7830,9 +7863,24 @@ const REMOTE_WORDS = {
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} · затем следующий пункт",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, затем 1 … 9 внутри вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} · затем уберётся",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} · затем остановится",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -8567,6 +8615,7 @@ const REMOTE_WORDS = {
    "Looking…": "Пошук…",
    "Previous Track": "Попередній трек",
    "Next Track": "Наступний трек",
+   "Announcements": "Оголошення",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8590,9 +8639,24 @@ const REMOTE_WORDS = {
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} · потім наступний пункт",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, потім 1 … 9 усередині вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} · потім зникне",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} · потім зупиниться",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
