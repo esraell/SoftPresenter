@@ -339,14 +339,22 @@ impl App {
     }
 
     /// Whether a theme can't be swapped unasked: slides on screen, on the Announcements layer or
-    /// open in the editor are drawn with it, or it has changes not saved.
+    /// open in the editor are drawn with it, an audience screen has it for its own while anything
+    /// is on screen, or it has changes not saved.
     fn theme_in_use(&self, at: usize, path: &Path) -> bool {
         let Some(id) = self.themes.get(at).map(|theme| theme.id) else { return false };
         let editing =
             self.running.as_ref().and_then(|r| r.home_state.editing.as_ref()).map(|draft| draft.at.presentation);
         let announcing = self.announcing.as_ref().and_then(|on| on.song());
         let live = self.show.live().map(|live| live.presentation);
+        let a_screens = || {
+            self.running.as_ref().is_some_and(|running| {
+                let mut screens = running.home_state.screens.iter();
+                screens.any(|screen| screen.kind == crate::screens::Kind::Audience && screen.theme == Some(id))
+            })
+        };
         [live, announcing, editing].into_iter().flatten().any(|song| self.theme_of(song).id == id)
+            || (!self.on_screen().is_empty() && a_screens())
             || self.themes_unsaved.contains(&at)
             || self.held_themes.contains(&at)
             || self.retries.waits(path)

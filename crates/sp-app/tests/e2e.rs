@@ -16738,6 +16738,38 @@ fn a_theme_changed_or_added_outside_shows_by_itself() {
     copy.quit().assert_clean(&run);
 }
 
+/// A theme an audience screen has for its own is asked about while anything is on screen, whatever
+/// theme the song on it has; with nothing on, its change comes in by itself.
+#[test]
+fn a_screens_own_theme_changed_outside_waits_while_anything_is_on_screen() {
+    let Some(run) = Run::new("a_screens_own_theme_changed_outside_waits_while_anything_is_on_screen") else { return };
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let folder = run.data.join("Themes");
+    let find = || {
+        let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        files.into_iter().find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
+    };
+    wait_until(&run, "the theme's file", COMES_IN, || find().is_some());
+    let file = find().expect("the theme's file");
+    let rename = |to: &str| {
+        let mut theme = sp_model::Theme::from_json(&std::fs::read_to_string(&file).expect("it")).expect("a theme");
+        theme.name = to.to_owned();
+        std::fs::write(&file, theme.to_json()).expect("changed outside");
+    };
+    let has = |name: &str| copy.ok(&["themes"]).data.to_string().contains(&format!("\"{name}\""));
+    copy.ok(&["screen", "set", "Screen 1", "theme=Evening"]);
+    rename("Morning");
+    wait_until(&run, "the change, with nothing on screen", COMES_IN, || has("Morning"));
+    copy.ok(&["go", "River"]);
+    rename("Noon");
+    wait_until(&run, "the question", COMES_IN, || copy.ok(&["notices"]).text.contains("changed outside SoftPresenter"));
+    another_comes_in(&run, &copy, "Beta");
+    assert!(has("Morning") && !has("Noon"), "{}", copy.ok(&["themes"]).text);
+    copy.quit().assert_clean(&run);
+}
+
 /// Done in Edit Words on a song changed since it was opened there (in its file, by `sp`, or in its
 /// file while on screen, which waits on Reload or Keep mine): the change stays in the song, the words
 /// typed go in a copy, and a notice says so. Unchanged, they go in the song.
