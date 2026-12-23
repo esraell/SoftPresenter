@@ -56,13 +56,13 @@ What the LGPL asks, and how the app meets it:
   put their own build of `ffmpeg` and `ffprobe` in their place.
 - **No FFmpeg code is in SoftPresenter itself**, so SoftPresenter's licence is its own.
 
-## dav1d, the AV1 decoder in the Mac build
+## dav1d, the AV1 decoder in the Mac and Windows builds
 
 FFmpeg's own AV1 decoder works only through video hardware. So for the Mac and for Windows
 `scripts/build-ffmpeg.sh` builds dav1d, VideoLAN's AV1 decoder, first, and links it into both
 programs (`--enable-libdav1d`), so AV1 plays on the processor where the hardware doesn't take it.
-**The Mac app has it. The Windows package doesn't yet:** it carries the build published as
-`ffmpeg-windows-9.0.2-1` (below), which was made before dav1d. The Linux build is without it.
+The Mac app has it, and so has the Windows package, from the build published as
+`ffmpeg-windows-9.0.2-2` (below; `-1` was made before dav1d). The Linux build is without it.
 
 - **The source:** dav1d 1.5.4 as VideoLAN publishes it, unchanged,
   <https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz>, checked against
@@ -83,7 +83,7 @@ programs (`--enable-libdav1d`), so AV1 plays on the processor where the hardware
   in what comes with the programs.
 - **How the app meets it:** `SOURCE.txt` names dav1d's exact source, checksum and options, and
   holds those three texts whole. It goes wherever the programs go: the Mac app's
-  `Contents/Resources/FFmpeg`, and, once a Windows build with dav1d is published, its zip, the
+  `Contents/Resources/FFmpeg`, the published Windows zip, the
   Windows package's `Licences` and the user's own FFmpeg folder on Windows.
 - **Which decoder is used:** asked for the graphics chip (`-hwaccel`), FFmpeg takes its own `av1`
   decoder, which works through the chip; not asked, it takes dav1d. The app asks for the chip
@@ -113,7 +113,7 @@ it plays videos wherever `SoftPresenter.exe` is (`crates/sp-app/src/ffmpeg_fetch
 it copies `ffmpeg.exe` and `ffprobe.exe` there from beside the program, with `COPYING.LGPLv2.1`,
 `FFmpeg-LICENSE.md` and `FFmpeg-SOURCE.txt` from `Licences` (as `COPYING.LGPLv2.1`, `LICENSE.md`
 and `SOURCE.txt`), when the programs have the SHA-256s it was built with. Where they aren't beside it, it fetches the same build, published as a zip with the
-project's release `ffmpeg-windows-9.0.2-1` (`ffmpeg-9.0.2-1-windows-x86_64.zip`: `ffmpeg/ffmpeg.exe`,
+project's release `ffmpeg-windows-9.0.2-2` (`ffmpeg-9.0.2-2-windows-x86_64.zip`: `ffmpeg/ffmpeg.exe`,
 `ffmpeg/ffprobe.exe`, `ffmpeg/COPYING.LGPLv2.1`, `ffmpeg/LICENSE.md`, `ffmpeg/SOURCE.txt`, and
 the patches applied, in `ffmpeg/source-patches`),
 checked against its size and SHA-256 before it is unpacked. Either way the licence and the note
@@ -124,7 +124,7 @@ fetches the zip instead of copying).
 
 - **LGPL 2.1 or later,** as on the Mac: no `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, `--disable-autodetect`, and the script refuses a build that says otherwise.
-- **dav1d** is linked into a build made now, as on the Mac, but isn't in the published one.
+- **dav1d** is linked in, as on the Mac.
   `--pkg-config=pkg-config` in the configuration only says which program finds it.
 - **Needs nothing but Windows:** linked statically (`-static`), so the only DLLs are Windows' own
   (the Universal C Runtime, `KERNEL32`, `bcrypt` and a few more). The script refuses a build that

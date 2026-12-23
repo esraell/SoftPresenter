@@ -1039,7 +1039,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
   is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
-  by dav1d, which is built into the Mac app's FFmpeg. A video nothing on the
+  by dav1d, which is built into the app's FFmpeg on the Mac and Windows. A video nothing on the
   computer can decode says so in the notices, and one the screens steadily fall behind on (for
   twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
@@ -1050,7 +1050,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `ffmpeg.exe` and `ffprobe.exe`); where it doesn't, it copies the two programs there from
   beside the program when they are the app's own (with FFmpeg's licence and the note of its
   source from `Licences`), with no network; or else fetches the same build, the zip the
-  project's release `ffmpeg-windows-9.0.2-1` publishes, refused unless it has the size and
+  project's release `ffmpeg-windows-9.0.2-2` publishes, refused unless it has the size and
   SHA-256 the app was built with, of which only its five files are unpacked. Once checked, that
   folder is where FFmpeg is looked for first; then beside the program, then the search path.
   Nothing is ever written beside the program. The log says "FFmpeg installed at … (copied from

@@ -33,7 +33,7 @@ pub use linux_decoder::{DrawingGpu, set_drawing_gpu};
 const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
 /// SHA-256 of ffmpeg.exe built with the Direct3D 11 scaler fixes.
-const PATCHED_FFMPEG_SHA256: Option<&str> = Some("1dd937c45621067c18427d62ae44f0a1780bbced565562e0214021c47f1e9b5b");
+const PATCHED_FFMPEG_SHA256: Option<&str> = Some("245eb11f8177ed91f95c835a66ba72d22bcfab656cc98571ed286655e9239d6b");
 /// The sound is asked for as stereo at the output's rate, as 32-bit floats.
 const CHANNELS: u16 = 2;
 /// At most half a second of sound waits to be played; FFmpeg is held back beyond that.
@@ -954,8 +954,8 @@ fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
 /// through the graphics chip's: where the chip can't take the video, or isn't asked, it never goes
 /// on by itself as other codecs' do, but says this of every picture and gives none
 /// (`libavcodec/av1dec.c`). FFmpeg takes it only when asked for the chip (`-hwaccel`), or where it
-/// has no other: the Mac app's has dav1d, which it takes when the chip isn't asked for; the Windows
-/// and Linux packages' have no other.
+/// has no other: ours for the Mac and Windows has dav1d, which it takes when the chip isn't asked
+/// for; the Linux package's has no other.
 fn av1_needs_a_chip(line: &str) -> bool {
     line.contains("doesn't support hardware accelerated AV1 decoding")
 }
@@ -1461,7 +1461,7 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
     // decoder where it doesn't). One that can't be set up gets nothing, and this picture is asked
-    // for again without it, which for AV1 needs an FFmpeg with dav1d (the Mac app's).
+    // for again without it, which for AV1 needs an FFmpeg with dav1d (not the Linux package's).
     let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
@@ -5476,7 +5476,7 @@ mod tests {
 
     /// FFmpeg asked for the graphics chip as the app asks it takes its own `av1` decoder, the one
     /// that has the chip's, though dav1d comes before it in FFmpeg; not asked for the chip, it takes
-    /// a decoder for the processor, where it has one (the Windows and Linux packages' have none).
+    /// a decoder for the processor, where it has one (the Linux package's has none).
     #[test]
     fn av1_goes_to_the_chips_decoder_where_the_chip_is_asked_for() {
         let Some((dir, path)) = av1_video("av1-chosen", AV1_420) else { return };
@@ -5496,7 +5496,7 @@ mod tests {
         let chip = HARDWARE.filter(|_| !cfg!(target_os = "linux")).map(|decoder| said(Some(decoder)));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!processor.contains("Selecting decoder"), "{processor}");
-        let none = !cfg!(target_os = "macos") && av1_needs_a_chip(&processor);
+        let none = cfg!(target_os = "linux") && av1_needs_a_chip(&processor);
         assert!(none || processor.contains("libdav1d") || processor.contains("libaom-av1"), "{processor}");
         if let Some(chip) = chip {
             assert!(chip.contains("Selecting decoder 'av1' because of requested hwaccel"), "{chip}");
