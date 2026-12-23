@@ -6149,8 +6149,15 @@ fn an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration() {
     let copy = run.start();
     read(&copy);
     copy.quit();
+    // A settings file that can't be read: the notice says where the old one is kept.
+    std::fs::write(run.data.join("screens.json"), "not a settings file").expect("a damaged file");
     let Some(copy) = with_full_control(&run) else { return };
     let token = read(&copy);
+    let kept = "The old file is kept as ";
+    let whole = copy.ok(&["notices"]).data().to_string();
+    assert!(whole.contains(&format!("{kept}/")), "the computer is told where: {whole}");
+    let notices = unhurried(&copy, &token, &["notices"]).to_string();
+    assert!(notices.contains(&format!("{kept}screens")), "its name alone: {notices}");
     // Read from the test copy's own file a moment after the start.
     let began = std::time::Instant::now();
     while !copy.ok(&["canva"]).text().contains("OC-TES") {

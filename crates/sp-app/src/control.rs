@@ -636,9 +636,17 @@ pub struct ReplyTo {
     held: Option<std::time::Instant>,
     /// A change sent with a key: its reply is kept when it is handed over ([`REPEATS`]).
     keyed: std::sync::Mutex<Option<KeyGuard>>,
+    /// An assistant's: the computer's paths in it are cut to file names, as in a page's
+    /// (`remote::reply_for_page`).
+    assistant: bool,
 }
 
 impl ReplyTo {
+    /// Notes that an assistant reads the reply, so the computer's folders stay out of it.
+    pub fn for_an_assistant(&mut self) {
+        self.assistant = true;
+    }
+
     pub fn waits_for_audio(&self) -> bool {
         self.waits_for_audio
     }
@@ -657,6 +665,7 @@ impl ReplyTo {
     /// Hands the reply over to be written. Gives it back when nobody waits for it any more (the
     /// connection gave up).
     pub fn send(&self, reply: Reply) -> Result<(), Reply> {
+        let reply = if self.assistant { crate::remote::reply_for_page(reply) } else { reply };
         if let Some(keyed) = self.keyed.lock().ok().and_then(|mut keyed| keyed.take()) {
             keyed.done(&reply);
         }
@@ -1577,7 +1586,10 @@ fn ask(
 ) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let keyed = std::sync::Mutex::new(keyed);
-    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed } });
+    deliver(Incoming {
+        request,
+        reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed, assistant: false },
+    });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
         Err(_) => (Reply::refused(Code::Timeout, NO_ANSWER), None, None),

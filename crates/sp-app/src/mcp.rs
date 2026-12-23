@@ -250,7 +250,8 @@ impl crate::App {
     /// window's notices. While Full control is the choice a request needs a session; at any level
     /// a token that names none is refused, and `sp mcp` says hello again.
     pub(crate) fn mcp_control(&mut self, el: &dyn crate::host::Host, incoming: Incoming) {
-        let Incoming { request, reply } = incoming;
+        let Incoming { request, mut reply } = incoming;
+        reply.for_an_assistant();
         let mut call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);
         let now = std::time::Instant::now();
