@@ -482,9 +482,9 @@ them, until the computer's own get one through (`unfinished_start.rs`). On Windo
 first picture in it, a small "SoftPresenter is starting…" window is up from the moment the log is
 open, before the songs are read, until then (`starting.rs`, drawn by `sp_winapi::Sign` with the
 pictures in `assets/starting`). The app's window takes its place at once, without fading in
-(`sp_winapi::show_at_once`). The small one also goes before a message that the app can't start, and
-after a start that never finished it comes only once that message is answered. A start of over 3 s is said
-in the log to have been slow.
+(`sp_winapi::ComesUpAtOnce`). The small one also goes before a message that the app can't start, and
+after a start that never finished it comes only once that message is answered,
+or 30 seconds have passed (the message stays open then). A start of over 3 s is said in the log to have been slow.
 
 When the screens are held up, the log says where the time went. The screens' thread
 (`output.rs`) times each pass of its loop (the work between two waits) step by step, with the
