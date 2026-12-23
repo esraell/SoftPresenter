@@ -33,6 +33,14 @@ pub struct OutputCounts {
     pub decklink: u32,
 }
 
+/// Of the screens that are on, how many fill a display and how many are in an ordinary window:
+/// where each really is now, whatever it is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct WindowsOn {
+    pub full: u32,
+    pub window: u32,
+}
+
 /// Everything the window knows that a report says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -40,6 +48,7 @@ pub struct Facts {
     pub view: &'static str,
     pub displays: Vec<DisplayFact>,
     pub outputs: OutputCounts,
+    pub windows_on: WindowsOn,
     pub ndi: bool,
     pub decklink: bool,
     /// The app's language: `en`, `ru`, `uk`, `es`, `de`.

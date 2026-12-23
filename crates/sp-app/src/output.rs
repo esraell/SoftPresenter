@@ -16,6 +16,7 @@ mod decklink;
 mod gpu_memory;
 mod held;
 mod next_picture;
+use crate::reports::drawing::NotShown;
 use held::{For, Happened, Held, Part, Totals};
 use next_picture::{Next, NextPicture};
 use sp_render::{
@@ -4819,6 +4820,8 @@ impl Output {
             };
             if self.present_modes_said[at].1.told(Instant::now()).is_some() {
                 let offered = target.next.surface().get_capabilities(adapter).present_modes;
+                let mode = crate::surface_setup::auto_vsync_becomes(&offered);
+                crate::reports::drawing::present_mode(crate::reports::drawing::Whose::Screen, mode);
                 let whose = format!("the window of \"{}\"", target.name);
                 crate::applog::event("output", &crate::surface_setup::present_modes_words(&whose, &offered, (w, h)));
             }
@@ -7665,8 +7668,11 @@ fn show_in_window(
     until: Option<Instant>,
 ) -> bool {
     let shown = show_in_window_timed(device, queue, target, picture, solid, held, until);
-    held.window_shown(shown);
-    shown
+    held.window_shown(shown.is_ok());
+    if let Err(why) = shown {
+        crate::reports::stats::bump(why.count());
+    }
+    shown.is_ok()
 }
 
 /// [`show_in_window`]'s work, each step timed for the log.
@@ -7678,7 +7684,7 @@ fn show_in_window_timed(
     solid: Option<Solid>,
     held: &mut Held,
     until: Option<Instant>,
-) -> bool {
+) -> Result<(), NotShown> {
     let window = For::Window(target.id);
     // A window whose surface isn't set up is set up first, or skipped this frame. One resized
     // while its next picture was still to come is set up once that has come: the picture is
@@ -7689,7 +7695,7 @@ fn show_in_window_timed(
             let came = target.next.take(next_picture::wait_for(true, until, acquiring));
             held.since(Part::Acquire, window, acquiring);
             if matches!(came, Next::NotYet) {
-                return false;
+                return Err(NotShown::Late);
             }
         }
         let setting_up = Instant::now();
@@ -7698,7 +7704,7 @@ fn show_in_window_timed(
         if !target.configured {
             std::thread::sleep(Duration::from_millis(8));
             held.since(Part::Pause, window, pausing);
-            return false;
+            return Err(NotShown::SetUp);
         }
     }
     if let Some(shown) = solid
@@ -7751,7 +7757,7 @@ fn show_in_window_timed(
                         ),
                     );
                 }
-                return false;
+                return Err(NotShown::Late);
             }
         };
         let given =
@@ -7768,7 +7774,7 @@ fn show_in_window_timed(
         }
         let Some(next) = next else {
             target.configured = false;
-            return false;
+            return Err(NotShown::SetUp);
         };
         match next {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -7798,24 +7804,25 @@ fn show_in_window_timed(
                     );
                 }
                 target.close_shown = target.close;
-                return true;
+                return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
                 target.configured = configure(device, target.next.surface(), &target.config);
                 held.since(Part::Setup, window, after);
                 if !target.configured {
-                    return false;
+                    return Err(NotShown::SetUp);
                 }
             }
             // A hidden window shows nothing; wait a moment so a fade does not spin.
-            _ => {
+            nothing => {
+                let why = NotShown::of(&nothing);
                 std::thread::sleep(Duration::from_millis(8));
                 held.since(Part::Pause, window, after);
-                return false;
+                return Err(why);
             }
         }
     }
-    false
+    Err(NotShown::SetUp)
 }
 
 /// How a see-through picture of this alpha is shown in a window: solid, its colours straight

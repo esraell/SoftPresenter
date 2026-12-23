@@ -33,6 +33,7 @@
 
 mod app_facts;
 pub mod check;
+pub mod drawing;
 pub mod facts;
 pub mod format;
 pub mod info;
@@ -1425,7 +1426,8 @@ impl Reporter {
         let hardware = self.hardware();
         let gpu = lock(&self.shared).gpu.clone();
         let mut collector = std::mem::take(&mut self.collector);
-        let report = format::running(&self.about(&hardware, gpu.as_ref(), facts), &mut collector, taking);
+        let mut report = format::running(&self.about(&hardware, gpu.as_ref(), facts), &mut collector, taking);
+        report.drawing = drawing::now();
         self.collector = collector;
         report
     }

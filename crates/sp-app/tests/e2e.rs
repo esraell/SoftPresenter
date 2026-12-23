@@ -2679,6 +2679,40 @@ fn where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing() {
     nothing_is_kept_or_sent(&it, &[("SOFTPRESENTER_REGION", "DE")]);
 }
 
+/// A slow drawing of the operator's window is in the report that goes as the app quits, with the
+/// step it spent longest in: here the testing aid's sleep, which no step covers. The report also
+/// says how the window's pictures wait for its display, and how many graphics adapters there are.
+/// (Testing aids: SOFTPRESENTER_SLOW_DRAWING, SOFTPRESENTER_REPORTS_TEST_URL.)
+#[cfg(not(windows))]
+#[test]
+fn a_slow_drawing_is_in_the_report_at_quit_with_its_slowest_step() {
+    let Some(run) = Run::new("a_slow_drawing_is_in_the_report_at_quit_with_its_slowest_step") else { return };
+    let kept = run.data.join("anonymous-reports");
+    std::fs::create_dir_all(&kept).expect("the reports' folder");
+    let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+    std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+    let server = ReportsStandIn::serve();
+    let address = format!("http://127.0.0.1:{}", server.port);
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_DRAWING", "400"), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
+    // Drawn a few times once the reporter counts.
+    std::thread::sleep(Duration::from_secs(6));
+    copy.quit().assert_clean(&run);
+    let reports: Vec<Value> = server.reports().iter().filter_map(|text| serde_json::from_str(text).ok()).collect();
+    let events: Vec<&Value> =
+        reports.iter().filter_map(|report| report["events"].as_array()).flatten().collect::<Vec<_>>();
+    let slow = events
+        .iter()
+        .find(|event| event["kind"] == "slow_frame" && event["step"] == "other")
+        .unwrap_or_else(|| panic!("no slow drawing with its step: {events:?}{}", run.context()));
+    assert!(slow["step_ms"].as_f64().is_some_and(|ms| ms >= 400.0), "{slow}");
+    let drawing = &reports.iter().find(|report| report["kind"] == "report").expect("a report")["drawing"];
+    assert!(drawing["window_present"].is_string(), "{drawing}");
+    let adapters: u64 =
+        drawing["adapters"].as_object().into_iter().flatten().filter_map(|(_, count)| count.as_u64()).sum();
+    assert!(adapters >= 1, "{drawing}");
+}
+
 #[test]
 fn a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing() {
     let Some(run) = Run::new("a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing")

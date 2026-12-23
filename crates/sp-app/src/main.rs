@@ -2820,6 +2820,9 @@ fn surface_format(
     size: (u32, u32),
 ) -> Result<wgpu::TextureFormat, String> {
     let offered = surface.get_capabilities(adapter);
+    // The anonymous reports say the mode as a code; whose window it is, by where its line goes.
+    let window = if area == "gpu" { reports::drawing::Whose::Operator } else { reports::drawing::Whose::Screen };
+    reports::drawing::present_mode(window, surface_setup::auto_vsync_becomes(&offered.present_modes));
     applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes, size));
     offered
         .formats
@@ -4526,6 +4529,7 @@ impl App {
             });
         }
         reports::gpu_chosen(&chosen);
+        reports::drawing::adapters_listed(&context.listed);
         // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
         // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
         let drawing = sp_video::DrawingGpu {
@@ -14816,8 +14820,9 @@ impl App {
         self.remote_preview_source();
     }
 
-    /// Draws one frame of the home window and returns what the operator asked for.
-    fn draw_home(&mut self) -> Vec<Command> {
+    /// Draws one frame of the home window and returns what the operator asked for. Where its time
+    /// went is put in `steps`, for the anonymous reports to say of a slow one.
+    fn draw_home(&mut self, steps: &mut reports::drawing::Steps) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();
@@ -14906,6 +14911,7 @@ impl App {
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
                         *home_resize_held_back = true;
                     }
+                    steps.set_up = configuring.elapsed();
                     *home_resize = None;
                 }
             } else {
@@ -15084,7 +15090,8 @@ impl App {
                 commands.push(Command::ClearAll);
             }
         });
-        repaints::laid_out(egui_ctx, laying_out.elapsed());
+        steps.layout = laying_out.elapsed();
+        repaints::laid_out(egui_ctx, steps.layout);
         egui_state.handle_platform_output(home_window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -15149,6 +15156,7 @@ impl App {
                 output.send(OutputMsg::PreviewScreen(running.preview_from_screens));
             }
         }
+        steps.paint = times;
         repaints::painted(times);
 
         // Testing aid: show a slide, let the thumbnails fill in, then save what was drawn.
@@ -18233,13 +18241,14 @@ impl ApplicationHandler<AppEvent> for App {
                 let drawing = Instant::now();
                 // Testing aid: SOFTPRESENTER_SLOW_DRAWING (see `slow_drawing_testing_aid`).
                 slow_drawing_testing_aid();
-                let commands = self.draw_home();
+                let mut steps = reports::drawing::Steps::default();
+                let commands = self.draw_home(&mut steps);
                 self.home_timing.add(drawing.elapsed());
                 repaints::drawn(drawing.elapsed());
                 if log_keys() && drawing.elapsed() >= Duration::from_millis(40) {
                     applog::event("keys", &format!("the window took {} ms to draw", drawing.elapsed().as_millis()));
                 }
-                reports::stats::ui_frame(drawing.elapsed());
+                reports::stats::ui_frame(drawing.elapsed(), &steps);
                 reports::stats::phase(reports::stats::Who::Ui, reports::stats::UI_DRAWN);
                 self.resize_testing_aid();
                 // A command chosen from a right-click menu in the window, done as the menu bar's.

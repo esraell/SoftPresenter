@@ -3,7 +3,7 @@
 //! text, no real person or path.
 
 use super::*;
-use crate::reports::facts::{DisplayFact, OutputCounts};
+use crate::reports::facts::{DisplayFact, OutputCounts, WindowsOn};
 
 /// A made-up person's home and account.
 fn scrubber() -> Scrubber {
@@ -30,6 +30,7 @@ fn seen() -> Seen {
                 DisplayFact { w: 1920, h: 1080, scale: 1.0, hz: Some(59.94), main: false },
             ],
             outputs: OutputCounts { audience: 1, stage: 1, on: 2, display: 1, window: 0, ndi: 1, decklink: 0 },
+            windows_on: WindowsOn { full: 2, window: 0 },
             ndi: true,
             decklink: false,
             language: "ru",

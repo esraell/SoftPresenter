@@ -30,7 +30,7 @@ file, so the two can't drift apart.
   a log line that could hold a name rather than clean it; the server's check is the second
   one, for the app's mistakes.
 - **Small.** 12 KB as sent (gzip), 64 KB uncompressed. The lists have limits (below); when the
-  app has more than fits (a full report of unlike rows is about 9 KB as sent), it leaves the
+  app has more than fits (a full report of unlike rows is about 10 KB as sent), it leaves the
   oldest out until the gzip fits and says how many in `dropped`.
 
 ## What the app must do (the server can't check these)
@@ -170,6 +170,7 @@ Required: `v`, `kind`, `install_id`, `sent_at`, `app` (with `version` and `chann
 | `features` | how many times each view or tool was used: `{"tool_bible": 7}` | 100 entries, names are codes |
 | `problems[]` | lines from the app's log that report a problem, cleaned | 20 lines of 300, ASCII, tripwires |
 | `crash` | only with kind `crash`, below | |
+| `drawing` | how the windows are drawn, below; not sent before the graphics are chosen, or with a crash | |
 | `dropped` | how many `minutes`, `events`, `problems` were left out to fit | |
 
 Hardware characters: letters, digits, space and `. _ ( ) @ / + , : # -`.
@@ -183,14 +184,38 @@ A minute row (`at` and `ticks` required):
 | `cpu.app`, `cpu.video`, `cpu.system` | processor use in percent, each `[average, highest]` |
 | `mem_mb.app`, `mem_mb.video` | memory in megabytes, each `[average, highest]`; `mem_mb.free_least` the least free memory seen, or null |
 | `ui` | the operator's window: `view` (a code), `frames` drawn, how long a frame took in ms (`p50`, `p95`, `max`), how many took `over50` and `over100` ms |
-| `screens` | the same for the screens: `passes`, `p50`, `p95`, `max`, `over50`, `over100`, and frames `shown` and `not_shown` |
+| `screens` | the same for the screens: `passes`, `p50`, `p95`, `max`, `over50`, `over100`, and pictures `shown` in the screens' windows and `not_shown`; `not_shown_by`, sent only when there were any, says why not, a count for each reason: `late` (the window's next picture didn't come in the short while the screens wait), `timed_out` (the graphics gave up waiting for it, after a second), `covered` (the system says the window is covered or hidden), `set_up` (the window had to be set up again); each up to 1,000,000,000 |
 | `scene` | what kinds of thing were on screen, up to 12 codes (`song`, `bible`, `video_1080p30`, `player_ffmpeg`, `prop`) |
 | `actions` | how many `keys` were pressed and `clicks` made, and actions from Remote Control (`remote`); counts only |
 | `outputs_on` | how many screens were on |
+| `windows_on` | of the screens that were on as the minute ended, how many filled a display (`full`) and how many were in an ordinary window (`window`): where each really was, whatever it is set to; each up to 64 |
 
 An event (`t` and `kind` required): `t` seconds since the app started; `kind` a code
 (`slow_pass`, `freeze_window`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
 (`media.missing`: codes joined by dots); `n` a count; `ms` a time.
+
+A `slow_frame` (a drawing of the operator's window that took 100 ms or more, noted at most once
+a second) also has `step`, the step it spent longest in, and `step_ms`, how long that was (up to
+10,000,000 ms). `step` is one of:
+
+| `step` | What the window was doing |
+|---|---|
+| `set_up` | setting its surface up again (a new size, or one that was lost), which waits for the GPU |
+| `layout` | laying the window out, with the thumbnails painted meanwhile |
+| `tessellate` | turning what was laid out into triangles |
+| `upload` | handing the GPU the textures and triangles |
+| `acquire` | waiting for the window's next picture to draw into |
+| `submit` | recording the drawing and handing it to the GPU |
+| `present` | handing the picture back to be shown |
+| `other` | the time none of these covers |
+
+`drawing`: `window_present` and `screen_present`, how the pictures of the operator's window, and
+of the screen's window set up last, wait for the display (`fifo`, `fifo_relaxed`, `mailbox`,
+`immediate`, `other`); and `adapters`, how many graphics adapters of each type SoftPresenter
+found to choose from (`integrated`, `discrete`, `virtual`, `cpu`, `other`, each up to 16; the
+most any one graphics library lists, so a card two of them list counts once). Never a name: only
+the graphics in use are named, in `gpu`. Where the graphics library chooses by itself, only the
+one it chose is counted.
 
 How a run ended that did not quit is one of four events, the first of these that is so:
 

@@ -6,10 +6,10 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use super::facts::{DisplayFact, Facts, OutputCounts};
+use super::facts::{DisplayFact, Facts, OutputCounts, WindowsOn};
 use super::stats;
 use crate::App;
-use crate::screens::Output;
+use crate::screens::{Output, Placed};
 
 /// How often the window hands over its facts, in milliseconds.
 const EVERY_MS: u64 = 2000;
@@ -107,6 +107,7 @@ impl App {
             .collect();
         let audience_on = self.show.output_enabled();
         let mut outputs = OutputCounts::default();
+        let mut windows_on = WindowsOn::default();
         for (at, screen) in state.screens.iter().enumerate() {
             let shown = state.screen_status.get(at).is_some_and(|(_, shown)| *shown);
             let stage = screen.kind == crate::screens::Kind::Stage;
@@ -117,6 +118,12 @@ impl App {
             }
             if shown && if stage { state.stage_on } else { audience_on } {
                 outputs.on += 1;
+                let window = running.screen_windows.iter().find(|have| have.screen == screen.id && !have.hidden);
+                match window.map(|have| &have.placed) {
+                    Some(Placed::Fullscreen(_)) => windows_on.full += 1,
+                    Some(Placed::Window) => windows_on.window += 1,
+                    _ => {}
+                }
             }
             match &screen.output {
                 Output::Automatic | Output::Display(_) => outputs.display += 1,
@@ -182,6 +189,7 @@ impl App {
             view,
             displays,
             outputs,
+            windows_on,
             ndi: state.ndi_available,
             decklink: !state.decklink.devices.is_empty(),
             language: crate::i18n::current().code(),
