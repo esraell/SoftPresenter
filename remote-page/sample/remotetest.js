@@ -158,6 +158,21 @@
       ok('a message for the stage goes to the app as its stage message', sentSince(i).includes('stage message Two minutes')); click('msgTo:screens'); }
     click('tab:Timers');
   });
+  await run('The phone: a picture in Service says Tap, not Click', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && matchMedia('(hover: none)').matches)) return;      // a phone, touched
+    click('phTab:playlist'); await wait();
+    const pic = [...document.querySelectorAll('#left [data-a^="openItem:"]')].find(e => (deckByKey(e.dataset.a.split(':')[1]) || {}).media);
+    if (!pic) return ok('the sample has a picture in Service', false);
+    const i = REMOTE.sent.length; click(pic); await wait();
+    const say = q('.grid .slide .lbl.say');
+    ok('opening it sends nothing', REMOTE.sent.length === i);
+    ok('its key says Tap to show it', !!say && say.textContent.trim() === 'Tap to show it');
+    { // the sample has no media playlist in Service, so its card is drawn here, as Service draws it
+      const box = document.createElement('div'); put(box, deckHTML({ kind: 'mediaPlaylist', key: 'check-mp', title: 'Check', mp: { id: 'check-mp', name: 'Check', items: [] } }));
+      const lbl = [...box.querySelectorAll('.grid .slide .lbl')].find(e => /play them round/.test(e.textContent));
+      ok('a media playlist’s key says tap to play them round, put in the app’s language', !!lbl && /tap to play them round/.test(lbl.textContent) && lbl.classList.contains('say')); }
+    click('phTab:remote'); await wait();
+  });
   await run('The phone: Audience and Stage ask before they switch the screens off', async () => {
     if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
     const sent = i => sentSince(i).filter(x => /^(audience|stage) /.test(x)), open = () => !q('#sheet').hidden;
