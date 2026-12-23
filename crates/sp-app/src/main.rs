@@ -4820,10 +4820,13 @@ impl App {
             }
             let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
             let shows_media = matches!(command, Command::ShowMedia(_));
+            let (clears_all, media_before) = (command == Command::ClearAll, self.show.live_media().is_some());
             let changes = self.show.apply(command);
             let (up, over) =
                 (media_up(&self.show, self.media_cycle.as_ref()), &mut running.home_state.words_cleared_over);
-            *over = if clears_words { up } else { over.filter(|over| Some(*over) == up && self.show.live().is_none()) };
+            // Taken off by itself (a video at its end, Clear Media), it leaves Next in the song.
+            let same = |over: &Uuid| if up.is_none() { !clears_all } else { media_before && Some(*over) == up };
+            *over = if clears_words { up } else { over.filter(|over| self.show.live().is_none() && same(over)) };
             // Asked for again, it does at its end what it is set to.
             let gone_on_from = &mut running.home_state.gone_on_from;
             *gone_on_from = gone_on_from.filter(|from| Some(*from) == up && !shows_media);
@@ -7775,7 +7778,11 @@ impl App {
                 showing,
                 words_cleared: state.words_cleared_over.is_some(),
             };
-            let decided = if refused || empty.is_some() {
+            // What the words were cleared over may have come off since: Next is still in their song.
+            let over = matches!(here, running::Here::Item(_)) && open.is_some_and(|item| self.words_cleared_over(item));
+            let decided = if over {
+                running::step_from_up(&situation, forward)
+            } else if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
             } else if open.is_some_and(|item| self.item_is_up(item, &stops)) {
                 running::step_from_up(&situation, forward)
@@ -8155,6 +8162,22 @@ impl App {
             _ => false,
         };
         up && self.announced_item(item, stops).is_none()
+    }
+
+    /// Whether the words last on were cleared over this item of the playlist in front, on screen
+    /// still or taken off since (`HomeState::words_cleared_over`).
+    fn words_cleared_over(&self, item: usize) -> bool {
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        state.words_cleared_over.is_some() && self.media_item_id(item) == state.words_cleared_over
+    }
+
+    /// The id of the picture, video or media playlist an item of the playlist in front is, as
+    /// `media_up` gives it.
+    fn media_item_id(&self, item: usize) -> Option<Uuid> {
+        match self.running.as_ref()?.home_state.services.front().items.get(item)? {
+            service::Item::Media { id, .. } | service::Item::MediaPlaylist { id, .. } => Some(*id),
+            _ => None,
+        }
     }
 
     /// Whether an item of the playlist in front is a video input for the Media layer, which may

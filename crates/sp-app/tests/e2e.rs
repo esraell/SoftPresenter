@@ -5456,9 +5456,80 @@ fn next_goes_on_with_words_cleared_over_an_opened_picture() {
     copy.quit().assert_clean(&run);
 }
 
+/// Words cleared over an opened picture, video or media playlist that then comes off by itself
+/// (Clear Media, or a video at its end): Next and Previous go on in their song, as while it was up,
+/// and it isn't started again; from the last slide it is on from the later of the two. The line, and
+/// what a page is told, say so.
+#[test]
+fn next_goes_on_in_the_song_once_what_its_words_were_cleared_over_is_off() {
+    let name = "next_goes_on_in_the_song_once_what_its_words_were_cleared_over_is_off";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let mut items = vec![("4", "", "Quiet River"), ("6", "", "Last Light")];
+    if let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 2) {
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["playlist", "media", "Walk-in.mkv"]);
+        copy.ok(&["song", "new", "Closing", "--words", "One\n\nTwo"]);
+        copy.ok(&["playlist", "add", "Closing"]);
+        items.extend([("9", "clear", "Closing"), ("9", "next", "Closing")]);
+    }
+    let nothing_up = || {
+        let status = copy.status();
+        assert!(status["live"].is_null() && status["media"].is_null(), "{status}");
+    };
+    for (item, at_its_end, after) in items {
+        // The song's slide on, the item put on behind it, the words cleared, and the item off.
+        let off = |slide: &str| {
+            copy.ok(&["view", "service"]);
+            copy.ok(&["clear", "all"]);
+            copy.ok(&["playlist", "go", "1", slide]);
+            copy.ok(&["playlist", "go", item, "1"]);
+            if at_its_end.is_empty() {
+                copy.ok(&["clear", "slide"]);
+                copy.ok(&["clear", "media"]);
+            } else {
+                copy.ok(&["video", "pause"]);
+                copy.ok(&["video", "end", at_its_end]);
+                copy.ok(&["clear", "slide"]);
+                copy.ok(&["video", "play"]);
+                copy.wait_for("the video off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+            }
+            nothing_up();
+        };
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("item {item} {at_its_end}, {by}: {then}");
+            let up = |song: &str, slide: u64, then: &str| {
+                assert_eq!(copy.live(), Some((song.to_owned(), slide)), "{}", what(then));
+                assert!(copy.status()["media"].is_null(), "{}: it isn't put on again", what(then));
+            };
+            copy.ok(&["continuous", "on"]);
+            off("1");
+            let line = service.line();
+            assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
+            phone.until("the song's next slide", |parts| {
+                let live = &parts["live"];
+                live["last_item"] == item.parse::<u64>().unwrap()
+                    && live["next"]["title"] == "Morning Field"
+                    && live["next"]["words"] == "Two"
+            });
+            service.press(by, "next", item);
+            up("Morning Field", 2, "on in the song");
+            off("2");
+            service.press(by, "previous", item);
+            up("Morning Field", 1, "back in it");
+            off("3");
+            service.press(by, "next", item);
+            up(after, 1, "from its last slide");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The words cleared are forgotten, and Next is on from the picture, once everything has been
-/// cleared, the picture taken off or another put on in its place, and when the song is gone; so it
-/// is when they were cleared before the picture came on, or weren't the playlist's.
+/// cleared or another put on in its place, and when the song is gone; so it is when they were cleared
+/// before the picture came on, or weren't the playlist's.
 #[test]
 fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
     let name = "next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it";
@@ -5479,13 +5550,21 @@ fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
         copy.ok(&["next"]);
         service.assert_up(Some((after, 1)), media, what);
     };
-    for clear in ["all", "media"] {
+    // Clear Media first leaves Next in the song; Clear All then has it forgotten all the same, and so
+    // has the picture put on again.
+    for clear in [&["all"][..], &["media", "all"]] {
         garden(field);
-        copy.ok(&["clear", clear]);
+        for layer in clear {
+            copy.ok(&["clear", layer]);
+        }
         copy.ok(&["next"]);
-        service.assert_up(None, "Garden.png", &format!("clear {clear}, put on again"));
-        goes_on_to("Quiet River", "Garden.png", &format!("clear {clear}"));
+        service.assert_up(None, "Garden.png", &format!("clear {clear:?}, put on again"));
+        goes_on_to("Quiet River", "Garden.png", &format!("clear {clear:?}"));
     }
+    garden(field);
+    copy.ok(&["clear", "media"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    goes_on_to("Quiet River", "Garden.png", "the picture off, and put on again");
     garden(field);
     copy.ok(&["playlist", "go", "6", "1"]);
     goes_on_to("Last Light", "Loop one.png", "a media playlist put on in its place");
@@ -5689,8 +5768,9 @@ fn a_page_is_told_the_opened_picture_next_goes_on_from() {
     // Taken off, the item whose words were last on is where the show is.
     copy.ok(&["clear", "all"]);
     copy.ok(&["playlist", "go", "2", "2"]);
-    copy.ok(&["playlist", "go", "4", "1"]);
     copy.ok(&["clear", "slide"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    phone.until("the picture", |parts| parts["live"]["last_item"] == 4);
     copy.ok(&["clear", "media"]);
     phone.until("the song again", |parts| {
         parts["live"]["live"].is_null() && parts["media"]["showing"].is_null() && parts["live"]["last_item"] == 2

@@ -893,7 +893,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with no slide on, to the song or passage after it or before it (with Continuous off they stay).
   Words of the playlist cleared while it is up, for an instrumental, are gone on with first, until
   their last slide (Previous: their first); then it is on from the later of the two in the playlist
-  (Previous: the earlier). Clear All forgets them.
+  (Previous: the earlier). So it is once the video has ended or Clear Media took it off: it isn't
+  started again. Clear All forgets them.
   It stays on behind the words. (For one on the Announcements layer they still start it, which
   changes nothing.)
   ↑ and ↓ open the item above or below (passing over headers), and say so at either end;

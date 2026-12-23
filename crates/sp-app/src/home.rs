@@ -740,8 +740,9 @@ pub struct HomeState {
     pub lists: crate::kept::Lists,
     /// The media playlist playing item after item on the media layer, if one is.
     pub media_playing: Option<sp_model::Uuid>,
-    /// The picture, video or media playlist that was on when the words were cleared over it, while
-    /// it stays on and no slide has gone up since: Next then goes on in their song (`App::apply`).
+    /// The picture, video or media playlist that was on when the words were cleared over it, until
+    /// a slide or other media goes up, or everything is cleared: Next then goes on in their song,
+    /// also once it has come off by itself (`App::apply`).
     pub words_cleared_over: Option<sp_model::Uuid>,
     /// The opened picture, video or media playlist that Next or Previous went on from, into another
     /// item, while it stays on: a video then does nothing more at its end than come off, as what

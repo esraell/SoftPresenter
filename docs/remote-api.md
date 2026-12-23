@@ -748,7 +748,7 @@ the window marks it; null with no slide on screen, and for a passage put there b
 same for the slide last on screen: it stays once the screen is cleared, so a page that was away
 meanwhile knows where the show is. With no slide on screen and an opened picture, video or media
 playlist up, it is that item, which Next at the computer goes on from (also in a song whose words
-were cleared over it): aim there, not at the song. It is null when the slide was from no item of
+were cleared over it, even once it has come off by itself): aim there, not at the song. It is null when the slide was from no item of
 the playlist in front, and before anything has been shown. `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the

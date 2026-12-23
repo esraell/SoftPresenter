@@ -721,14 +721,18 @@ impl crate::App {
 
     /// The item of the playlist in front the show is on, for a page to go on from: the one of the
     /// slide on screen, or last there; with no slide on, an opened picture, video or media playlist
-    /// that is up, as Next at the computer goes on from that (`App::decide_step`).
+    /// that is up, or that the words were cleared over, as Next at the computer goes on from that
+    /// (`App::decide_step`).
     fn item_last_up(&self) -> Option<usize> {
+        let last = self.item_up().map(|(at, _)| at);
         let opened = || {
             let (stops, _) = self.playlist_stops();
-            self.item_next_acts_on(&stops).filter(|item| self.item_is_up(*item, &stops))
+            let from =
+                |item: &usize| self.item_is_up(*item, &stops) || (last.is_some() && self.words_cleared_over(*item));
+            self.item_next_acts_on(&stops).filter(from)
         };
         let opened = if self.show.live().is_none() { opened() } else { None };
-        opened.or_else(|| self.item_up().map(|(at, _)| at))
+        opened.or(last)
     }
 
     /// The item a page's Next or Previous is for: the one it was aimed at, or, when the page
