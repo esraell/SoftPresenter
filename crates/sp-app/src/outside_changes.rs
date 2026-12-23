@@ -66,19 +66,6 @@ struct Places {
     themes: HashMap<PathBuf, usize>,
 }
 
-/// The id a copy of a song gets, from the song's and the name of the copy's file: two computers with
-/// one synced library give a copy the same, so neither changes what the other wrote.
-fn copys_id(song: Uuid, copy: &Path) -> Uuid {
-    use sha2::{Digest, Sha256};
-    let sum = Sha256::new().chain_update(song.as_bytes()).chain_update(file_name(copy)).finalize();
-    let mut id = [0; 16];
-    id.copy_from_slice(&sum[..16]);
-    // Marked as an id made in a way of the program's own (version 8).
-    id[6] = (id[6] & 0x0f) | 0x80;
-    id[8] = (id[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(id)
-}
-
 impl App {
     /// Starts looking at the library's folders. Not in a run that only saves a picture.
     pub(crate) fn start_outside_look(&mut self) {
@@ -325,7 +312,7 @@ impl App {
     }
 
     /// Puts a song file new in the Songs folder in the library. A copy of a song already here gets
-    /// an id of its own ([`copys_id`]), written back to its file.
+    /// an id of its own ([`song_ids::copys_id`]), written back to its file.
     pub(crate) fn add_song_file(
         &mut self,
         path: PathBuf,
@@ -334,7 +321,7 @@ impl App {
     ) -> usize {
         let copy = self.show.presentations().iter().any(|have| have.id == song.id);
         if copy {
-            let id = copys_id(song.id, &path);
+            let id = song_ids::copys_id(song.id, &path);
             let taken = self.show.presentations().iter().any(|have| have.id == id);
             song.id = if taken { Uuid::new_v4() } else { id };
         }
@@ -454,22 +441,5 @@ impl App {
                 self.wait_on(what);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_copy_gets_the_same_id_on_every_computer() {
-        let song = Uuid::from_u128(0x1234);
-        let id = |song: Uuid, file: &str| copys_id(song, Path::new(file));
-        let here = id(song, "/Users/one/Songs/River (conflicted copy).sppres");
-        assert_eq!(here, id(song, "/Volumes/two/Songs/River (conflicted copy).sppres"));
-        assert_ne!(here, id(song, "/Users/one/Songs/River (conflicted copy 2).sppres"));
-        assert_ne!(here, id(Uuid::from_u128(0x1235), "/Users/one/Songs/River (conflicted copy).sppres"));
-        assert_ne!(here, song);
-        assert_eq!(here.get_version_num(), 8);
     }
 }
