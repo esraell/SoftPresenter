@@ -118,16 +118,40 @@ impl Helper {
         let reading = Arc::new(Mutex::new(()));
         let may_read = Arc::clone(&reading);
         std::thread::spawn(move || {
+            // A picture that comes in parts: its header, and its bytes so far.
+            let mut open: Option<([u8; 32], Vec<u8>)> = None;
             loop {
                 drop(may_read.lock());
                 let mut header = [0_u8; 32];
                 if stdout.read_exact(&mut header).is_err() {
                     break;
                 }
+                if header[7] & 0x80 != 0 {
+                    header[7] &= 0x7f;
+                    open = Some((header, Vec::new()));
+                    continue;
+                }
+                let mut whole = None;
+                if header[4] == 32 {
+                    let (of, bytes) = open.as_mut().expect("a part follows its picture's header");
+                    let (at, len) = (bytes.len(), u32::from_le_bytes(header[20..24].try_into().unwrap()) as usize);
+                    assert!(len <= 64 * 1024 && of[16..20] == header[16..20]);
+                    bytes.resize(at + len, 0);
+                    if stdout.read_exact(&mut bytes[at..]).is_err() {
+                        break;
+                    }
+                    if bytes.len() < u32::from_le_bytes(of[20..24].try_into().unwrap()) as usize {
+                        continue;
+                    }
+                    let (of, bytes) = open.take().unwrap();
+                    header = of;
+                    whole = Some(bytes);
+                }
                 assert_eq!(&header[..4], b"SPM2");
                 let number = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
                 let (kind, width, height, session) = (number(4), number(8), number(12), number(16));
-                let mut bytes = vec![0_u8; number(20) as usize];
+                let came = whole.is_some();
+                let mut bytes = whole.unwrap_or_else(|| vec![0_u8; number(20) as usize]);
                 let pixels = width as usize * height as usize;
                 match kind {
                     1 => assert_eq!(bytes.len(), pixels * 4),
@@ -135,7 +159,7 @@ impl Helper {
                     16 => assert_eq!((width, height, bytes.len() % 8), (44_100, 2, 0)),
                     _ => assert_eq!(kind, 3),
                 }
-                if stdout.read_exact(&mut bytes).is_err() {
+                if !came && stdout.read_exact(&mut bytes).is_err() {
                     break;
                 }
                 let at = Instant::now();

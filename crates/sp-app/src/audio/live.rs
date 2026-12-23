@@ -372,10 +372,12 @@ struct Align {
     moves: bool,
     ceiling: f64,
     /// The least kept waiting; and, of sound that is moved, the least that waited in the last
-    /// second or two and in this one, since when this one is, and how often it had run dry.
+    /// second or two and in this one, since when this one is, and how often it had run dry, and
+    /// when it last did or the floor was last let down.
     floor: f64,
     low: (f64, f64, Option<Instant>),
     dry: u64,
+    dry_at: Option<Instant>,
     /// How far the sound is from its picture, smoothed, in seconds (behind it when more than 0).
     off: Option<f64>,
     /// The last figures, for the trace: when the sound is heard after its stamp, when the
@@ -398,10 +400,12 @@ const HELD_CEILING: f64 = 2.8;
 /// The least kept waiting of sound that is moved, at its lowest in a second: its small packets and
 /// the card's blocks come and go at paces of their own, so the ring's level swings by a block. Each
 /// time it runs dry all the same (a busy computer, a poor network), that much more is kept, to a
-/// most: a few milliseconds later are not noticed, a gap is.
+/// most: a few milliseconds later are not noticed, a gap is. After a while with none, it is a step
+/// less again: one bad minute does not leave the sound late for the evening.
 const LOWEST: f64 = 0.010;
 const LOWEST_MORE: f64 = 0.010;
 const LOWEST_MOST: f64 = 0.080;
+const LOWEST_LESS: Duration = Duration::from_mins(3);
 /// How far off its picture sound is moved at once, in seconds; and the farthest it is held for
 /// (a stamp further ahead is no sound's of now).
 const FAR: f64 = 0.060;
@@ -432,6 +436,7 @@ impl Align {
             floor: FLOOR,
             low: (f64::MAX, f64::MAX, None),
             dry: 0,
+            dry_at: None,
             off: None,
             said,
             trim: Trim::default(),
@@ -451,8 +456,13 @@ impl Align {
         if dry > self.dry {
             self.dry = dry;
             self.floor = (self.floor + LOWEST_MORE).min(LOWEST_MOST);
+            self.dry_at = Some(now);
             // It fills up anew: what waited before that says nothing any more.
             self.low = (waits, waits, Some(now));
+        }
+        if now.duration_since(*self.dry_at.get_or_insert(now)) >= LOWEST_LESS {
+            self.dry_at = Some(now);
+            self.floor = (self.floor - LOWEST_MORE).max(LOWEST);
         }
         let (before, this, since) = &mut self.low;
         *this = this.min(waits);
@@ -915,6 +925,19 @@ mod tests {
         assert!(dry[0] > 0, "the test makes it run dry: {dry:?}");
         assert_eq!(dry[2], dry[5], "it goes on running dry: {dry:?}");
         assert!(writer.stream.ring.len() < 48 * 80, "and it stays close: {}", writer.stream.ring.len());
+        // Seven even minutes later it waits less again, and still never runs dry.
+        let floor = |writer: &Writer| writer.align.as_ref().unwrap().floor;
+        let more = floor(&writer);
+        for n in 6000..48_000_u64 {
+            let now = began + Duration::from_millis(n * 10);
+            while (taken + 512) * 1000 <= n * 10 * 48_000 {
+                take(&mut deck, 512);
+                taken += 512;
+            }
+            writer.push(48_000, [&[0.5; 480][..], &[0.5; 480]].into_iter(), now, Some(now), Some(Duration::ZERO));
+        }
+        assert!(floor(&writer) < more - LOWEST_MORE, "{more} to {}", floor(&writer));
+        assert!(writer.stream.dry_runs.load(Ordering::Relaxed) <= dry[5] + 1);
     }
 
     #[test]
