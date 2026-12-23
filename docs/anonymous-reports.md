@@ -141,7 +141,7 @@ again later. The error text never repeats what was sent.
 A report leaves the disk only once an answer has come. When the app ends, or the network goes,
 between the server taking a report and that answer, the same report is sent again. The server
 knows it by what is in it, all but the three the next start may add (`os.version`, `cpu`,
-`ram_gb`), and keeps the first. Two crashes alike in everything, or two runs that ended before
+`ram_gb`), and keeps the first. It looks among the 100 newest reports of that install. Two crashes alike in everything, or two runs that ended before
 they had kept a report, whose reports are made in the same second count as one.
 
 ## The fields
