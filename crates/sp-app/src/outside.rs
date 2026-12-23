@@ -176,6 +176,8 @@ pub enum Waiting {
     Drop(u64),
     /// The notice offering the original layout of a two-language import.
     AsWritten(u64),
+    /// The notice that no camera can be used (`camera_access`).
+    Camera,
     /// An AI assistant's command waiting on the person's yes (by its question's number,
     /// `mcp::confirm`).
     Agent(u64),

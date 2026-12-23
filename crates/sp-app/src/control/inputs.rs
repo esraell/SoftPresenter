@@ -30,6 +30,8 @@ fn why_word(why: Why) -> &'static str {
         Why::NoSignal => "no_signal",
         Why::InUse => "in_use",
         Why::Refused => "refused",
+        Why::Restricted => "restricted",
+        Why::Asking => "asking",
         Why::Failed => "failed",
     }
 }
@@ -142,9 +144,11 @@ impl crate::App {
             return Err("inputs".to_owned());
         }
         self.look_for_inputs();
+        self.look_at_camera(false, false);
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let media = self.show.media();
-        Ok(crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media)))
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media));
+        Ok(crate::camera_access::say_in(said, &state.camera))
     }
 
     /// The finder looks, as for the window that chooses an input (`ndi_media_discovery`), and
@@ -254,7 +258,7 @@ impl crate::App {
                 self.media_request(MediaRequest::AddInput(source.clone()));
                 let item = self.show.media().get(count).filter(|item| item.ndi_source() == Some(source.as_str()));
                 let item = item.ok_or("The input wasn\u{2019}t added.")?;
-                Ok(Reply::with(
+                let said = Reply::with(
                     format!(
                         "Added the video input {} to the media bin as {} (number {}).{already}",
                         source_name(&source),
@@ -262,7 +266,8 @@ impl crate::App {
                         count + 1
                     ),
                     json!({"item": item.name, "number": count + 1, "id": item.id.to_string(), "source": source_name(&source)}),
-                ))
+                );
+                Ok(self.with_camera_access(said, &source))
             }
             // Choose the input for a tile: its picture follows, on the screens too if it is
             // up; its name follows only if it was still the old input's.
@@ -287,7 +292,9 @@ impl crate::App {
                     .map(|kept| kept.name.clone())
                     .unwrap_or_default();
                 let renamed = if name == item.name { String::new() } else { format!(", named {name} after it") };
-                Ok(Reply::with(format!("{} shows {} now{renamed}.", item.name, source_name(&source)), data(&name)))
+                let said =
+                    Reply::with(format!("{} shows {} now{renamed}.", item.name, source_name(&source)), data(&name));
+                Ok(self.with_camera_access(said, &source))
             }
             _ => Err(USAGE.to_owned()),
         }

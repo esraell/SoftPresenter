@@ -6123,6 +6123,93 @@ fn media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named() {
     copy.quit();
 }
 
+/// Cameras refused, on a made-up computer (no real question comes up): adding one asks, once; a
+/// refusal is said in one notice with a key that works only at the computer; it changes with the
+/// answer, and goes with it, and the camera then shows.
+#[test]
+fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
+    let Some(run) = Run::new("a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed") else { return };
+    assistants_let_in(&run);
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up cameras' folder");
+    let answer = |said: &str| std::fs::write(devices.join("access"), said).expect("the person's answer");
+    let answered = || std::fs::read_to_string(devices.join("access")).expect("the person's answer");
+    answer("not-asked");
+    let screens = json!({"format": "softpresenter-screens", "version": 1,
+        "screens": [{"id": sp_model::Uuid::new_v4(), "name": "Room", "output": "window"}]});
+    std::fs::write(run.data.join("screens.json"), screens.to_string()).expect("the screens");
+    let cameras = ("SOFTPRESENTER_PRETEND_CAPTURE", "Desk Camera|Side Camera");
+    let Some(copy) = with_full_control_and(&run, &[cameras]) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let access = |wanted: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            let said = copy.ok(&["inputs"]);
+            if said.data()["camera_access"] == wanted {
+                return said.reply;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "not {wanted}: {}{}", said.reply, run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let notices = |wanted: usize| {
+        let start = std::time::Instant::now();
+        loop {
+            let all = copy.ok(&["notices"]).data().to_string();
+            let all: Value = serde_json::from_str(&all).expect("the notices");
+            let entries = all["notices"].as_array().or(all.as_array()).cloned().unwrap_or_default();
+            let about: Vec<Value> = entries
+                .into_iter()
+                .filter(|entry| entry["text"].as_str().is_some_and(|text| text.contains("camera")))
+                .collect();
+            if about.len() == wanted {
+                return about;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "not {wanted}: {about:?}{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    access("not_asked");
+    assert_eq!(answered(), "not-asked", "listing the inputs asks nothing");
+    copy.ok(&["media", "input", "add", "Desk Camera"]);
+    copy.ok(&["media", "input", "add", "Side Camera"]);
+    access("asking");
+    assert_eq!(answered(), "asking", "adding one does");
+    notices(0);
+    // The person refuses: the camera they added says so by itself.
+    answer("refused");
+    let said = access("denied");
+    assert!(said["text"].as_str().is_some_and(|text| text.contains("At the computer")), "{said}");
+    for what in ["Desk Camera", "Side Camera"] {
+        let shown = unhurried(&copy, &token, &["media", "show", what]);
+        assert_eq!((&shown["ok"], &shown["data"]["camera"]), (&json!(false), &json!("access_denied")), "{shown}");
+        assert!(shown["text"].as_str().is_some_and(|text| text.contains("At the computer")), "{shown}");
+    }
+    let one = notices(1).remove(0);
+    assert_eq!(one["actions"][0]["id"], "camera:settings", "{one}");
+    let number = one["id"].to_string();
+    let press = ["notices", "answer", &number, "camera:settings"];
+    let theirs = unhurried(&copy, &token, &["notices"]);
+    assert!(!theirs.to_string().contains("camera:settings"), "an assistant is offered no key: {theirs}");
+    assert_eq!(unhurried(&copy, &token, &press)["ok"], false, "nor may press it");
+    copy.ok(&press);
+    // Whoever manages the computer refuses it: the same notice, with no key.
+    answer("restricted");
+    access("restricted");
+    let start = std::time::Instant::now();
+    while notices(1)[0]["actions"].as_array().is_some_and(|keys| !keys.is_empty()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Allowed: the notice goes, and the camera shows.
+    answer("allowed");
+    access("allowed");
+    notices(0);
+    let shown = unhurried(&copy, &token, &["media", "show", "Desk Camera"]);
+    assert_eq!((&shown["ok"], &shown["data"]["camera"]), (&json!(true), &json!("showing")), "{shown}{}", run.context());
+    copy.quit();
+}
+
 /// What a job started at the computer said may name the computer's files: an assistant is told only
 /// that it is done, at every level that reads. And Canva Sync's reply names no integration to it.
 #[test]

@@ -67,6 +67,11 @@ pub enum Problem {
     InUse,
     /// The person, or the computer's settings, doesn't let this app use cameras.
     Refused,
+    /// Whoever manages this computer doesn't let this app use cameras, and the person at it
+    /// can't change that.
+    Restricted,
+    /// The system is asking the person now whether this app may use cameras.
+    NotAnswered,
     /// Windows couldn't find the device's details.
     DetailsNotFound,
     /// The device disappeared before it could be opened.
@@ -82,6 +87,40 @@ pub enum Problem {
     Windows(String),
     /// Another system's diagnostic, for the log.
     Other(String),
+}
+
+/// Whether this app may use this computer's cameras, as far as is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// The system doesn't say (Linux), or nobody has looked.
+    #[default]
+    Unknown,
+    /// The person hasn't been asked yet.
+    NotAsked,
+    /// The system is asking the person now.
+    Asking,
+    Allowed,
+    /// Refused, by the person or in the computer's settings, where they can change it.
+    Refused,
+    /// Refused by whoever manages the computer: the person can't change it.
+    Restricted,
+}
+
+impl Access {
+    /// The person has to do something before a camera gives a picture, or can't.
+    pub fn blocked(self) -> bool {
+        matches!(self, Access::Refused | Access::Restricted)
+    }
+
+    /// Why a device can't be opened, where this is why.
+    pub fn problem(self) -> Option<Problem> {
+        match self {
+            Access::Refused => Some(Problem::Refused),
+            Access::Restricted => Some(Problem::Restricted),
+            Access::Asking | Access::NotAsked => Some(Problem::NotAnswered),
+            Access::Unknown | Access::Allowed => None,
+        }
+    }
 }
 
 /// What an [`Incoming`] is doing.
@@ -191,6 +230,13 @@ pub(crate) trait System: Send + Sync + 'static {
     fn lacks(&self) -> Option<Problem> {
         None
     }
+    /// Whether the app may use cameras, asking the person nothing. Where only opening a camera
+    /// tells (Windows), one is opened for a moment if `try_one`, and nothing is known otherwise.
+    fn access(&self, _try_one: bool) -> Access {
+        Access::Unknown
+    }
+    /// Has the system ask the person, where it hasn't yet: once, ever.
+    fn ask(&self) {}
     fn devices(&self) -> Vec<Device>;
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem>;
 }
@@ -237,6 +283,24 @@ impl<S: System> System for Guarded<S> {
     fn lacks(&self) -> Option<Problem> {
         // As with the devices: a guarded copy with nothing allowed doesn't ask the system.
         if !self.guarded || !self.allowed.is_empty() { self.real.lacks() } else { None }
+    }
+
+    fn access(&self, try_one: bool) -> Access {
+        match &self.pretend {
+            Some(pretend) => pretend.access(try_one),
+            None if !self.guarded || !self.allowed.is_empty() => self.real.access(try_one),
+            None => Access::Unknown,
+        }
+    }
+
+    /// A guarded copy never brings up the system's question: only a camera it was told by name
+    /// it may open does, as it is opened.
+    fn ask(&self) {
+        match &self.pretend {
+            Some(pretend) => pretend.ask(),
+            None if !self.guarded => self.real.ask(),
+            None => {}
+        }
     }
 
     fn devices(&self) -> Vec<Device> {
@@ -312,6 +376,19 @@ pub fn possible() -> bool {
 /// take some hundredths of a second: call it off the window's thread ([`Finder`] does).
 pub fn devices() -> Vec<Device> {
     system().devices()
+}
+
+/// Whether this app may use this computer's cameras. `ask` has the system ask the person first,
+/// where it never has; `try_one` opens a camera for a moment where only that tells (Windows: do
+/// it only after a refusal). It asks the system: call it off the window's thread.
+pub fn access(ask: bool, try_one: bool) -> Access {
+    let system = system();
+    drained(|| {
+        if ask {
+            system.ask();
+        }
+        system.access(try_one)
+    })
 }
 
 /// The device a saved input means among those `found`: the one with its id; or, when none has
@@ -810,5 +887,70 @@ mod tests {
         script.unplug("usb-1");
         wait(&["USB Capture HDMI"]);
         assert_eq!(script.opened(), 0, "looking opens nothing");
+    }
+
+    /// A made-up computer whose camera's answer is `said`, in a folder of its own.
+    fn answering(said: &str) -> (std::path::PathBuf, Guarded<pretend::Scripted>) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let at = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!("sp-camera-access-{}-{at}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("access"), said).unwrap();
+        let pretend = pretend::Pretend::of(&["Desk"], folder.clone());
+        let (_, real) = pretend::Scripted::new(&[]);
+        (folder, Guarded { real, pretend: Some(pretend), guarded: true, allowed: Vec::new() })
+    }
+
+    #[test]
+    fn a_camera_refused_then_allowed_opens_by_itself() {
+        let (folder, system) = answering("refused");
+        assert_eq!(system.access(false), Access::Refused);
+        let system: Arc<dyn System> = Arc::new(system);
+        let incoming = Incoming::start_on(system, "pretend:Desk", "Desk", Duration::from_millis(5), |_| {});
+        let until = |wanted: State| {
+            let start = Instant::now();
+            while incoming.state() != wanted {
+                assert!(start.elapsed() < Duration::from_secs(5), "{:?}, not {wanted:?}", incoming.state());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        until(State::Failed(Problem::Refused));
+        std::fs::write(folder.join("access"), "restricted").unwrap();
+        until(State::Failed(Problem::Restricted));
+        std::fs::write(folder.join("access"), "allowed").unwrap();
+        until(State::Receiving);
+        drop(incoming);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn looking_asks_nothing_and_opening_a_camera_asks_once() {
+        let (folder, system) = answering("not-asked");
+        let device = system.devices().remove(0);
+        assert_eq!(system.access(true), Access::NotAsked, "a look brings up no question");
+        assert_eq!(system.open(&device).err(), Some(Problem::NotAnswered));
+        assert_eq!(system.access(false), Access::Asking, "opening one does");
+        assert_eq!(system.open(&device).err(), Some(Problem::NotAnswered));
+        std::fs::write(folder.join("access"), "refused").unwrap();
+        system.ask();
+        assert_eq!(system.access(false), Access::Refused, "answered, it is never asked again");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_test_copy_never_brings_up_the_systems_question() {
+        let (script, real) = pretend::Scripted::new(&[]);
+        let guarded = |guarded, allowed: &[&str]| Guarded {
+            real: real.clone(),
+            pretend: None,
+            guarded,
+            allowed: allowed.iter().map(|&name| name.to_owned()).collect(),
+        };
+        guarded(true, &[]).ask();
+        guarded(true, &["Desk"]).ask();
+        assert_eq!(script.questions(), 0);
+        assert_eq!(guarded(true, &[]).access(true), Access::Unknown, "nor asks the system anything");
+        guarded(false, &[]).ask();
+        assert_eq!(script.questions(), 1);
     }
 }

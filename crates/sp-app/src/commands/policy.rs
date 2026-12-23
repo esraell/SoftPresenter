@@ -52,6 +52,7 @@ pub enum Why {
     Keychain,
     /// Anonymous reports are turned on or off at the computer.
     Reports,
+    Camera,
     /// The app's language is chosen at the computer.
     Language,
     /// A device paired to run the show can't use this command, named by these words.
@@ -119,6 +120,7 @@ impl Refusal {
                 "Reading the saved sign-ins again is done at the computer, where macOS may ask, not from the remote page.",
             )
             .to_owned(),
+            Why::Camera => crate::camera_access::at_computer().to_owned(),
             Why::Reports => t(
                 "remote.at_computer.reports",
                 "Anonymous reports are turned on or off at the computer, not from the remote page.",
@@ -276,6 +278,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "notices.answer-mirror" => Why::Mirror,
         "notices.answer-keychain" => Why::Keychain,
         "notices.answer-reports" => Why::Reports,
+        "notices.answer-camera" => Why::Camera,
         "settings.set-language" => Why::Language,
         "settings.set-start-at-login" => at(At::StartAtLogin),
         "song.reload-all" => Why::ReloadAll,

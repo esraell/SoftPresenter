@@ -1,5 +1,5 @@
 {
-  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop.",
+  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop. notices.capture.refused changed on 23 December 2026 and is not yet read by a native speaker.",
   "notices.ask.reload": "Neu laden",
   "notices.ask.keep_mine": "Meine behalten",
   "notices.button.question": "Eine Frage wartet: Klicke, um sie zu beantworten",
@@ -455,7 +455,7 @@
   "notices.capture.no_picture": "{source} hat innerhalb von zwei Sekunden kein Bild geliefert. Deshalb machen die Bildschirme ohne es weiter. Es erscheint, sobald ein Bild ankommt.",
   "notices.capture.open_failed": "SoftPresenter konnte die Kamera {name} nicht öffnen: {reason}",
   "notices.capture.in_use": "Eine andere App verwendet die Kamera. Schließ diese App und versuch es erneut.",
-  "notices.capture.refused": "Der Kamerazugriff wurde verweigert. Erlaube SoftPresenter den Kamerazugriff in den Datenschutzeinstellungen.",
+  "notices.capture.refused": "Der Kamerazugriff wurde verweigert. Erlaube SoftPresenter den Kamerazugriff am Computer in den Datenschutzeinstellungen.",
   "notices.capture.details_missing": "Windows konnte die Kameradaten nicht finden. Schließ andere Apps, die die Kamera verwenden. Trenn die Kamera und schließ sie wieder an.",
   "notices.capture.keep_trying": "Die Kamera bleibt für die Bildschirme ausgewählt und SoftPresenter versucht weiter, sie zu öffnen.",
   "notices.capture.keep_trying_preview": "Die Kamera bleibt nur für die Vorschau ausgewählt und SoftPresenter versucht weiter, sie zu öffnen.",

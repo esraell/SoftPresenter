@@ -120,11 +120,25 @@ pub struct Notice {
     /// again): a remote page can't mark it seen or clear it; only the operator, in the app.
     #[serde(skip)]
     pub secure: bool,
+    /// Its words for someone who isn't at the computer, where its buttons work only there.
+    #[serde(skip)]
+    away: Option<String>,
 }
 
 impl Notice {
+    /// The entry for a phone's page or an assistant: one whose buttons work only at the
+    /// computer says so instead of showing them.
+    pub(crate) fn for_elsewhere(&self) -> Notice {
+        let mut notice = self.clone();
+        if let Some(words) = &self.away {
+            notice.text.clone_from(words);
+            notice.actions.clear();
+        }
+        notice
+    }
+
     pub(crate) fn remote_entry(&self) -> serde_json::Value {
-        let mut entry = serde_json::json!(self);
+        let mut entry = serde_json::json!(self.for_elsewhere());
         if !self.names.is_empty() {
             entry["kind"] = serde_json::json!("keychain-denied");
         }
@@ -411,6 +425,24 @@ impl Notices {
         self.push(Kind::Question, text.into(), Some(about), actions);
     }
 
+    /// The one notice that no camera can be used: its words and buttons as they are now, put in
+    /// the list when `raise` (seen before, it is new again), else only kept up to date. `away`
+    /// is what a page is told in their place.
+    pub(crate) fn about_camera(&mut self, raise: bool, text: String, away: &str, actions: Vec<Action>) {
+        let about = Some(Waiting::Camera);
+        if !self.list.iter().any(|notice| notice.about == about) {
+            if !raise {
+                return;
+            }
+            self.push(Kind::Trouble, text.clone(), about, Vec::new());
+        }
+        let Some(notice) = self.list.iter_mut().find(|notice| notice.about == about) else { return };
+        notice.seen &= !raise;
+        notice.text = text;
+        notice.actions = actions;
+        notice.away = Some(away.to_owned());
+    }
+
     /// Whether a question about this waits for an answer.
     pub fn asks_about(&self, about: Waiting) -> bool {
         self.list.iter().any(|notice| notice.about == Some(about))
@@ -599,7 +631,18 @@ impl Notices {
         crate::showstate::emit("notice.added", serde_json::json!({"id": self.next, "kind": kind, "text": text}));
         self.list.insert(
             0,
-            Notice { id: self.next, kind, text, time, seen: false, actions, names: Vec::new(), about, secure: false },
+            Notice {
+                id: self.next,
+                kind,
+                text,
+                time,
+                seen: false,
+                actions,
+                names: Vec::new(),
+                about,
+                secure: false,
+                away: None,
+            },
         );
         let mut kept = 0;
         self.list.retain(|notice| {
@@ -824,6 +867,11 @@ pub fn open_list(ctx: &egui::Context) {
 /// seen.
 pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect, form: &crate::clock::TimeForm) {
     let response = ui.interact(rect, button_id(), Sense::click());
+    // Testing aid: SOFTPRESENTER_CAPTURE_NOTICES=1 keeps the list open once there is a notice, for
+    // a capture.
+    if !state.notices.list.is_empty() && crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_NOTICES").is_some() {
+        open_list(ui.ctx());
+    }
     // Escape closes the list, and it is taken here, so nothing drawn after (the playlist
     // chooser, the Reflow editor) closes on the same press.
     if list_open(ui.ctx()) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -934,6 +982,8 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
     if let Some((id, action)) = answered {
         if action == keychain::RETRY {
             state.notices.keychain_asked = Some(id);
+        } else if let Some(act) = crate::camera_access::Act::of(&action) {
+            state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
             state.waiting_choice = Some(choice);
         }

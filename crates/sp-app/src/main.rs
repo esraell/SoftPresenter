@@ -21,6 +21,7 @@ mod bible_page;
 mod bible_store;
 mod bin_pictures;
 mod bundle;
+mod camera_access;
 mod cant_open;
 mod canva;
 mod capture_frames;
@@ -1102,6 +1103,8 @@ enum AppEvent {
     LivePreview,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
+    /// The look at whether the cameras may be used has its answer (`camera_access`).
+    CameraLooked,
     /// (Boxed: a request is the largest of the events by far.)
     Control(Box<control::Incoming>),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
@@ -1188,6 +1191,7 @@ impl AppEvent {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
             AppEvent::NdiNetwork => "NdiNetwork",
+            AppEvent::CameraLooked => "CameraLooked",
             AppEvent::Control(_) => "Control",
             AppEvent::Remote(_) => "Remote",
             AppEvent::Mirror => "Mirror",
@@ -6772,7 +6776,13 @@ impl App {
         // What the screens show: the boxes' sources, and the Media layer's own (the operator is
         // told when that one stops, as when a box's does).
         ndi_in::want_media(live.as_deref(), &mut shown);
+        let camera = &mut running.home_state.camera;
+        camera.receivers_say(report.camera, report.camera_used, Instant::now());
         for source in report.notices_for(&shown) {
+            // A camera no longer allowed is said by its own notice.
+            if running.home_state.ndi.why(source).is_some_and(ndi_in::Why::is_permission) {
+                continue;
+            }
             applog::event("ndi", &format!("{} stopped sending", sp_model::ndi_short_name(source)));
             running.home_state.notices.trouble(ndi_in::stopped_notice(source));
             running.home_window.request_redraw();
@@ -10505,6 +10515,7 @@ impl App {
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
             }
             MediaRequest::AddInput(source) => {
+                self.camera_chosen(&source);
                 // Made already set: its input chosen, and named after it.
                 let item = media::NdiEntry {
                     id: Uuid::new_v4(),
@@ -10552,6 +10563,7 @@ impl App {
                 }
             }
             MediaRequest::NdiSource(id, source) => {
+                self.camera_chosen(&source);
                 let Some(at) = self.show.media().iter().position(|item| item.id == id) else { return };
                 // Its name follows the new input only if it was still the old input's.
                 let item = &self.show.media()[at];
@@ -11117,6 +11129,7 @@ impl App {
             | outside::Waiting::Reports
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
+            | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
@@ -11539,6 +11552,7 @@ impl App {
                 | outside::Waiting::Reports
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
+                | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
             ) => return,
@@ -18861,7 +18875,7 @@ impl App {
                 return;
             }
             AppEvent::LivePreview => String::new(),
-            AppEvent::NdiNetwork => return,
+            AppEvent::NdiNetwork | AppEvent::CameraLooked => return,
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -19117,7 +19131,10 @@ impl App {
         reports::ui::window_event(&event);
         match &event {
             WindowEvent::ModifiersChanged(now) => self.held = now.state(),
-            WindowEvent::Focused(true) => self.focused = Some(id),
+            WindowEvent::Focused(true) => {
+                self.focused = Some(id);
+                self.camera_window_front();
+            }
             _ => {}
         }
         // Add a Key (Settings › Keys) is listening: the operator's next key is its own, by
@@ -19532,6 +19549,8 @@ impl App {
         }
         // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
         self.updates_tick(el);
+        // Whether the cameras may be used: its one notice, and what its keys asked.
+        self.tick_camera(el);
         // What the library's writer has written since (its stamps), and what it couldn't; once it
         // is idle, Windows is no longer told the app is saving.
         self.finish_saves();

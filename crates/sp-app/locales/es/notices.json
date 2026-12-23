@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used.",
+  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. notices.capture.refused changed on 23 December 2026 and is not yet read by a native speaker.",
   "notices.ask.reload": "Recargar",
   "notices.ask.keep_mine": "Mantener la mía",
   "notices.button.question": "Hay una pregunta esperando: haz clic para responderla",
@@ -455,7 +455,7 @@
   "notices.capture.no_picture": "{source} no ha dado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.capture.open_failed": "SoftPresenter no pudo abrir la cámara {name}: {reason}",
   "notices.capture.in_use": "Otra aplicación está usando la cámara. Ciérrala y vuelve a intentarlo.",
-  "notices.capture.refused": "Se denegó el acceso a la cámara. Permite que SoftPresenter use la cámara en los ajustes de privacidad.",
+  "notices.capture.refused": "Se denegó el acceso a la cámara. En el ordenador, permite que SoftPresenter use la cámara en los ajustes de privacidad.",
   "notices.capture.details_missing": "Windows no pudo encontrar los datos de la cámara. Cierra las otras aplicaciones que estén usando la cámara, desconéctala y vuelve a conectarla.",
   "notices.capture.keep_trying": "La cámara sigue seleccionada para las pantallas y SoftPresenter sigue intentando abrirla.",
   "notices.capture.keep_trying_preview": "La cámara sigue seleccionada solo para la vista previa y SoftPresenter sigue intentando abrirla.",

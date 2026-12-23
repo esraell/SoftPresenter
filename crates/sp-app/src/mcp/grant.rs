@@ -891,6 +891,8 @@ mod tests {
             ("notices answer 3 mirror:allow", Never::Grant),
             ("notices answer 3 keychain:try-again", Never::Grant),
             ("notices answer 3 reports:on", Never::Grant),
+            ("notices answer 3 camera:settings", Never::Grant),
+            ("notices answer 3 camera:restart", Never::Grant),
             ("notices answer 4 agent:allow", Never::Grant),
             ("agents hold off", Never::Grant),
             ("agents live-lock on", Never::Grant),

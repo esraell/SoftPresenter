@@ -202,8 +202,19 @@ pub enum Why {
     InUse,
     /// The person, or the computer's settings, doesn't let this app use cameras.
     Refused,
+    /// Whoever manages the computer doesn't.
+    Restricted,
+    /// The system is asking the person now.
+    Asking,
     /// It can't be opened, for a reason the log has.
     Failed,
+}
+
+impl Why {
+    /// Whether it is that this app may not use cameras, which one notice says for them all.
+    pub(crate) fn is_permission(self) -> bool {
+        matches!(self, Why::Refused | Why::Restricted | Why::Asking)
+    }
 }
 
 /// Whether a source is a capture input: a camera or a capture card on this computer.
@@ -360,6 +371,15 @@ impl MediaWait {
         }
     }
 
+    /// Takes back that no picture came in time, where another notice says why.
+    pub(crate) fn hush(&mut self, notices: &mut crate::notices::Notices) {
+        if let Some((_, wait)) = self.0.as_mut().filter(|(source, _)| is_capture(source))
+            && let Some(text) = wait.notice.take()
+        {
+            notices.withdraw(&text);
+        }
+    }
+
     pub fn keeps(&self) -> bool {
         self.0.as_ref().is_some_and(|(_, wait)| wait.keeps())
     }
@@ -465,6 +485,8 @@ impl Incoming {
             sp_capture::State::NotConnected => Heard::Away(Some(Why::NotConnected)),
             sp_capture::State::Failed(sp_capture::Problem::InUse) => Heard::Away(Some(Why::InUse)),
             sp_capture::State::Failed(sp_capture::Problem::Refused) => Heard::Away(Some(Why::Refused)),
+            sp_capture::State::Failed(sp_capture::Problem::Restricted) => Heard::Away(Some(Why::Restricted)),
+            sp_capture::State::Failed(sp_capture::Problem::NotAnswered) => Heard::Away(Some(Why::Asking)),
             sp_capture::State::Failed(_) => Heard::Away(Some(Why::Failed)),
         }
     }
@@ -615,7 +637,13 @@ impl Receiving {
 
     fn report_capture_failure(&mut self, state: &sp_capture::State, report: &mut Report) {
         use sp_capture::State;
-        if self.thumbnail.only.load(Ordering::Relaxed)
+        let only = self.thumbnail.only.load(Ordering::Relaxed);
+        // Said by one notice for all the cameras, with a key (`camera_access`).
+        let access = crate::camera_access::heard_from(state);
+        report.camera = crate::camera_access::worse(report.camera, access);
+        report.camera_used |= !only && access.blocked();
+        if only
+            || access.problem().is_some()
             || *state == State::Receiving
             || (*state == State::NotConnected && self.had_picture)
         {
@@ -666,6 +694,10 @@ pub struct Report {
     pub failed: Vec<String>,
     /// Lasting capture notices to take back.
     pub withdrawn: Vec<String>,
+    /// What the cameras' receivers say of the permission to use them, and whether one the
+    /// screens want is refused.
+    pub camera: sp_capture::Access,
+    pub camera_used: bool,
 }
 
 /// An NDI source as the menu says it: `Camera 1 · STREAM-PC`.
@@ -856,10 +888,9 @@ pub(crate) fn capture_open_reason(state: &sp_capture::State) -> Option<std::borr
         State::Failed(Problem::InUse) => {
             t("notices.capture.in_use", "Another app is using it. Close that app and try again.")
         }
-        State::Failed(Problem::Refused) => t(
-            "notices.capture.refused",
-            "Camera access was denied. Allow SoftPresenter to use the camera in your privacy settings.",
-        ),
+        State::Failed(problem @ (Problem::Refused | Problem::Restricted | Problem::NotAnswered)) => {
+            crate::camera_access::reason(problem)?
+        }
         State::Failed(Problem::DetailsNotFound) => t(
             "notices.capture.details_missing",
             "Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in.",

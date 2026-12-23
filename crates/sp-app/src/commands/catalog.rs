@@ -3967,6 +3967,18 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does.")
         .ex(&["notices answer 1 keychain:try-again"]),
+    // The computer's own settings open there, and restarting is the person's to choose.
+    row("notices.answer-camera", Settings, &["notices", "answer"], Machine, Computer)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice {
+                key: "answer",
+                values: &["camera:settings", "camera:restart", "camera:clear-restart", "camera:cancel"],
+            },
+        ])
+        .since(UNRELEASED)
+        .says("Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do.")
+        .ex(&["notices answer 1 camera:settings", "notices answer 1 camera:restart"]),
     // Whether this computer sends anonymous reports is decided at the computer.
     row("notices.answer-reports", Settings, &["notices", "answer"], Configure, Computer)
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])

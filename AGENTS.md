@@ -84,7 +84,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_TRACE_MIXER=1` | Logs every byte SoftPresenter writes to the sound desk and reads from it, in hex, with the milliseconds since the connection opened. It is for a test on a real desk: how long the desk takes a step before a get answers with it, and what it answers at connect. Any copy may use it; it only logs |
 | `--capture-home FILE` | Go to the third slide, save a PNG of the home window, quit |
 | `SOFTPRESENTER_CAPTURE_AFTER=<seconds>` | How long a capture run waits before taking its picture |
-| `SOFTPRESENTER_CAPTURE_*` | Capture a particular view or window instead (`_BIBLE`, `_EDITOR` (`=props` for the props), `_THEMES`, `_SETTINGS`, `_STAGE_LAYOUTS`, `_OUTPUT`…) |
+| `SOFTPRESENTER_CAPTURE_*` | Capture a particular view or window instead (`_BIBLE`, `_EDITOR` (`=props` for the props), `_THEMES`, `_SETTINGS`, `_STAGE_LAYOUTS`, `_OUTPUT`, `_NOTICES` (the list under NOTICES, once there is one)…) |
 | `SOFTPRESENTER_CAPTURE_HIDE_WORDS=1` | A capture run hides the words of the slide it put on screen, as Hide the Words does, for a picture of what stays up (the background, and no copyright line or end of a song's mark) |
 | `SOFTPRESENTER_GO_LIVE=1` | Start with the first slide on screen and the first media item behind it |
 | `SOFTPRESENTER_STATUS_WINDOW=1` | In a test copy, `status` over the socket says under `window` what the operator's window has open and holds unfinished (the view, the playlist and its open item, the song, the Bible page, the editor's draft, the words in Edit Words), to compare it before and after a command, and whether the window has drawn what is on screen now (`drawn`) |
