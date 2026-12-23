@@ -1271,7 +1271,7 @@ pub struct Waiter {
 
 /// How long a command's reply waits to hear whether the track it asked to play can be played
 /// (`audio play`, `audio next`, `audio previous`): if it is still opening then, the reply says
-/// the track plays.
+/// so.
 pub const AUDIO_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a reply held for a track looks again at whether it is heard.
@@ -1318,6 +1318,9 @@ impl AudioReply {
     /// Keeps an outcome the player reported even if the track ends before replies are sent.
     pub(crate) fn note_outcome(held: &mut [Self], track: sp_model::Uuid, outcome: Result<(), &str>) {
         for reply in held.iter_mut().filter(|reply| reply.track == track && !reply.settled) {
+            if outcome.is_ok() {
+                reply.reply.put("sound", serde_json::json!("playing"));
+            }
             reply.settle(outcome.err().map(Reply::failed));
         }
     }
@@ -1339,11 +1342,23 @@ impl AudioReply {
         if self.settled {
             return true;
         }
+        let outcome_known = outcome.as_ref().map(Result::is_ok);
         let replacement = match audio_answer(&self.name, outcome, opening, self.until, now, all) {
             AudioAnswer::Held => return false,
-            AudioAnswer::AsMade => None,
+            AudioAnswer::AsMade => {
+                if matches!(outcome_known, Some(true)) {
+                    self.reply.put("sound", serde_json::json!("playing"));
+                }
+                None
+            }
             AudioAnswer::Waiting(words) => {
                 self.reply.text = words;
+                self.reply.put("sound", serde_json::json!("waiting_for_output"));
+                None
+            }
+            AudioAnswer::StillOpening(words) => {
+                self.reply.text = words;
+                self.reply.put("sound", serde_json::json!("opening"));
                 None
             }
             AudioAnswer::Refused(problem) => Some(Reply::failed(problem)),
@@ -1377,8 +1392,8 @@ pub(crate) enum AudioOpening<'a> {
 /// What becomes of a reply held for a track, from what the player says of the track now.
 #[derive(Debug, PartialEq, Eq)]
 enum AudioAnswer {
-    /// Sent as the command made it: the deck has started playing the track, the wait is
-    /// up, or the app is quitting with no outcome known.
+    /// Sent as the command made it: the deck has started playing the track, or the app is
+    /// quitting with no outcome known.
     AsMade,
     /// Refused, with why the track can't be played.
     Refused(String),
@@ -1389,6 +1404,9 @@ enum AudioAnswer {
     /// Sent now, saying the track waits for the sound output to start and plays once it does
     /// (in these words): it may wait much longer than a reply is held.
     Waiting(String),
+    /// Sent now, saying (in these words) that the track is still opening: the wait is up, and
+    /// whether it can be played isn't known yet.
+    StillOpening(String),
 }
 
 /// [`AudioAnswer`] for a track the player says `outcome` of (`audio::Player::outcome`), still
@@ -1436,6 +1454,11 @@ fn audio_answer(
             )),
             AudioOpening::Gone if !all => AudioAnswer::PutAside,
             AudioOpening::Pending if !all && now < until => AudioAnswer::Held,
+            AudioOpening::Pending if !all => AudioAnswer::StillOpening(tf(
+                "control.audio.still_opening",
+                "{name} is still opening. It plays once it is open; if it can't be played, SoftPresenter says so in its notices.",
+                &[("name", name)],
+            )),
             _ => AudioAnswer::AsMade,
         },
     }
@@ -6564,8 +6587,8 @@ mod tests {
     }
 
     /// A reply held for a track says what the command waited to say before: done once the track
-    /// is heard, refused with why once it can't be played, and done when nothing is known by the
-    /// end of the wait (as the old loop ended its five seconds); it is held only while the track
+    /// is heard, refused with why once it can't be played, and that it is still opening when
+    /// nothing is known by the end of the wait; it is held only while the track
     /// is still opening within the wait. A track put aside (another asked for, or Stop) is refused
     /// when no outcome is known. A quit answers at once with what is known.
     #[test]
@@ -6588,7 +6611,10 @@ mod tests {
         assert_eq!(AUDIO_WAIT, std::time::Duration::from_secs(5));
         let just_before = until - std::time::Duration::from_millis(1);
         assert_eq!(audio_answer(None, Pending, until, just_before, false), AudioAnswer::Held);
-        assert_eq!(audio_answer(None, Pending, until, until, false), AudioAnswer::AsMade, "the wait is up");
+        let AudioAnswer::StillOpening(words) = audio_answer(None, Pending, until, until, false) else {
+            panic!("the wait is up, and nothing says it plays")
+        };
+        assert!(words.contains("Tone"), "{words}");
         assert_eq!(audio_answer(failed(), Pending, until, until, false), refused());
         // Put aside for another track, or stopped: nothing more will be heard of it.
         assert_eq!(audio_answer(None, Gone, until, soon, false), AudioAnswer::PutAside);
@@ -6683,6 +6709,33 @@ mod tests {
             let reply = receive.try_recv().unwrap();
             assert!(reply.ok);
             assert_eq!(reply.text, waiting);
+        });
+    }
+
+    /// A reply whose wait is up says the track is still opening, in words and in its data, never
+    /// that it plays; one whose track is heard says that it does.
+    #[test]
+    fn a_held_audio_reply_says_that_its_track_is_still_opening_when_the_wait_is_up() {
+        use super::{AudioOpening, AudioReply, Reply};
+        use crate::i18n::{Language, with_language};
+        let now = std::time::Instant::now();
+        let held = || AudioReply {
+            track: sp_model::Uuid::new_v4(),
+            name: "Tone".to_owned(),
+            until: now,
+            settled: false,
+            reply: Reply::done("Playing Tone."),
+            send: Box::new(|_| {}),
+        };
+        with_language(Language::English, || {
+            let mut late = held();
+            assert!(late.ready(None, AudioOpening::Pending, now, false));
+            assert!(late.reply.ok);
+            assert!(late.reply.text.starts_with("Tone is still opening."), "{}", late.reply.text);
+            assert_eq!(late.reply.data["sound"], "opening");
+            let mut heard = held();
+            assert!(heard.ready(Some(Ok(())), AudioOpening::Pending, now, false));
+            assert_eq!((heard.reply.text.as_str(), &heard.reply.data["sound"]), ("Playing Tone.", &"playing".into()));
         });
     }
 

@@ -40,7 +40,8 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     takes `--yes`) unless SoftPresenter's window has a question for it (see [What can't be
     undone](#what-cant-be-undone-a-yes-in-the-window)), commands whose outcome comes after their
     reply (but `audio play`, `audio next`, `audio previous` and `media show` are open: the reply says
-    whether the track plays, why it can't, or that it still waits for the sound output; and what
+    whether the track plays, why it can't, or that it is still opening or waits for the sound
+    output (`data.sound`); and what
     a camera did, as `data.camera`), files, the menu bar's items, a web page on a slide, and whatever the command catalog
     keeps at the computer for every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
