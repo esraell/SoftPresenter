@@ -381,7 +381,7 @@ impl crate::App {
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
             for id in ids {
-                running.thumbs.forget(id, &mut running.egui_renderer);
+                running.thumbs.forget(id);
             }
             let open = running.home_state.editing.as_ref().map(|draft| draft.at).filter(|open| open.presentation == at);
             if let Some(open) = open {

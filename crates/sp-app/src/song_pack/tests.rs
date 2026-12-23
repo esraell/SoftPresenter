@@ -240,11 +240,12 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     assert!(read_one(file, None).is_ok_and(|read| read.text.is_some()));
     library.save(10, "in the evening");
     assert!(read_one(file, None).is_ok_and(|read| read.text.is_none()));
-    // Just before the writing: every file here is newer than two seconds.
+    // Just before the writing: as if it came a second after the oldest file was made, however long
+    // making them all took here (many seconds on a slow computer).
     let library = Library::uncopied("just-now");
-    let newest = (0..SONGS).map(|n| modified(&library.file(n))).max().unwrap();
+    let oldest = listing(&library.songs()).unwrap().iter().map(|file| file.look.unwrap().changed).min().unwrap();
     let (_, next) = library.start_only();
-    assert_eq!(next.unwrap().write(newest + SETTLED / 2).unwrap(), None);
+    assert_eq!(next.unwrap().write(SystemTime::UNIX_EPOCH + oldest + SETTLED / 2).unwrap(), None);
     assert!(!library.place().exists());
 }
 

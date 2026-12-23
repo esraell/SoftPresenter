@@ -14,6 +14,56 @@ use smallvec::SmallVec;
 
 type AxisVec = SmallVec<[AxisInfo; 1]>;
 
+/// SoftPresenter: added. The tables [`FontInfo::from_font_ref`] looks at.
+#[cfg(feature = "std")]
+const INFO_TABLES: [&[u8; 4]; 5] = [b"cmap", b"OS/2", b"head", b"post", b"fvar"];
+
+/// SoftPresenter: added. As much of the font file `file` as [`FontInfo::from_font_ref`] looks at
+/// for face `index`, each part at its own place in data as long as the file; the rest is zeros,
+/// which cost nothing until they are touched. A file of Chinese letters is 20 MB and more and
+/// holds ten faces: reading it whole for each face, as was done, held the thread laying out text.
+///
+/// A table the file is too short for is left as zeros: its place is past the data's end, so it
+/// is no more found than in the whole file.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub fn info_data(file: &mut (impl std::io::Read + std::io::Seek), index: u32) -> Option<alloc::vec::Vec<u8>> {
+    let len = usize::try_from(file.seek(std::io::SeekFrom::End(0)).ok()?).ok()?;
+    let mut data = alloc::vec![0_u8; len];
+    let mut read = |data: &mut [u8], from: u32, count: usize| -> Option<()> {
+        let from_byte = usize::try_from(from).ok()?;
+        let part = data.get_mut(from_byte..from_byte.checked_add(count)?)?;
+        file.seek(std::io::SeekFrom::Start(u64::from(from))).ok()?;
+        file.read_exact(part).ok()
+    };
+    let number = |data: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    read(&mut data, 0, 12)?;
+    // One face, or a collection of them: then a list of where each face's list of tables is.
+    let face = if data.starts_with(b"ttcf") {
+        let at = index.checked_mul(4)?.checked_add(12)?;
+        read(&mut data, at, 4)?;
+        number(&data, usize::try_from(at).ok()?)?
+    } else {
+        0
+    };
+    read(&mut data, face, 12)?;
+    let face = usize::try_from(face).ok()?;
+    let tables = usize::from(u16::from_be_bytes([*data.get(face + 4)?, *data.get(face + 5)?]));
+    let records = face.checked_add(12)?;
+    read(&mut data, u32::try_from(records).ok()?, tables * 16)?;
+    for record in (0..tables).map(|table| records + table * 16) {
+        if INFO_TABLES.iter().any(|tag| data.get(record..record + 4) == Some(tag.as_slice())) {
+            let (at, count) = (number(&data, record + 8)?, number(&data, record + 12)?);
+            if (at as usize).checked_add(count as usize).is_some_and(|end| end <= len) {
+                read(&mut data, at, count as usize)?;
+            }
+        }
+    }
+    Some(data)
+}
+
 /// Representation of a single font in a family.
 #[derive(Clone, Debug)]
 pub struct FontInfo {
@@ -35,9 +85,11 @@ impl FontInfo {
             #[cfg(feature = "std")]
             SourceKind::Path(path) => {
                 // SoftPresenter: read, where upstream maps the file; see `load_blob` in
-                // `source_cache.rs`. The DirectWrite and fontconfig backends come here when a
-                // family is first looked up, which may be while text is being shaped.
-                let data = std::fs::read(&**path).ok()?;
+                // `source_cache.rs`. The DirectWrite and fontconfig backends come here for each
+                // face of a family when it is first looked up, which may be while text is being
+                // shaped, so only the tables looked at below are read (`info_data`).
+                let mut file = std::fs::File::open(&**path).ok()?;
+                let data = info_data(&mut file, index)?;
                 let font = FontRef::from_index(&data, index).ok()?;
                 Self::from_font_ref(&font, source.clone(), index)
             }

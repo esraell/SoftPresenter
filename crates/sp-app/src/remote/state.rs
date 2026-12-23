@@ -594,12 +594,16 @@ impl crate::App {
             Some(clock.ms(since + Duration::from_secs_f32(seconds)))
         });
         let next = self.page_next(live_item).json();
+        let last_item = self.item_last_up().map(|at| at + 1);
+        let next_item = self.item_next_starts_from().map(|at| at + 1);
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),
             "slide_id": slide_id,
             "thumb": thumb,
             "live_item": live_item,
+            "last_item": last_item,
+            "next_item": next_item,
             "next": next,
             "advance_at": advance_at,
             "layers": {
@@ -729,11 +733,15 @@ impl crate::App {
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
         let level = state.map_or(100, |s| s.video_level);
         let video = state.and_then(|s| s.video_live.clone());
+        let set_to_go_on =
+            |video: &crate::home::VideoLive| !video.in_playlist && video.end_action == sp_model::VideoEnd::Next;
+        let goes_on = video.as_ref().is_some_and(set_to_go_on) && !self.end_only_takes_off();
         let video = video.map(|video| {
             let position = Duration::try_from_secs_f64(video.position.max(0.0)).unwrap_or_default();
             let started_at = video.playing.then(|| self.remote.looks.anchor(VIDEO, now, position));
             let mut data = video.points_json(level);
             data["name"] = json!(video.name);
+            data["goes_on"] = json!(goes_on);
             data["playing"] = json!(video.playing);
             data["loop"] = json!(video.looping);
             data["mute"] = json!(video.muted);
@@ -944,38 +952,85 @@ impl crate::App {
         Some((at, *uids.get(at)?))
     }
 
+    /// The item of the playlist in front the show is on, for a page to go on from: the one of the
+    /// slide on screen, or last there; with no slide on, an opened picture, video or media playlist
+    /// that is up, or that the words were cleared over, as Next at the computer goes on from that
+    /// (`App::decide_step`).
+    fn item_last_up(&self) -> Option<usize> {
+        let last = self.item_up().map(|(at, _)| at);
+        let opened = || {
+            let (stops, _) = self.playlist_stops();
+            let words = self.cursor_item(&stops) != crate::running::Here::Nothing;
+            let from = |item: &usize| self.item_is_up(*item, &stops) || (words && self.words_cleared_over(*item));
+            self.item_next_acts_on(&stops).filter(from)
+        };
+        let opened = if self.show.live().is_none() { opened() } else { None };
+        opened.or(last)
+    }
+
+    /// The item of the playlist in front Next at the computer acts on, for a page that opens with
+    /// nothing on screen: never a header or a placeholder, which can't start.
+    fn item_next_starts_from(&self) -> Option<usize> {
+        let (stops, _) = self.playlist_stops();
+        self.item_next_acts_on(&stops).filter(|item| stops.get(*item).is_some_and(|stop| stop.startable()))
+    }
+
     /// The item a page's Next or Previous is for: the one it was aimed at, or, when the page
     /// hadn't yet heard that the show has moved on from that one (`remote/items_up.rs`), the one
     /// on screen now, so a press never throws the show back. `None` with a slide from outside the
     /// playlist on screen by now (a reading, a library's song): a page that knows of it sends a
-    /// bare Next, and at that slide's end the aim would start the item it had left.
-    pub(crate) fn aim_as_seen(&self, item: usize) -> Option<usize> {
-        let Some(seen) = self.remote.page_seen else { return Some(item) };
+    /// bare Next, and at that slide's end the aim would start the item it had left. So it is with a
+    /// picture, video or media playlist that has just come off: it isn't put on again. With nothing
+    /// else on screen the press goes on from it, as the page still said it would: true beside the
+    /// item then (`App::decide_step`'s `left`). Nothing is changed: what is up now is noted as the
+    /// press is carried out ([`Self::note_page_step`]).
+    pub(crate) fn aim_as_seen(&self, item: usize) -> (Option<usize>, bool) {
+        let Some(seen) = self.remote.page_seen else { return (Some(item), false) };
         let now = self.item_up().map(|(at, _)| at);
+        let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+        let left = self
+            .media_item_id(item)
+            .is_some_and(|aimed| media != Some(aimed) && self.remote.media_up.since(seen, aimed));
+        if left && !self.item_is_up(item, &self.playlist_stops().0) {
+            if self.show.live().is_some() {
+                return (now, false);
+            }
+            // Another put on in its place is where the show is now.
+            let up = self.item_last_up().filter(|at| self.item_is_up(*at, &self.playlist_stops().0));
+            return (up.or(Some(item)), up.is_none());
+        }
         let aimed = self.running.as_ref().and_then(|r| r.home_state.services.front().uids().get(item).copied());
         if now == Some(item)
             || (now.is_none() && self.show.live().is_none())
             || !aimed.is_some_and(|aimed| self.remote.items_up.since(seen, aimed))
         {
-            return Some(item);
+            return (Some(item), false);
         }
-        now
+        (now, false)
     }
 
     /// As a page's Next or Previous is carried out: notes the item on screen before it, and says
-    /// in the log when the press goes on from that one, not the one it was aimed at
-    /// ([`Self::aim_as_seen`]).
-    pub(crate) fn note_page_step(&mut self, on_from_now: bool) {
+    /// in the log when the press goes on from that one, not the one it was aimed at, or when the
+    /// one it was aimed at has just come off (`left`; both from [`Self::aim_as_seen`]).
+    pub(crate) fn note_page_step(&mut self, on_from_now: bool, left: bool) {
         if self.remote.page_seen.is_none() {
             return;
         }
         // It may have gone up since the state was last published: no page has seen it then.
         let up = self.item_up().map(|(_, uid)| uid);
         self.remote.items_up.note(self.show_state.version() + 1, up);
+        let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+        self.remote.media_up.note(self.show_state.version() + 1, media);
         if on_from_now {
             crate::applog::event(
                 "remote",
                 "a page pressed Next or Previous before it had what is on screen now: on from that",
+            );
+        }
+        if left {
+            crate::applog::event(
+                "remote",
+                "a page pressed Next or Previous before it had that a picture or video is off: not put on again",
             );
         }
     }
@@ -1073,6 +1128,8 @@ impl crate::App {
         if let Some(version) = engine.publish(parts) {
             let up = self.item_up().map(|(_, uid)| uid);
             self.remote.items_up.note(version, up);
+            let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+            self.remote.media_up.note(version, media);
         }
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);

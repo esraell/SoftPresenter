@@ -76,6 +76,14 @@ pub enum ToApp {
     Room,
 }
 
+impl ToApp {
+    /// A command nobody waits for the answer of any more: the page was told that SoftPresenter
+    /// didn't answer in time ([`server::ANSWER_WITHIN`]), and may have pressed again since.
+    fn given_up(&self) -> bool {
+        matches!(self, ToApp::Command { reply, .. } if reply.is_closed())
+    }
+}
+
 struct ThumbRequest {
     slide: Uuid,
     version: Option<Uuid>,
@@ -308,6 +316,8 @@ pub struct Remote {
     pub(crate) looks: state::Looks,
     /// The items that have been on screen lately, for a page a moment behind ([`items_up`]).
     items_up: items_up::ItemsUp,
+    /// The same of the pictures, videos and media playlists on the Media layer, by their own ids.
+    media_up: items_up::ItemsUp,
     /// While a page's command is carried out: the version of the state that page had when it sent
     /// it, if known ([`server::Caller::seen`]).
     page_seen: Option<u64>,
@@ -334,6 +344,10 @@ pub struct Remote {
     name_problem: Option<String>,
     /// The overlay pages' own listener on this computer, and what is kept of it.
     pub overlays: overlays::Overlays,
+    /// It has been said that what was forgotten couldn't be saved, and that Remote Control being
+    /// off couldn't, and neither has been saved since.
+    forgotten_said: bool,
+    off_said: bool,
 }
 
 /// How many wrong passwords or pairing codes in the hour are said in the notices.
@@ -345,6 +359,24 @@ fn wrong_notice() -> &'static str {
     t(
         "remote.wrong.notice",
         "Wrong Remote Control passwords or pairing codes were tried several times in the last hour. See Settings › Phone remote.",
+    )
+}
+
+/// What is said when devices were forgotten and that couldn't be saved.
+pub(crate) fn forgotten_unsaved(problem: &str) -> String {
+    tf(
+        "remote.forget.not_saved",
+        "Forgotten devices are refused now, but Remote Control couldn't save that. {error}. SoftPresenter tries again in a moment; if it still can't when it closes, they may be let in again the next time it opens.",
+        &[("error", problem.trim_end_matches('.'))],
+    )
+}
+
+/// What is said when Remote Control was switched off and that couldn't be saved.
+fn off_unsaved(problem: &str) -> String {
+    tf(
+        "remote.off.not_saved",
+        "Remote Control is off now, but that couldn't be saved. {error}. SoftPresenter tries again in a moment; if it still can't when it closes, Remote Control may be on again the next time it opens.",
+        &[("error", problem.trim_end_matches('.'))],
     )
 }
 
@@ -392,6 +424,7 @@ impl Remote {
             clock: Clock::new(),
             looks: state::Looks::default(),
             items_up: items_up::ItemsUp::default(),
+            media_up: items_up::ItemsUp::default(),
             page_seen: None,
             cert_news: None,
             cert_checked: None,
@@ -402,6 +435,8 @@ impl Remote {
             lookup: name::Lookup::default(),
             port_problem: None,
             name_problem: None,
+            forgotten_said: false,
+            off_said: false,
         }
     }
 
@@ -579,7 +614,9 @@ impl Remote {
         }
     }
 
-    /// Switches Remote Control on (listening at once) or off (every connection closed).
+    /// Switches Remote Control on (listening at once) or off (every connection closed). An error
+    /// when off couldn't be saved: it is off all the same, and saved later
+    /// ([`Remote::save_narrowed`]).
     pub fn switch(&mut self, on: bool, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
         let store = self
             .store
@@ -587,7 +624,10 @@ impl Remote {
             .ok_or(t("remote.no_folder.settings", "There is no data folder to keep Remote Control's settings in."))?;
         if !on {
             self.off(false);
-            return Ok(());
+            return match store.lock() {
+                Ok(mut store) => store.switched_off().map_err(|problem| off_unsaved(&problem)),
+                Err(_) => Err(t("remote.busy", "Busy.").to_owned()),
+            };
         }
         if self.running.is_some() {
             return Ok(());
@@ -684,7 +724,9 @@ impl Remote {
         self.published_language = None;
         // Announced with the port it listens on and the key it presents, now that it listens.
         self.announce_as_it_runs();
-        self.set_on(true);
+        if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
+            store.switched_on();
+        }
         Ok(())
     }
 
@@ -710,7 +752,6 @@ impl Remote {
             crate::applog::event("remote", "Switched off.");
         }
         self.here_only = false;
-        self.set_on(false);
     }
 
     /// Switches off and on again at once, to listen anew: the responder and its record are kept,
@@ -723,17 +764,12 @@ impl Remote {
             // Off now: the room's code isn't kept for some later switch on, nor its phone's hold.
             self.room_kept = None;
             self.room_last_kept = None;
+            // It stays off, for the next start too.
+            if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
+                let _ = store.switched_off();
+            }
         }
         on
-    }
-
-    fn set_on(&mut self, on: bool) {
-        if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok())
-            && store.saved.on != on
-        {
-            store.saved.on = on;
-            let _ = store.save();
-        }
     }
 
     /// A new port: kept, and listened on at once if Remote Control is on.
@@ -896,26 +932,82 @@ impl Remote {
         self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|store| store.keeps(id))
     }
 
-    /// Forgets a device: it signs in again with the password, and its pages close now.
-    pub fn forget(&mut self, id: &str) -> bool {
-        let gone = self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|mut store| store.forget(id));
+    /// Forgets a device: it signs in again with the password, and its pages close now. An error
+    /// when that couldn't be saved: it is refused all the same, and saved later
+    /// ([`Remote::save_narrowed`]).
+    pub fn forget(&mut self, id: &str) -> Result<bool, String> {
+        let gone = match self.store.as_ref().and_then(|store| store.lock().ok()) {
+            Some(mut store) => store.forget(id),
+            None => Ok(false),
+        };
         if let Some(shared) = self.shared() {
             shared.sign_out(id);
         }
-        if gone {
+        if gone != Ok(false) {
             crate::applog::event("remote", &format!("Forgot the device {id}."));
         }
         gone
     }
 
-    pub fn forget_all(&mut self) {
-        if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
-            store.forget_all();
-        }
+    /// Forgets every device, as [`Remote::forget`] does one.
+    pub fn forget_all(&mut self) -> Result<(), String> {
+        let saved = match self.store.as_ref().and_then(|store| store.lock().ok()) {
+            Some(mut store) => store.forget_all(),
+            None => Ok(()),
+        };
         if let Some(shared) = self.shared() {
             shared.sign_out_all();
         }
         crate::applog::event("remote", "Forgot every device.");
+        saved
+    }
+
+    /// Saves again what was forgotten or switched off and couldn't be saved, when that is due: on
+    /// a thread of its own, as the disk may be slow. What to tell the operator, once each (what
+    /// couldn't be saved, or that it is saved now), and when to look again.
+    fn save_narrowed(&mut self) -> (Option<Result<(), String>>, Option<Instant>) {
+        use std::sync::TryLockError;
+        let Some(store) = self.store.clone() else { return (None, None) };
+        let now = Instant::now();
+        let soon = now + std::time::Duration::from_secs(1);
+        let mut held = match store.try_lock() {
+            Ok(held) => held,
+            // Being written, perhaps: never waited for here.
+            Err(TryLockError::WouldBlock) => return (None, Some(soon)),
+            Err(TryLockError::Poisoned(_)) => return (None, None),
+        };
+        let forgotten = held.unsaved_forgotten().map(forgotten_unsaved);
+        let off = held.unsaved_off().map(off_unsaved);
+        let waiting = forgotten.is_some() || off.is_some();
+        let saved = !waiting && (self.forgotten_said || self.off_said);
+        self.forgotten_said &= forgotten.is_some();
+        self.off_said &= off.is_some();
+        // One at a time: the other is said the next time round.
+        let news = if let Some(said) = forgotten.filter(|_| !self.forgotten_said) {
+            self.forgotten_said = true;
+            Some(Err(said))
+        } else if let Some(said) = off.filter(|_| !self.off_said) {
+            self.off_said = true;
+            Some(Err(said))
+        } else {
+            saved.then_some(Ok(()))
+        };
+        if held.save_again_due(now) {
+            let store = store.clone();
+            let _ = std::thread::Builder::new().name("remote-saving".to_owned()).spawn(move || {
+                if let Ok(mut store) = store.lock() {
+                    store.save_again();
+                }
+            });
+        }
+        (news, waiting.then_some(soon))
+    }
+
+    /// As the app quits: a last try to save what was forgotten or switched off.
+    pub fn save_at_quit(&mut self) {
+        if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
+            store.save_again();
+        }
     }
 
     /// Forgets the devices not seen for half a year, and closes their pages.
@@ -2061,6 +2153,10 @@ impl crate::App {
 
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
+        if asked.given_up() {
+            crate::applog::event("remote", "a page's command waited too long for the app: not carried out");
+            return;
+        }
         match asked {
             ToApp::Command { caller, mut args, expect, if_rev, ask, dry_run, reply } => {
                 let now = Instant::now();
@@ -2234,12 +2330,10 @@ impl crate::App {
                     Ok(None)
                 }
                 Request::Forget(id) => {
-                    self.remote.forget(&id);
-                    Ok(None)
+                    self.remote.forget(&id).map(|_| None).map_err(|problem| forgotten_unsaved(&problem))
                 }
                 Request::ForgetAll => {
-                    self.remote.forget_all();
-                    Ok(None)
+                    self.remote.forget_all().map(|()| None).map_err(|problem| forgotten_unsaved(&problem))
                 }
                 Request::Disconnect(page) => {
                     self.remote.disconnect(page);
@@ -2272,6 +2366,23 @@ impl crate::App {
                 Ok(said) => (said, false),
                 Err(problem) => (problem, true),
             });
+            running.home_window.request_redraw();
+        }
+        // Devices forgotten (here, by `sp`, or by signing out on a page), or Remote Control
+        // switched off, that couldn't be saved:
+        // said once in the notices, which a remote page can't clear, and again once they are.
+        let (news, forgotten_at) = self.remote.save_narrowed();
+        if let Some(news) = news
+            && let Some(running) = self.running.as_mut()
+        {
+            match news {
+                Err(problem) => running.home_state.notices.secure(crate::notices::Kind::Trouble, problem),
+                Ok(()) => running.home_state.notices.info(tf(
+                    "notices.save.saved_now",
+                    "{name} is saved now.",
+                    &[("name", t("remote.title", "Remote Control"))],
+                )),
+            }
             running.home_window.request_redraw();
         }
         // The pane shows the settings, devices and pages as they are now, while it is open; the
@@ -2362,7 +2473,7 @@ impl crate::App {
         // The outputs saved start with the app: fed once they run.
         self.sync_outputs_feed();
         let state_at = self.tick_remote_state(false);
-        [state_at, view_at].into_iter().flatten().min()
+        [state_at, view_at, forgotten_at].into_iter().flatten().min()
     }
 }
 
@@ -2471,6 +2582,29 @@ mod tests {
         );
         assert!(answer.blocking_recv().expect("an answer").ok, "passed on as it came");
         assert_eq!(reached.lock().unwrap().len(), 4);
+    }
+
+    /// The page was told "did not answer in time" and may have pressed again: carried out after
+    /// that, one press would move the show twice.
+    #[test]
+    fn a_command_whose_page_was_told_it_was_not_answered_is_given_up() {
+        let caller = server::Caller {
+            client: 1,
+            device: "device".into(),
+            name: "A phone".into(),
+            ip: IpAddr::from([127, 0, 0, 1]),
+            role: Role::Control,
+            via: policy::Via::Password,
+            seen: None,
+        };
+        let (send, asked) = std::sync::mpsc::channel();
+        let bridge = Bridge::new(move |to_app| send.send(to_app).is_ok());
+        let press = || server::Backend::command(&bridge, caller.clone(), vec!["next".into()], None, None, None, false);
+        let answer = press();
+        assert!(!asked.recv().expect("asked").given_up(), "its page still waits");
+        drop(answer);
+        drop(press());
+        assert!(asked.recv().expect("asked").given_up(), "nobody waits for it");
     }
 
     #[test]
@@ -3492,8 +3626,8 @@ mod tests {
         let listed: Vec<(String, Role)> = trial.remote.devices().into_iter().map(|d| (d.id, d.role)).collect();
         assert_eq!(listed, [(page.clone(), Role::Control), (deck.clone(), Role::Buttons)]);
         // Forget, by id, reaches a paired device, in the store and the file.
-        assert!(trial.remote.forget(&deck));
-        assert!(!trial.remote.forget(&deck), "forgotten already");
+        assert_eq!(trial.remote.forget(&deck), Ok(true));
+        assert_eq!(trial.remote.forget(&deck), Ok(false), "forgotten already");
         assert!(!trial.store().remembers(&deck));
         assert_eq!(auth::Store::open(&trial.folder).saved.paired, []);
         assert_eq!(trial.remote.devices().len(), 1);
@@ -3501,10 +3635,74 @@ mod tests {
         trial.paired("Stream Deck plugin on Windows", Role::Control);
         trial.on();
         assert_eq!(trial.remote.devices().len(), 2);
-        trial.remote.forget_all();
+        trial.remote.forget_all().expect("saved");
         assert_eq!(trial.remote.devices(), []);
         let again = auth::Store::open(&trial.folder).saved;
         assert!(again.devices.is_empty() && again.paired.is_empty());
+    }
+
+    /// Forgotten while the settings can't be written: said once however often it is looked at,
+    /// saved again by itself once they can be, and that said once too.
+    #[test]
+    fn a_device_forgotten_that_couldnt_be_saved_is_said_once_and_saved_later() {
+        let mut trial = Trial::new("forget-unsaved");
+        let deck = trial.paired("Companion on studio-pc", Role::Buttons);
+        assert_eq!(trial.remote.save_narrowed().0, None);
+        let in_the_way = trial.folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        assert!(trial.remote.forget(&deck).is_err());
+        assert_eq!(trial.remote.devices(), []);
+        let (said, again) = with_language(Language::English, || trial.remote.save_narrowed());
+        let said = said.expect("said").expect_err("it couldn't be saved");
+        assert!(said.starts_with("Forgotten devices are refused now, but"), "{said}");
+        assert!(again.is_some(), "looked at again");
+        assert_eq!(trial.remote.save_narrowed().0, None, "said once");
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        let since = Instant::now();
+        let news = loop {
+            if let (Some(news), _) = trial.remote.save_narrowed() {
+                break news;
+            }
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "never saved again");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(news, Ok(()));
+        assert_eq!(auth::Store::open(&trial.folder).saved.paired, []);
+        assert_eq!(trial.remote.save_narrowed(), (None, None));
+    }
+
+    /// Switched off while the settings can't be written: off at once, an error, said once beside
+    /// what is said of a device forgotten, and off in the file once it can be written. A new port,
+    /// which switches it off and on, says nothing of the kind.
+    #[test]
+    fn switched_off_that_couldnt_be_saved_is_said_once_and_saved_later() {
+        let mut trial = Trial::new("off-unsaved");
+        let deck = trial.paired("Companion on studio-pc", Role::Buttons);
+        trial.on();
+        let in_the_way = trial.folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        trial.remote.off_and_on(unreachable_bridge).expect("on again");
+        assert_eq!(trial.remote.save_narrowed(), (None, None), "on, as the file has it");
+        let off = with_language(Language::English, || trial.remote.switch(false, unreachable_bridge));
+        let off = off.expect_err("it couldn't be saved");
+        assert!(off.starts_with("Remote Control is off now, but that couldn't be saved."), "{off}");
+        assert!(!trial.remote.is_on() && !trial.remote.wanted_on());
+        assert!(auth::Store::open(&trial.folder).saved.on, "the file still has it on");
+        let said = |trial: &mut Trial| with_language(Language::English, || trial.remote.save_narrowed().0);
+        assert_eq!(said(&mut trial), Some(Err(off)));
+        assert_eq!(said(&mut trial), None, "said once");
+        assert!(trial.remote.forget(&deck).is_err());
+        let forgotten = said(&mut trial).expect("said too").expect_err("it couldn't be saved");
+        assert!(forgotten.starts_with("Forgotten devices are refused now, but"), "{forgotten}");
+        assert_eq!(said(&mut trial), None, "said once");
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        let since = Instant::now();
+        while said(&mut trial) != Some(Ok(())) {
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "never saved again");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let kept = auth::Store::open(&trial.folder).saved;
+        assert!(!kept.on && kept.paired.is_empty());
     }
 
     #[test]

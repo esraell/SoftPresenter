@@ -157,7 +157,7 @@
   "settings.cli.sp": "El comando sp",
   "settings.song_files.title": "Archivos de canciones",
   "settings.song_files.changed": "Cuando una canción se cambió en otro sitio",
-  "settings.song_files.changed.about": "Una barra ofrece Recargar o Mantener la mía; nada se cambia sin preguntar",
+  "settings.song_files.changed.about": "Aparece sola; si está en uso, espera a Recargar o Mantener la mía",
   "settings.about.whats_new.label": "Novedades",
   "settings.about.whats_new.about": "Los cambios de esta versión",
   "settings.about.help": "Ayuda",

@@ -2233,7 +2233,7 @@ function renderRight() {
      any slide is up", "the live text i think is unessisary"). A picture has no number. */
   const ro = !state.ndiMedia || s || !m || (state.ann && annName()) ? null
     : mp ? { big: html`${two(state.mediaPl.n + 1)}<small>/${two(mp.items.length)}</small>`, l2: `Media playlist${vm ? '' : ' · changes by itself'}` }
-    : vm ? { big: html`<span id="roBig">${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>`, l2: `${mmss(vidEndAt(vm) - (vm.in || 0))} long · ${({ stop: 'then stops', clear: 'then clears', loop: 'loops', next: 'then the next item' })[vidEnd(vm, v)]}` }
+    : vm ? { big: html`<span id="roBig">${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>`, l2: `${mmss(vidEndAt(vm) - (vm.in || 0))} long · ${({ stop: 'then stops', clear: 'then clears', loop: 'loops', next: v.goesOn === false ? 'then clears' : 'then the next item' })[vidEnd(vm, v)]}` }
     : ri ? { big: ri.x.live ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || 'Nothing is coming in' }
     : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
   put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
@@ -6304,6 +6304,30 @@ const REMOTE_WORDS = {
    "Type the Room’s Code": "Gib den Code des Raums ein",
    "Sign In with the Password": "Mit dem Passwort anmelden",
    "Try Again": "Erneut versuchen",
+   "Another phone is running this room now": "Ein anderes Handy steuert diesen Raum gerade",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Als es beigetreten ist, wurde dieses Handy abgemeldet. Um den Raum wieder zu steuern, bitte die andere Person zuerst, ihn zu verlassen: Der Code des Raums erscheint wieder auf dem Bildschirm, sobald niemand ihn steuert.",
+   "This phone was signed out of the room": "Dieses Handy wurde vom Raum abgemeldet",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Der Administrator hat den Raum freigegeben. Der Code steht wieder auf dem Bildschirm des Raums.",
+   "The room was let go": "Der Raum wurde freigegeben",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Dieses Handy war mehr als 10 Minuten weg, also konnte ein anderes Handy mit dem Code des Raums beitreten.",
+   "You left the room": "Du hast den Raum verlassen",
+   "To come back, use the code on the room’s screen.": "Um zurückzukommen, nutze den Code auf dem Bildschirm des Raums.",
+   "This phone isn’t running the room any more": "Dieses Handy steuert den Raum nicht mehr",
+   "To run it again, use the code on the room’s screen.": "Um ihn wieder zu steuern, nutze den Code auf dem Bildschirm des Raums.",
+   "The main desk has this room": "Der Hauptcomputer steuert diesen Raum",
+   "You can watch. The keys come back when the desk lets go.": "Du kannst zusehen. Die Tasten kommen zurück, wenn der Hauptcomputer den Raum freigibt.",
+   "Room": "Raum",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Dieses Gerät steuert die Bildschirme dieses Raums. Für Einstellungen und zum Löschen von Gespeichertem auf dem Raumgerät braucht man das Passwort.",
+   "Leave This Room": "Diesen Raum verlassen",
+   "This device stops running the room, and the room’s code comes back on its screen": "Dieses Gerät steuert den Raum nicht mehr, und der Code des Raums erscheint wieder auf dem Bildschirm",
+   "For the room’s admin: everything, with settings": "Für den Administrator des Raums: alles, mit den Einstellungen",
+   "Something is on the screen": "Etwas ist auf dem Bildschirm",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Niemand kann diesem Raum beitreten, solange etwas zu sehen ist. Wenn du jetzt gehst, bleibt der Bildschirm, wie er ist, bis ein Administrator alles ausblendet.",
+   "Clear All and Leave": "Alles ausblenden und verlassen",
+   "This phone couldn’t leave the room. Try again.": "Dieses Handy konnte den Raum nicht verlassen. Versuch es noch einmal.",
+   "SoftPresenter said no.": "SoftPresenter hat abgelehnt.",
+   "Back to Settings": "Zurück zu Einstellungen",
+   "Canva Sync": "Canva Sync",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -7093,6 +7117,30 @@ const REMOTE_WORDS = {
    "Type the Room’s Code": "Escribe el código de la sala",
    "Sign In with the Password": "Iniciar sesión con la contraseña",
    "Try Again": "Reintentar",
+   "Another phone is running this room now": "Otro móvil está llevando esta sala ahora",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Al unirse el otro, se cerró la sesión de este móvil. Para volver a llevar la sala, pide primero a esa persona que salga: el código de la sala vuelve a la pantalla cuando nadie la lleva.",
+   "This phone was signed out of the room": "Se cerró la sesión de este móvil en la sala",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "El administrador de la sala la dejó libre. Su código está otra vez en la pantalla de la sala.",
+   "The room was let go": "La sala quedó libre",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Este móvil estuvo ausente más de 10 minutos, así que otro móvil podía unirse con el código de la sala.",
+   "You left the room": "Has salido de la sala",
+   "To come back, use the code on the room’s screen.": "Para volver, usa el código de la pantalla de la sala.",
+   "This phone isn’t running the room any more": "Este móvil ya no lleva la sala",
+   "To run it again, use the code on the room’s screen.": "Para volver a llevarla, usa el código de la pantalla de la sala.",
+   "The main desk has this room": "El ordenador principal lleva esta sala",
+   "You can watch. The keys come back when the desk lets go.": "Puedes mirar. Los botones vuelven cuando el ordenador principal la deje libre.",
+   "Room": "Sala",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Este dispositivo lleva las pantallas de esta sala. Para los ajustes y para borrar lo guardado en el equipo de la sala hace falta la contraseña.",
+   "Leave This Room": "Salir de esta sala",
+   "This device stops running the room, and the room’s code comes back on its screen": "Este dispositivo deja de llevar la sala y su código vuelve a la pantalla",
+   "For the room’s admin: everything, with settings": "Para el administrador de la sala: todo, con los ajustes",
+   "Something is on the screen": "Hay algo en la pantalla",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Nadie puede unirse a esta sala mientras se muestre algo. Si sales ahora, la pantalla se queda como está hasta que un administrador la borre.",
+   "Clear All and Leave": "Borrar todo y salir",
+   "This phone couldn’t leave the room. Try again.": "Este móvil no pudo salir de la sala. Inténtalo de nuevo.",
+   "SoftPresenter said no.": "SoftPresenter no lo aceptó.",
+   "Back to Settings": "Volver a Ajustes",
+   "Canva Sync": "Canva Sync",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7882,6 +7930,30 @@ const REMOTE_WORDS = {
    "Type the Room’s Code": "Введите код зала",
    "Sign In with the Password": "Войти с паролем",
    "Try Again": "Повторить",
+   "Another phone is running this room now": "Сейчас этим залом управляет другой телефон",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Когда он подключился, этот телефон был отключён. Чтобы снова управлять залом, сначала попросите того человека выйти: код зала вернётся на экран, когда залом никто не управляет.",
+   "This phone was signed out of the room": "Этот телефон отключён от зала",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Администратор освободил зал. Код снова на экране зала.",
+   "The room was let go": "Зал освобождён",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Этого телефона не было на связи больше 10 минут, поэтому другой телефон мог подключиться по коду зала.",
+   "You left the room": "Вы вышли из зала",
+   "To come back, use the code on the room’s screen.": "Чтобы вернуться, используйте код на экране зала.",
+   "This phone isn’t running the room any more": "Этот телефон больше не управляет залом",
+   "To run it again, use the code on the room’s screen.": "Чтобы снова управлять им, используйте код на экране зала.",
+   "The main desk has this room": "Этим залом управляет главный компьютер",
+   "You can watch. The keys come back when the desk lets go.": "Вы можете смотреть. Кнопки вернутся, когда главный компьютер освободит зал.",
+   "Room": "Зал",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Это устройство управляет экранами этого зала. Для настроек и удаления того, что хранится на устройстве зала, нужен пароль.",
+   "Leave This Room": "Выйти из этого зала",
+   "This device stops running the room, and the room’s code comes back on its screen": "Это устройство перестанет управлять залом, и код зала вернётся на экран",
+   "For the room’s admin: everything, with settings": "Для администратора зала: всё, включая настройки",
+   "Something is on the screen": "На экране что-то показывается",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Никто не может подключиться к этому залу, пока на экране что-то есть. Если выйти сейчас, экран останется как есть, пока администратор его не очистит.",
+   "Clear All and Leave": "Очистить всё и выйти",
+   "This phone couldn’t leave the room. Try again.": "Телефону не удалось выйти из зала. Попробуйте ещё раз.",
+   "SoftPresenter said no.": "SoftPresenter отклонил это.",
+   "Back to Settings": "Назад к настройкам",
+   "Canva Sync": "Canva Sync",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -8671,6 +8743,30 @@ const REMOTE_WORDS = {
    "Type the Room’s Code": "Введіть код зали",
    "Sign In with the Password": "Увійти з паролем",
    "Try Again": "Повторити",
+   "Another phone is running this room now": "Зараз цією залою керує інший телефон",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Коли він приєднався, цей телефон було відключено. Щоб знову керувати залою, спершу попросіть ту людину вийти: код зали повернеться на екран, коли залою ніхто не керує.",
+   "This phone was signed out of the room": "Цей телефон відключено від зали",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Адміністратор звільнив залу. Код знову на екрані зали.",
+   "The room was let go": "Залу звільнено",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Цього телефона не було на звʼязку понад 10 хвилин, тому інший телефон міг приєднатися за кодом зали.",
+   "You left the room": "Ви вийшли із зали",
+   "To come back, use the code on the room’s screen.": "Щоб повернутися, скористайтеся кодом на екрані зали.",
+   "This phone isn’t running the room any more": "Цей телефон більше не керує залою",
+   "To run it again, use the code on the room’s screen.": "Щоб знову керувати нею, скористайтеся кодом на екрані зали.",
+   "The main desk has this room": "Цією залою керує головний компʼютер",
+   "You can watch. The keys come back when the desk lets go.": "Ви можете дивитися. Кнопки повернуться, коли головний компʼютер звільнить залу.",
+   "Room": "Зала",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Цей пристрій керує екранами цієї зали. Для налаштувань і видалення того, що зберігається на пристрої зали, потрібен пароль.",
+   "Leave This Room": "Вийти з цієї зали",
+   "This device stops running the room, and the room’s code comes back on its screen": "Цей пристрій перестане керувати залою, і код зали повернеться на екран",
+   "For the room’s admin: everything, with settings": "Для адміністратора зали: усе, разом із налаштуваннями",
+   "Something is on the screen": "На екрані щось показується",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Ніхто не може приєднатися до цієї зали, поки на екрані щось є. Якщо вийти зараз, екран залишиться як є, доки адміністратор його не очистить.",
+   "Clear All and Leave": "Очистити все й вийти",
+   "This phone couldn’t leave the room. Try again.": "Телефону не вдалося вийти із зали. Спробуйте ще раз.",
+   "SoftPresenter said no.": "SoftPresenter відхилив це.",
+   "Back to Settings": "Назад до налаштувань",
+   "Canva Sync": "Canva Sync",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8999,9 +9095,18 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 // doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
-const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), retry: 500,
+const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
+// A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
+// takes something off the screens (takesOff). It is longer than
+// the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
+// is never carried out later by an app that knows `sent`. LATE is that time here, for a press that waited in this page (see step).
+// A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
+const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
+const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
 const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
+// Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
+const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
@@ -9020,45 +9125,60 @@ function remoteStart(mode = REMOTE_MODE) {
   remoteSliders();
   REMOTE.mode = mode; REMOTE.on = true; REMOTE.status = 'connecting';
   emptyDoc(); render(); remoteConnect();      // only reads are sent until someone presses something
-  clearInterval(REMOTE.watch); REMOTE.watch = setInterval(() => {      // no beat for 30 seconds: the connection is dead, though nobody said so
-    if (REMOTE.socket && REMOTE.status === 'on' && Date.now() - REMOTE.lastBeat > 30000) REMOTE.socket.close();
-  }, 5000);
+  clearInterval(REMOTE.watch); REMOTE.watch = setInterval(remoteWatch, 5000);
+}
+// No beat for 30 seconds: the connection is dead, though nobody said so. The page lets go of it at once: on a silent network the
+// browser says it is closed a minute later, or only when the network is back, and the page said "Connected" until then. Nor is
+// a connection waited for that never opens (the network was silent when it was asked for).
+function remoteWatch() {
+  const ws = REMOTE.socket, now = Date.now(); if (!ws) return;
+  if (now - (REMOTE.status === 'on' ? REMOTE.lastBeat : REMOTE.since) <= (ws.readyState === 0 ? OPEN_WITHIN : SILENT_FOR)) return;
+  ws.letGo = true; remoteGone(ws, 0); ws.close();
 }
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
-  REMOTE.socket = ws; ws.binaryType = 'blob'; let opened = false;
+  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0;
+  REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
-    opened = true; REMOTE.retry = 500; REMOTE.lastBeat = Date.now();
-    const hello = { type: 'hello', preview: true };
+    if (REMOTE.socket !== ws) return ws.close();
+    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
+    const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
   });
   ws.addEventListener('message', e => {
+    if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
     remoteTake(m);
   });
   ws.addEventListener('close', e => {
-    if (REMOTE.socket !== ws) return;
-    for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected.' });
-    REMOTE.waiting.clear(); REMOTE.socket = null; REMOTE.left = remoteItemUp();
-    if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
-    // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
-    if (e.code === 4409 || e.code === 4410) return remoteRoomOut(e.code === 4409 ? 'taken' : 'released');
-    if (e.code === 4401) {      // signed out: the device was forgotten, or the password changed
-      if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
-      REMOTE.status = 'off'; return location.replace('/login'); }
-    if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
-    REMOTE.status = 'lost'; renderTop();
-    if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-    const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
-      REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
-    // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
-    // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
-    // elsewhere, one it knows is given the page. Not reached at all, or known: try again as usual.
-    if (!opened && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
-    again();
+    // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
+    // maybe once it has connected again. It counts all the same, or Disconnect would last until the Wi-Fi is back.
+    if (ws.letGo && REMOTE.socket !== ws && [4000, 4401, 4409, 4410].includes(e.code)) { const since = REMOTE.socket; REMOTE.socket = ws; if (since) since.close(); }
+    remoteGone(ws, e.code);
   });
+}
+function remoteGone(ws, code) {
+  if (REMOTE.socket !== ws) return;
+  for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
+  REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
+  if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
+  // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
+  if (code === 4409 || code === 4410) return remoteRoomOut(code === 4409 ? 'taken' : 'released');
+  if (code === 4401) {      // signed out: the device was forgotten, or the password changed
+    if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
+    REMOTE.status = 'off'; return location.replace('/login'); }
+  if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
+  REMOTE.status = 'lost'; renderTop();
+  if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
+  const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+    REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
+  // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
+  // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
+  // elsewhere, one it knows is given the page. Not reached at all (let go of as nothing was heard, too), or known: try again as usual.
+  if (!ws.opened && !ws.letGo && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
+  again();
 }
 /* ───────── the room phone ───────── */
 // How long the app keeps the room for a phone that went (the app's ROOM_HELD_FOR): back within it, a phone is let in again.
@@ -9097,13 +9217,20 @@ function remoteOnAudience() {
   return !!L.live || !!(REMOTE.parts.media || {}).showing || (Array.isArray(L.props) && L.props.length > 0) || !!L.message || !!L.announcements;
 }
 function remoteTake(m) {
-  if (typeof m.now === 'number') REMOTE.offset = m.now - Date.now();
+  if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
   if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
-  else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (done) done(m.reply || { ok: false }); }
+  else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
+}
+// How far the app's clock is ahead of this page's, for the time a press is sent with. A message held up on its way makes the app's clock
+// look behind, and a good press late, so of all that came on this connection the one that says the most counts: the least held up. (The
+// two clocks needn't agree.) When the app's clock goes back, it was set back, and what was known no longer counts.
+function remoteClock(now) {
+  const ahead = now - Date.now();
+  REMOTE.clock = REMOTE.clock === null || now < REMOTE.heard ? ahead : Math.max(REMOTE.clock, ahead); REMOTE.heard = now;
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
@@ -9128,15 +9255,19 @@ function remotePicture(blob) {
 // outside SoftPresenter) shows each warning's words there, as a refusal's.
 const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
-function remoteSend(args, quiet) {
+// A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
+function remoteSend(args, quiet, at = Date.now()) {
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
-    if (REMOTE.waiting.size >= 4) return resolve({ ok: false, text: 'Waiting for SoftPresenter to answer. Try again in a moment.', busy: true });      // the server lets four wait
+    const off = takesOff(args);
+    if (!quiet && !off && REMOTE.overdue.size) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // what is pressed now would only wait behind it
+    if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String) }));
+    if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
   }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
@@ -9144,7 +9275,7 @@ function remoteSend(args, quiet) {
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
@@ -9245,8 +9376,13 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // then does what the computer's Next does, which may start the playlist's open item again (a verse stays at its end only
 // while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
+// With the screen clear, it follows the item last on screen if that has changed since this page last knew: the show went on and
+// was cleared while the page was away, and Next aimed at the item it had left would start that one again. An opened picture,
+// video or media playlist that is up is that item too: Next goes on from it, in words cleared over it first, as the computer's
+// does. Once one is open here it stays so while it is up (not one on the Announcements layer: Next only puts that on again).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
-// 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
+// 'connected' (a snapshot): with nothing on screen and nothing open, the item Next at the computer acts on opens (one lined up
+// there, say), without one the item the show was last on, or before anything has been shown the first song. With something else on screen nothing
 // does: a page opened in mid-service must not start the service's first song after a Clear.
 // 'switched' (another playlist put in front): with nothing open, the first song opens. While something else is still on screen
 // Next goes on in that (REMOTE.away); once it is cleared, Next starts the first song. A plain `next` there would go on in the last
@@ -9254,11 +9390,17 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
-  const up = i => !!i && (i === live || (i.kind === 'media' && ((!!M.showing && i.media === M.showing.id) || (!!M.announcements && i.media === M.announcements.item))) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
+  const goesOn = i => !!i && (i === live || (i.kind === 'media' && !!M.showing && i.media === M.showing.id) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));      // up, and Next goes on from it
+  const up = i => goesOn(i) || (!!i && i.kind === 'media' && !!M.announcements && i.media === M.announcements.item);
   if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
+  const last = Number.isInteger(L.last_item) ? items.find(i => i.num === L.last_item) : null, moved = !!last && REMOTE.last !== undefined && last.id !== REMOTE.last;
+  const acts = Number.isInteger(L.next_item) ? items.find(i => i.num === L.next_item) : null;      // what Next at the computer acts on
+  REMOTE.last = last ? last.id : REMOTE.last || null;
   if (live && !REMOTE.lined) state.openItem = live.id;
+  else if (!on && moved && !REMOTE.lined && why !== 'switched' && !goesOn(at(state.openItem))) state.openItem = last.id;
+  else if (!state.openItem && why === 'connected' && !on && (acts || last)) state.openItem = (acts || last).id;
   else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
@@ -9329,7 +9471,7 @@ function remoteTimes() {
     let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
     if (v.started_at && v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);      // only a running video goes round: paused at its end point, it is at its end point
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
-      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
+      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action, goesOn: v.goes_on });
     // The design draws the points on the media item itself: the groove's hatching (in, out) and the handle's “Then …” (end)
     const on = state.mediaOn && mediaById(state.mediaOn);
     if (on && on.video) { if (length != null) on.length = length; on.in = trimmed ? startsAt : 0; on.out = trimmed && endsAt != null && length != null && endsAt < length - 0.001 ? endsAt : 0; on.end = ['stop', 'clear', 'loop', 'next'].includes(v.end_action) ? v.end_action : null; }
@@ -9454,18 +9596,18 @@ remoteWrap('go', (orig, key, q, s) => {
   if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
-remoteWrap('step', (orig, dir) => {
+remoteWrap('step', (orig, dir, at = Date.now()) => {
   if (cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
   // past a slide tapped since, or put words up after a Clear.
-  if (REMOTE.stepping) { REMOTE.stepAgain = dir; return; }
+  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; return; }
   REMOTE.lastStep = Date.now();
   const aim = REMOTE.away ? null : aimOf(state.openItem), up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (again) { REMOTE.lastStep = 0; step(again); } };
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (!again) return; if (Date.now() - REMOTE.stepAgainAt > LATE) return refuse(NO_ANSWER_SAID); REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); };      // one that waited too long is too late here as well
   REMOTE.stepping = done;
-  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]).then(r => {
+  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => {
     if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
     REMOTE.stepped = () => { if (remoteUp() !== up) done(); }; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply): one that moves what is on screen, not any change of the live part; if none does, nothing it did shows
 });
@@ -9545,16 +9687,16 @@ remoteWrap('renderTop', orig => {
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
   // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
   // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
-  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped'; let band = $('rmAway');
+  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
   if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
   document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
-  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : 'Not connected to SoftPresenter. Trying again…';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? NO_ANSWER_SAID : 'Not connected to SoftPresenter. Trying again…';
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';
   c.title = REMOTE.status === 'on' ? `Running SoftPresenter${REMOTE.you ? ` as ${REMOTE.you.device}` : ''}` : REMOTE.status === 'stopped' ? 'Disconnected at the computer: click to connect again' : 'Waiting for SoftPresenter';
 });
-A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
+A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.page = null; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
 M.link = () => REMOTE.on ? [
   { head: REMOTE.you ? REMOTE.you.device : 'This device' },
   REMOTE.status === 'stopped' ? { t: 'Connect Again', f: () => A.remoteAgain() } : null,
@@ -9929,7 +10071,7 @@ function phRemoteDraw() {
 // PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
 // while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
 // ?phonelive=tabs is the six layer keys over the tabs, as before.
-const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announce'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
+const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announcements'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
 // On the remote page the parts the app does not send yet are not listed (they would open on words that send you to the computer).
 const PH_APP_LATER = ['Stage', 'VoxLive'];
 // A part with nothing in it says so on the phone, where its page would otherwise be blank.
@@ -9945,9 +10087,10 @@ function phLiveDraw() {
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
-  // and what opens is a list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; a tap
+  // clears it; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
+  // list of rows with an arrow
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span><span class="ph-act">Clear</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`

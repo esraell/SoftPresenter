@@ -51,6 +51,8 @@ enum Change {
         /// A page aimed it at an item the show has left since the state it had
         /// (`App::aim_as_seen`): it goes on from the one on screen now.
         on_from_now: bool,
+        /// The item it was aimed at has just come off, unseen by the page: it isn't put on again.
+        left: bool,
     },
     /// First, or Last.
     Edge {
@@ -410,11 +412,11 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
                 return Err(refuse(format!("{word} [--aim ITEM [--rev REV]]")));
             }
             let aimed = aim.map(|aim| app.aimed_item(&aim)).transpose().map_err(refuse)?;
-            let aim = aimed.and_then(|item| app.aim_as_seen(item));
-            let decided = app.decide_step(forward, aim);
+            let (aim, left) = aimed.map_or((None, false), |item| app.aim_as_seen(item));
+            let decided = app.decide_step(forward, aim, left);
             let (does, after) = foreseen_step(app, decided.as_ref());
             let against = Against::position(&app.show, state(app));
-            Planned { change: Change::Step { forward, aim, decided, on_from_now: aim != aimed }, against, does, after }
+            Planned { change: Change::Step { forward, aim, decided, on_from_now: aim != aimed, left }, against, does, after }
         }
         "first" | "last" => {
             let last = id == "last";
@@ -719,8 +721,8 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         return Err(refused);
     }
     Ok(match planned.change {
-        Change::Step { forward, aim, decided, on_from_now } => {
-            app.note_page_step(on_from_now);
+        Change::Step { forward, aim, decided, on_from_now, left } => {
+            app.note_page_step(on_from_now, left);
             let said = match decided {
                 Some(decided) => app
                     .carry_out_step(decided, aim)

@@ -1,4 +1,5 @@
 pub mod credentials;
+pub mod ended;
 pub mod look;
 pub mod network;
 mod recycle;
@@ -9,7 +10,7 @@ pub use recycle::to_recycle_bin;
 pub use sign::{ComesUpAtOnce, Sign};
 
 mod stats;
-pub use stats::{process_start, process_stats};
+pub use stats::{LEFT_OUT_OF_STATS, process_start, process_stats};
 
 pub mod trust;
 

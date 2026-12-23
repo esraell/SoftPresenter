@@ -86,6 +86,10 @@ pub use collection::{Collection, CollectionOptions, Query, QueryFamily, QueryFon
 pub use fallback::FallbackKey;
 pub use family::{FamilyId, FamilyInfo};
 pub use font::{AxisInfo, FontInfo, FontInfoOverride};
+// SoftPresenter: added, for its tests.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub use font::info_data;
 pub use impl_fontconfig::FromFontconfig;
 pub use parlance::{FontStyle, FontWeight, FontWidth, GenericFamily, Language, Script, Synthesis};
 pub use source::{SourceId, SourceInfo, SourceKind};

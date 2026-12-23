@@ -543,17 +543,28 @@ fn duplicates(files: &[SongFile]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The id a copy of a song gets, from the song's and the name of the copy's file: two computers with
+/// one synced library give a copy the same, so neither changes what the other wrote.
+pub(crate) fn copys_id(song: Uuid, copy: &Path) -> Uuid {
+    let sum = Sha256::new().chain_update(song.as_bytes()).chain_update(file_name(copy)).finalize();
+    let mut id = [0; 16];
+    id.copy_from_slice(&sum[..16]);
+    // Marked as an id made in a way of the program's own (version 8).
+    id[6] = (id[6] & 0x0f) | 0x80;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(id)
+}
+
 fn settle_song_ids(files: &mut [SongFile], copies: Vec<(usize, usize)>, keeper: &mut Keeper, done: &mut Done) -> Songs {
     if !copies.is_empty() {
         let mut ids: HashSet<Uuid> = files.iter().filter_map(|file| file.song.as_ref()?.identity().ok()).collect();
         for (copy, kept) in copies {
             let Some(mut value) = files[copy].value.clone() else { continue };
-            let fresh = loop {
-                let id = Uuid::new_v4();
-                if ids.insert(id) {
-                    break id;
-                }
-            };
+            let song = files[kept].song.as_ref().and_then(|song| song.identity().ok());
+            let mut fresh = song.map_or_else(Uuid::new_v4, |song| copys_id(song, &files[copy].path));
+            while !ids.insert(fresh) {
+                fresh = Uuid::new_v4();
+            }
             value["id"] = Value::String(fresh.to_string());
             if files[copy].rewrite(value, keeper, done) {
                 done.push(format!(
@@ -677,6 +688,31 @@ mod tests {
 
     const RIVER: &str = "11111111-1111-4111-8111-111111111111";
     const HILLS: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn a_copy_gets_the_same_id_on_every_computer() {
+        let song = Uuid::from_u128(0x1234);
+        let id = |song: Uuid, file: &str| copys_id(song, Path::new(file));
+        let here = id(song, "/Users/one/Songs/River (conflicted copy).sppres");
+        assert_eq!(here, id(song, "/Volumes/two/Songs/River (conflicted copy).sppres"));
+        assert_ne!(here, id(song, "/Users/one/Songs/River (conflicted copy 2).sppres"));
+        assert_ne!(here, id(Uuid::from_u128(0x1235), "/Users/one/Songs/River (conflicted copy).sppres"));
+        assert_ne!(here, song);
+        assert_eq!(here.get_version_num(), 8);
+    }
+
+    /// A copy found at the start, made while the app was closed, gets the id it gets while it runs.
+    #[test]
+    fn a_copy_found_at_the_start_gets_the_id_every_computer_gives_it() {
+        let folder = temp("steady");
+        song(&folder, &format!("{RIVER}.sppres"), RIVER, "River Song", "");
+        let copy = folder.join("Songs").join("River (conflicted copy).sppres");
+        song(&folder, "River (conflicted copy).sppres", RIVER, "River Song", "");
+        settle(&folder, false);
+        let id = read(copy.clone())["id"].clone();
+        assert_eq!(id, copys_id(Uuid::parse_str(RIVER).unwrap(), &copy).to_string());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// A library as an older build left it, its paths naming another computer's folder.
     fn old_library(name: &str) -> PathBuf {

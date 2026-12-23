@@ -304,7 +304,7 @@ is JSON, `{"ok": false, "code": "…", "text": "…"}` ([codes](#codes)), whose 
 | `405` | text: "Pair with POST." | Any other method, with `Allow: POST` |
 | `403` | text: "Not from this page." | An `Origin` that isn't `https://` + the Host: another page's, `null`, or unreadable |
 | `415` | text: "Send JSON." | No `Content-Type: application/json` |
-| `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even read |
+| `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even looked at |
 | `413` | text: "Too long." | A body over 4 KB |
 | `400` | text: `Send {"code": "…", "name": "…"}.` | The body could not be read or has the wrong shape. The code is a string of its six figures, and `name` may be left out |
 | `409` | JSON, "No pairing is open: choose Pair a Device in SoftPresenter first." | None is open, or it was closed (above) |
@@ -693,13 +693,17 @@ pictures. The page sends at most 64 KB a message.
 
 The first thing to send, within 10 seconds:
 
-    {"type": "hello", "preview": true, "parts": ["now", "timers"], "events": ["slide.*"],
-     "resume": {"epoch": "Hk3…", "version": 41, "seq": 120}}
+    {"type": "hello", "preview": true, "page": "1kq9x0c7f", "parts": ["now", "timers"],
+     "events": ["slide.*"], "resume": {"epoch": "Hk3…", "version": 41, "seq": 120}}
 
 `preview` (optional) starts the live preview. `parts` and `events` (optional) choose what it is
 sent ([below](#choosing-parts-and-events)). `resume` (optional) is the epoch and version the page
-last had, and `seq`, the last event it had, to be sent the events it missed. The answer is a
-snapshot, or (resuming) a change with exactly what was missed.
+last had, and `seq`, the last event it had, to be sent the events it missed. `page` (optional) is a
+name the page makes up, at most 64 characters: the same each time it connects again by itself, a
+new one when a person loads it again or asks to connect. A page disconnected at the computer while
+its network was silent never heard so; with the same `page` it is closed with 4000 when it comes
+back, for up to an hour. The answer is a snapshot, or (resuming) a change with exactly what was
+missed.
 Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
 for `hello` still applies, and state updates begin after it.
 
@@ -864,7 +868,34 @@ slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a progr
 through but needs attention: `not_saved` is a change made but not saved over its song's file,
 which changed outside the app (`ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
-seconds ("SoftPresenter did not answer in time." otherwise).
+seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
+that is not carried out any more.
+
+**Say when it was pressed.** A phone whose Wi-Fi goes silent keeps what is pressed meanwhile, and
+delivers all of it once the Wi-Fi is back, up to a minute later. So a command that changes
+something should carry `sent`, the time of the press on **the computer's** clock, in whole
+milliseconds since 1970:
+
+    {"type": "command", "id": 7, "args": ["next"], "sent": 1795584702287}
+
+One that reaches the computer more than 3 seconds after its `sent` is not carried out. Its reply
+is `ok: false` with `data` `{"late": true}`, and has a `now` beside it:
+
+    {"type": "reply", "id": 7, "now": 1795584719120, "reply": {"ok": false, "text": "That came too late, so nothing changed.", "data": {"late": true}}}
+
+- The two clocks needn't agree. Every `snapshot`, `change`, `beat` and late reply carries the
+  computer's `now`: keep the highest `now` minus your own clock of all that came on this
+  connection (one held up on its way gives a lower number), and add it to your own clock at the
+  press. Begin again on each new connection, and when a `now` is lower than the one before (the
+  computer's clock was set back).
+- Take the time at the press, not when you send, if your program keeps presses back.
+- Leave `sent` out of commands that only read. Without it, or with something that isn't a whole
+  number, a command is carried out whenever it comes.
+- It only ever refuses: nothing is let by because of it.
+- With no answer for longer than those 3 seconds, take no more presses until there is one, but
+  always send a Clear. The served page waits 6 seconds (the app may take 5 to show a video
+  input or play a track), then says that it waits for SoftPresenter. The press may have been
+  carried out with only its answer lost, so don't say that it wasn't.
 
 A command that changed something is answered once its change has been published, and its
 reply says the state it is in: `data.state` is `{"version": V, "seq": S}`, where `version` is the
@@ -943,7 +974,9 @@ Refused before they reach the app, with words saying so (read as the app would r
 
 And to keep the app responsive: every message a page sends counts, whatever it is: twenty a
 second (forty in a burst) from one page, past which a command is refused with its id and
-anything else is not answered; at most four commands from a page waiting for the app at once;
+anything else is not answered; at most four commands from a page waiting for the app at once
+(and four more that take something off the screens: `clear`, `message hide`, `prop hide` and
+`stage message clear`);
 forty commands a second (eighty in a burst) from every page together; a device connects at most
 twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;
@@ -1443,7 +1476,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "main_theme_built_in": true, "main_theme_label": "Incluido",
      "version": {"name": "Offering", "kept": false, "waiting": false},
      "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
-     "live_item": 3, "advance_at": 1795370004000,
+     "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
      "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
@@ -1453,7 +1486,16 @@ ticks (`timers`, `audio`, `token`), plus:
 window would), `live_item` which item the slide on screen is from (also when a page started it
 with `--aim`; of a song or passage the playlist has twice, the copy it went on screen from, as
 the window marks it; null with no slide on screen, and for a passage put there by
-`bible REFERENCE --show`, unless the window's open item is that same passage). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+`bible REFERENCE --show`, unless the window's open item is that same passage). `last_item` is the
+same for the slide last on screen: it stays once the screen is cleared, so a page that was away
+meanwhile knows where the show is. With no slide on screen and an opened picture, video or media
+playlist up, it is that item, which Next at the computer goes on from (also in a song whose words
+were cleared over it, even once it has come off by itself): aim there, not at the song. A picture
+taken off with no words cleared over it is `next_item` still, and Next at the computer puts it on
+again, while an aim at `last_item` goes on in the song before it. It is null when the slide was from no item of
+the playlist in front, and before anything has been shown. `next_item` is the item of the playlist
+in front that Next at the computer acts on: the one open there, on screen or only lined up, or one a
+command put up since; null when there is none (a library listed there, or a header open). `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
@@ -1467,6 +1509,12 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 - `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
   `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
   same for every page; for a page with another item opened, that item is what its Next starts.
+  With no slide on screen it answers the bare `next` only, which acts on the item open at the
+  computer (`next_item`): an aim at that item does the same, and an aim at any other, `last_item`
+  too, may do something else.
+  A bare `next` with an item on screen is not it: that one starts from the item open at the
+  computer, which may be another. So a button panel that sends a bare `next` must not show this
+  as what its button does; one that sends `next --aim` with the `uid` of `live_item` may.
   Only in this part: `sp status --json` has no `next`. One of:
 
       {"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"}
@@ -1477,8 +1525,10 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 
   `slide`: this slide goes on screen, of what is on now or the first of the next item. `title` is
   its song's or passage's, `group` its group's name (null when it has none) and `words` the first
-  line of its words (`""` on a slide with none). `build`: the slide on screen goes on to its next
-  click build. `end`: nothing changes; `item` is the end of the song or passage on screen (with
+  line of its words (`""` on a slide with none). It is the slide Next puts on: that slide's own
+  actions (a macro, or going on by itself) may move the show on straight after. `build`: the slide
+  on screen goes on to its next click build; with its words hidden, Next brings them back too.
+  `end`: nothing changes; `item` is the end of the song or passage on screen (with
   Continuous off, or from outside the playlist), or a picture, video or media playlist on screen
   with no slide on and Continuous off, `service` the end of the playlist. `null`: not
   known, or no slide: Next would be refused, would start a picture, a video or a media playlist,
@@ -1551,7 +1601,7 @@ changes or an item leaves it.
 
     {"showing": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
-               "end_action", "starts_at", "ends_at", "volume"},
+               "end_action", "goes_on", "starts_at", "ends_at", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
@@ -1561,7 +1611,9 @@ to advance. It is null while the current item has no countdown.
 
 The video reports its playable range in seconds as `starts_at` and `ends_at`, and as `volume`
 the level (0–100) every video plays at (Settings › Sound, VOLUME under the preview). `end_action` is `stop`, `clear`, `loop` or `next`. It is null
-while a media playlist runs the video. `ends_at` can be null while the file opens.
+while a media playlist runs the video. `goes_on` is whether Next is pressed for it at its end: with
+`next`, true, unless its own item is the one open at the computer or Next went on from it already,
+when it is only taken off, as with `clear`. `ends_at` can be null while the file opens.
 `media.ndi_muted` is the live NDI input's mute setting, or `null` without an NDI mute setting.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
@@ -1863,9 +1915,14 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   window, `sp`, or Next going on into the next song with Continuous on. So take it from every
   change, and from the snapshot on connecting, never the playlist's first song while something is
   on screen.
-- On connecting with nothing on screen, the playlist's first song opens. With something from
+- On connecting with nothing on screen, `next_item` opens, so Next does what it does at the
+  computer; without one `last_item`, and before anything has been shown the playlist's first song.
+  With something from
   outside the playlist on screen, nothing opens: Next is sent with no `--aim`, also once the screen
   is cleared.
+- With the screen clear, take `last_item` when it has changed since the last state you had and
+  nothing is lined up: the show went on and was cleared while the page was away, and Next aimed at
+  the item before would start that one again.
 - When another playlist is put in front, with nothing of it on screen and nothing open, its first
   song opens. While something else is still on screen, Next goes on in that; once it is cleared,
   Next starts the first song. (Sent with no `--aim` it would go on in the last song shown, one of
@@ -1973,7 +2030,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | An event stream's reader | 8 messages waiting, then 10 s, then let go |
 | A message from a page | 64 KB (more closes the socket) |
 | Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
-| Commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
+| Commands | 4 waiting per page, and 4 more that take something off the screens; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
 | Connecting | 12 pages a minute per device (10 at once) |
 | Hello | within 10 s |
 | Silence | 45 s, then closed |

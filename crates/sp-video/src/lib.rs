@@ -89,6 +89,14 @@ pub(crate) fn testing_aid(name: &str) -> Option<String> {
     if test_copy { std::env::var(name).ok() } else { None }
 }
 
+/// Writes a line to the standard error, for someone running the app from a terminal. One it can't
+/// take (its window is gone, or it goes to a file on a full disk) is dropped: `eprintln!` would
+/// panic, and end the thread or the app.
+pub fn say_err(words: impl std::fmt::Display) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{words}");
+}
+
 pub mod sound;
 
 #[cfg(target_os = "macos")]

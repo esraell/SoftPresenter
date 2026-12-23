@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use egui::{Align2, FontId, Rect, Sense, Stroke, pos2, vec2};
 
 use super::{Env, Setup, language_own_name};
-use crate::bible::Shelf;
+use crate::bible::{ReadFrom, Shelf};
 use crate::home::{BiblePage, HomeState};
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
@@ -125,7 +125,10 @@ type Verse = Option<(String, String)>;
 /// A Bible read for the picture on a thread of its own: once the thread is done, the verse it
 /// found and the Bible it read, for the shelf to keep. Shared, so the setup's copies all see it.
 #[derive(Clone, Default)]
-pub(super) struct Reading(pub(super) Arc<OnceLock<(Verse, Option<Arc<sp_bible::Bible>>)>>);
+pub(super) struct Reading(pub(super) Arc<OnceLock<(Verse, Option<ReadBible>)>>);
+
+/// A Bible read, and which putting on the shelf it was read from.
+type ReadBible = (ReadFrom, Arc<sp_bible::Bible>);
 
 impl std::fmt::Debug for Reading {
     // A Bible is a few megabytes of words: only whether it has come.
@@ -517,8 +520,8 @@ fn verse(choice: &mut Choice, shelf: &mut Shelf, id: &str) -> Shown {
     if let Some(reading) = choice.reading.get(id) {
         let Some((verse, bible)) = reading.0.get() else { return Shown::Reading };
         let verse = verse.clone();
-        if let Some(bible) = bible {
-            shelf.keep(id, bible.clone());
+        if let Some((from, bible)) = bible {
+            shelf.keep(from, bible.clone());
         }
         choice.reading.remove(id);
         choice.verses.insert(id.to_owned(), verse.clone());
@@ -537,9 +540,10 @@ fn verse(choice: &mut Choice, shelf: &mut Shelf, id: &str) -> Shown {
     let spawned = std::thread::Builder::new().name("setup bible preview".to_owned()).spawn(move || {
         // One that can't be read says so where the Bible page asks for it; here it shows as
         // not there, as before, and so does one whose reading panics (`ReadingDone`).
+        let from = reader.read_from();
         let bible = reader.read().ok();
         let verse = bible.as_deref().and_then(john_3_16);
-        let _ = done.0.0.set((verse, bible));
+        let _ = done.0.0.set((verse, bible.map(|bible| (from, bible))));
     });
     if spawned.is_ok() {
         choice.reading.insert(id.to_owned(), reading);

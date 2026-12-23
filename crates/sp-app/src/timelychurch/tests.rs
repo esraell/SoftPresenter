@@ -1577,6 +1577,80 @@ mod with_the_demo_church {
         until(connection, |c| !c.checking());
     }
 
+    /// What can't be saved is said once, however many tries fail, and is there once a try works.
+    #[test]
+    fn what_cant_be_saved_is_said_once_and_tried_again() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "not-saved");
+        connection.said.clear();
+        // Folders stand where the two files are written.
+        let parts = ["settings.json.part", "song-uses.json.part"].map(|name| root.join(name));
+        for part in &parts {
+            std::fs::create_dir_all(part).expect("a folder in the way");
+        }
+        connection.settings.let_go.push("s".to_owned());
+        connection.save_settings();
+        assert!(connection.count_use("s|101", shown("101")));
+        connection.save_again();
+        let said = |connection: &Connection| {
+            connection.said.iter().filter(|said| matches!(said, crate::timelychurch::sync::Said::NotSaved(_))).count()
+        };
+        assert_eq!(said(&connection), 1, "{:?}", connection.said);
+        assert!(files.settings().let_go.is_empty() && files.uses().counted.is_empty(), "not written yet");
+        for part in &parts {
+            std::fs::remove_dir(part).expect("out of the way");
+        }
+        until(&mut connection, |_| !files.settings().let_go.is_empty() && !files.uses().counted.is_empty());
+        assert_eq!(said(&connection), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A service whose new playlist isn't in the playlists' file yet isn't saved as followed,
+    /// whoever saves the settings, until it is.
+    #[test]
+    fn a_service_is_saved_as_followed_once_its_playlist_is_written() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "held-back");
+        let seen = |key: &str| ServiceSeen { key: key.to_owned(), ..ServiceSeen::default() };
+        connection.settings.services = vec![seen("old"), seen("new")];
+        connection.hold_new_services(["new".to_owned()]);
+        connection.save_settings();
+        connection.save_settings();
+        assert_eq!(files.settings().services, [seen("old")]);
+        assert_eq!(connection.settings.services.len(), 2, "known meanwhile");
+        connection.playlists_written();
+        assert_eq!(files.settings().services, [seen("old"), seen("new")]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A song changed by TimelyChurch whose file isn't written yet is saved as never fetched,
+    /// whoever saves the settings, until it is: a start meanwhile fetches it again.
+    #[test]
+    fn a_song_is_saved_as_fetched_once_its_file_is_written() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "held-song");
+        let seen = |song: &str, updated_at: Option<&str>, fetched_at: i64| SongSeen {
+            song: Id::new(song),
+            key: format!("s{song}"),
+            updated_at: updated_at.map(str::to_owned),
+            fetched_at,
+            ..SongSeen::default()
+        };
+        let both = vec![seen("101", Some("2026-11-24"), 1000), seen("102", Some("2026-11-24"), 1000)];
+        connection.settings.songs.clone_from(&both);
+        connection.hold_song("s101".to_owned());
+        connection.save_settings();
+        connection.save_settings();
+        assert_eq!(files.settings().songs, [seen("101", None, 0), both[1].clone()]);
+        assert_eq!(connection.settings.songs, both, "known meanwhile");
+        connection.songs_written(["s102".to_owned()]);
+        assert_eq!(files.settings().songs[0], seen("101", None, 0), "another song's file");
+        connection.songs_written(["s101".to_owned()]);
+        assert_eq!(files.settings().songs, both);
+        assert!(!connection.holds_songs());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_switched_off_api_is_a_404_and_song_uses_wait_for_it() {
         let church = MockChurch::start();

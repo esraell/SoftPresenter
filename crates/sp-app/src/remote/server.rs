@@ -78,6 +78,10 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
 pub const WRITE_WITHIN: Duration = Duration::from_secs(10);
 /// A page that is disconnected is given this long to hear why.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
+/// A page disconnected at the computer that didn't say it heard so is remembered this long, and at
+/// most this many are ([`Shared::disconnected`]).
+const DISCONNECTED_FOR: Duration = Duration::from_secs(60 * 60);
+const MOST_DISCONNECTED: usize = 32;
 /// A page that has never answered a ping is given this long to ([`Seen`]).
 const SEEN_WITHIN: Duration = Duration::from_secs(10);
 /// Commands from one page waiting for the app at once; and how many a second it may send,
@@ -92,6 +96,11 @@ pub const ALL_COMMANDS_A_SECOND: f64 = 40.0;
 pub const CONNECTS_A_MINUTE: f64 = 12.0;
 /// How long a command may take before the page is told the app didn't answer (as `sp`).
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+/// A command that says when it was pressed (`sent`, on this computer's clock) is refused when it
+/// comes later than this. A phone whose Wi-Fi went silent keeps what is pressed meanwhile and
+/// delivers it all when the Wi-Fi is back, up to a minute later: carried out then, it would move
+/// what the audience sees when nobody expects it, or put words up again after a Clear.
+pub const LATE_AFTER: Duration = Duration::from_secs(3);
 /// The live preview is sent at most this often.
 pub const PREVIEW_EVERY: Duration = Duration::from_millis(100);
 /// How long after a read of the live preview that gave nothing it is tried again, and the
@@ -377,6 +386,9 @@ impl Kick {
 
 struct Connected {
     page: Page,
+    /// What the page calls itself in its hello: the same when it connects again by itself, another
+    /// once it is loaded again or its Connect Again is pressed.
+    called: Option<String>,
     kick: Arc<Kick>,
 }
 
@@ -384,6 +396,12 @@ impl Connected {
     fn active(&self) -> bool {
         self.kick.code.load(Ordering::Acquire) == 0
     }
+}
+
+/// A connected page's device, and what the page calls itself if it said.
+fn called(pages: &[Connected], id: u64) -> Option<(String, String)> {
+    let connected = pages.iter().find(|c| c.page.id == id)?;
+    Some((connected.page.device.clone(), connected.called.clone()?))
 }
 
 /// A slide picture kept, by slide and version: its look and its JPEG.
@@ -432,6 +450,10 @@ pub struct Shared {
     /// switches the server on and off.
     pub engine: Arc<crate::showstate::Engine>,
     pages: Mutex<Vec<Connected>>,
+    /// Pages disconnected at the computer that may not have heard it (their network was silent), by
+    /// device and what the page calls itself: each is told when it connects again by itself. Locked
+    /// after `pages`.
+    disconnected: Mutex<VecDeque<(String, String, Instant)>>,
     page_count: AtomicUsize,
     next_page: AtomicU64,
     guard: Mutex<auth::Guard>,
@@ -506,6 +528,7 @@ impl Shared {
             store,
             engine,
             pages: Mutex::new(Vec::new()),
+            disconnected: Mutex::new(VecDeque::new()),
             page_count: AtomicUsize::new(0),
             next_page: AtomicU64::new(1),
             guard: Mutex::new(auth::Guard::default()),
@@ -597,7 +620,44 @@ impl Shared {
 
     /// Closes one page's connection (its device stays remembered).
     pub fn disconnect(&self, id: u64) {
+        if let Ok(pages) = self.pages.lock()
+            && let Some((device, called)) = called(&pages, id)
+            && let Ok(mut gone) = self.disconnected.lock()
+        {
+            gone.retain(|(d, c, _)| (d, c) != (&device, &called));
+            gone.push_back((device, called, Instant::now()));
+            if gone.len() > MOST_DISCONNECTED {
+                gone.pop_front();
+            }
+        }
         self.kick_where(|page| page.id == id, close::DISCONNECTED);
+    }
+
+    /// Notes what a page calls itself. Whether it was disconnected at the computer and may not know:
+    /// it is disconnected again then, and told so.
+    fn is_called(&self, id: u64, name: &str) -> bool {
+        let known = self.pages.lock().is_ok_and(|mut pages| {
+            let Some(connected) = pages.iter_mut().find(|c| c.page.id == id) else { return false };
+            connected.called = Some(name.to_owned());
+            self.disconnected.lock().is_ok_and(|mut gone| {
+                gone.retain(|(_, _, since)| since.elapsed() < DISCONNECTED_FOR);
+                gone.iter().any(|(device, called, _)| *device == connected.page.device && called == name)
+            })
+        });
+        if known {
+            self.disconnect(id);
+        }
+        known
+    }
+
+    /// A page heard that it was disconnected.
+    fn told(&self, id: u64) {
+        if let Ok(pages) = self.pages.lock()
+            && let Some((device, called)) = called(&pages, id)
+            && let Ok(mut gone) = self.disconnected.lock()
+        {
+            gone.retain(|(d, c, _)| (d, c) != (&device, &called));
+        }
     }
 
     /// Closes the connections of a device that was forgotten.
@@ -1566,6 +1626,9 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Read before anything is refused: a refusal that leaves it unread cuts the connection off,
+    // and the page may say that the computer didn't answer instead of how long to wait.
+    let body = read_credentials(body).await;
     if parts.method != Method::POST {
         return not_allowed(host, "POST", "Sign in with POST.");
     }
@@ -1598,7 +1661,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         return refuse_wait(wait);
     }
     let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"password\": \"…\"}.");
-    let body = match read_credentials(body).await {
+    let body = match body {
         Ok(body) => body,
         Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
         Err(BodyRead::Failed) => return bad_request(),
@@ -1662,7 +1725,8 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         store.note_password_length(&verified, typed_chars);
         let kept = store.remember(&named, ip, &verified)?;
         if let Some(phone) = &leaving {
-            store.forget(phone);
+            // One that couldn't be saved is refused all the same, and saved later.
+            let _ = store.forget(phone);
         }
         Ok(kept)
     })
@@ -1767,6 +1831,8 @@ async fn pair_as(shared: Arc<Shared>, request: Request, browser: bool) -> Respon
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Read before anything is refused, as for a sign-in.
+    let body = read_credentials(body).await;
     // The guard counts wrong passwords and codes together, so its wait is said of neither.
     let refuse_wait = |wait: Duration| {
         wait_answer(host, wait, |seconds| {
@@ -1790,12 +1856,12 @@ async fn pair_as(shared: Arc<Shared>, request: Request, browser: bool) -> Respon
     if !is_json(&parts) {
         return plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, host, "Send JSON.");
     }
-    // An address that must wait isn't even read.
+    // An address that must wait has no code looked at.
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
     }
     let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\", \"name\": \"…\"}.");
-    let body = match read_credentials(body).await {
+    let body = match body {
         Ok(body) => body,
         Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
         Err(BodyRead::Failed) => return bad_request(),
@@ -2438,12 +2504,14 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
 
 /// POST /api/logout: this device is forgotten, and its pages close.
 async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
-    let (parts, _) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let gate = match gate(&shared, &parts) {
         Ok(gate) => gate,
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Nothing in it counts, but the answer could be lost with it left unread, as for a sign-in.
+    let _ = read_credentials(body).await;
     if parts.method != Method::POST {
         return not_allowed(host, "POST", "Sign out with POST.");
     }
@@ -2457,11 +2525,14 @@ async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let forgot = id.clone();
     let _ = tokio::task::spawn_blocking(move || {
         if let Ok(mut store) = store.lock() {
-            store.forget(&forgot);
+            // One that couldn't be saved is refused all the same; the app says so at the computer
+            // and saves it later.
+            let _ = store.forget(&forgot);
         }
     })
     .await;
     shared.sign_out(&id);
+    shared.backend.pages_changed();
     shared.backend.log(&format!("{name} ({id}) signed out."));
     let mut answer = json(StatusCode::OK, host, serde_json::json!({"ok": true}));
     let cookie = format!("{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
@@ -2751,6 +2822,7 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
             ip: caller.ip,
             since: SystemTime::now(),
         },
+        called: None,
         kick,
     });
     shared.update_page_count(&pages);
@@ -2804,6 +2876,35 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
         serde_json::to_string(id).unwrap_or_else(|_| "null".to_owned()),
         serde_json::to_string(reply).unwrap_or_else(|_| "{}".to_owned())
     )
+}
+
+/// How late a command comes, if that is too late to carry it out ([`LATE_AFTER`]). One that
+/// doesn't say when it was pressed, or not in a way that can be read, is never too late; nor is
+/// one from ahead of this computer's clock (it was set back meanwhile).
+fn too_late(message: &serde_json::Value, now: u64) -> Option<Duration> {
+    let sent = message.get("sent")?.as_u64()?;
+    Some(Duration::from_millis(now.saturating_sub(sent))).filter(|late| *late > LATE_AFTER)
+}
+
+/// Whether a command takes something off the screens. Those have places of their own among a
+/// page's commands waiting for the app, so that a Clear isn't refused for what waits before it.
+fn takes_off(args: &[String]) -> bool {
+    let word = |n: usize| args.get(n).map(String::as_str);
+    match word(0) {
+        Some("clear") => true,
+        Some("message" | "prop") => word(1) == Some("hide"),
+        Some("stage") => word(1) == Some("message") && word(2) == Some("clear"),
+        _ => false,
+    }
+}
+
+/// The answer to a command that came too late. It says what this computer's clock says now: when
+/// that was set forward since the page last heard it, a press comes out as too late that isn't,
+/// and with this the page's next one is right.
+fn late_message(id: &serde_json::Value, text: &str, now: u64) -> String {
+    let mut reply = Reply::failed(text);
+    reply.data = serde_json::json!({"late": true});
+    serde_json::json!({"type": "reply", "id": id, "now": now, "reply": reply}).to_string()
 }
 
 /// What a command message may carry that a server from before didn't take, as every snapshot
@@ -2871,15 +2972,20 @@ async fn say(socket: &mut WebSocket, message: Message) -> bool {
 /// What the page still sends (its answer to a ping, mostly) is read and dropped until then: a
 /// connection let go with something unread is cut off, not closed, and the page may lose the
 /// reason with it. It would take that for a lost connection, and connect again by itself after
-/// Disconnect at the computer.
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
+/// Disconnect at the computer. Whether the page said that it heard.
+async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) -> bool {
+    let mut heard = false;
     let frame = CloseFrame { code, reason: reason.into() };
     let _ = tokio::time::timeout(CLOSE_WITHIN, async {
         if socket.send(Message::Close(Some(frame))).await.is_ok() {
-            while let Some(Ok(_)) = socket.recv().await {}
+            while let Some(Ok(message)) = socket.recv().await {
+                // It says the same code back; a page that closed by itself says its own.
+                heard |= matches!(message, Message::Close(Some(said)) if said.code == code);
+            }
         }
     })
     .await;
+    heard
 }
 
 /// A rolling second of commands requiring a full state publish for one page.
@@ -2971,6 +3077,8 @@ struct PageState {
     waiting: Arc<Semaphore>,
     /// When its device was last noted as seen ([`SEEN_EVERY`]).
     noted: Instant,
+    /// The commands waiting that take something off the screens ([`takes_off`]).
+    clears: Arc<Semaphore>,
 }
 
 /// One page's connection: its messages in, the state's changes, replies and preview pictures
@@ -3004,6 +3112,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
         // Seen as it connected (the WebSocket's own request).
         noted: Instant::now(),
+        clears: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
     };
     let started = Instant::now();
     let mut heard = Instant::now();
@@ -3014,17 +3123,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     tokio::pin!(hello_check);
     loop {
         tokio::select! {
-            _ = kick.notify.notified() => {
-                let code = kick.code.load(Ordering::Acquire);
-                let reason = match code {
-                    close::SIGNED_OUT => "Signed out.",
-                    close::TAKEN_OVER => "Another phone joined the room.",
-                    close::RELEASED => "The room was let go at the computer.",
-                    _ => "Disconnected at the computer.",
-                };
-                close_with(&mut socket, code, reason).await;
-                break;
-            }
+            _ = kick.notify.notified() => break,
             _ = closing.changed() => {
                 close_with(&mut socket, close::SWITCHED_OFF, "Remote Control was switched off.").await;
                 break;
@@ -3040,6 +3139,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         // too long: …"). `audit_a5_…` fails if a new tungstenite changes them.
                         if error.to_string().starts_with("Space limit exceeded:") {
                             close_with(&mut socket, 1009, "Too long.").await;
+                            // Nothing more can be read after this error, so the rest of the
+                            // message would cut the connection off before the page has heard why.
+                            // Its place is free meanwhile.
+                            drop(registered);
+                            tokio::time::sleep(CLOSE_WITHIN).await;
                         }
                         break;
                     }
@@ -3225,6 +3329,20 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
             }
         }
     }
+    // Here, not where it is noticed: a write that was stuck and given up ends the loop too, and a
+    // page disconnected meanwhile would connect again by itself.
+    let code = kick.code.load(Ordering::Acquire);
+    if code != 0 {
+        let reason = match code {
+            close::SIGNED_OUT => "Signed out.",
+            close::TAKEN_OVER => "Another phone joined the room.",
+            close::RELEASED => "The room was let go at the computer.",
+            _ => "Disconnected at the computer.",
+        };
+        if close_with(&mut socket, code, reason).await && code == close::DISCONNECTED {
+            shared.told(caller.client);
+        }
+    }
     let _ = started;
 }
 
@@ -3310,6 +3428,8 @@ async fn take_message(
     replies: &mpsc::Sender<String>,
     text: &str,
 ) -> Option<String> {
+    // When it came: what follows may wait, for the devices' list while it is written to a slow disk.
+    let came = now_ms();
     // Every message counts, whatever it is, before anything else is done for it: a page sending
     // too many gets a refusal only for a command (with its id); anything else is not answered,
     // and nothing is locked.
@@ -3337,6 +3457,10 @@ async fn take_message(
                     Code::SignedOut,
                     shared.said(|| t("remote.error.signed_out", "This device has been signed out.")),
                 ));
+            }
+            let called = message.get("page").and_then(serde_json::Value::as_str).filter(|page| page.len() <= 64);
+            if called.is_some_and(|page| shared.is_called(registered.id, page)) {
+                return None;
             }
             if let Some(on) = message.get("preview").and_then(serde_json::Value::as_bool) {
                 registered.watch(on);
@@ -3452,6 +3576,15 @@ async fn take_message(
             if let Some((code, refusal)) = shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args)) {
                 return Some(reply_message(&id, &Reply::refused(code, refusal)));
             }
+            // Its age is what it was as it came, never once the app gets to it: a busy app is no
+            // reason to refuse a press that came in time.
+            if let Some(late) = too_late(&message, came) {
+                shared
+                    .backend
+                    .log(&format!("a command came {} ms after it was pressed: not carried out", late.as_millis()));
+                let words = shared.said(|| t("remote.refused.too_late", "That came too late, so nothing changed."));
+                return Some(late_message(&id, words, now_ms()));
+            }
             let expect = match message.get("expect") {
                 None => None,
                 Some(_) if caller.role == Role::Buttons => {
@@ -3518,7 +3651,8 @@ async fn take_message(
                     }),
                 ));
             }
-            let Ok(permit) = state.waiting.clone().try_acquire_owned() else {
+            let places = if takes_off(&args) { &state.clears } else { &state.waiting };
+            let Ok(permit) = places.clone().try_acquire_owned() else {
                 return Some(refused(
                     Code::Busy,
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),

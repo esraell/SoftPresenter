@@ -1605,10 +1605,9 @@ macro_rules! say {
 
 /// The same, for the error stream.
 macro_rules! say_err {
-    ($($words:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($words)*);
-    }};
+    ($($words:tt)*) => {
+        sp_video::say_err(format_args!($($words)*))
+    };
 }
 
 pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
@@ -3442,9 +3441,10 @@ impl crate::App {
                 if !words.is_empty() || (aim.is_some() && !stepping) {
                     return Err(format!("{word}{}", if stepping { " [--aim ITEM [--rev REV]]" } else { "" }));
                 }
-                let aim = aim.map(|aim| self.aimed_item(&aim)).transpose()?.and_then(|item| self.aim_as_seen(item));
+                let aimed = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
+                let (aim, left) = aimed.map_or((None, false), |item| self.aim_as_seen(item));
                 let said = match word.as_str() {
-                    "next" => self.step_aimed(true, aim)?,
+                    "next" => self.step_aimed(true, aim, left)?,
                     "first" => {
                         let before = self.show.live();
                         self.go_to_end(false);
@@ -3457,7 +3457,7 @@ impl crate::App {
                         self.moved_slide_leads(before);
                         None
                     }
-                    _ => self.step_aimed(false, aim)?,
+                    _ => self.step_aimed(false, aim, left)?,
                 };
                 // Staying at an end is marked in the data, so a page can leave it unsaid as the
                 // window does.
@@ -6193,6 +6193,10 @@ impl crate::App {
                     &[("id", &id)],
                 ),
             ));
+        }
+        // (`App::quit_asked`; the words are in the notices.)
+        if action == crate::menubar::Action::Quit && self.quitting.is_none() {
+            return Err("SoftPresenter is still open: changes can't be saved, nor kept in the Not saved folder (sp notices says why). Quit again to close without them.".to_owned());
         }
         Ok(Reply::done(format!("Chose {id} from the menu.")))
     }

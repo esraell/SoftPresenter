@@ -602,7 +602,7 @@ pub struct HomeState {
     /// The song's words Edit Words opened with, while it is open (`None` when not known).
     pub reflow_from: Option<String>,
     /// Words finished in the Reflow editor, for the app to rebuild the song from.
-    pub reflow_done: Option<(usize, String)>,
+    pub reflow_done: Option<WordsLeft>,
     /// Words typed in Edit Words and left there, neither Done nor Cancel, as something else
     /// opened in its place: not put in their songs, but shown again when a song's Edit Words
     /// opens again, and kept at quit as Done keeps them (`HomeState::leave_words`).
@@ -744,8 +744,9 @@ pub struct HomeState {
     pub lists: crate::kept::Lists,
     /// The media playlist playing item after item on the media layer, if one is.
     pub media_playing: Option<sp_model::Uuid>,
-    /// The picture, video or media playlist that was on when the words were cleared over it, while
-    /// it stays on and no slide has gone up since: Next then goes on in their song (`App::apply`).
+    /// The picture, video or media playlist that was on when the words were cleared over it, until
+    /// a slide or other media goes up, or everything is cleared: Next then goes on in their song,
+    /// also once it has come off by itself (`App::apply`).
     pub words_cleared_over: Option<sp_model::Uuid>,
     /// The opened picture, video or media playlist that Next or Previous went on from, into another
     /// item, while it stays on: a video then does nothing more at its end than come off, as what
@@ -1275,8 +1276,8 @@ pub struct BiblePage {
     pub page_live_seen: Option<SlideRef>,
     pub search_centre: Option<BibleSearchCentre>,
     /// The Bibles in use as a thread of their own reads them when the app starts (see
-    /// `read_ahead`), each with its id, for the shelf to keep as it comes.
-    pub read_ahead: Option<std::sync::mpsc::Receiver<(String, std::sync::Arc<sp_bible::Bible>)>>,
+    /// `read_ahead`), each with which it is, for the shelf to keep as it comes.
+    pub read_ahead: Option<std::sync::mpsc::Receiver<(crate::bible::ReadFrom, std::sync::Arc<sp_bible::Bible>)>>,
     /// This computer had a Bible page saved when the app started (read or not): it has been set
     /// up, so the first-time setup's Skip on Bibles leaves it alone.
     pub set_up_before: bool,
@@ -1647,12 +1648,12 @@ impl BiblePage {
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// and which of them have been read.
+    /// which of them have been read, and whether one was put in another's place.
     pub fn passages_made_with(&self) -> String {
         let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
             .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
             .collect();
-        format!("{} {:?} {:?} {bibles:?}", self.choices(), self.boxes, self.template)
+        format!("{} {:?} {:?} {} {bibles:?}", self.choices(), self.boxes, self.template, self.shelf.puts)
     }
 
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
@@ -2022,10 +2023,10 @@ impl BiblePage {
         let (send, coming) = std::sync::mpsc::channel();
         let reading = std::thread::Builder::new().name("bibles read ahead".to_owned()).spawn(move || {
             for reader in readers {
-                let id = reader.id.clone();
+                let from = reader.read_from();
                 // One that can't be read says why when it is asked for on the window's thread.
                 if let Ok(bible) = reader.read()
-                    && send.send((id, bible)).is_err()
+                    && send.send((from, bible)).is_err()
                 {
                     return;
                 }
@@ -2043,7 +2044,7 @@ impl BiblePage {
         let mut done = false;
         loop {
             match coming.try_recv() {
-                Ok((id, bible)) => self.shelf.keep(&id, bible),
+                Ok((from, bible)) => self.shelf.keep(&from, bible),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     done = true;
@@ -3349,10 +3350,26 @@ impl HomeState {
         (from.as_deref() != Some(typed.as_str())).then_some(WordsLeft { song, typed, from })
     }
 
-    /// Done in Edit Words: the words typed go in the song (`App::handle_reflow`); with nothing
-    /// typed, nothing does.
-    fn finish_words(&mut self) {
-        self.reflow_done = self.close_words().map(|words| (words.song, words.typed));
+    /// Whether words are typed in Edit Words, or left there, and not in their songs yet.
+    pub fn has_words_typed(&self) -> bool {
+        !self.words_left.is_empty()
+            || self.reflow.as_ref().is_some_and(|(_, typed)| self.reflow_from.as_ref() != Some(typed))
+    }
+
+    /// Done in Edit Words: the words typed go in the song, or in a copy of it when its own were
+    /// changed since (`App::handle_reflow`); with nothing typed, nothing does.
+    pub(crate) fn finish_words(&mut self) {
+        self.reflow_done = self.close_words();
+    }
+
+    /// A song's words are now `words`, from its file: with nothing typed, Edit Words open on it
+    /// shows them, so what is typed next is typed over them.
+    pub fn words_follow(&mut self, song: usize, words: impl FnOnce() -> String) {
+        let Some((open, shown)) = self.reflow.as_mut() else { return };
+        if *open == song && self.reflow_from.as_ref() == Some(shown) {
+            *shown = words();
+            self.reflow_from = Some(shown.clone());
+        }
     }
 
     /// Whether an outside source's update (the catalog's, TimelyChurch's) leaves this song for
@@ -8335,8 +8352,8 @@ fn library_search(
     use crate::studio::FoundKind;
     let hidden = state.hidden_slots();
     // A Bible the search read for the first time stays read.
-    for (id, bible) in state.finder.take_read() {
-        state.bible.shelf.keep(&id, bible);
+    for (from, bible) in state.finder.take_read() {
+        state.bible.shelf.keep(&from, bible);
     }
     // Given the keyboard back after a drop: ↑, ↓ and Return are the show's and the list's, not
     // the results'; Escape still ends the search.
@@ -12123,8 +12140,8 @@ fn lookup_words<'a>(typed: &'a str, language: &str) -> Option<&'a str> {
 /// are found, on a thread of their own (only the newest words are answered). When the words go
 /// (cleared, or become a reference), so does the list they gave.
 fn bible_live_search(ctx: &egui::Context, state: &mut HomeState) {
-    for (id, bible) in state.page_finder.take_read() {
-        state.bible.shelf.keep(&id, bible);
+    for (from, bible) in state.page_finder.take_read() {
+        state.bible.shelf.keep(&from, bible);
     }
     let page = &state.bible;
     let language =
@@ -13239,6 +13256,42 @@ mod tests {
         let at = page.shelf.position(&format!("test{language}")).unwrap();
         page.rows = vec![BibleRow { bible: Some(at), verse: Some(sp_model::Role::primary()), reference: None }];
         page
+    }
+
+    #[test]
+    fn a_bible_put_in_anothers_place_and_read_is_noticed_by_what_was_made_with_it() {
+        let mut page = page_with_one_bible_in("nl");
+        let at = page.rows[0].bible.unwrap();
+        let saved = crate::service::SavedPassage { lookup: "John 3:16".to_owned(), ..page.settings() };
+        let words = |page: &mut BiblePage| {
+            page.shelf.get(at).unwrap();
+            let passage = page.passage_if_read(&saved).expect("its Bible has been read");
+            crate::running::PageNext::slide(&passage, 0).json()["words"].to_string()
+        };
+        assert!(words(&mut page).contains("Words for a test."), "{}", words(&mut page));
+        let before = page.passages_made_with();
+        assert_eq!(page.passages_made_with(), before, "nothing changed");
+
+        // The same Bible corrected, under the same id, and read again before anyone looks.
+        let old = &page.shelf.bibles[at];
+        let info = sp_bible::Info {
+            id: old.id.clone(),
+            name: old.name.clone(),
+            short: old.short.clone(),
+            language: old.language.clone(),
+            terms: old.terms.clone(),
+            credit: old.credit.clone(),
+            source: String::new(),
+            numbering: sp_bible::Numbering::English,
+            loose: old.loose,
+        };
+        let bible = sp_bible::Bible::from_verse_lines(info.clone(), "JOH 3:16 Words put right.", str::to_owned);
+        let path = std::env::temp_dir().join(format!("softpresenter-test-bible-again-{}.spbible", std::process::id()));
+        std::fs::write(&path, bible.to_bytes()).unwrap();
+        page.shelf.put_installed(path.clone(), info);
+        assert!(words(&mut page).contains("Words put right."), "{}", words(&mut page));
+        assert_ne!(page.passages_made_with(), before, "what was made with the old one is old");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -24015,7 +24068,8 @@ mod tests {
         let typed_over = [left(Some("its saved words"))];
         assert_eq!(state.words_to_keep(), typed_over, "typed, left and opened again");
         // Done puts words typed in the song, and with nothing typed nothing.
-        for (open, done) in [(typed(), typed()), (Some((1, "its saved words".to_owned())), None)] {
+        let from = left(Some("its saved words"));
+        for (open, done) in [(typed(), Some(from)), (Some((1, "its saved words".to_owned())), None)] {
             state.open_words(1, || "its saved words".to_owned());
             state.reflow = open;
             state.finish_words();
@@ -24057,6 +24111,16 @@ mod tests {
         state.open_words(1, || "its words changed since".to_owned());
         assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
         assert!(state.words_left.is_empty());
+        // Its file changed while it is open: shown, unless something is typed.
+        state.words_follow(2, || "another song's".to_owned());
+        assert_eq!(state.reflow, Some((1, "its words changed since".to_owned())));
+        state.words_follow(1, || "its file's words".to_owned());
+        assert_eq!(state.reflow, Some((1, "its file's words".to_owned())));
+        assert!(!state.words_wait(1), "still nothing typed");
+        state.reflow = typed();
+        state.words_follow(1, || "its file's words again".to_owned());
+        assert_eq!(state.reflow, typed());
+        assert_eq!(state.words_to_keep(), [left(Some("its file's words"))]);
         // An update from outside leaves a song for later while its words are open or left there,
         // and no longer: not once they are cancelled, or left with nothing typed.
         let mut state = HomeState::default();

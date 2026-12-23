@@ -20,7 +20,7 @@ use super::values::moved;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 use crate::remote::policy::Role;
-use crate::remote::{PairingAsked, Remote, auth, overlays, pairing_asked};
+use crate::remote::{PairingAsked, Remote, auth, forgotten_unsaved, overlays, pairing_asked};
 use crate::room::desk::ROOM_USAGE;
 use crate::room::link::Rooms;
 
@@ -256,11 +256,11 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
             status(app, "The password is set; every device signs in again with it.".to_owned())
         }
         Planned::ForgetAll => {
-            app.remote.forget_all();
+            app.remote.forget_all().map_err(|problem| refused(forgotten_unsaved(&problem)))?;
             status(app, "Forgot every device.".to_owned())
         }
         Planned::Forget(id) => {
-            if !app.remote.forget(&id) {
+            if !app.remote.forget(&id).map_err(|problem| refused(forgotten_unsaved(&problem)))? {
                 return Err(refused(no_device(&id)));
             }
             status(app, format!("Forgot the device {id}."))

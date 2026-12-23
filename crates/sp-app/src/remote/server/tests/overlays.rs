@@ -162,7 +162,7 @@ fn a_browser_source_pairs_with_a_code_opened_to_read_and_is_given_a_cookie_that_
     assert!(test.fake.commands.lock().unwrap().is_empty(), "nothing reached the app");
     // Forgotten at the computer, it is asked to pair again and reads nothing.
     let id = read[0].id.clone();
-    assert!(test.shared.store.lock().unwrap().forget(&id));
+    assert!(test.shared.store.lock().unwrap().forget(&id) == Ok(true));
     test.shared.sign_out(&id);
     assert_eq!(test.get("/overlay/words", Some(&token)).status, 401);
     assert_eq!(test.get("/api/v1/now", Some(&token)).status, 401);

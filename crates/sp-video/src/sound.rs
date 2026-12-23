@@ -408,7 +408,7 @@ pub fn listen(listener: impl Listener + 'static) -> Listening {
     if let Some(woken) = hub.woken.lock().ok().and_then(|mut woken| woken.take()) {
         let started = std::thread::Builder::new().name("sound mix".to_owned()).spawn(move || run(hub, &woken));
         if let Err(problem) = started {
-            eprintln!("The sound for NDI could not be started: {problem}");
+            crate::say_err(format_args!("The sound for NDI could not be started: {problem}"));
         }
     }
     let _ = hub.wake.send(());
@@ -786,10 +786,10 @@ impl Opened {
                     let opened = (stream.config().channel_count(), stream.config().sample_rate());
                     if opened != (channels, rate) {
                         let (now_channels, now_rate) = opened;
-                        eprintln!(
-                            "The sound output was opened again at {now_rate} Hz with {now_channels} channels, \
-                             not {rate} Hz with {channels}: what plays is converted"
-                        );
+                        crate::say_err(format_args!(
+                            "The sound output was opened again at {now_rate} Hz with {now_channels} channels, not \
+                             {rate} Hz with {channels}: what plays is converted"
+                        ));
                     }
                     // What the room missed meanwhile is let go first (see `Kept::catch_up`).
                     let missed = tap.catch_up();
@@ -1074,7 +1074,7 @@ fn keep<S>(
                 && went_on_said.is_none_or(|said| said.elapsed() >= SAID_APART)
             {
                 went_on_said = Some(Instant::now());
-                eprintln!("The sound output told of an error and went on: {what}");
+                crate::say_err(format_args!("The sound output told of an error and went on: {what}"));
             }
             continue;
         }
@@ -1099,10 +1099,10 @@ fn keep<S>(
                         0 => String::new(),
                         more => format!("; {more} times more since the last line"),
                     };
-                    eprintln!(
+                    crate::say_err(format_args!(
                         "The sound output stopped working and was opened again, {missed} ms after it stopped \
                          ({why}){more}"
-                    );
+                    ));
                     (unsaid, opened_said) = (0, Some(Instant::now()));
                 } else {
                     unsaid += 1;
@@ -1113,12 +1113,14 @@ fn keep<S>(
                 if !said {
                     said = true;
                     match &moving {
-                        Some(moving) => eprintln!("The sound output could not be moved {moving} yet: {problem}"),
+                        Some(moving) => {
+                            crate::say_err(format_args!("The sound output could not be moved {moving} yet: {problem}"))
+                        }
                         None => {
                             let why = why.unwrap_or_default();
-                            eprintln!(
+                            crate::say_err(format_args!(
                                 "The sound output stopped working ({why}) and could not be opened again yet: {problem}"
-                            );
+                            ));
                         }
                     }
                 }

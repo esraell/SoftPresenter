@@ -440,7 +440,7 @@ impl crate::App {
             self.save_song_file(at, Some(backup.clone()));
             if let Some(running) = self.running.as_mut() {
                 for id in old_ids {
-                    running.thumbs.forget(id, &mut running.egui_renderer);
+                    running.thumbs.forget(id);
                 }
             }
             changed.push(at);

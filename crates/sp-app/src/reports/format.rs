@@ -620,6 +620,32 @@ pub fn with_computer(body: &[u8], hardware: &Hardware) -> Option<Vec<u8>> {
     (fits && check::report(&report).is_ok()).then_some(body)
 }
 
+/// Whether a report that was kept says what the computer is (the system's version comes with the rest).
+pub fn says_the_computer(kept: &[u8]) -> bool {
+    unpacked(kept).is_some_and(|report| report["os"].get("version").is_some())
+}
+
+/// A crash's report with what a report of the same run, one it had kept, says of the computer and the
+/// screens. Nothing when the other is of another number, or can't be read, or the two don't fit.
+pub fn with_computer_of(crash: &[u8], kept: &[u8]) -> Option<Vec<u8>> {
+    let (mut report, kept) = (unpacked(crash)?, unpacked(kept)?);
+    if report["install_id"] != kept["install_id"] {
+        return None;
+    }
+    // Where neither knew the system's version, what the crash's report has is as good.
+    let known = kept["os"].get("version").is_some();
+    let of_the_computer = ["os", "cpu", "ram_gb"].into_iter().filter(|_| known);
+    for field in of_the_computer.chain(["gpu", "displays", "outputs", "integrations", "language"]) {
+        if let Some(value) = kept.get(field) {
+            report[field] = value.clone();
+        }
+    }
+    let text = report.to_string();
+    let body = gzip(text.as_bytes());
+    let fits = text.len() <= MAX_RAW && body.len() <= MAX_SENT;
+    (fits && check::report(&report).is_ok()).then_some(body)
+}
+
 fn ram_gb(hardware: &Hardware) -> Option<u32> {
     (hardware.ram_mb > 0).then(|| ((hardware.ram_mb + 512) / 1024).min(65_536) as u32)
 }

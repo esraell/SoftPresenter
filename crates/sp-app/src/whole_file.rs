@@ -248,6 +248,12 @@ pub fn refuses(path: &Path) -> bool {
     not_read().iter().any(|left| left.path == path)
 }
 
+/// A file the start couldn't read has been read since (it was put right outside the app): it may
+/// be saved over again.
+pub fn read_since(path: &Path) {
+    not_read().retain(|left| left.path != path);
+}
+
 /// Why a save of `path` was refused, for the end of a notice ("Could not save the screens: …"),
 /// the first time only, and never when the start's notice said so already (`None` then; the log
 /// has each).

@@ -65,7 +65,7 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (once the app has ended, by the watcher below, or at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash or a report that waits and the report at quit
   go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
   to no sooner than five minutes after the last one, and not while reports already wait for the
@@ -90,6 +90,27 @@ file, so the two can't drift apart.
   off, or before the person was told, left nothing and is never told of. Turning reports off, or
   asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
   lists the files.)
+- **A crash that ends the app** is sent within seconds of the end by a watcher
+  (`crates/sp-app/src/reports/watcher.rs`): the app's own program, started beside it in a mode that
+  opens nothing, once the reporter may send. The two are joined by a pipe. After a quit, or as reports
+  are turned off, the app says so on it and the watcher ends having done nothing (the quit waits for that
+  six tenths of a second at the most). When it closes
+  without a word, the watcher reads the settings again and, only if reports are still on and the person
+  was told, sends the crash records that wait, each as the crash report below, and ends (fourteen
+  seconds after the app at the very most). It sends nothing else: how the run ended, and what it had gathered,
+  are the next start's to send. What it says of the computer is what the run's kept report says; a run
+  too short to have kept one gives no graphics or displays.
+- **A crash no panic notes** (in a graphics driver or a system library, an abort, a stack that ran out)
+  is never read inside the crashing process: there is no signal handler and no exception filter. The
+  watcher reads what the system itself wrote down (`crates/sp-app/src/reports/watcher/native.rs`). On
+  Windows, the code the process ended with, and the module and offset of the Application log's
+  "Application Error" record for it. On a Mac, the exception, the signal and the first twelve steps of
+  the crashed thread from the system's crash file for it (before macOS 12, the exception and signal
+  only). On Linux nothing says. A module is named only when it is the program (always `softpresenter`)
+  or in the folders of the system's own libraries and drivers (`/System/Library` and its like, `/usr/lib`,
+  `/Library/Apple`; `System32`, `SysWOW64` and `WinSxS` in the Windows folder); any other
+  is `other`. The crash file itself, a memory dump, a path or a symbol's name is never sent. An end the
+  system wrote nothing of (a Force Quit, a shut-down) is not a crash, and sends nothing.
 - A problem line is sent only from the areas of the log that are about the computer and the
   drawing (`gpu`, `output`, `window`, `video`), and
   only if it holds no quotation, no file name, no path, nothing the log's cleaner would
@@ -185,12 +206,15 @@ else, `t` is 0 and there is no `session`.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,
 never from the root of a disk), `thread` (40), `backtrace` (16000, ASCII lines, tripwires
-except the key one), `uptime_s`.
+except the key one), `uptime_s`. One the system wrote down has no `location`; its `message` is
+`Ended by EXC_BAD_ACCESS (SIGSEGV)` or `Ended by exception c0000005`, its `thread` is `main`, `output` or
+left out, and its `backtrace` is lines of a module's name and an offset
+(`   0: libsystem_kernel.dylib + 0x9d38`, `   1: softpresenter + 0x1a2b3c`, `   2: other + 0x40`), and its `uptime_s` counts from the start of the watcher.
 
 ## What is never in it
 
-Song words or titles, Bible text, the names of files, folders, displays, screens, NDI sources
-or devices, people's or churches' names, the computer's name or model, the user name, IP or
+Song words or titles, Bible text, the names of the person's own files, folders, displays, screens,
+NDI sources or devices, people's or churches' names, the computer's name or model, the user name, IP or
 MAC addresses, Remote Control devices, passwords, keys, the log itself, anything the person
 typed. The server adds nothing of its own to what it keeps: no IP address and no country.
 

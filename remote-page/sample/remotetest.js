@@ -238,6 +238,10 @@
     ok('a video’s end action is the handle’s words', !!q('.vd-handle .vd-then') && q('.vd-handle .vd-then').textContent === 'Then clears');
     const seek = q('#vSeek'); ok('its start and end points are the groove’s hatching', !!seek && Math.abs(parseFloat(seek.style.getPropertyValue('--in')) - 10 / 120 * 100) < 0.01 && Math.abs(parseFloat(seek.style.getPropertyValue('--out')) - 75) < 0.01);
     ok('and the time left counts to the end point', !!q('#vLeft') && q('#vLeft').textContent === '-1:10');
+    { const live = REMOTE.parts.live, line = async goes_on => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live: null, live_item: null }, media: { ...none, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 10, ends_at: 90, end_action: 'next', goes_on, loop: false, mute: false, volume: 80 } } } }); await wait(20); return q('#lvNext').textContent; };
+      ok('a video set to go on at its end says so', / then the next item$/.test(await line(true)));
+      ok('and with its own item open, that it is only taken off', / then clears$/.test(await line(false)));
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); }
     let i = REMOTE.sent.length; click('video:play'); ok('Play goes to the app', sentSince(i).includes('video play'));
     if (!q('.vd-handle.open')) click('vidFold');
     i = REMOTE.sent.length; click('vidEnd:loop'); click('vidMark:in'); click('vidMark:out'); click('video:back10'); click('video:fwd1'); await wait(40);
@@ -493,6 +497,35 @@
     REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); hold();
     ok('and one that reconnects after the show moved on opens what is on screen now', state.openItem === kid(7));
 
+    // Moved on by another page and cleared, all while this one was away: nothing on screen says where the show was.
+    const cleared = last => ({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(null, 1, list), last_item: last }, playlist: pl(list, rev, null), playlists: pls(rev) } });
+    const upAt = n => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(n, 1, list), last_item: n }, playlist: pl(list, rev, n), playlists: pls(rev) } });
+    upAt(2); await back(cleared(3));
+    ok('back after the show went on and was cleared, Next goes on from the item last on screen, never back', state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 2);
+    upAt(2); A.openItem([kid(4)]); await back(cleared(3));
+    ok('also with another lined up here before: it may have been up already', state.openItem === kid(3));
+    upAt(2); await back(cleared(2)); ok('cleared with nothing else shown, it stays on its item', state.openItem === kid(2));
+    A.openItem([kid(4)]); remoteTake(cleared(2)); ok('and one lined up here after the clear stays lined up', state.openItem === kid(4) && REMOTE.lined); upAt(2);
+
+    // A picture opened at the computer and up: with no slide on, its Next goes on from there, and so does this page's.
+    const picture = DOC.media[0].id, media = up => ({ ...(P0.media || {}), showing: up ? { id: picture } : null }), over = (n, up) => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { ...cleared(n).parts, media: media(up) } });
+    A.openItem([kid(2)]); over(5, true);
+    ok('the words cleared over a picture opened at the computer: Next goes on from the picture, not in the last song shown', state.openItem === kid(5) && await press() === `next --aim ${uid(5)}`); answer(); await stepped();
+    over(2, true); ok('another item opened at the computer meanwhile leaves it there: the picture is still up', state.openItem === kid(5));
+    over(2, false); upAt(3); over(3, false); ok('taken off, the item last on screen is where Next goes on', state.openItem === kid(3));
+    A.openItem([kid(5)]); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { ...cleared(2).parts, media: { ...media(false), announcements: { item: picture } } } });
+    ok('one on the Announcements layer isn’t gone on from: the item last on screen is', state.openItem === kid(2));
+    A.openItem([kid(4)]); over(5, true); ok('one lined up here stays lined up when a picture goes up', state.openItem === kid(4) && REMOTE.lined);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } }); upAt(2);
+
+    const fresh = parts => { emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, ...parts } }); render(); };
+    fresh(cleared(3).parts); await until(() => !REMOTE.waiting.size); answer();
+    ok('a page opened in mid-service with the screen clear goes on from the item last on screen, not from the first song', state.openItem === kid(3));
+    const lined = (last, next) => { const { live, ...rest } = cleared(last).parts; return { live: { ...live, next_item: next }, ...rest }; };
+    fresh(lined(7, 2)); await until(() => !REMOTE.waiting.size); answer();
+    ok('with another item lined up at the computer, from that one, as Next does there', state.openItem === kid(2) && !REMOTE.lined && await press() === `next --aim ${uid(2)}`); answer(); await stepped();
+    fresh(cleared(null).parts); await until(() => !REMOTE.waiting.size); answer(); ok('and before anything has been shown, from the first song', state.openItem === kid(2)); upAt(2);
+
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
   await run('A slide with no section name', async () => {
@@ -511,10 +544,85 @@
     for (const l of ['de', 'es', 'ru', 'uk']) { UI.set(l); await wait(60); const bad = cut(); ok(`in ${l}, every name on the Screen tab and in the tabs is whole` + (bad.length ? ` (cut: ${bad.join(', ')})` : ''), !bad.length); }
     UI.set('en'); await wait(30); click('phTab:remote'); await wait(30);
   });
+  await run('The phone: Slide, Media and Announcements are rows with a Clear key, like Messages', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const i = REMOTE.sent.length; click('phTab:live'); await wait(60);
+    ok('opening the Screen tab sends nothing', REMOTE.sent.length === i);
+    const rows = all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers');
+    ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
+    ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
+    const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
+    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => !r.disabled && +getComputedStyle(r.querySelector('.ph-act')).opacity < 1));
+    const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
+    ok('and its name is still easy to read', off.every(r => { const nm = r.querySelector('.nm'), st = getComputedStyle(nm); return +getComputedStyle(r).opacity === 1 && +st.opacity === 1 && light(st.color) > 0.6; }));
+    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44));
+    if (lit) { const k = lit.dataset.a.split(':')[1], j = REMOTE.sent.length; click(lit); await wait(60);
+      ok('a lit row’s tap sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
+    else ok('the sample has something on screen', false);
+    click('phTab:remote'); await wait(30);
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));
     const got = await facesLoaded(); ok('its four files load from beside the page, under the app’s policy', got.every(Boolean));
+  });
+  await run('A press on a network that went silent', async () => {
+    // A phone's Wi-Fi can go silent with nobody told: what is pressed then comes to the computer when it is back, up to a minute later.
+    // The app refuses what says it was pressed too long ago. Here: each press says so, on the app's clock, and the page notices the silence.
+    if (REMOTE.status !== 'on') { REMOTE.hold = false; remoteConnect(); } await until(() => REMOTE.status === 'on' && !REMOTE.waiting.size); await stepped();
+    const sock = REMOTE.socket, real = sock.send.bind(sock), got = []; let silent = true;
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !['next', 'clear', 'audience', 'songs', 'message'].includes(m.args[0])) return real(text); got.push(m); if (!silent) remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }); };
+    const answer = m => remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }), press = async () => { const i = got.length; REMOTE.lastStep = 0; step(1); await wait(5); return got[i]; };
+    const beat = now => remoteTake({ type: 'beat', now }), near = (a, b) => Math.abs(a - b) < 400, HOUR = 3600000, now0 = Date.now();
+    REMOTE.clock = null; silent = false;
+    ok('before the app has said its time, a press says none', !('sent' in await press()));
+    beat(Date.now() - 2 * HOUR); ok('a press says when it was pressed, on the app’s clock, whatever this one’s says', near((await press()).sent, Date.now() - 2 * HOUR));
+    REMOTE.heard -= 60000; beat(Date.now() - 2 * HOUR - 20000); ok('a beat held up for 20 seconds on its way doesn’t make the next press look old', near((await press()).sent, Date.now() - 2 * HOUR));
+    beat(Date.now() - 5 * HOUR); ok('the computer’s clock set back is followed', near((await press()).sent, Date.now() - 5 * HOUR));
+    remoteTake({ type: 'reply', id: -1, now: Date.now() + HOUR, reply: { ok: false, text: 'x', data: { late: true } } });
+    ok('and one set forward, from the refusal of the press before: the next one is right', near((await press()).sent, Date.now() + HOUR));
+    { remoteSend(['songs'], true); await wait(5); ok('what only reads says no time', !('sent' in got[got.length - 1])); }
+
+    silent = true; const first = await press(); await wait(500); const t2 = Date.now(), none = await press();
+    ok('a Next pressed before the answer waits here', !!first && !none && REMOTE.stepAgain === 1 && q('#rmAway').hidden);
+    await wait(1000); answer(first); await wait(20); const second = got[got.length - 1];
+    ok('once sent, it says when it was pressed, not when it was sent', second !== first && near(second.sent, t2 + HOUR));
+    answer(second); await wait(20);
+
+    const slow = await press(); await press(); const n0 = got.length; const at = REMOTE.stepAgainAt; REMOTE.stepAgainAt = at - 3100; answer(slow); await wait(20);
+    ok('one that waited longer than the app takes a press for is dropped', at > now0 && got.length === n0 && !REMOTE.stepAgain);
+
+    const lost = await press(); await press(); await wait(5200); ok('five seconds without an answer, as long as a video input may take: nothing is said yet', q('#rmAway').hidden);
+    await wait(1100); const band = q('#rmAway');
+    ok('after six the page says that it waits for the app, and goes grey', !band.hidden && /Waiting for SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && REMOTE.status === 'on');
+    const n1 = got.length, r1 = refusals; await press(); A.out(['audience']); await wait(20);
+    ok('and takes no more presses: Next and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 2 && REMOTE.waiting.size === 1);
+    { const at = got.length, off = k => got.slice(at).filter(m => m.args.join(' ') === 'clear ' + k && near(m.sent, Date.now() + HOUR)).length;
+      A.clear(['all']); A.clear(['slide']); A.clear(['media']); A.clear(['announcements']); runKeyAction('clearAll'); runKeyAction('clearSlide'); await wait(20);
+      ok('but Clear All, Clear Slide, Clear Media and the rest are sent, from the page and the keyboard, however many wait', off('all') === 2 && off('slide') === 2 && off('media') === 1 && off('announcements') === 1 && refusals === r1 + 2 && !band.hidden);
+      const s0 = state.message, i = got.length; state.message = DOC.messages[0].id; A.message([DOC.messages[0].id]); state.message = s0; await wait(5); ok('and so is a message’s Hide', got.length === i + 1 && got[i].args.join(' ') === 'message hide');
+      for (const m of got.slice(at)) answer(m); await wait(20); }
+    beat(Date.now()); await wait(5); ok('a beat doesn’t end it: the app is there, but the press may still be waiting in it', !band.hidden);
+    answer(lost); await wait(20); ok('its answer does, and the press kept before is not sent after it', band.hidden && !document.body.classList.contains('rm-away') && !got.slice(n1).some(m => m.args[0] === 'next'));
+    silent = false; ok('and Next goes again', !!await press()); silent = true;
+
+    // dead: the browser says so only when the network is back
+    const gone = await press(), dead = remoteSend(['clear', 'all']); let closed = 0; sock.close = () => { closed++; }; const r2 = refusals; REMOTE.lastBeat = Date.now() - 31000; remoteWatch(); await wait(20);
+    ok('with no beat for 30 seconds the page says at once that it isn’t connected, not when the browser says it is closed', closed === 1 && REMOTE.socket !== sock && !band.hidden && /Not connected/.test(band.textContent) && refusals === r2 + 2 && !(await dead).ok);
+    ok('and it connects again without waiting for that', await until(() => REMOTE.status === 'on' && REMOTE.socket && REMOTE.socket !== sock && band.hidden));
+    const v = REMOTE.version; sock.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'change', version: 9999, parts: {} }) })); sock.dispatchEvent(new CloseEvent('close', { code: 1006 })); await wait(20);
+    ok('what still comes from the old connection is not listened to', !!gone && REMOTE.version === v && REMOTE.status === 'on');
+    { const s = REMOTE.socket; let shut = 0; Object.defineProperty(s, 'readyState', { get: () => 0 }); s.close = () => { shut++; }; REMOTE.status = 'lost'; REMOTE.since = Date.now() - 11000; remoteWatch();
+      ok('a connection that doesn’t open for ten seconds is asked for again', shut === 1 && await until(() => REMOTE.status === 'on' && REMOTE.socket !== s)); }
+    const hellos = [], sendF = FixtureSocket.prototype.send; FixtureSocket.prototype.send = function (text) { const m = JSON.parse(text); if (m.type === 'hello') hellos.push(m.page); return sendF.call(this, text); };
+    // Disconnect at the computer while the network was silent: said only on the connection let go of, after the page has connected again
+    { const old = REMOTE.socket; old.close = () => {}; REMOTE.lastBeat = Date.now() - 31000; remoteWatch(); await until(() => REMOTE.status === 'on' && REMOTE.socket !== old); const since = REMOTE.socket;
+      old.dispatchEvent(new CloseEvent('close', { code: 4000 })); await wait(700);
+      ok('disconnected at the computer meanwhile, the page stays disconnected, its new connection too', REMOTE.status === 'stopped' && !REMOTE.socket && since.readyState === 3 && !q('#rmAway [data-a="remoteAgain"]').hidden);
+      click('remoteAgain'); ok('until Connect Again', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden)); }
+    REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && hellos.length === 3); FixtureSocket.prototype.send = sendF;
+    ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
+    await until(() => !REMOTE.waiting.size);
   });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
   pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read

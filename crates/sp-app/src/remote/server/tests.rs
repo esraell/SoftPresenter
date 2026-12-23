@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
@@ -36,6 +36,8 @@ struct Fake {
     logged: Mutex<Vec<String>>,
     /// The version each command's page had ([`Caller::seen`]).
     seen: Mutex<Vec<Option<u64>>>,
+    /// How long the app takes to answer a command.
+    answers_after: Mutex<Duration>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -56,7 +58,15 @@ impl Backend for FakeBackend {
         dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        let _ = reply.send(answer_for(&args));
+        let (said, after) = (answer_for(&args), *self.0.answers_after.lock().unwrap());
+        if after.is_zero() {
+            let _ = reply.send(said);
+        } else {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                let _ = reply.send(said);
+            });
+        }
         self.0.if_revs.lock().unwrap().push(if_rev);
         self.0.dry_runs.lock().unwrap().push(dry_run);
         if let Ok(mut commands) = self.0.commands.lock() {
@@ -187,7 +197,10 @@ impl Test {
                 .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let tcp = TcpStream::connect(("127.0.0.1", self.port)).await?;
+        // Taking little at a time, so that what a page doesn't read stays with the server.
+        let tcp = TcpSocket::new_v4()?;
+        tcp.set_recv_buffer_size(64 * 1024)?;
+        let tcp = tcp.connect(SocketAddr::from(([127, 0, 0, 1], self.port))).await?;
         let name = rustls::pki_types::ServerName::try_from(name).map_err(std::io::Error::other)?.to_owned();
         connector.connect(name, tcp).await
     }
@@ -682,6 +695,84 @@ fn a_page_disconnected_while_it_is_sending_still_hears_why() {
     });
 }
 
+/// A page disconnected while its network was silent never hears it, and connects again by itself
+/// once the network is back. It is told then, and only it: not another page of the same device, nor
+/// the page itself once somebody has loaded it again or pressed Connect Again.
+#[test]
+fn a_page_disconnected_in_a_silence_is_told_when_it_connects_again_by_itself() {
+    let test = start_test("told-later");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let hello = async |page: Option<&str>| {
+            let mut socket = test.socket(&token, Some(&test.origin())).await.expect("connected");
+            let mut hello = serde_json::json!({"type": "hello"});
+            if let Some(page) = page {
+                hello["page"] = page.into();
+            }
+            socket.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+            socket
+        };
+        let mut silent = hello(Some("one")).await;
+        assert_eq!(next_json(&mut silent).await["type"], "snapshot");
+        test.shared.disconnect(test.shared.pages()[0].id);
+        // Nothing of it reaches the page, which connects again before the app has given up on the
+        // old connection, or after.
+        for wait in [Duration::from_millis(100), CLOSE_WITHIN + Duration::from_millis(500)] {
+            tokio::time::sleep(wait).await;
+            let again = hello(Some("one")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(test.shared.pages().is_empty(), "it is not let in");
+            // Not read either: it still doesn't know.
+            drop(again);
+        }
+        for (page, whose) in [(Some("two"), "another page, or the same loaded again"), (None, "one that doesn't say")] {
+            let mut other = hello(page).await;
+            assert_eq!(next_json(&mut other).await["type"], "snapshot", "{whose}");
+        }
+        let mut again = hello(Some("one")).await;
+        assert_eq!(closed_with(&mut again).await, Some(close::DISCONNECTED));
+        // Its answer to that goes out as it reads on; it has been told now.
+        let _ = again.next().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(test.shared.disconnected.lock().unwrap().is_empty(), "forgotten once told");
+        assert_eq!(next_json(&mut hello(Some("one")).await).await["type"], "snapshot");
+    });
+}
+
+/// The same for a page whose network took nothing while it was disconnected: the app was still
+/// writing to it, and gave that up.
+#[test]
+fn a_page_disconnected_while_a_write_to_it_is_stuck_still_hears_why() {
+    let test = start_test("close-stuck");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        // More than the network holds, and the page reads none of it.
+        let stuck = Instant::now();
+        test.shared.engine.publish([("library", format!("\"{}\"", "x".repeat(3 * 1024 * 1024)))]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        test.shared.engine.publish([("live", r#"{"slide":"after"}"#.to_owned())]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let id = test.shared.pages()[0].id;
+        test.shared.disconnect(id);
+        // It reads again just after the app has given up writing.
+        tokio::time::sleep_until((stuck + WRITE_WITHIN + Duration::from_millis(300)).into()).await;
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(5), page.next()).await.expect("in time") {
+                Some(Ok(tungstenite::Message::Close(frame))) => break frame.map(|frame| u16::from(frame.code)),
+                Some(Ok(tungstenite::Message::Text(text))) => {
+                    assert!(!text.contains("after"), "the write before it was never stuck: this shows nothing");
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break None,
+            }
+        };
+        assert_eq!(code, Some(close::DISCONNECTED));
+    });
+}
+
 #[test]
 fn a_forgotten_device_or_a_new_password_is_refused_at_once_even_on_an_open_page() {
     let test = start_test("revoked");
@@ -693,7 +784,7 @@ fn a_forgotten_device_or_a_new_password_is_refused_at_once_even_on_an_open_page(
         page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
         assert_eq!(next_json(&mut page).await["type"], "snapshot");
         // Forgotten in Settings: its open page closes, signed out, and its token is refused.
-        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
         test.shared.sign_out(&id);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
     });
@@ -901,6 +992,164 @@ fn a_command_says_which_state_its_page_had() {
         new.send(next(1)).await.expect("sent");
         read_all(&mut new).await;
         assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last), None]);
+    });
+}
+
+/// A phone whose Wi-Fi went silent delivers what was pressed meanwhile once it is back. Told when
+/// each was pressed, the server lets none of it reach the app that is older than [`LATE_AFTER`].
+#[test]
+fn a_command_pressed_too_long_ago_never_reaches_the_app() {
+    let test = start_test("late");
+    let token = test.token();
+    let command = |id: u32, args: &[&str], sent: serde_json::Value| {
+        serde_json::json!({"type": "command", "id": id, "args": args, "sent": sent}).to_string()
+    };
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let limit = u64::try_from(LATE_AFTER.as_millis()).expect("ms");
+        // Next, Clear and Next, held up on their way for ten seconds.
+        for (id, word) in [(1, "next"), (2, "clear"), (3, "next")] {
+            let at = now_ms();
+            page.send(tungstenite::Message::text(command(id, &[word], (at - 10_000).into()))).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!((&reply["type"], &reply["id"]), (&"reply".into(), &id.into()));
+            assert_eq!(
+                (&reply["reply"]["ok"], &reply["reply"]["data"]["late"]),
+                (&false.into(), &true.into()),
+                "{reply}"
+            );
+            assert_eq!(reply["reply"]["text"], "That came too late, so nothing changed.");
+            assert!((at..=now_ms()).contains(&reply["now"].as_u64().expect("the clock now")), "{reply}");
+        }
+        assert_eq!(*test.fake.commands.lock().unwrap(), Vec::<Vec<String>>::new());
+        // In time, though the network is slow; from ahead of this clock; and not said, or said in
+        // a way that isn't a time, as programs that know nothing of it send.
+        for (id, sent) in [
+            (4, now_ms().into()),
+            (5, (now_ms() - limit / 2).into()),
+            (6, (now_ms() + 3_600_000).into()),
+            (7, serde_json::Value::Null),
+            (8, "yesterday".into()),
+            (9, (-5).into()),
+            (10, 12.5.into()),
+            (11, u64::MAX.into()),
+        ] {
+            page.send(tungstenite::Message::text(command(id, &["next"], sent))).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!((&reply["id"], &reply["reply"]["ok"]), (&id.into(), &true.into()), "{reply}");
+        }
+        assert_eq!(test.fake.commands.lock().unwrap().len(), 8);
+        // A time that is right lets nothing by that is refused without it.
+        page.send(tungstenite::Message::text(command(12, &["remote", "off"], now_ms().into()))).await.expect("sent");
+        let closed = next_json(&mut page).await;
+        assert_eq!(
+            (&closed["reply"]["ok"], &closed["reply"]["data"]["late"]),
+            (&false.into(), &serde_json::Value::Null)
+        );
+        // One too old that is refused anyway is told why it is, not that it came late.
+        page.send(tungstenite::Message::text(command(13, &["remote", "off"], 1.into()))).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["reply"]["text"], closed["reply"]["text"]);
+        assert_eq!(test.fake.commands.lock().unwrap().len(), 8);
+    });
+}
+
+/// The age is taken as a command is read, not once the app has got to it: a press in time that
+/// waits in a busy app for longer than the limit is carried out, and answered.
+#[test]
+fn a_press_in_time_is_not_too_late_because_the_app_is_busy() {
+    let test = start_test("busy");
+    let token = test.token();
+    *test.fake.answers_after.lock().unwrap() = LATE_AFTER + Duration::from_secs(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let next = serde_json::json!({"type": "command", "id": 1, "args": ["next"], "sent": now_ms()});
+        page.send(tungstenite::Message::text(next.to_string())).await.expect("sent");
+        let began = Instant::now();
+        let reply = next_json(&mut page).await;
+        assert!(began.elapsed() > LATE_AFTER, "it waited: {reply}");
+        assert_eq!(reply["reply"]["ok"], true, "{reply}");
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().len(), 1);
+}
+
+/// Nor because the server itself had to wait: the devices' list is held while it is written, and a
+/// failing disk can take seconds over that.
+#[test]
+fn a_press_in_time_is_not_too_late_because_the_devices_are_being_written() {
+    let test = start_test("slow-disk");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let (held, holds) = std::sync::mpsc::channel();
+        let shared = test.shared.clone();
+        let writing = std::thread::spawn(move || {
+            let _store = shared.store.lock().unwrap();
+            held.send(()).expect("told");
+            std::thread::sleep(LATE_AFTER + Duration::from_millis(700));
+        });
+        holds.recv().expect("held");
+        let next = serde_json::json!({"type": "command", "id": 1, "args": ["next"], "sent": now_ms()});
+        page.send(tungstenite::Message::text(next.to_string())).await.expect("sent");
+        let began = Instant::now();
+        let reply = next_json(&mut page).await;
+        assert!(began.elapsed() > LATE_AFTER, "it waited: {reply}");
+        assert_eq!(reply["reply"]["ok"], true, "{reply}");
+        writing.join().expect("written");
+    });
+}
+
+/// With as many commands waiting for a busy app as a page may have, one more is refused, but not a
+/// Clear: taking something off the screens is never held back by what waits before it.
+#[test]
+fn a_clear_is_taken_whatever_else_of_the_page_waits() {
+    let test = start_test("clear-taken");
+    let token = test.token();
+    *test.fake.answers_after.lock().unwrap() = Duration::from_secs(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let sent: [&[&str]; 8] = [
+            &["next"],
+            &["next"],
+            &["next"],
+            &["next"],
+            &["next"],
+            &["clear", "all"],
+            &["message", "hide"],
+            &["stage", "message", "clear"],
+        ];
+        for (id, args) in sent.iter().enumerate() {
+            let command = serde_json::json!({"type": "command", "id": id, "args": args, "sent": now_ms()});
+            page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        }
+        let mut refused = Vec::new();
+        for _ in sent {
+            let reply = next_json(&mut page).await;
+            if reply["reply"]["ok"] != true {
+                refused.push(reply["id"].as_u64().expect("its id"));
+            }
+        }
+        assert_eq!(refused, [4], "only the fifth Next");
+    });
+}
+
+/// The computer's clock set forward by an hour makes a page's next press look an hour old. The
+/// refusal says what the clock says now, so the press after it is right.
+#[test]
+fn a_clock_set_forward_costs_a_page_one_press() {
+    let test = start_test("clock");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let next = |id: u32, sent: u64| {
+            let command = serde_json::json!({"type": "command", "id": id, "args": ["next"], "sent": sent});
+            tungstenite::Message::text(command.to_string())
+        };
+        // What the page knows of the clock, from before it was set.
+        page.send(next(1, now_ms() - 3_600_000)).await.expect("sent");
+        let late = next_json(&mut page).await;
+        assert_eq!(late["reply"]["data"]["late"], true, "{late}");
+        page.send(next(2, late["now"].as_u64().expect("the clock now"))).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["reply"]["ok"], true);
     });
 }
 
@@ -1340,6 +1589,41 @@ fn credential_body_read_errors_are_bad_requests_unless_too_long() {
     });
 }
 
+/// A sign-in, a pairing or a sign-out is answered once its body has come, even one refused
+/// whatever is in it: answered before, the connection was cut off with the body unread, and the
+/// answer could be lost.
+#[test]
+fn a_request_refused_whatever_its_body_says_is_answered_after_the_body() {
+    let test = start_test("refused-after-body");
+    let now = Instant::now();
+    for _ in 0..10 {
+        test.shared.guard.lock().unwrap().wrong(IpAddr::from([127, 0, 0, 1]), now);
+    }
+    let body = r#"{"password":"x"}"#;
+    test.runtime.block_on(async {
+        for (path, status) in [("/api/login", 429), ("/api/pair", 429), ("/api/logout", 401)] {
+            let mut stream = test.tls().await.expect("connected");
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                test.host(),
+                test.origin(),
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.flush().await.expect("sent");
+            let mut bytes = vec![0; 1];
+            let early = tokio::time::timeout(Duration::from_millis(500), stream.read_exact(&mut bytes)).await;
+            assert!(early.is_err(), "{path} was answered before its body came");
+            stream.write_all(body.as_bytes()).await.expect("sent");
+            stream.flush().await.expect("sent");
+            bytes.clear();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut bytes)).await;
+            assert_eq!(Answer::parse(&bytes).status, status, "{path}");
+        }
+    });
+}
+
 #[test]
 fn commands_work_before_hello() {
     let test = start_test("before-hello");
@@ -1528,7 +1812,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         assert_eq!(next_json(&mut page).await["type"], "snapshot");
         // Forgotten without its pages being told (as if the sign-out had missed this one): the
         // next change isn't sent; the page is closed, signed out.
-        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
         test.shared.engine.publish([("live", "{\"slide\":9}".to_owned())]);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
     });
@@ -1548,7 +1832,7 @@ fn a_device_forgotten_without_being_told_is_sent_no_events_on_its_socket_or_stre
         let mut events = Events::open(&test, "/api/v1/events?events=*", &[("Authorization", &bearer)]).await;
         assert_eq!(events.next().await.expect("a snapshot").0, "snapshot");
         // Forgotten without its pages being told: the next event isn't sent, and both end.
-        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
         test.shared.engine.emit("timer.zero", serde_json::json!({"name": "Walk-in"}), &crate::showstate::Who::Clock);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
         let (kind, _, closed) = events.next().await.expect("why it ends");
@@ -2136,7 +2420,7 @@ fn pairing_when_fifty_devices_are_remembered_is_refused_and_keeps_the_code() {
     assert!(test.paired().is_empty());
     assert!(test.shared.pairing_left().is_some(), "the code works again");
     // One forgotten, the same code pairs.
-    assert!(test.shared.store.lock().unwrap().forget("d0"));
+    assert_eq!(test.shared.store.lock().unwrap().forget("d0"), Ok(true));
     let answer = test.pair(&code, "Companion");
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(test.paired().len(), 1);
@@ -2263,7 +2547,7 @@ fn a_right_code_waiting_while_forget_all_wipes_the_store_keeps_nothing_and_close
     // program waiting gets the store first; its pairing closes all the same.
     let test = start_test("pair-wiped-forget-all");
     let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
-    let answer = pair_while_the_store_is_held(&test, &code, auth::Store::forget_all);
+    let answer = pair_while_the_store_is_held(&test, &code, |store| store.forget_all().expect("saved"));
     assert_eq!(answer.status, 409, "{}", answer.text());
     assert_eq!(said(&answer)["text"], WIPED);
     assert!(test.paired().is_empty(), "no device is kept");
@@ -2687,13 +2971,13 @@ fn the_join_takes_only_its_own_pages_post_and_works_as_a_form_without_script() {
 fn a_new_password_or_forget_all_closes_the_rooms_code() {
     let test = start_test("room-wiped");
     let code = test.shared.open_room().expect("drawn");
-    test.shared.store.lock().unwrap().forget_all();
+    test.shared.store.lock().unwrap().forget_all().expect("saved");
     test.shared.sign_out_all();
     assert_eq!(test.shared.room_code(), None);
     assert_eq!(test.join(&code).status, 403);
     // A code drawn before every device was forgotten, but still the room's, lets nobody in.
     let code = test.shared.open_room().expect("drawn");
-    test.shared.store.lock().unwrap().forget_all();
+    test.shared.store.lock().unwrap().forget_all().expect("saved");
     let answer = test.join(&code);
     assert_eq!(answer.status, 403, "{}", answer.text());
     assert!(test.room().is_empty());
@@ -3048,7 +3332,7 @@ mod room_link {
         show(&tee, "Before");
         let link = link::test_link(attached.room.clone(), attached.token.clone(), tee);
         wait_for("the link", || applied_seq(&test) == Some(1));
-        assert!(test.shared.store.lock().unwrap().forget(&attached.room.device));
+        assert!(test.shared.store.lock().unwrap().forget(&attached.room.device) == Ok(true));
         test.shared.sign_out(&attached.room.device);
         wait_for("the link to stop", || link.status().stopped);
         assert!(link.status().problem.unwrap().contains("attach it again"));
@@ -3608,3 +3892,20 @@ fn a_room_phone_is_never_sent_the_outputs_or_integrations_parts_and_every_other_
 
 /// The overlay pages over Remote Control: who is given them, and how a browser source pairs.
 mod overlays;
+
+/// It hears so even when it reads that only a moment later, with more of its own on the way: the
+/// connection isn't cut off under it.
+#[test]
+fn a_page_whose_message_was_too_long_hears_why_while_it_is_still_sending() {
+    let test = start_test("too-long-heard");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let _ = page.send(tungstenite::Message::text("x".repeat(MOST_MESSAGE_BYTES + 10))).await;
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            page.send(tungstenite::Message::Pong(Default::default())).await.expect("not cut off");
+        }
+        assert_eq!(closed_with(&mut page).await, Some(1009));
+    });
+}

@@ -167,7 +167,7 @@
   "settings.sound.video_note": "Відео на екранах",
   "settings.sound.video_level.hint": "Гучність усіх відео: один рівень для всіх",
   "settings.song_files.changed": "Коли пісню змінили деінде",
-  "settings.song_files.changed.about": "Смужка пропонує «Перечитати» або «Залишити мою»; нічого не замінюється без запитання",
+  "settings.song_files.changed.about": "Зміни з’являться самі; якщо пісня використовується, виберіть «Перечитати» або «Залишити мою»",
   "settings.song_files.reload": "Перечитати пісні",
   "settings.song_files.reload.hint": "Підтягує пісні й теми, змінені поза програмою",
   "settings.song_files.title": "Файли пісень",

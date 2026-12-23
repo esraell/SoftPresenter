@@ -808,6 +808,12 @@ pub fn list_open(ctx: &egui::Context) -> bool {
     egui::Popup::is_id_open(ctx, list_id())
 }
 
+/// Opens the list, where the operator asked for something and only the list says why it wasn't done
+/// (a quit that was stopped).
+pub fn open_list(ctx: &egui::Context) {
+    egui::Popup::open_id(ctx, list_id());
+}
+
 /// The NOTICES key in the top bar, in `rect` ([`key_width`] wide, as tall as the bar's pieces), and the list it
 /// opens under it. A named key with a lamp: dark with nothing new, white with something new
 /// to read, blue with an update, amber with a warning or a question, red when something went

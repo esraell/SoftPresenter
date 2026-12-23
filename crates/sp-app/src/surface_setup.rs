@@ -448,18 +448,76 @@ pub(crate) fn auto_vsync_becomes(offered: &[wgpu::PresentMode]) -> Option<wgpu::
     [wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo].into_iter().find(|mode| offered.contains(mode))
 }
 
+/// Whether the windows are a Wayland desktop's, noted once as the app starts.
+static WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Notes, as the app starts, whether its windows are a Wayland desktop's.
+pub(crate) fn note_wayland(wayland: bool) {
+    let _ = WAYLAND.set(wayland);
+}
+
+fn on_wayland() -> bool {
+    WAYLAND.get().copied().unwrap_or(false)
+}
+
+/// The present mode a window's surface is set up with, of those it offers.
+///
+/// Everywhere but on a Wayland desktop that is `AutoVsync`: each picture waits for the display.
+/// On Wayland the graphics drivers' shared code keeps that promise by waiting, when a picture
+/// is shown, for the desktop to say it has drawn the one before (Mesa, `wsi_common_wayland.c`,
+/// `wsi_wl_swapchain_queue_present`: with no limit of time, unless the desktop offers the
+/// `fifo-v1` protocol). A desktop says so only for a window it shows. So the second picture
+/// shown in a window that is shown nowhere (covered, on another workspace, its display asleep)
+/// never returned, with the graphics library's queue held: the screens' thread stood still in
+/// it, the window's thread behind it at its next drawing, and `sp` and Quit with them (seen on
+/// a desktop that shows one window at a time, for as long as it was watched). `Mailbox` never
+/// waits there: a newer picture takes the place of one the desktop hasn't drawn yet, and
+/// nothing is torn (a Wayland desktop shows whole pictures only). What keeps a window from
+/// being drawn faster than its display is then the app's own: a screen's window is given its
+/// pictures one refresh of its own display apart (`output::next_picture`, `Pace`), and the operator's window
+/// is drawn at most 60 times a second by its own timer, as it always was. What that costs: a timer
+/// is not the display, so now and then a picture of a fade or a video is shown for two
+/// refreshes or not at all, on every Wayland desktop, also one where vsync would not have
+/// waited for ever. Only a surface that offers Mailbox is helped: with OpenGL the graphics
+/// library offers Fifo alone, so there nothing changes.
+pub(crate) fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    present_mode_on(on_wayland(), offered)
+}
+
+fn present_mode_on(wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if wayland && offered.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
 /// The log's line for the present modes a window's surface offers, and the one it is given, at
 /// the size the surface is set up for.
-pub(crate) fn present_modes_words(whose: &str, offered: &[wgpu::PresentMode], (w, h): (u32, u32)) -> String {
+pub(crate) fn present_modes_words(whose: &str, offered: &[wgpu::PresentMode], size: (u32, u32)) -> String {
+    present_modes_words_on(on_wayland(), whose, offered, size)
+}
+
+fn present_modes_words_on(wayland: bool, whose: &str, offered: &[wgpu::PresentMode], (w, h): (u32, u32)) -> String {
     let modes = offered.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(", ");
     let becomes = match auto_vsync_becomes(offered) {
         Some(mode) => format!("{mode:?}"),
         None => "nothing the surface offers".to_owned(),
     };
-    format!(
-        "{whose}: the surface offers the present modes [{modes}]; AutoVsync is asked for, which works out to \
-         {becomes}; the window is {w} x {h}"
-    )
+    let given = match (wayland, present_mode_on(wayland, offered)) {
+        (true, wgpu::PresentMode::Mailbox) => {
+            "this is a Wayland desktop, so Mailbox is asked for, which never waits for the desktop to draw a window \
+             it may not be showing"
+                .to_owned()
+        }
+        (true, _) => format!(
+            "this is a Wayland desktop and Mailbox is not offered, so AutoVsync is asked for, which works out to \
+             {becomes}: while the desktop shows this window nowhere, SoftPresenter may stand still until it is \
+             shown again"
+        ),
+        (false, _) => format!("AutoVsync is asked for, which works out to {becomes}"),
+    };
+    format!("{whose}: the surface offers the present modes [{modes}]; {given}; the window is {w} x {h}")
 }
 
 /// An adapter as the log names it among those listed.
@@ -577,6 +635,22 @@ mod tests {
         assert_eq!(auto_vsync_becomes(&[Mailbox, Fifo, Immediate]), Some(Fifo));
         assert_eq!(auto_vsync_becomes(&[Fifo]), Some(Fifo));
         assert_eq!(auto_vsync_becomes(&[Immediate]), None);
+        // On a Wayland desktop a window is given Mailbox where it is offered, and nowhere else.
+        assert_eq!(present_mode_on(true, &[Mailbox, Fifo]), Mailbox);
+        assert_eq!(present_mode_on(true, &[Fifo]), wgpu::PresentMode::AutoVsync);
+        assert_eq!(present_mode_on(false, &[Mailbox, Fifo, Immediate]), wgpu::PresentMode::AutoVsync);
+        assert_eq!(
+            present_modes_words_on(true, "the window of \"Main\"", &[Mailbox, Fifo], (1920, 1080)),
+            "the window of \"Main\": the surface offers the present modes [Mailbox, Fifo]; this is a Wayland desktop, \
+             so Mailbox is asked for, which never waits for the desktop to draw a window it may not be showing; the \
+             window is 1920 x 1080"
+        );
+        assert_eq!(
+            present_modes_words_on(true, "the window of \"Main\"", &[Fifo], (1920, 1080)),
+            "the window of \"Main\": the surface offers the present modes [Fifo]; this is a Wayland desktop and \
+             Mailbox is not offered, so AutoVsync is asked for, which works out to Fifo: while the desktop shows this \
+             window nowhere, SoftPresenter may stand still until it is shown again; the window is 1920 x 1080"
+        );
         assert_eq!(
             present_modes_words("the operator's window", &[Fifo, FifoRelaxed, Immediate], (1440, 900)),
             "the operator's window: the surface offers the present modes [Fifo, FifoRelaxed, Immediate]; AutoVsync \

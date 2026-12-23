@@ -148,7 +148,7 @@
   "settings.cli.sp": "Команда sp",
   "settings.song_files.title": "Файлы песен",
   "settings.song_files.changed": "Когда песню изменили в другом месте",
-  "settings.song_files.changed.about": "Появится полоса с выбором «Перечитать» или «Оставить мою»; без спроса ничего не заменяется",
+  "settings.song_files.changed.about": "Изменения появятся сами; если песня используется, выберите «Перечитать» или «Оставить мою»",
   "settings.about.whats_new.label": "Что нового",
   "settings.about.whats_new.about": "Изменения в этой версии",
   "settings.about.help": "Помощь",

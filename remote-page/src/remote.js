@@ -8,9 +8,18 @@
 // doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
-const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), retry: 500,
+const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
+// A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
+// takes something off the screens (takesOff). It is longer than
+// the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
+// is never carried out later by an app that knows `sent`. LATE is that time here, for a press that waited in this page (see step).
+// A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
+const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
+const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
 const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
+// Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
+const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
@@ -29,45 +38,60 @@ function remoteStart(mode = REMOTE_MODE) {
   remoteSliders();
   REMOTE.mode = mode; REMOTE.on = true; REMOTE.status = 'connecting';
   emptyDoc(); render(); remoteConnect();      // only reads are sent until someone presses something
-  clearInterval(REMOTE.watch); REMOTE.watch = setInterval(() => {      // no beat for 30 seconds: the connection is dead, though nobody said so
-    if (REMOTE.socket && REMOTE.status === 'on' && Date.now() - REMOTE.lastBeat > 30000) REMOTE.socket.close();
-  }, 5000);
+  clearInterval(REMOTE.watch); REMOTE.watch = setInterval(remoteWatch, 5000);
+}
+// No beat for 30 seconds: the connection is dead, though nobody said so. The page lets go of it at once: on a silent network the
+// browser says it is closed a minute later, or only when the network is back, and the page said "Connected" until then. Nor is
+// a connection waited for that never opens (the network was silent when it was asked for).
+function remoteWatch() {
+  const ws = REMOTE.socket, now = Date.now(); if (!ws) return;
+  if (now - (REMOTE.status === 'on' ? REMOTE.lastBeat : REMOTE.since) <= (ws.readyState === 0 ? OPEN_WITHIN : SILENT_FOR)) return;
+  ws.letGo = true; remoteGone(ws, 0); ws.close();
 }
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
-  REMOTE.socket = ws; ws.binaryType = 'blob'; let opened = false;
+  REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0;
+  REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
-    opened = true; REMOTE.retry = 500; REMOTE.lastBeat = Date.now();
-    const hello = { type: 'hello', preview: true };
+    if (REMOTE.socket !== ws) return ws.close();
+    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
+    const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
   });
   ws.addEventListener('message', e => {
+    if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
     remoteTake(m);
   });
   ws.addEventListener('close', e => {
-    if (REMOTE.socket !== ws) return;
-    for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected.' });
-    REMOTE.waiting.clear(); REMOTE.socket = null; REMOTE.left = remoteItemUp();
-    if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
-    // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
-    if (e.code === 4409 || e.code === 4410) return remoteRoomOut(e.code === 4409 ? 'taken' : 'released');
-    if (e.code === 4401) {      // signed out: the device was forgotten, or the password changed
-      if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
-      REMOTE.status = 'off'; return location.replace('/login'); }
-    if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
-    REMOTE.status = 'lost'; renderTop();
-    if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-    const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
-      REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
-    // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
-    // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
-    // elsewhere, one it knows is given the page. Not reached at all, or known: try again as usual.
-    if (!opened && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
-    again();
+    // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
+    // maybe once it has connected again. It counts all the same, or Disconnect would last until the Wi-Fi is back.
+    if (ws.letGo && REMOTE.socket !== ws && [4000, 4401, 4409, 4410].includes(e.code)) { const since = REMOTE.socket; REMOTE.socket = ws; if (since) since.close(); }
+    remoteGone(ws, e.code);
   });
+}
+function remoteGone(ws, code) {
+  if (REMOTE.socket !== ws) return;
+  for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
+  REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
+  if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
+  // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
+  if (code === 4409 || code === 4410) return remoteRoomOut(code === 4409 ? 'taken' : 'released');
+  if (code === 4401) {      // signed out: the device was forgotten, or the password changed
+    if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
+    REMOTE.status = 'off'; return location.replace('/login'); }
+  if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
+  REMOTE.status = 'lost'; renderTop();
+  if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
+  const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+    REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
+  // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
+  // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
+  // elsewhere, one it knows is given the page. Not reached at all (let go of as nothing was heard, too), or known: try again as usual.
+  if (!ws.opened && !ws.letGo && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
+  again();
 }
 /* ───────── the room phone ───────── */
 // How long the app keeps the room for a phone that went (the app's ROOM_HELD_FOR): back within it, a phone is let in again.
@@ -106,13 +130,20 @@ function remoteOnAudience() {
   return !!L.live || !!(REMOTE.parts.media || {}).showing || (Array.isArray(L.props) && L.props.length > 0) || !!L.message || !!L.announcements;
 }
 function remoteTake(m) {
-  if (typeof m.now === 'number') REMOTE.offset = m.now - Date.now();
+  if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
   if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
-  else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (done) done(m.reply || { ok: false }); }
+  else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
+}
+// How far the app's clock is ahead of this page's, for the time a press is sent with. A message held up on its way makes the app's clock
+// look behind, and a good press late, so of all that came on this connection the one that says the most counts: the least held up. (The
+// two clocks needn't agree.) When the app's clock goes back, it was set back, and what was known no longer counts.
+function remoteClock(now) {
+  const ahead = now - Date.now();
+  REMOTE.clock = REMOTE.clock === null || now < REMOTE.heard ? ahead : Math.max(REMOTE.clock, ahead); REMOTE.heard = now;
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
@@ -137,15 +168,19 @@ function remotePicture(blob) {
 // outside SoftPresenter) shows each warning's words there, as a refusal's.
 const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
-function remoteSend(args, quiet) {
+// A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
+function remoteSend(args, quiet, at = Date.now()) {
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
-    if (REMOTE.waiting.size >= 4) return resolve({ ok: false, text: 'Waiting for SoftPresenter to answer. Try again in a moment.', busy: true });      // the server lets four wait
+    const off = takesOff(args);
+    if (!quiet && !off && REMOTE.overdue.size) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // what is pressed now would only wait behind it
+    if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String) }));
+    if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
   }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
@@ -153,7 +188,7 @@ function remoteSend(args, quiet) {
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
@@ -254,8 +289,13 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // then does what the computer's Next does, which may start the playlist's open item again (a verse stays at its end only
 // while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
+// With the screen clear, it follows the item last on screen if that has changed since this page last knew: the show went on and
+// was cleared while the page was away, and Next aimed at the item it had left would start that one again. An opened picture,
+// video or media playlist that is up is that item too: Next goes on from it, in words cleared over it first, as the computer's
+// does. Once one is open here it stays so while it is up (not one on the Announcements layer: Next only puts that on again).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
-// 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
+// 'connected' (a snapshot): with nothing on screen and nothing open, the item Next at the computer acts on opens (one lined up
+// there, say), without one the item the show was last on, or before anything has been shown the first song. With something else on screen nothing
 // does: a page opened in mid-service must not start the service's first song after a Clear.
 // 'switched' (another playlist put in front): with nothing open, the first song opens. While something else is still on screen
 // Next goes on in that (REMOTE.away); once it is cleared, Next starts the first song. A plain `next` there would go on in the last
@@ -263,11 +303,17 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
-  const up = i => !!i && (i === live || (i.kind === 'media' && ((!!M.showing && i.media === M.showing.id) || (!!M.announcements && i.media === M.announcements.item))) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
+  const goesOn = i => !!i && (i === live || (i.kind === 'media' && !!M.showing && i.media === M.showing.id) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));      // up, and Next goes on from it
+  const up = i => goesOn(i) || (!!i && i.kind === 'media' && !!M.announcements && i.media === M.announcements.item);
   if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
+  const last = Number.isInteger(L.last_item) ? items.find(i => i.num === L.last_item) : null, moved = !!last && REMOTE.last !== undefined && last.id !== REMOTE.last;
+  const acts = Number.isInteger(L.next_item) ? items.find(i => i.num === L.next_item) : null;      // what Next at the computer acts on
+  REMOTE.last = last ? last.id : REMOTE.last || null;
   if (live && !REMOTE.lined) state.openItem = live.id;
+  else if (!on && moved && !REMOTE.lined && why !== 'switched' && !goesOn(at(state.openItem))) state.openItem = last.id;
+  else if (!state.openItem && why === 'connected' && !on && (acts || last)) state.openItem = (acts || last).id;
   else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
@@ -338,7 +384,7 @@ function remoteTimes() {
     let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
     if (v.started_at && v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);      // only a running video goes round: paused at its end point, it is at its end point
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
-      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
+      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action, goesOn: v.goes_on });
     // The design draws the points on the media item itself: the groove's hatching (in, out) and the handle's “Then …” (end)
     const on = state.mediaOn && mediaById(state.mediaOn);
     if (on && on.video) { if (length != null) on.length = length; on.in = trimmed ? startsAt : 0; on.out = trimmed && endsAt != null && length != null && endsAt < length - 0.001 ? endsAt : 0; on.end = ['stop', 'clear', 'loop', 'next'].includes(v.end_action) ? v.end_action : null; }
@@ -463,18 +509,18 @@ remoteWrap('go', (orig, key, q, s) => {
   if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
-remoteWrap('step', (orig, dir) => {
+remoteWrap('step', (orig, dir, at = Date.now()) => {
   if (cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
   // past a slide tapped since, or put words up after a Clear.
-  if (REMOTE.stepping) { REMOTE.stepAgain = dir; return; }
+  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; return; }
   REMOTE.lastStep = Date.now();
   const aim = REMOTE.away ? null : aimOf(state.openItem), up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (again) { REMOTE.lastStep = 0; step(again); } };
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (!again) return; if (Date.now() - REMOTE.stepAgainAt > LATE) return refuse(NO_ANSWER_SAID); REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); };      // one that waited too long is too late here as well
   REMOTE.stepping = done;
-  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]).then(r => {
+  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => {
     if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
     REMOTE.stepped = () => { if (remoteUp() !== up) done(); }; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply): one that moves what is on screen, not any change of the live part; if none does, nothing it did shows
 });
@@ -554,16 +600,16 @@ remoteWrap('renderTop', orig => {
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
   // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
   // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
-  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped'; let band = $('rmAway');
+  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
   if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
   document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
-  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : 'Not connected to SoftPresenter. Trying again…';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? NO_ANSWER_SAID : 'Not connected to SoftPresenter. Trying again…';
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';
   c.title = REMOTE.status === 'on' ? `Running SoftPresenter${REMOTE.you ? ` as ${REMOTE.you.device}` : ''}` : REMOTE.status === 'stopped' ? 'Disconnected at the computer: click to connect again' : 'Waiting for SoftPresenter';
 });
-A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
+A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.page = null; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
 M.link = () => REMOTE.on ? [
   { head: REMOTE.you ? REMOTE.you.device : 'This device' },
   REMOTE.status === 'stopped' ? { t: 'Connect Again', f: () => A.remoteAgain() } : null,

@@ -291,7 +291,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                     }
                     Ok((RoomMsg::Detach, _)) => {
                         if let Ok(mut store) = shared.store.lock() {
-                            store.forget(&device);
+                            let _ = store.forget(&device);
                         }
                         if let Ok(mut follow) = shared.follow.lock() {
                             follow.detached();

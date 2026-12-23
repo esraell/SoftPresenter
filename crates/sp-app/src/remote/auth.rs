@@ -252,6 +252,22 @@ pub struct Store {
     /// is kept only if it hasn't moved since: a code read out before the devices were forgotten
     /// lets nobody in after.
     wiped: u64,
+    /// What was forgotten or switched off while the file couldn't be written, until it is.
+    unsaved: Option<Unsaved>,
+}
+
+/// Devices forgotten, or Remote Control switched off, here but not in the file, which couldn't be
+/// written: it holds now, but a start that read that file would let them in, or listen, again. So
+/// it is tried again, and the operator is told.
+struct Unsaved {
+    /// The devices forgotten.
+    ids: Vec<String>,
+    /// Remote Control was switched off.
+    off: bool,
+    /// Why the last try failed.
+    problem: String,
+    tries: u32,
+    again: Instant,
 }
 
 impl Store {
@@ -262,8 +278,14 @@ impl Store {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .unwrap_or_else(|| Saved { port: DEFAULT_PORT, ..Saved::default() });
-        let mut store =
-            Store { folder: folder.to_owned(), saved, seen_unsaved: false, last_written: Instant::now(), wiped: 0 };
+        let mut store = Store {
+            folder: folder.to_owned(),
+            saved,
+            seen_unsaved: false,
+            last_written: Instant::now(),
+            wiped: 0,
+            unsaved: None,
+        };
         store.forget_unused(now_seconds());
         store
     }
@@ -332,7 +354,84 @@ impl Store {
         write_private(&self.folder, "settings.json", &text)?;
         self.seen_unsaved = false;
         self.last_written = Instant::now();
+        if let Some(unsaved) = self.unsaved.take() {
+            let said = format!("Saved what was forgotten or switched off, after {} failed saves.", unsaved.tries);
+            crate::applog::event("remote", &said);
+        }
         Ok(())
+    }
+
+    /// Writes the store once these devices are forgotten, or Remote Control is switched `off`.
+    /// When it can't be written that stays so here, and it is tried again ([`Store::save_again`]).
+    fn save_narrowed(&mut self, ids: Vec<String>, off: bool) -> Result<(), String> {
+        let Err(problem) = self.save() else { return Ok(()) };
+        crate::applog::problem("remote", &format!("Could not save what was forgotten or switched off: {problem}"));
+        let now = Instant::now();
+        let unsaved = self.unsaved.get_or_insert_with(|| Unsaved {
+            ids: Vec::new(),
+            off: false,
+            problem: String::new(),
+            tries: 0,
+            again: now,
+        });
+        unsaved.ids.extend(ids);
+        unsaved.off |= off;
+        unsaved.problem.clone_from(&problem);
+        unsaved.tries += 1;
+        unsaved.again = now + crate::writer::retry_after(unsaved.tries);
+        Err(problem)
+    }
+
+    /// Tries again to save what was forgotten or switched off, if that couldn't be saved.
+    pub fn save_again(&mut self) {
+        if self.unsaved.is_some() {
+            let _ = self.save_narrowed(Vec::new(), false);
+        }
+    }
+
+    /// Why devices forgotten here are still in the file, if they are.
+    pub fn unsaved_forgotten(&self) -> Option<&str> {
+        self.unsaved.as_ref().filter(|unsaved| !unsaved.ids.is_empty()).map(|unsaved| unsaved.problem.as_str())
+    }
+
+    /// Why Remote Control, switched off here, is still on in the file, if it is.
+    pub fn unsaved_off(&self) -> Option<&str> {
+        self.unsaved.as_ref().filter(|unsaved| unsaved.off).map(|unsaved| unsaved.problem.as_str())
+    }
+
+    /// Notes that Remote Control is switched off, for the next start too. An error when that
+    /// couldn't be saved, until it is: asked again, it is saved again.
+    pub fn switched_off(&mut self) -> Result<(), String> {
+        if !self.saved.on && self.unsaved_off().is_none() {
+            return Ok(());
+        }
+        self.saved.on = false;
+        self.save_narrowed(Vec::new(), true)
+    }
+
+    /// Notes that Remote Control is on, for the next start too.
+    pub fn switched_on(&mut self) {
+        if self.saved.on {
+            return;
+        }
+        self.saved.on = true;
+        if self.save().is_err()
+            && let Some(unsaved) = self.unsaved.as_mut()
+        {
+            // Off no longer: only what was forgotten is still to be saved.
+            unsaved.off = false;
+            if unsaved.ids.is_empty() {
+                self.unsaved = None;
+            }
+        }
+    }
+
+    /// Whether what couldn't be saved is to be saved again now: true once for each wait, as the try
+    /// is made on another thread.
+    pub fn save_again_due(&mut self, now: Instant) -> bool {
+        let Some(unsaved) = self.unsaved.as_mut().filter(|unsaved| unsaved.again <= now) else { return false };
+        unsaved.again = now + crate::writer::RETRY_MOST;
+        true
     }
 
     /// Whether a device was seen and the file hasn't been written for a minute.
@@ -442,7 +541,8 @@ impl Store {
     /// Forgets the room phone, if one is remembered: its id.
     pub fn forget_room(&mut self) -> Option<String> {
         let id = self.saved.room.first()?.id.clone();
-        self.forget(&id);
+        // One that couldn't be saved is refused all the same, and saved later.
+        let _ = self.forget(&id);
         Some(id)
     }
 
@@ -515,8 +615,9 @@ impl Store {
         Ok((token, id))
     }
 
-    /// Forgets one device, by id; true if it was remembered.
-    pub fn forget(&mut self, id: &str) -> bool {
+    /// Forgets one device, by id; true if it was remembered. It is let in no more from now on,
+    /// also when that couldn't be saved (an error, until it is: asked again, it is saved again).
+    pub fn forget(&mut self, id: &str) -> Result<bool, String> {
         let before = self.count();
         self.saved.devices.retain(|device| device.id != id);
         self.saved.paired.retain(|device| device.id != id);
@@ -525,21 +626,26 @@ impl Store {
         self.saved.read.retain(|device| device.id != id);
         let gone = self.count() != before;
         if gone {
-            let _ = self.save();
+            self.save_narrowed(vec![id.to_owned()], false)?;
+        } else if self.unsaved.as_ref().is_some_and(|unsaved| unsaved.ids.iter().any(|unsaved| unsaved == id)) {
+            self.save_narrowed(Vec::new(), false)?;
+            return Ok(true);
         }
-        gone
+        Ok(gone)
     }
 
     /// Forgets every device, paired ones and the room phone too, and every pairing opened (and
-    /// room code drawn) before lets nobody in.
-    pub fn forget_all(&mut self) {
+    /// room code drawn) before lets nobody in: from now on, also when that couldn't be saved, as
+    /// for [`Store::forget`].
+    pub fn forget_all(&mut self) -> Result<(), String> {
         self.wiped += 1;
+        let ids = self.every_device().map(|device| device.id.clone()).collect();
         self.saved.devices.clear();
         self.saved.paired.clear();
         self.saved.room.clear();
         self.saved.main.clear();
         self.saved.read.clear();
-        let _ = self.save();
+        self.save_narrowed(ids, false)
     }
 
     /// Notes, when someone has just signed in with the password kept as `verified`, whether it
@@ -554,8 +660,10 @@ impl Store {
 
     /// Sets a new password (already hashed, and so at least [`SHORTEST_PASSWORD`] long): every
     /// device, paired ones too, is forgotten with the old one, and every pairing opened before
-    /// lets nobody in.
+    /// lets nobody in. When the file can't be written nothing changes: the password before and
+    /// its devices stay, here as in the file.
     pub fn set_password(&mut self, hash: String) -> Result<(), String> {
+        let before = (self.saved.clone(), self.wiped);
         self.wiped += 1;
         self.saved.password = Some(hash);
         self.saved.password_short = false;
@@ -564,7 +672,7 @@ impl Store {
         self.saved.room.clear();
         self.saved.main.clear();
         self.saved.read.clear();
-        self.save()
+        self.save().inspect_err(|_| (self.saved, self.wiped) = before)
     }
 }
 
@@ -1276,7 +1384,7 @@ mod tests {
         // Read again, it still lets the device in.
         let mut again = Store::open(&folder);
         assert!(again.device_of(&token).is_some());
-        assert!(again.forget(&id));
+        assert_eq!(again.forget(&id), Ok(true));
         assert!(again.device_of(&token).is_none());
         // A new password forgets every device.
         let (token, _) = again.remember("Chrome on Windows", ip, &first).expect("remembered");
@@ -1286,7 +1394,7 @@ mod tests {
         // A sign-in checked against the old password, finishing after the change, is refused.
         assert!(again.remember("Chrome on Windows", ip, &first).is_err());
         assert!(again.remember("Chrome on Windows", ip, &second).is_ok());
-        again.forget_all();
+        again.forget_all().expect("saved");
         assert!(Store::open(&folder).saved.devices.is_empty());
         #[cfg(unix)]
         {
@@ -1643,11 +1751,11 @@ mod tests {
         store.seen(&two_id, later);
         assert_eq!(store.device_of(&two).map(|d| d.ip.clone()), Some(later.to_string()));
         // Forgotten by its id, here and in the file.
-        assert!(store.forget(&one_id));
+        assert_eq!(store.forget(&one_id), Ok(true));
         assert!(store.device_of(&one).is_none());
         assert!(!store.remembers(&one_id));
         assert!(Store::open(&folder).device_of(&one).is_none());
-        assert!(!store.forget(&one_id), "already forgotten");
+        assert_eq!(store.forget(&one_id), Ok(false), "already forgotten");
         // Not seen for half a year: not let in, then forgotten.
         let now = now_seconds();
         store.saved.paired.iter_mut().find(|d| d.id == three_id).expect("there").last_seen =
@@ -1657,7 +1765,7 @@ mod tests {
         assert!(!store.remembers(&three_id));
         // Forget All forgets the paired ones too.
         assert!(store.remembers(&two_id));
-        store.forget_all();
+        store.forget_all().expect("saved");
         assert!(store.device_of(&two).is_none());
         assert!(Store::open(&folder).saved.paired.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
@@ -1991,10 +2099,10 @@ mod tests {
         assert_eq!(before.devices.iter().map(|d| d.token.as_str()).collect::<Vec<_>>(), [token_hash(&page).as_str()]);
         // Forgotten by id, and with every device; no `read` in the file once there is none.
         let mut store = Store::open(&folder);
-        assert!(store.forget(&id));
+        assert!(store.forget(&id) == Ok(true));
         assert!(store.device_of(&token).is_none());
         let (again, _) = store.remember_paired("Overlay", pass(&store, Role::Read), ip).expect("paired");
-        store.forget_all();
+        store.forget_all().expect("saved");
         assert!(store.device_of(&again).is_none());
         let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
         assert!(!written.contains("\"read\""), "{written}");
@@ -2009,13 +2117,13 @@ mod tests {
         store.set_password(hash_password("a long password").expect("hashed")).expect("set");
         let mut code = RoomCode::draw(store.wiped()).expect("drawn");
         let typed = code.code().to_owned();
-        store.forget_all();
+        store.forget_all().expect("saved");
         let pass = code.try_code(&typed).expect("right");
         assert_eq!(store.remember_room("Safari on an iPhone", pass, ip).unwrap_err(), NotPaired::Wiped);
         assert!(store.saved.room.is_empty());
         // Forget All and a new password forget the room phone too.
         let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
-        store.forget_all();
+        store.forget_all().expect("saved");
         assert!(store.device_of(&joined.token).is_none());
         let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
         store.set_password(hash_password("another long password").expect("hashed")).expect("set");
@@ -2072,6 +2180,99 @@ mod tests {
         assert_eq!(store.saved.paired.len(), 1);
         assert!(store.saved.devices.is_empty());
         assert!(Store::open(&folder).device_of(&token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A device forgotten while the file can't be written: refused at once, and once the file
+    /// can be written again, a start doesn't remember it either.
+    #[test]
+    fn a_device_forgotten_while_the_file_cant_be_written_is_forgotten_there_too() {
+        let ip: IpAddr = "192.168.1.44".parse().unwrap();
+        for all in [false, true] {
+            let folder = folder(if all { "unsaved-all" } else { "unsaved-one" });
+            let mut store = Store::open(&folder);
+            let hash = hash_password("a long password").expect("hashed");
+            store.set_password(hash.clone()).expect("set");
+            let (page, page_id) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+            let (program, _) = store.remember_paired("Companion", pass(&store, Role::Buttons), ip).expect("remembered");
+            let in_the_way = folder.join(".settings.json.partial");
+            std::fs::create_dir(&in_the_way).expect("made");
+            let forgotten = if all { store.forget_all() } else { store.forget(&page_id).map(|_| ()) };
+            assert!(forgotten.is_err(), "not said");
+            assert!(store.device_of(&page).is_none(), "let in after it was forgotten");
+            assert_eq!(store.device_of(&program).is_none(), all);
+            assert!(store.unsaved_forgotten().is_some());
+            // Asked again, it isn't said to be a device nobody knows: it is still in the file.
+            assert!(store.forget(&page_id).is_err());
+            assert_eq!(store.forget("no such device"), Ok(false));
+            // Tried again when its wait is up, once each time.
+            assert!(!store.save_again_due(Instant::now()));
+            let later = Instant::now() + crate::writer::RETRY_MOST;
+            assert!(store.save_again_due(later));
+            assert!(!store.save_again_due(later));
+            store.save_again();
+            assert!(store.unsaved_forgotten().is_some());
+            assert!(Store::open(&folder).device_of(&page).is_some(), "the file still has it");
+            std::fs::remove_dir(&in_the_way).expect("removed");
+            store.save_again();
+            assert!(store.unsaved_forgotten().is_none());
+            let again = Store::open(&folder);
+            assert!(again.device_of(&page).is_none(), "remembered again after a start");
+            assert_eq!(again.device_of(&program).is_none(), all);
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    }
+
+    /// Switched off while the file can't be written: a start listens again until it can be, so it
+    /// is an error each time it is asked, and saved again; switched on again meanwhile, nothing is
+    /// left to save.
+    #[test]
+    fn switched_off_while_the_file_cant_be_written_is_off_there_too() {
+        let folder = folder("unsaved-off");
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        assert_eq!(store.switched_off(), Ok(()), "off already");
+        store.switched_on();
+        assert!(Store::open(&folder).saved.on);
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        for _ in 0..2 {
+            assert!(store.switched_off().is_err(), "not said");
+            assert!(!store.saved.on);
+            assert!(store.unsaved_off().is_some() && store.unsaved_forgotten().is_none());
+        }
+        store.switched_on();
+        assert!(store.saved.on && store.unsaved_off().is_none());
+        assert!(!store.save_again_due(Instant::now() + 2 * crate::writer::RETRY_MOST), "nothing left to save");
+        assert!(store.switched_off().is_err());
+        assert!(Store::open(&folder).saved.on, "the file still has it on");
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save_again();
+        assert!(store.unsaved_off().is_none());
+        assert!(!Store::open(&folder).saved.on, "on again after a start");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A new password that can't be saved changes nothing, as the error says: the password
+    /// before and its devices are in force, here and after a start.
+    #[test]
+    fn a_new_password_that_cant_be_saved_changes_nothing() {
+        let folder = folder("unsaved-password");
+        let ip: IpAddr = "192.168.1.45".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        assert!(store.set_password(hash_password("another password").expect("hashed")).is_err());
+        assert_eq!(store.saved.password.as_deref(), Some(hash.as_str()));
+        assert!(store.device_of(&page).is_some());
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save().expect("saved");
+        let again = Store::open(&folder);
+        assert_eq!(again.saved.password.as_deref(), Some(hash.as_str()));
+        assert!(again.device_of(&page).is_some());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -2167,7 +2368,7 @@ mod tests {
         };
         // Forget All after the pairing opened: its right code keeps nothing.
         let mut pairing = open(&store, Role::Buttons);
-        store.forget_all();
+        store.forget_all().expect("saved");
         let late = right(&mut pairing);
         assert_eq!(late.role(), Role::Buttons);
         assert_eq!(store.remember_paired("Companion on studio-pc", late, ip), Err(NotPaired::Wiped));
@@ -2180,7 +2381,7 @@ mod tests {
         // One opened since is let in; forgetting one device, or those unused, forgets no pairing.
         let (mut first, mut second) = (open(&store, Role::Buttons), open(&store, Role::Control));
         let (_, id) = store.remember_paired("Companion on studio-pc", right(&mut first), ip).expect("remembered");
-        assert!(store.forget(&id));
+        assert_eq!(store.forget(&id), Ok(true));
         store.forget_unused(now_seconds());
         let (_, id) = store.remember_paired("Stream Deck plugin", right(&mut second), ip).expect("remembered");
         assert_eq!(

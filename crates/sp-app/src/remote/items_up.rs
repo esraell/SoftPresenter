@@ -7,7 +7,8 @@
 //! start that one again. The server knows what each page has been sent and has received
 //! ([`super::server::Caller::seen`]); an aim at an item that was on screen at that version or
 //! since means the show, and goes on from the item on screen now. An aim at any other item is one
-//! really opened on the page, and starts it.
+//! really opened on the page, and starts it. The pictures, videos and media playlists on the Media
+//! layer are kept the same way, by their own ids: one that has just come off isn't put on again.
 
 use std::collections::VecDeque;
 

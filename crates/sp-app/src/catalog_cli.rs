@@ -318,7 +318,7 @@ impl crate::App {
             return;
         };
         for id in was {
-            running.thumbs.forget(id, &mut running.egui_renderer);
+            running.thumbs.forget(id);
         }
         running.home_window.request_redraw();
         self.apply(vec![sp_engine::Command::Select(slot)]);
@@ -430,7 +430,7 @@ impl crate::App {
         self.unsaved_since.get_or_insert_with(Instant::now);
         if let Some(running) = self.running.as_mut() {
             for id in ids {
-                running.thumbs.forget(id, &mut running.egui_renderer);
+                running.thumbs.forget(id);
             }
             running.home_window.request_redraw();
         }
