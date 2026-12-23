@@ -286,6 +286,7 @@ impl App {
             })
             .map(|(file, at)| (file.clone(), *at));
         if let Some((old, at)) = moved {
+            let old_writing = self.stamps.is_writing(&old);
             self.outside.gone.remove(&old);
             places.songs.remove(&old);
             places.songs.insert(path.clone(), at);
@@ -293,6 +294,12 @@ impl App {
             // Its words are looked at as any changed file's are, against none seen there.
             self.stop_waiting(Waiting::Song(at));
             self.stamps.note_as(&old, None);
+            // A change that couldn't be saved under the old name, or is on its way there, is only in
+            // the app: held, as for any file changed outside, and never tried there again.
+            if self.retries.done(&old).is_some() || old_writing {
+                self.hold_song(at);
+                return Taken::Settled;
+            }
             return match self.take_song_changed_outside(at, song, &path, found) {
                 Taken::Settled => Taken::In(format!("{} is the file of a song renamed", file_name(&path))),
                 taken => taken,

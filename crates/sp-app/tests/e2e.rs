@@ -16567,6 +16567,31 @@ fn a_song_with_changes_not_saved_is_asked_about_when_its_file_changes() {
     assert!(kept_not_saved(&run, "Only in the app"), "{}", run.context());
 }
 
+/// A change in the app that couldn't be saved (here a folder stands where the save is written) stays
+/// when the song's file is given another name meanwhile: it is asked about, and Keep mine writes it
+/// under the new name.
+#[test]
+fn a_change_not_saved_stays_when_its_songs_file_is_renamed() {
+    let Some(run) = Run::new("a_change_not_saved_stays_when_its_songs_file_is_renamed") else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let copy = run.start(&[LOOK_OFTEN]);
+    std::fs::create_dir(alpha.with_file_name(".Alpha.sppres.saving")).expect("a folder in the way");
+    copy.ok(&["slide", "text", "Alpha", "1", "Only in the app"]);
+    // Failed three times, the next try is four seconds off: the new name is found before it.
+    let failures = || run.log().matches("[saving] could not write").count();
+    wait_until(&run, "three failed saves", COMES_IN, || failures() >= 3);
+    let renamed = alpha.with_file_name("Alpha, renamed.sppres");
+    std::fs::rename(&alpha, &renamed).expect("renamed outside");
+    another_comes_in(&run, &copy, "Beta");
+    wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1);
+    let holds = || std::fs::read_to_string(&renamed).is_ok_and(|song| song.contains("Only in the app"));
+    assert!(song_says(&copy, "Alpha", "Only in the app") && !holds(), "{}", run.context());
+    copy.ok(&["song", "keep", "Alpha"]);
+    wait_until(&run, "the change in the renamed file", COMES_IN, holds);
+    assert!(!alpha.exists() && asked_about_files(&copy) == 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
 /// The app's own saves, one after another while the folders are looked at, are never taken for a
 /// change made outside; a change really made outside is.
 #[test]
