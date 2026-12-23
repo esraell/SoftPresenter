@@ -141,18 +141,29 @@ struct Sending {
 }
 
 impl Sending {
-    /// The device's turn, if it has none going and there is room for another.
-    fn take(shared: &Arc<Shared>, device: &str, bytes: u64) -> Result<Sending, Busy> {
+    /// The device's turn, if it has none going, there is room for another, and the disk has
+    /// room for its file beside those being sent. All under one lock, so two files begun
+    /// together can't both count on the same free space.
+    fn take(shared: &Arc<Shared>, device: &str, bytes: u64, place: &Place) -> Result<Sending, Busy> {
         let mut uploads = shared.uploads.lock().map_err(|_| Busy::Others)?;
+        Sending::may(&uploads, device, bytes, place)?;
+        uploads.devices.insert(device.to_owned());
+        uploads.reserved = uploads.reserved.saturating_add(bytes);
+        Ok(Sending { shared: shared.clone(), device: device.to_owned(), bytes })
+    }
+
+    /// Whether the device could have its turn now ([`Sending::take`]; `?check` asks only this).
+    /// With no largest file, the floor is all that keeps the disk from filling: free space that
+    /// can't be read takes nothing.
+    fn may(uploads: &Uploads, device: &str, bytes: u64, place: &Place) -> Result<(), Busy> {
         if uploads.devices.contains(device) {
             return Err(Busy::This);
         }
         if uploads.devices.len() >= MOST_AT_ONCE {
             return Err(Busy::Others);
         }
-        uploads.devices.insert(device.to_owned());
-        uploads.reserved = uploads.reserved.saturating_add(bytes);
-        Ok(Sending { shared: shared.clone(), device: device.to_owned(), bytes })
+        let room = free_at(place).map_or(0, |free| free.saturating_sub(uploads.reserved));
+        if room < bytes.saturating_add(place.keep_free) { Err(Busy::Disk) } else { Ok(()) }
     }
 }
 
@@ -170,6 +181,8 @@ enum Busy {
     This,
     /// Others are, as many as may at once.
     Others,
+    /// The disk would be left with less than [`Place::keep_free`].
+    Disk,
 }
 
 /// A file written while it comes: taken away when the sending ends, whatever way (once it has
@@ -300,7 +313,9 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
     };
     let host = gate.host.as_str();
     if parts.method != Method::POST {
-        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Send it with POST.");
+        let mut answer = plain(StatusCode::METHOD_NOT_ALLOWED, host, "Send it with POST.");
+        answer.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("POST"));
+        return answer;
     }
     if !gate.bearer && !origin_allowed(&parts, host) {
         return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
@@ -377,24 +392,17 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
                 t("remote.upload.one_at_a_time", "One file at a time: wait until the one being sent is in.").to_owned()
             }),
         ),
-        Busy::Others => no(
-            StatusCode::TOO_MANY_REQUESTS,
-            shared.said(|| {
-                t("remote.upload.busy", "Other devices are sending files now. Try again in a moment.").to_owned()
-            }),
-        ),
-    };
-    let reserved = match shared.uploads.lock() {
-        Ok(uploads) if uploads.devices.contains(&device) => return busy(Busy::This),
-        Ok(uploads) if uploads.devices.len() >= MOST_AT_ONCE => return busy(Busy::Others),
-        Ok(uploads) => uploads.reserved,
-        Err(_) => return busy(Busy::Others),
-    };
-    // With no largest file, the floor is all that keeps the disk from filling: free space that
-    // can't be read takes nothing.
-    let room = free_at(&place).map_or(0, |free| free.saturating_sub(reserved));
-    if room < size.saturating_add(place.keep_free) {
-        return no(
+        Busy::Others => {
+            let mut answer = no(
+                StatusCode::TOO_MANY_REQUESTS,
+                shared.said(|| {
+                    t("remote.upload.busy", "Other devices are sending files now. Try again in a moment.").to_owned()
+                }),
+            );
+            answer.headers_mut().insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+            answer
+        }
+        Busy::Disk => no(
             StatusCode::INSUFFICIENT_STORAGE,
             shared.said(|| {
                 tf(
@@ -403,7 +411,16 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
                     &[("name", &shown), ("keep", &crate::pack::size_words(place.keep_free))],
                 )
             }),
-        );
+        ),
+    };
+    if checking {
+        let may = match shared.uploads.lock() {
+            Ok(uploads) => Sending::may(&uploads, &device, size, &place),
+            Err(_) => Err(Busy::Others),
+        };
+        if let Err(why) = may {
+            return busy(why);
+        }
     }
     let wrong_kind = || {
         shared.said(|| {
@@ -423,7 +440,7 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
         }
         return json(StatusCode::OK, host, serde_json::json!({"ok": true}));
     }
-    let _sending = match Sending::take(&shared, &device, size) {
+    let _sending = match Sending::take(&shared, &device, size, &place) {
         Ok(sending) => sending,
         Err(why) => return busy(why),
     };

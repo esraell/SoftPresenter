@@ -22063,7 +22063,21 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room TV","output":"window"},
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e12","name":"Room Stage","output":"window","kind":"stage"}]}"#;
     std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
-    let boxed = room_run.start_with(&["--screens-only"], &[]);
+    // A Stream Deck on the box (a made-up one), whose first key identifies the screens; another
+    // deletes a song, in a layout made by hand to let its keys edit.
+    let deck = room_run.file("deck").to_string_lossy().into_owned();
+    let layout = r#"{"role": "control", "pages": []}"#;
+    std::fs::write(room_run.data.join("deck.json"), layout).expect("the box's deck layout");
+    let boxed = room_run.start_with(&["--screens-only"], &[("SOFTPRESENTER_PRETEND_STREAMDECK", deck.as_str())]);
+    boxed.ok(&["deck", "set", "1", "1", "Names", "--do", "identify", "on"]);
+    boxed.ok(&["deck", "set", "1", "2", "Delete", "--do", "song", "delete", "Sample song", "--yes"]);
+    let press = |key: &str, refused: &str| {
+        let before = room_run.log().matches(refused).count();
+        std::fs::write(std::path::Path::new(&deck).join("press"), key).expect("pressed");
+        wait_until(&run, "the key refused", Duration::from_secs(10), || {
+            room_run.log().matches(refused).count() > before
+        });
+    };
     let doing = |boxed: &Copy<'_>, name: &str| {
         let screens = boxed.ok(&["screens"]).data;
         let screen = screens.as_array().and_then(|all| all.iter().find(|screen| screen["name"] == name)).cloned();
@@ -22188,6 +22202,11 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         // Said in its data too: the phone's Clear All and Leave leaves without clearing on it.
         assert_eq!(refused["data"]["main_in_control"], true, "{args:?}: {refused}");
     }
+    // Nor does a key of the box's Stream Deck; and none deletes what is kept there, ever.
+    press("1", IN_CONTROL);
+    assert_eq!(boxed.status()["identify"], false, "{}", run.context());
+    press("2", "Only the room's admin can use");
+    assert!(boxed.ok(&["songs"]).data.to_string().contains("Sample song"));
     // The phone reads that the main is in control (its Leave This Room asks before leaving).
     let read = page.command(&mut phone, 20, &["status"]);
     assert_eq!(read["ok"], true, "{read}");

@@ -3732,8 +3732,9 @@ mod uploads {
             let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
             assert_eq!(answer.status, 415, "{kind}: {}", answer.text());
         }
-        // A GET.
-        assert_eq!(test.get("/api/media/upload", Some(&token)).status, 405);
+        // A GET, told what is taken.
+        let get = test.get("/api/media/upload", Some(&token));
+        assert_eq!((get.status, get.header("allow")), (405, Some("POST")));
         assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
         assert!(test.fake.uploaded.lock().unwrap().is_empty());
         // The room's phone may, as a page signed in with the password may.
@@ -3833,6 +3834,7 @@ mod uploads {
         // A third waits for one of them.
         let answer = test.upload(Some(&third), "Third.png", &png(300, 1));
         assert_eq!(answer.status, 429, "{}", answer.text());
+        assert!(answer.header("retry-after").is_some(), "{:?}", answer.headers);
         // The first is given up part way: its file goes, and its device may send again.
         test.runtime.block_on(async {
             let _ = going.shutdown().await;
@@ -3852,6 +3854,67 @@ mod uploads {
         });
         assert_eq!(folders.in_media(), ["Also.png", "Next.png"]);
         assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    /// A program paired with editing allowed sends its token as `Authorization: Bearer`, with no
+    /// Origin: its file is taken as a page's is, and one it was sending as it was forgotten isn't.
+    #[test]
+    fn a_program_that_edits_sends_a_file_with_its_bearer_token_until_it_is_forgotten() {
+        let test = start_test("upload-bearer");
+        let folders = test.take_files(0, plenty);
+        let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+        let token = test.paired_token(&code, "A program that edits");
+        let bearer = format!("Bearer {token}");
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", "Sky.png"),
+        ];
+        let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        // Forgotten part way.
+        let id = test.paired()[0].id.clone();
+        test.runtime.block_on(async {
+            let mut stream = test.tls().await.expect("connected");
+            let bytes = png(5000, 2);
+            let head = format!(
+                "POST /api/media/upload HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nAuthorization: {bearer}\r\n\
+                 Content-Type: application/octet-stream\r\nX-SP-Name: Late.png\r\nContent-Length: 5000\r\n\r\n",
+                test.host()
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.write_all(&bytes[..100]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            while folders.left_writing().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            test.shared.store.lock().unwrap().forget(&id).expect("kept");
+            stream.write_all(&bytes[100..]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+            let answer = Answer::parse(&answer);
+            assert_eq!(answer.status, 401, "{}", answer.text());
+        });
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        assert!(folders.left_writing().is_empty());
+    }
+
+    /// What is being sent already counts as taken: a second file that fits only without the first
+    /// is refused, and taken once the first is given up.
+    #[test]
+    fn a_file_being_sent_counts_against_the_room_left() {
+        let test = start_test("upload-counted");
+        let folders = test.take_files(500, nearly_full);
+        let (first, second) = (test.token(), test.token());
+        let going = test.runtime.block_on(test.upload_begun(&first, "Slow.png", 2000, 100));
+        wait_until("the first file is being written", || folders.left_writing().len() == 1);
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 507);
+        assert_eq!(test.upload_check(&second, "Sky.png", 900, &png(64, 1)).status, 507);
+        drop(going);
+        wait_until("the file given up is taken away", || folders.left_writing().is_empty());
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 200);
     }
 
     #[test]
