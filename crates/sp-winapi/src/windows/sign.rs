@@ -8,20 +8,22 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush,
+    DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW,
     CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FW_NORMAL, FrameRect, GetMonitorInfoW, HBITMAP, HDC, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+    DrawTextW, EndPaint, FW_NORMAL, FillRect, FrameRect, GetDC, GetMonitorInfoW, HBITMAP, HDC,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_ARROW, LoadCursorW, LoadIconW, MA_NOACTIVATE, MSG, NONCLIENTMETRICSW, PM_REMOVE, PeekMessageW,
-    RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, LoadCursorW, LoadIconW, MA_NOACTIVATE, MSG, NONCLIENTMETRICSW, PM_REMOVE,
+    PeekMessageW, RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_ERASEBKGND,
     WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
 };
@@ -322,6 +324,54 @@ fn show(face: impl FnOnce(u32) -> SignFace, gone: &Receiver<()>) -> bool {
     // SAFETY: only this thread's own window is destroyed by this (it fails for one already closed).
     unsafe { DestroyWindow(window) };
     painting.is_some()
+}
+
+/// Shows this thread's own window `window` as `show` does it, all at once and with its picture.
+/// Windows would fade it in, and white for a moment, as it takes up what was drawn into a hidden
+/// window only once it has been shown: between a dark sign and a dark window, a flicker. Here it is
+/// kept out of sight (Windows still composes it) until three of the display's pictures have gone
+/// by; and what is under its picture, for the odd time that takes longer, is `ground` (red, green,
+/// blue), not white.
+pub fn show_at_once(window: isize, ground: [u8; 3], show: impl FnOnce()) {
+    let window = window as HWND;
+    attribute(window, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 1);
+    let hidden = attribute(window, DWMWA_CLOAK as u32, 1);
+    // In sight again however this ends, a panic in `show` included.
+    let _seen = Seen(window);
+    show();
+    fill(window, ground);
+    if hidden {
+        for _ in 0..3 {
+            // SAFETY: it takes nothing; it waits for the display's next picture, or fails at once.
+            unsafe { DwmFlush() };
+        }
+    }
+}
+
+/// Fills the window's inside with one colour, under anything the graphics driver shows in it.
+fn fill(window: HWND, with: [u8; 3]) {
+    let mut inside = RECT::default();
+    // SAFETY: the window is this thread's own and `inside` is filled by the first call; the
+    // window's drawing context is given back and the brush made here deleted, used by nothing else.
+    unsafe {
+        GetClientRect(window, &mut inside);
+        let context = GetDC(window);
+        let brush = CreateSolidBrush(colour(with));
+        FillRect(context, &inside, brush);
+        DeleteObject(brush);
+        ReleaseDC(window, context);
+    }
+}
+
+/// Puts a window of [`show_at_once`]'s in sight when it is let go.
+struct Seen(HWND);
+
+impl Drop for Seen {
+    fn drop(&mut self) {
+        attribute(self.0, DWMWA_CLOAK as u32, 0);
+        // Minimising it and bringing it back move as every window's do.
+        attribute(self.0, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 0);
+    }
 }
 
 /// Sets one of the window's looks that is a number; whether Windows knows it.

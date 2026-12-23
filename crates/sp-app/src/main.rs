@@ -4240,6 +4240,22 @@ impl App {
         }
         let Some(id) = self.running.as_ref().map(|running| running.home_window.id()) else { return };
         self.window_event(el, id, WindowEvent::RedrawRequested);
+        // In place of the starting window it comes up at once, not white and fading in.
+        #[cfg(windows)]
+        if starting::is_up()
+            && let Some(handle) = self.running.as_ref().and_then(|running| win32_handle(&running.home_window))
+        {
+            sp_winapi::show_at_once(handle, starting::GROUND, || {
+                if let Some(running) = self.running.as_ref() {
+                    running.home_window.set_visible(true);
+                }
+                self.window_event(el, id, WindowEvent::RedrawRequested);
+            });
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         if let Some(running) = self.running.as_ref() {
             running.home_window.set_visible(true);
             running.home_window.request_redraw();

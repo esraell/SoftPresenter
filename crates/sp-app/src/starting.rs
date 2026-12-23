@@ -35,7 +35,7 @@ const LETTERS: u32 = 15;
 const WORDS_COLOUR: [u8; 3] = [0xf3, 0xf3, 0xef];
 /// What the picture stands on, the app's own background.
 #[cfg(any(windows, test))]
-const GROUND: [u8; 3] = [0x0c, 0x0c, 0x0c];
+pub const GROUND: [u8; 3] = [0x0c, 0x0c, 0x0c];
 #[cfg(any(windows, test))]
 const EDGE: [u8; 3] = [0x2a, 0x2a, 0x2a];
 
@@ -69,6 +69,12 @@ pub fn up(quiet: bool) {
         let sign = sp_winapi::Sign::new(face).map(|sign| (sign, std::time::Instant::now()));
         *UP.lock().unwrap_or_else(PoisonError::into_inner) = sign;
     }
+}
+
+/// Whether it was put up and not yet taken down.
+#[cfg(windows)]
+pub fn is_up() -> bool {
+    UP.lock().unwrap_or_else(PoisonError::into_inner).is_some()
 }
 
 /// Takes it down, if it is up, before the start says something else.

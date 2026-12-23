@@ -5,7 +5,7 @@ pub mod security;
 mod sign;
 
 pub use recycle::to_recycle_bin;
-pub use sign::Sign;
+pub use sign::{Sign, show_at_once};
 
 mod stats;
 pub use stats::{process_start, process_stats};
