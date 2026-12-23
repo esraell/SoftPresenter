@@ -16,12 +16,13 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::behind::{Behind, Light, Verdict};
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
 mod linux_decoder;
@@ -450,6 +451,118 @@ fn remember_decoder_failed(memory: &DecoderFailures, kind: DecoderKind) {
         failure.repeated = true;
     } else if failed.len() < DECODER_FAILURES {
         failed.push(DecoderFailure { kind, repeated: false });
+    }
+}
+
+/// The decoder's name in a [`DecoderKind`] for a video FFmpeg decodes on the processor.
+const ON_PROCESSOR: &str = "processor";
+
+/// A kind of video as far as how light it has to be decoded goes: its [`DecoderKind`], and
+/// whether it has more than 30 pictures a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LightKind {
+    kind: DecoderKind,
+    fast: bool,
+}
+
+impl LightKind {
+    fn of(decoder: Option<&'static str>, info: &Info) -> LightKind {
+        LightKind { kind: DecoderKind::of(decoder.unwrap_or(ON_PROCESSOR), info), fast: info.fps > 30.5 }
+    }
+
+    /// Its line in the file, without how light: the decoder, the codec (FFmpeg's name), the
+    /// size and the rate, with tabs between.
+    fn line(self) -> String {
+        let codec = CODEC_NAMES.iter().find(|name| Codec::named(name) == self.kind.codec).unwrap_or(&"other");
+        format!("{}\t{codec}\t{}\t{}", self.kind.decoder, self.kind.size, if self.fast { "over-30" } else { "to-30" })
+    }
+
+    fn read(line: &str) -> Option<(LightKind, Light)> {
+        let mut parts = line.split('\t');
+        let (decoder, codec, size, rate, light) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let decoder = LIGHT_DECODERS.iter().copied().find(|known| *known == decoder)?;
+        let codec =
+            if codec == "other" { Codec::Other } else { Some(Codec::named(codec)).filter(|c| *c != Codec::Other)? };
+        let kind = DecoderKind { decoder, codec, size: size.parse().ok().filter(|size| *size <= 2)? };
+        let fast = match rate {
+            "to-30" => false,
+            "over-30" => true,
+            _ => return None,
+        };
+        let light = [Light::NoUnused].into_iter().find(|l| l.arguments()[1] == light)?;
+        Some((LightKind { kind, fast }, light))
+    }
+}
+
+/// FFmpeg's names of the codecs [`Codec`] tells apart, for [`LightKind::line`].
+const CODEC_NAMES: [&str; 12] =
+    ["h264", "hevc", "vp9", "av1", "mpeg1video", "mpeg2video", "mpeg4", "h263", "vc1", "wmv3", "prores", "prores_raw"];
+
+/// The decoders a [`LightKind`] read from the file can name.
+const LIGHT_DECODERS: [&str; 6] = [ON_PROCESSOR, "videotoolbox", "d3d11va", "cuda", "vaapi", MACHINE];
+
+/// How light videos of a kind had to be decoded on this computer for their pictures to keep up
+/// with their sound (see [`crate::behind`]): the next video of the kind is decoded so from its
+/// first picture. Kept in a file in the app's folder ([`set_learned_file`]), so it is known the
+/// next time the app runs; a computer that decodes a kind whole in time never has a line for
+/// it. Not for good: a video decoded lighter that shows room to spare is tried fuller, and what
+/// was learned is changed or forgotten when that works (a computer that was only busy once).
+#[derive(Default)]
+struct Learned {
+    known: Vec<(LightKind, Light)>,
+    file: Option<PathBuf>,
+}
+
+static LIGHT: Mutex<Learned> = Mutex::new(Learned { known: Vec::new(), file: None });
+
+/// The file's first line.
+const LEARNED_HEAD: &str = "# Kinds of video this computer decodes lighter (FFmpeg's -skip_frame), so that their pictures \
+                            keep up with their sound. SoftPresenter writes it; delete it to forget.";
+
+/// Tells where what was learned about decoding lighter is kept (see [`LIGHT`]), and reads it.
+/// The first file set stays.
+pub fn set_learned_file(file: PathBuf) {
+    learn_from(&LIGHT, file);
+}
+
+fn learn_from(memory: &Mutex<Learned>, file: PathBuf) {
+    let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    if memory.file.is_some() {
+        return;
+    }
+    for (kind, light) in std::fs::read_to_string(&file).unwrap_or_default().lines().filter_map(LightKind::read) {
+        if !memory.known.iter().any(|(known, _)| *known == kind) {
+            memory.known.push((kind, light));
+        }
+    }
+    memory.file = Some(file);
+}
+
+/// How light videos of `kind` were found to need decoding.
+fn remembered_light(memory: &Mutex<Learned>, kind: LightKind) -> Light {
+    let memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    memory.known.iter().find(|(known, _)| *known == kind).map_or(Light::Whole, |(_, light)| *light)
+}
+
+/// Videos of `kind` are decoded as `light` from now on (whole: nothing is kept of the kind),
+/// written to the file at once.
+fn remember_light(memory: &Mutex<Learned>, kind: LightKind, light: Light) {
+    let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    memory.known.retain(|(known, _)| *known != kind);
+    if light != Light::Whole {
+        memory.known.push((kind, light));
+    }
+    if let Some(file) = &memory.file {
+        let mut text = format!("{LEARNED_HEAD}\n");
+        for (kind, light) in &memory.known {
+            text.push_str(&format!("{}\t{}\n", kind.line(), light.arguments()[1]));
+        }
+        // Not written, it is learned again the next time the app runs.
+        if let Some(folder) = file.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(file, text);
     }
 }
 
@@ -2035,6 +2148,8 @@ struct Pictures {
     size: (u32, u32),
     planes: Option<PlaneFormat>,
     on_chip: bool,
+    /// How much of the decoding is left out, for a decoder that can't keep up.
+    light: Light,
 }
 
 impl Pictures {
@@ -2062,6 +2177,7 @@ impl Pictures {
         if self.on_chip {
             command.args(["-hwaccel_output_format", "d3d11"]);
         }
+        command.args(self.light.arguments());
         // Two decoding threads keep up through 1080 rows and hold far less memory; larger, on
         // Linux, a few, more for a run that jumps in part way (see [`threads_above_1080`]).
         let threads = if info.height <= MAX_H { Some(2) } else { threads_above_1080(hardware, from > 0.0) };
@@ -2075,8 +2191,11 @@ impl Pictures {
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
         }
+        // (The filter gives pictures no faster than that many times as fast as they play.)
+        let slowed = slow_decoding(path).filter(|_| self.light == Light::Whole);
+        let slowed = slowed.map_or(String::new(), |speed| format!(",realtime=speed={speed}"));
         command
-            .args(["-an", "-sn", "-vf", &format!("fps={:.4},{scale},setsar=1", info.fps)])
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4},{scale},setsar=1{slowed}", info.fps)])
             .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2281,6 +2400,52 @@ impl Course {
     }
 }
 
+/// A run's pictures being started again beside the ones still shown (see [`crate::behind`]).
+struct Starting {
+    /// The first picture and the rest, from the thread waiting for it, with how many seconds
+    /// of pictures a second the decoder gave before it (a try; without end otherwise);
+    /// nothing, if none came.
+    coming: std::sync::mpsc::Receiver<(Vec<u8>, std::process::ChildStdout, f64)>,
+    first: Option<(Vec<u8>, std::process::ChildStdout, f64)>,
+    /// A try of fuller decoding ([`Verdict::TryFuller`]): the pictures before go on at their
+    /// own pace, and it takes over only if it was fast enough and in time.
+    trial: bool,
+    /// Whether that was looked at.
+    judged: bool,
+    light: Light,
+    /// When on the clock the first picture is due, and the next pass's time (see [`Again`]).
+    due: f64,
+    next_pass: Option<f64>,
+}
+
+/// Ends programs started for a run's pictures, and waits for each to be gone.
+fn end_all(children: &mut Vec<Child>) {
+    for mut child in children.drain(..) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Where a run's pictures are started again to be with the clock (see [`crate::behind`]): the
+/// place in the video for FFmpeg (where from, whether it goes round by itself, and how much at
+/// most), when on the clock the first picture is due, and, started part way through a pass of a
+/// looping video FFmpeg was taking round, when on the clock the next pass begins.
+struct Again {
+    place: (f64, bool, Option<f64>),
+    due: f64,
+    next_pass: Option<f64>,
+}
+
+impl Again {
+    /// The same, with FFmpeg giving `before` seconds of pictures ahead of the first (for its
+    /// speed to be measured on them); `None` where there aren't that many before it.
+    fn with_before(self, before: f64) -> Option<Again> {
+        let (from, goes_round, most) = self.place;
+        (!goes_round && from >= before)
+            .then(|| Again { place: (from - before, false, most.map(|most| most + before)), ..self })
+    }
+}
+
 /// One run of FFmpeg from a point in the video: its programs and the threads reading them.
 struct Run {
     from: f64,
@@ -2312,8 +2477,20 @@ struct Run {
     said: Arc<Mutex<String>>,
     problem: Arc<Mutex<Option<String>>>,
     children: Vec<Child>,
+    /// The FFmpeg giving the pictures now: the pictures' thread ends it and starts another
+    /// when the pictures fall behind the sound (see [`crate::behind`]).
+    pictures: Arc<Mutex<Vec<Child>>>,
+    /// How light the pictures are decoded now (a [`Light`]'s step).
+    light: Arc<AtomicU8>,
     threads: Vec<JoinHandle<()>>,
     sound: Option<Arc<Sound>>,
+}
+
+impl Run {
+    /// How light its pictures are decoded now.
+    fn light(&self) -> Light {
+        Light::from_step(self.light.load(Ordering::Relaxed))
+    }
 }
 
 impl Drop for Run {
@@ -2321,6 +2498,12 @@ impl Drop for Run {
         self.stop.store(true, Ordering::Relaxed);
         // Ending the programs closes their pipes, which ends the threads reading them.
         for child in &mut self.children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // With the lock held: the pictures' thread starts no other after this (it looks at
+        // `stop` with the lock held too).
+        for mut child in self.pictures.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -2349,6 +2532,9 @@ struct Direct {
     /// The graphics chip's decoder FFmpeg is asked to use: [`HARDWARE`], until it has failed
     /// for this video.
     hardware: Option<&'static str>,
+    /// How light its pictures are decoded: as videos of its kind last had to be, and lighter
+    /// once its own fall behind its sound (see [`crate::behind`]); kept through seeks and loops.
+    light: Light,
     /// The choice after the first start, kept through seeks and loops.
     scale_on_chip: Option<bool>,
     /// The video as it was when GPU scaling was tried.
@@ -2407,6 +2593,7 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
+            light: remembered_light(&LIGHT, LightKind::of(hardware, &info)),
             scale_on_chip: None,
             scale_stamp: None,
             note: None,
@@ -2430,6 +2617,9 @@ impl Direct {
         let ended_at = self.position();
         let scale_start = self.run.as_ref().and_then(|run| run.scale_start.clone());
         self.leave_declined_chip();
+        if let Some(run) = &self.run {
+            self.light = run.light();
+        }
         self.run = None;
         // A seek can arrive just as the run it replaces reports a scaler failure.
         if let Some(why) = scale_start.as_deref().and_then(scale_failure) {
@@ -2507,6 +2697,8 @@ impl Direct {
             said: first_error.clone(),
             problem: problem.clone(),
             children: Vec::new(),
+            pictures: Arc::default(),
+            light: Arc::new(AtomicU8::new(self.light.step())),
             threads: Vec::new(),
             sound: None,
         };
@@ -2516,7 +2708,8 @@ impl Direct {
         let (w, h) = self.size;
         let frame_len = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
         let fps = self.info.fps;
-        let mut pictures = Pictures { size: self.size, planes, on_chip }.command(
+        let light = self.light;
+        let mut pictures = Pictures { size: self.size, planes, on_chip, light }.command(
             &ffmpeg,
             &self.path,
             &self.info,
@@ -2527,7 +2720,7 @@ impl Direct {
         let (Some(mut out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("FFmpeg could not be started.".to_owned());
         };
-        run.children.push(child);
+        run.pictures.lock().unwrap_or_else(PoisonError::into_inner).push(child);
         // What FFmpeg says is read as it says it, keeping only the first line, and whether it
         // said it went on without the graphics chip: left unread, a video that keeps logging
         // errors would fill the pipe and stop FFmpeg, and the video.
@@ -2597,12 +2790,238 @@ impl Direct {
         let end = limit.map(|limit| from + limit).or(self.info.pictures).filter(|_| !goes_round);
         let began = Instant::now();
         let picture_out_v = picture_out.clone();
+        // Starts the pictures' FFmpeg again from a place in the video, decoded as said, ending
+        // the ones before unless they are to be kept (the one giving pictures, while the next
+        // pass's gets ready): for pictures that fell behind the sound (see `crate::behind`).
+        // What it says is not read (a start that gives no picture is seen by that).
+        let again = {
+            let (ffmpeg, path, info, hardware, size) =
+                (ffmpeg.clone(), self.path.clone(), self.info, self.hardware, self.size);
+            let (stop, children) = (stop.clone(), run.pictures.clone());
+            move |light: Light, place: (f64, bool, Option<f64>), keep: bool| -> Option<std::process::ChildStdout> {
+                let mut command =
+                    Pictures { size, planes, on_chip, light }.command(&ffmpeg, &path, &info, hardware, place);
+                command.stderr(Stdio::null());
+                let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
+                if !keep {
+                    end_all(&mut children);
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let mut child = command.spawn().ok()?;
+                let out = child.stdout.take();
+                children.push(child);
+                out
+            }
+        };
+        // Where pictures started again begin, to be with the clock when it reads `at`: the place
+        // in the video for FFmpeg, the clock's time its first picture is due at (on the
+        // pictures' own times), and, for a looping video FFmpeg was taking round by itself, when
+        // its next pass begins: started part way through a pass FFmpeg plays to the pass's end,
+        // and is started going round again there. `None` in a video's last second.
+        let again_from = move |at: f64| -> Option<Again> {
+            let at = (at * fps).ceil() / fps;
+            if let Some(length) = course.length.filter(|length| goes_round && limit.is_none() && *length > 0.0) {
+                let pass = (at / length).floor();
+                let (into, next) = (at - pass * length, (pass + 1.0) * length);
+                return Some(if length - into < 1.0 {
+                    Again { place: (0.0, true, None), due: next, next_pass: None }
+                } else {
+                    Again { place: (into, false, None), due: at, next_pass: Some(next) }
+                });
+            }
+            let left = limit.map(|limit| limit - at).or(course.length.map(|length| length - from - at));
+            if left.is_some_and(|left| left < 1.0) {
+                return None;
+            }
+            Some(Again { place: (from + at, false, limit.map(|limit| limit - at)), due: at, next_pass: None })
+        };
+        // The pictures' FFmpeg before the newest has given its last picture: it is ended.
+        let only_newest = {
+            let children = run.pictures.clone();
+            move || {
+                let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
+                let newest = children.pop();
+                end_all(&mut children);
+                children.extend(newest);
+            }
+        };
+        // The pictures' FFmpeg started last, for a try that isn't taken, is ended.
+        let end_newest = {
+            let children = run.pictures.clone();
+            move || {
+                let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
+                if children.len() > 1
+                    && let Some(mut newest) = children.pop()
+                {
+                    let _ = newest.kill();
+                    let _ = newest.wait();
+                }
+            }
+        };
+        let lighter = run.light.clone();
+        let kind = LightKind::of(self.hardware, &self.info);
         run.threads.push(std::thread::spawn(move || {
             let mut shown: u64 = 0;
             let mut drained = Some(drained);
+            // The FFmpeg giving the pictures now: how many it has given, and when on the clock
+            // its first is due (the run's first FFmpeg, when the clock starts; one started
+            // again, where the clock was to be by then).
+            let (mut given, mut begins): (u64, f64) = (0, 0.0);
+            let (mut started_again, mut next_pass) = (false, None::<f64>);
+            // The next pass's FFmpeg, started ahead of the pass's time so that its first picture
+            // is ready then (started at the end of this pass's, its first pictures came after
+            // their time: 0.4 s after, on a 2014 Mac mini).
+            let mut ahead: Option<std::process::ChildStdout> = None;
+            // Pictures being started again, while the ones before go on being shown: the
+            // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
+            let mut starting: Option<Starting> = None;
+            let mut behind = Behind::new(fps, light);
+            // The room of a picture skipped, for the next.
+            let mut room: Option<Vec<u8>> = None;
             loop {
-                let mut bytes = slot.lock().map_or_else(|_| vec![0u8; frame_len], |mut slot| slot.room(frame_len));
-                if out.read_exact(&mut bytes).is_err() {
+                let mut bytes = room.take().unwrap_or_else(|| {
+                    slot.lock().map_or_else(|_| vec![0u8; frame_len], |mut slot| slot.room(frame_len))
+                });
+                // The pictures started again take over once their first has come and its time
+                // is near; until then the ones before are shown as they come.
+                let mut took_over = false;
+                // Meanwhile the pictures before are taken five a second only: their FFmpeg waits
+                // with the rest, which leaves the computer to the one starting (both decoding at
+                // full pace on a 2014 Mac mini, the start took 4 s instead of 1.5 s, the
+                // pictures 2 s behind by then).
+                if let Some(start) = starting.as_mut().filter(|start| !start.trial) {
+                    let until = Instant::now() + Duration::from_millis(200);
+                    while start.first.is_none() && Instant::now() < until && !stop_v.load(Ordering::Relaxed) {
+                        match start.coming.recv_timeout(Duration::from_millis(10)) {
+                            Ok(first) => start.first = Some(first),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    // Its first picture is there before its time: the wait is for that time.
+                    while start.first.is_some()
+                        && !stop_v.load(Ordering::Relaxed)
+                        && clock_v.elapsed().is_some_and(|now| now + 1.0 / fps < start.due)
+                        && Instant::now() < until
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if let Some(start) = &mut starting
+                    && start.first.is_none()
+                {
+                    match start.coming.try_recv() {
+                        Ok(first) => start.first = Some(first),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            // It gave no picture: the ones before go on, and nothing is
+                            // started again after that.
+                            if tracing() {
+                                trace("sync pictures started again gave none: the ones before go on".to_owned());
+                            }
+                            if start.trial {
+                                end_newest();
+                            } else {
+                                behind.give_up();
+                            }
+                            starting = None;
+                        }
+                    }
+                }
+                // A try of fuller decoding has given its first picture: it takes over only if
+                // its decoder was fast enough, and the picture is there before its time.
+                if let Some(start) = starting.as_mut().filter(|start| start.trial && !start.judged)
+                    && let Some((_, _, speed)) = start.first
+                {
+                    start.judged = true;
+                    let now = clock_v.elapsed();
+                    let taken = behind.roomy(speed) && now.is_some_and(|now| now <= start.due);
+                    if tracing() {
+                        trace(format!(
+                            "sync pictures tried fuller gave {speed:.2}s of pictures a second, the first at clock \
+                             {:.3}s for {:.3}s: {}",
+                            now.unwrap_or(0.0),
+                            start.due,
+                            if taken { "they take over" } else { "left as they are" }
+                        ));
+                    }
+                    if !taken {
+                        end_newest();
+                        starting = None;
+                    }
+                }
+                if let Some(start) = starting.take_if(|start| {
+                    start.first.is_some() && clock_v.elapsed().is_some_and(|now| now + 1.0 / fps >= start.due)
+                }) && let Some((first, next, _)) = start.first
+                {
+                    only_newest();
+                    let now = clock_v.elapsed().unwrap_or(start.due);
+                    if tracing() {
+                        trace(format!(
+                            "sync pictures started again took over at clock {now:.3}s, their first due at {:.3}s",
+                            start.due
+                        ));
+                    }
+                    if start.light != behind.light() {
+                        lighter.store(start.light.step(), Ordering::Relaxed);
+                        remember_light(&LIGHT, kind, start.light);
+                    }
+                    behind.started_again(start.light, now);
+                    room = Some(std::mem::replace(&mut bytes, first));
+                    (out, given, begins, next_pass, started_again) = (next, 0, start.due, start.next_pass, true);
+                    took_over = true;
+                }
+                let read = took_over || out.read_exact(&mut bytes).is_ok();
+                // When it was there to be taken, for whether the decoder has room to spare.
+                let came = clock_v.elapsed().filter(|_| read && !took_over);
+                if !read {
+                    // The pictures before have ended while others were being started: their
+                    // first is waited for.
+                    if let Some(start) = &mut starting
+                        && !stop_v.load(Ordering::Relaxed)
+                    {
+                        while start.first.is_none() && !stop_v.load(Ordering::Relaxed) {
+                            match start.coming.recv_timeout(Duration::from_millis(20)) {
+                                Ok(first) => start.first = Some(first),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        if start.first.is_some() {
+                            // Taken over at the top, once its time is near.
+                            start.due = start.due.min(clock_v.elapsed().unwrap_or(start.due) + 1.0 / fps);
+                            room = Some(bytes);
+                            continue;
+                        }
+                        behind.give_up();
+                        starting = None;
+                    }
+                    // Pictures started again part way through a looping video's pass have
+                    // reached its end: from its start again, going round, at the next pass's time.
+                    if let Some(pass) = next_pass.take().filter(|_| !stop_v.load(Ordering::Relaxed))
+                        && let Some(next) = ahead.take().or_else(|| again(behind.light(), (0.0, true, None), false))
+                    {
+                        only_newest();
+                        (out, given, begins) = (next, 0, pass);
+                        continue;
+                    }
+                    // Pictures started again that gave none: once more, decoded as the run began,
+                    // and nothing is started again after that.
+                    if started_again && given == 0 && !behind.gave_up() && !stop_v.load(Ordering::Relaxed) {
+                        behind.give_up();
+                        ahead = None;
+                        if tracing() {
+                            trace("sync pictures started again gave none: started as they began".to_owned());
+                        }
+                        if let Some(start) = clock_v.elapsed().and_then(|now| again_from(now + 1.0))
+                            && let Some(next) = again(light, start.place, false)
+                        {
+                            (out, given, begins, next_pass) = (next, 0, start.due, start.next_pass);
+                            continue;
+                        }
+                    }
                     // FFmpeg has stopped, so what it said is all read in a moment.
                     if let Some(drained) = drained.take() {
                         let _ = drained.join();
@@ -2614,8 +3033,9 @@ impl Direct {
                     if on_hardware
                         && shown > 0
                         && !stop_v.load(Ordering::Relaxed)
-                        && stopped_in_the_middle(from + shown as f64 / fps, end)
-                        && first_error.lock().is_ok_and(|first| !first.is_empty())
+                        && stopped_in_the_middle(from + begins + given as f64 / fps, end)
+                        // (What pictures started again say is not read.)
+                        && (started_again || first_error.lock().is_ok_and(|first| !first.is_empty()))
                     {
                         hardware_failed.store(true, Ordering::Relaxed);
                         return;
@@ -2684,7 +3104,21 @@ impl Direct {
                 // Each picture waits for its time on the clock. The first is put out at once, before
                 // the clock starts (with the sound, which waits for this picture): a paused video
                 // shows it, and one lined up to follow another has it ready when it takes over.
-                let due = shown as f64 / fps;
+                let due = begins + given as f64 / fps;
+                if let Some(at) = came {
+                    behind.came(due, at);
+                    // The pictures shown come late while fuller ones are tried: no more of that.
+                    if at > due && starting.as_ref().is_some_and(|start| start.trial) {
+                        if tracing() {
+                            trace(format!(
+                                "sync pictures tried fuller: given up, the ones shown came late at {at:.3}s"
+                            ));
+                        }
+                        end_newest();
+                        starting = None;
+                    }
+                }
+                given += 1;
                 shown += 1;
                 loop {
                     if stop_v.load(Ordering::Relaxed) {
@@ -2703,10 +3137,116 @@ impl Direct {
                     let clock = clock_v.elapsed().unwrap_or(0.0);
                     trace(format!("sync picture {due:.3}s clock {clock:.3}s"));
                 }
-                // When it was due on screen: as long ago as the clock is past its time.
-                let late = clock_v.elapsed().map_or(0.0, |now| (now - due).max(0.0));
-                let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                 pace.decoded();
+                // A picture that comes after its time has wholly passed is not shown, and pictures
+                // that stay behind are started again where the clock is, decoded lighter if the
+                // decoder can't keep up (see `crate::behind`): the sound is the clock, and the
+                // pictures stay with it. The run's first picture is out before the clock starts.
+                let now = clock_v.elapsed();
+                if ahead.is_none()
+                    && let (Some(pass), Some(now)) = (next_pass, now)
+                    && now >= pass - behind.lead()
+                {
+                    ahead = again(behind.light(), (0.0, true, None), true);
+                }
+                // While others are being started, the pictures are shown as they come.
+                let verdict = now
+                    .filter(|_| shown > 1 && starting.is_none())
+                    .map_or(Verdict::Show, |now| behind.picture(due, now));
+                match (verdict, now) {
+                    (Verdict::Show, _) => {}
+                    (Verdict::StartAgain { light: asked, lead }, Some(now)) => {
+                        // Started beside the FFmpeg giving pictures, which goes on until the new
+                        // one's first picture is there: this picture is shown, and the ones
+                        // after it. A next pass started ahead is ended with the one before.
+                        (ahead, next_pass) = (None, None);
+                        let start = again_from(now + lead);
+                        match start
+                            .and_then(|start| Some((again(asked, start.place, true)?, start.due, start.next_pass)))
+                        {
+                            Some((mut next, first_due, pass)) => {
+                                if tracing() {
+                                    trace(format!(
+                                        "sync pictures {:.3}s behind at clock {now:.3}s: started again to be at \
+                                         {first_due:.3}s; {}",
+                                        now - due,
+                                        asked.words()
+                                    ));
+                                }
+                                let (first, coming) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let mut picture = vec![0u8; frame_len];
+                                    if next.read_exact(&mut picture).is_ok() {
+                                        let _ = first.send((picture, next, f64::INFINITY));
+                                    }
+                                });
+                                starting = Some(Starting {
+                                    coming,
+                                    first: None,
+                                    trial: false,
+                                    judged: false,
+                                    light: asked,
+                                    due: first_due,
+                                    next_pass: pass,
+                                });
+                            }
+                            None => behind.let_be(now),
+                        }
+                    }
+                    (Verdict::TryFuller { light: asked, lead }, Some(now)) => {
+                        // Tried beside the FFmpeg giving pictures, which goes on at its own pace:
+                        // the try's FFmpeg begins half a second of pictures before its first, and
+                        // how fast it gives those, taken as fast as they come, is its speed. Not
+                        // while a pass's end is waited for (the next pass's FFmpeg is the one
+                        // started then).
+                        let before = (fps / 2.0).ceil().max(8.0);
+                        let start = again_from(now + lead)
+                            .filter(|_| next_pass.is_none() && ahead.is_none())
+                            .and_then(|start| start.with_before(before / fps))
+                            .and_then(|start| Some((again(asked, start.place, true)?, start.due, start.next_pass)));
+                        behind.tried(start.is_some(), now);
+                        if let Some((mut next, first_due, pass)) = start {
+                            if tracing() {
+                                trace(format!(
+                                    "sync pictures with room to spare at clock {now:.3}s: tried fuller to be at \
+                                     {first_due:.3}s; {}",
+                                    asked.words()
+                                ));
+                            }
+                            let (first, coming) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let mut picture = vec![0u8; frame_len];
+                                if next.read_exact(&mut picture).is_err() {
+                                    return;
+                                }
+                                let began = Instant::now();
+                                for _ in 0..before as usize {
+                                    if next.read_exact(&mut picture).is_err() {
+                                        return;
+                                    }
+                                }
+                                let speed = before / fps / began.elapsed().as_secs_f64().max(0.001);
+                                let _ = first.send((picture, next, speed));
+                            });
+                            starting = Some(Starting {
+                                coming,
+                                first: None,
+                                trial: true,
+                                judged: false,
+                                light: asked,
+                                due: first_due,
+                                next_pass: pass,
+                            });
+                        }
+                    }
+                    (Verdict::Skip | Verdict::StartAgain { .. } | Verdict::TryFuller { .. }, _) => {
+                        room = Some(bytes);
+                        continue;
+                    }
+                }
+                // When it was due on screen: as long ago as the clock is past its time.
+                let late = now.map_or(0.0, |now| (now - due).max(0.0));
+                let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                 // One the screens never took is counted with the slot held, so none is taken
                 // between the two (nothing takes the pace's lock and then the slot's).
                 if let Ok(mut slot) = slot.lock()
@@ -2885,6 +3425,29 @@ impl Direct {
         Some(decoding_words(&shown_name(&self.path), decoder, self.info.codec, fallback.as_deref()))
     }
 
+    /// Something to say in the log when the run's pictures have just had to be decoded lighter
+    /// to keep up with its sound, or are decoded fuller again.
+    fn decoded_lighter(&mut self) -> Option<String> {
+        let now = self.run.as_ref().map(Run::light).filter(|now| *now != self.light)?;
+        let lighter = now > self.light;
+        self.light = now;
+        Some(if lighter {
+            format!(
+                "the pictures of {} fell behind its sound, the decoder not keeping up: from now on {}, so they stay \
+                 with the sound",
+                shown_name(&self.path),
+                now.words()
+            )
+        } else {
+            format!(
+                "the pictures of {} came with room to spare, and the decoder was fast enough with more: from now on \
+                 {}",
+                shown_name(&self.path),
+                now.words()
+            )
+        })
+    }
+
     /// FFmpeg loops by itself from a video's start; this says where it must be started again
     /// all the same, if it must: a looping video's run that FFmpeg doesn't take round by itself
     /// goes round here, at its end.
@@ -2904,6 +3467,7 @@ impl Direct {
             for child in &mut run.children {
                 let _ = child.kill();
             }
+            end_all(&mut run.pictures.lock().unwrap_or_else(PoisonError::into_inner));
             if let Some(sound) = &run.sound {
                 sound.end_passes();
             }
@@ -3094,6 +3658,30 @@ struct Opening {
     pace: Arc<crate::pace::Pace>,
 }
 
+/// Testing aid: SOFTPRESENTER_VIDEO_DECODES_AT=<times> has FFmpeg give a video's pictures only
+/// that many times as fast as they play (0.9: a tenth too slow) while every one is decoded, as on
+/// a computer whose decoder can't keep up with it; decoded lighter, they come as fast as they do:
+/// to see its pictures stay with its sound. `<times>@<words>` slows only a file whose name holds
+/// the words.
+fn slow_decoding(path: &Path) -> Option<f64> {
+    // The tests name the file so (their process has no switches of its own).
+    let said = if cfg!(test) {
+        Some("0.7@decodes-too-slowly".to_owned())
+    } else {
+        crate::testing_aid("SOFTPRESENTER_VIDEO_DECODES_AT")
+    };
+    slow_decoding_for(&said?, path)
+}
+
+/// How fast [`slow_decoding`]'s words (`<times>` or `<times>@<words>`) let this file's pictures
+/// come; `None` for as fast as they do.
+fn slow_decoding_for(said: &str, path: &Path) -> Option<f64> {
+    let (times, only) = said.split_once('@').map_or((said, None), |(times, words)| (times, Some(words)));
+    let named = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let times = times.trim().parse::<f64>().ok().filter(|times| (0.05..=100.0).contains(times));
+    times.filter(|_| only.is_none_or(|words| named.contains(words)))
+}
+
 /// Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms> makes every video FFmpeg plays that many
 /// milliseconds slower to open, before FFmpeg is asked what the video is (and every video the
 /// system's player plays on a Mac, before its file is read), as on a computer where
@@ -3222,6 +3810,9 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
             tell(told, |told| told.seeks = seeks);
         }
         if let Some(note) = direct.note.take() {
+            tell(told, |told| told.notes.push_back(note));
+        }
+        if let Some(note) = direct.decoded_lighter() {
             tell(told, |told| told.notes.push_back(note));
         }
         // What the thread reading a looping video's sound pass by pass had to say.
@@ -3654,7 +4245,7 @@ mod tests {
             ),
         ] {
             let on_chip = scale_on_chip(windows, &info, hardware, planes, || patched && available);
-            let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip }.command(
+            let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip, light: Light::Whole }.command(
                 Path::new("ffmpeg"),
                 Path::new("movie.mp4"),
                 &info,
@@ -3698,6 +4289,7 @@ mod tests {
             size: (MAX_W, MAX_H),
             planes: info.colours.map(|colours| (PlaneLayout::Nv12, colours)),
             on_chip: true,
+            light: Light::Whole,
         }
         .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &info, Some("d3d11va"), (2.5, false, Some(3.0)));
         assert_eq!(
@@ -4350,13 +4942,8 @@ mod tests {
             for from in [0.0, 2.5] {
                 let jumping = from > 0.0;
                 assert_eq!(threads_above_1080(hardware, jumping).is_some(), cfg!(target_os = "linux"));
-                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false }.command(
-                    Path::new("ffmpeg"),
-                    Path::new("movie.mp4"),
-                    &large_h264(),
-                    hardware,
-                    (from, false, None),
-                );
+                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false, light: Light::Whole }
+                    .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &large_h264(), hardware, (from, false, None));
                 let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
                 let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
                 let wanted = threads_above_1080(hardware, jumping).map(|threads| threads.to_string());
@@ -5416,6 +6003,50 @@ mod tests {
     }
 
     /// The testing aid holds back every video, or with `@words` only one whose name holds them.
+    /// A decoder that gives 0.7 s of pictures a second: they fall behind, are decoded lighter,
+    /// and are with the clock again within seconds, all of them. Shown as they came, they were
+    /// 2.4 s behind after eight seconds, and still falling back.
+    #[test]
+    fn a_video_decoded_too_slowly_is_with_its_clock_again_within_seconds() {
+        let Some((dir, grey)) = grey_video("decodes-too-slowly", 13) else { return };
+        let path = dir.join("decodes-too-slowly.mkv");
+        std::fs::rename(grey, &path).unwrap();
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("it opens");
+        player.play();
+        let frames = player.frames();
+        // Where the video was when each new picture was there, and how far behind that it was.
+        let (mut seen, began) = (Vec::new(), Instant::now());
+        while began.elapsed() < Duration::from_secs(30) && player.position() < 12.0 && player.problem().is_none() {
+            std::thread::sleep(player.tick().min(Duration::from_millis(2)));
+            let at = frames.slot.lock().unwrap().frame.take().map(|picture| picture.at);
+            if let Some(at) = at {
+                let now = player.position();
+                seen.push((now, now - at));
+            }
+        }
+        let problem = player.problem();
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(problem.is_none(), "{problem:?}");
+        let fell = seen.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
+        assert!(fell > 0.1, "the decoder was too slow for it at first: {fell:.3} s behind at most");
+        let late: Vec<_> = seen.iter().filter(|(now, _)| *now >= 8.0).collect();
+        let behind = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
+        assert!(behind < 0.25, "from eight seconds in, {behind:.3} s behind at most");
+        assert!(late.len() > 80, "{} of the last four seconds' 120 pictures were shown", late.len());
+    }
+
+    #[test]
+    fn the_slow_decoding_aid_can_slow_one_file() {
+        let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Other.mkv"));
+        assert_eq!(slow_decoding_for("0.9", other), Some(0.9));
+        assert_eq!(slow_decoding_for("0.9@Slow", slow), Some(0.9));
+        assert_eq!(slow_decoding_for("0.9@Slow", other), None);
+        assert_eq!(slow_decoding_for("0", other), None);
+        assert_eq!(slow_decoding_for("fast", other), None);
+    }
+
     #[test]
     fn the_slow_open_aid_can_hold_back_one_file() {
         let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Grey.mkv"));
@@ -6272,6 +6903,94 @@ mod tests {
         let took = said.elapsed();
         holder.join().unwrap();
         assert!(took < Duration::from_millis(200), "saying the line waited {took:?} for stderr");
+    }
+
+    #[test]
+    fn pictures_decoded_lighter_ask_ffmpeg_to_skip_before_its_input() {
+        let info = large_h264();
+        let arguments = |light: Light| -> Vec<String> {
+            Pictures { size: (MAX_W, MAX_H), planes: None, on_chip: false, light }
+                .command(Path::new("ffmpeg"), Path::new("movie.mkv"), &info, Some("videotoolbox"), (12.5, false, None))
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        };
+        let whole = arguments(Light::Whole);
+        assert!(!whole.iter().any(|argument| argument == "-skip_frame"));
+        let light = Light::NoUnused;
+        let lighter = arguments(light);
+        let skip = lighter.iter().position(|argument| argument == "-skip_frame").unwrap();
+        let input = lighter.iter().position(|argument| argument == "-i").unwrap();
+        assert!(skip < input, "it is the decoder's to skip: {lighter:?}");
+        assert_eq!(lighter[skip + 1], light.arguments()[1]);
+        // Nothing else changes: the same place, pictures and count a second.
+        let rest: Vec<&String> =
+            lighter.iter().filter(|argument| !light.arguments().contains(&argument.as_str())).collect();
+        assert_eq!(rest, whole.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn how_light_a_kind_of_video_had_to_be_decoded_is_remembered_for_the_next() {
+        let memory = Mutex::new(Learned::default());
+        let kind = LightKind::of(Some("videotoolbox"), &large_h264());
+        let other = LightKind::of(None, &large_h264());
+        let fast = LightKind { fast: true, ..kind };
+        assert_eq!(remembered_light(&memory, kind), Light::Whole);
+        remember_light(&memory, kind, Light::NoUnused);
+        remember_light(&memory, kind, Light::NoUnused);
+        assert_eq!(remembered_light(&memory, kind), Light::NoUnused);
+        assert_eq!(memory.lock().unwrap().known.len(), 1);
+        assert_eq!(remembered_light(&memory, other), Light::Whole);
+        assert_eq!(remembered_light(&memory, fast), Light::Whole);
+        // Decoded whole again, nothing is kept of the kind.
+        remember_light(&memory, kind, Light::Whole);
+        assert_eq!(remembered_light(&memory, kind), Light::Whole);
+        assert!(memory.lock().unwrap().known.is_empty());
+    }
+
+    /// What was learned is in the file the next time the app runs, a line a kind, and a line
+    /// that can't be read is passed over.
+    #[test]
+    fn how_light_a_kind_had_to_be_decoded_is_kept_in_a_file() {
+        let folder = std::env::temp_dir().join(format!("sp-learned-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("video-decoding.txt");
+        let memory = Mutex::new(Learned::default());
+        learn_from(&memory, file.clone());
+        let hevc = Info { codec: Codec::Hevc, ..large_h264() };
+        let (kind, other) = (LightKind::of(Some("videotoolbox"), &hevc), LightKind::of(None, &large_h264()));
+        let fast = LightKind { fast: true, ..other };
+        remember_light(&memory, kind, Light::NoUnused);
+        remember_light(&memory, other, Light::NoUnused);
+        remember_light(&memory, fast, Light::NoUnused);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with('#'), "{text}");
+        assert_eq!(
+            lines[1..],
+            [
+                "videotoolbox\thevc\t1\tto-30\tnoref",
+                "processor\th264\t1\tto-30\tnoref",
+                "processor\th264\t1\tover-30\tnoref"
+            ]
+        );
+        // The next run of the app.
+        std::fs::write(
+            &file,
+            format!("{text}nonsense\nprocessor\th264\t9\tto-30\tnoref\nwho\th264\t0\tto-30\tnoref\n"),
+        )
+        .unwrap();
+        let next = Mutex::new(Learned::default());
+        assert_eq!(remembered_light(&next, kind), Light::Whole);
+        learn_from(&next, file.clone());
+        assert_eq!(remembered_light(&next, kind), Light::NoUnused);
+        assert_eq!(remembered_light(&next, other), Light::NoUnused);
+        assert_eq!(remembered_light(&next, fast), Light::NoUnused);
+        assert_eq!(next.lock().unwrap().known.len(), 3);
+        // Forgotten there too.
+        remember_light(&next, kind, Light::Whole);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hevc"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

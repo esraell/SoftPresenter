@@ -1082,7 +1082,33 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   back at the pass after, still in step. A sound twice as long as the pictures or more, or less
   than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
-  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
+  comes after is skipped, so the sound is back in step with the pictures.
+  The app never holds, slows or stretches the sound for the pictures. A picture that comes
+  after its time has wholly passed is not shown, though one is still shown five times a
+  second. Pictures that stay behind for a second are started again where the sound will be
+  two seconds on, by a second FFmpeg that runs beside the first and takes over when its
+  first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
+  second and up to a second behind the sound. If the pictures came no faster than they
+  play, the decoder can't keep up, and the second FFmpeg skips the pictures no other
+  picture is made from. A computer too slow for a video then shows fewer of its pictures,
+  each at its time. Skipping more than that was tried and taken out: FFmpeg then gave
+  pictures in bursts, and a looping video fell half a second behind its sound every time
+  round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s behind its sound after
+  40 s. Now, the first time such a video plays on a computer, the screens show five
+  pictures a second, up to a second behind, for two to three seconds near the start, and
+  from three to six seconds in the pictures are within a tenth of a second of the sound.
+  The app then writes that kind of video (the decoder, the codec, the size, and whether
+  it has more than 30 pictures a second) to `video-decoding.txt` beside its log (on Windows,
+  in the local app data folder), a place of this computer's own that a synced library or
+  a network account doesn't carry to another computer. The
+  next video of the kind is decoded lighter from its first picture. Played again on that
+  Mac, the same video's pictures were within 0.06 s of the sound from its first second,
+  and the longest the screens stood was 0.19 s. A computer that decodes a kind whole in
+  time gets no line for it. A video decoded lighter whose pictures have all come early
+  for ten seconds is tried whole again by a second FFmpeg beside the first. If that one
+  gives pictures at least 1.5 times as fast as they play, it takes over, and the line is
+  taken out. A 1080p video given such a line by hand went back to full decoding 12 s in
+  on that Mac. The log says each change. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
