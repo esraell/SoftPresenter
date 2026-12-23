@@ -5507,6 +5507,65 @@ fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture of the playlist opened while a media playlist going round shows it: it is on screen, so
+/// Next goes on from it, in the words or to what follows it, and the media playlist stays as it is.
+/// Once the media playlist has gone on to another picture, Next puts it on, and then goes on.
+#[test]
+fn next_goes_on_from_an_opened_picture_that_a_media_playlist_shows() {
+    let Some(run) = Run::new("next_goes_on_from_an_opened_picture_that_a_media_playlist_shows") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    // The media playlist's first picture is an item of its own too, before Quiet River.
+    copy.ok(&["playlist", "media", "Loop one.png"]);
+    copy.ok(&["playlist", "move", "9", "to", "5"]);
+    let going_round = |words: Option<&str>| {
+        copy.ok(&["clear", "all"]);
+        if let Some(slide) = words {
+            copy.ok(&["playlist", "go", "Morning Field", slide]);
+        } else {
+            copy.ok(&["playlist", "go", "1"]);
+        }
+        copy.ok(&["media-playlist", "play", "Welcome"]);
+        copy.ok(&["playlist", "go", "5"]);
+    };
+    let playing = || copy.status()["media_playlist"].clone();
+    for by in PicturesAmongSongs::WAYS {
+        let what = |then: &str| format!("{by}: {then}");
+        copy.ok(&["continuous", "on"]);
+        going_round(None);
+        assert_eq!(service.line().as_deref(), Some("Next: Quiet River, slide 1"), "{}", what("the line"));
+        phone.until("what comes after it", |parts| parts["live"]["next"]["title"] == "Quiet River");
+        service.press(by, "next", "5");
+        service.assert_up(Some(("Quiet River", 1)), "Loop one.png", &what("on to what follows it"));
+        assert_eq!(playing(), "Welcome", "{}", what("still going round"));
+        going_round(None);
+        service.press(by, "previous", "5");
+        service.assert_up(Some(("Psalms 117:1-2", 2)), "Loop one.png", &what("back to what is before it"));
+        copy.ok(&["view", "service"]);
+        going_round(Some("1"));
+        service.press(by, "next", "5");
+        service.assert_up(Some(("Morning Field", 2)), "Loop one.png", &what("on in the words"));
+
+        copy.ok(&["continuous", "off"]);
+        going_round(None);
+        let said = service.press(by, "next", "5");
+        service.assert_up(None, "Loop one.png", &what("Continuous off"));
+        let why = "Continuous is off. On screen: Loop one.png, of the media playlist Welcome.";
+        assert!(said.as_ref().is_none_or(|said| said == why), "{}: {said:?}", what("why"));
+    }
+    copy.ok(&["continuous", "on"]);
+    going_round(None);
+    copy.ok(&["media-playlist", "seconds", "Welcome", "4"]);
+    copy.wait_for("its next picture", Duration::from_secs(30), |status| status["media"] == "Loop two.png");
+    copy.ok(&["media-playlist", "seconds", "Welcome", "3600"]);
+    copy.ok(&["next"]);
+    service.assert_up(None, "Loop one.png", "put on, once it was no longer there");
+    copy.ok(&["next"]);
+    service.assert_up(Some(("Quiet River", 1)), "Loop one.png", "and gone on from");
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.

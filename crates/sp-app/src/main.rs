@@ -8123,15 +8123,16 @@ impl App {
         self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
     }
 
-    /// Whether an item of the playlist in front is a picture or video on the Media layer now, or
-    /// the media playlist going round there. One of the announcements isn't: it plays on its own
+    /// Whether an item of the playlist in front is a picture or video on the Media layer now (a
+    /// media playlist going round may have put it there), or the media playlist going round there.
+    /// One of the announcements isn't: it plays on its own
     /// layer, over the slides.
     fn item_is_up(&self, item: usize, stops: &[running::Stop]) -> bool {
         let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live_media()) else { return false };
         // One going round until just now, with other media put on since, is stopped at the next tick.
         let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == live).map(|cycle| cycle.playlist);
         let up = match (stops.get(item), running.home_state.services.front().items.get(item)) {
-            (Some(running::Stop::Media(Some(at))), _) => *at == live && playing.is_none(),
+            (Some(running::Stop::Media(Some(at))), _) => *at == live,
             (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {
                 playing == Some(*id)
             }
