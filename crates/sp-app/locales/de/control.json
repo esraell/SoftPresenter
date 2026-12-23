@@ -183,7 +183,7 @@
   "control.plan.slide.web_off": "Die Webseite von Folie {slide} von {song} entfernen.",
   "control.plan.slide.screens_now": "Das ist auf den Bildschirmen, die die Änderung sofort zeigen.",
   "control.plan.slide.screens_when_shown": "Das ist auf den Bildschirmen, die die Änderung erst zeigen, wenn die Folie wieder gezeigt wird (Live bearbeiten ist aus).",
-  "control.plan.slide.screens_taken_off": "Die Folie verschwindet von den Bildschirmen: das Lied hat an dieser Stelle keine Folie mehr.",
+  "control.plan.slide.screens_taken_off": "Die Folie verschwindet von den Bildschirmen: das Lied hat sie nicht mehr.",
   "control.plan.object.of_slide": "{song}, Folie {slide}",
   "control.plan.object.of_prop": "Grafik {prop}",
   "control.plan.object.of_template": "Design {theme}, Vorlage {template}",

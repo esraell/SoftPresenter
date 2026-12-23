@@ -3005,10 +3005,10 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
                                agent-actions.jsonl in the data folder (the last 20 unless N)
   agents [status]              the level, Hold, the assistant sessions now, and whose changes
                                the history keeps
-  agents hold on|off           refuse assistants' commands that change what is up (go, next,
-                               clear, show, delete), or not; editing and reading go on
+  agents hold on|off           refuse assistants' commands that change what people see (go,
+                               next, clear, an edit to what is up) or delete, or not
   agents live-lock on|off      ask in the window before each assistant's change that Hold
-                               refuses (go, next, clear, show, delete, a screen's setup), or not
+                               refuses (go, next, clear, delete, an edit to what is up), or not
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since

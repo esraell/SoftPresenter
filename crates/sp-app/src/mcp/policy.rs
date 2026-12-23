@@ -207,16 +207,119 @@ pub fn first_word_is(args: &[String], word: &str) -> bool {
     args.first().is_some_and(|first| first.trim().eq_ignore_ascii_case(word))
 }
 
-/// Whether Hold and the rate are asked of an assistant's request: what changes what is on the
-/// screens. What puts something up, moves on or takes it off (`Live`), a deletion (a message or
-/// a prop deleted while it shows leaves the screens with it), and a screen's setup (one
-/// switched off goes dark). An edit to what is showing (a slide's words) is not: the screens
-/// follow it as they do the computer's.
-pub fn held(kind: Kind, args: &[String]) -> bool {
-    use crate::commands::catalog::Access;
-    matches!(kind, Kind::Live | Kind::Removes | Kind::SetsUp)
-        || crate::commands::resolve::resolve(args)
-            .is_some_and(|parsed| matches!(parsed.spec.access, Access::Live | Access::Remove | Access::Setup))
+/// Whether a request can change what people see now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts {
+    No,
+    /// While the thing it names is up (`App::changes_whats_up` finds out).
+    WhileUp,
+    Yes,
+}
+
+/// Whether Hold, Live lock and the rate are asked of an assistant's request, as far as its words
+/// say: what may change what people see now. What puts something up, moves on or takes it off
+/// (`Live`), a deletion (a message or a prop deleted while it shows leaves the screens with it),
+/// a screen's setup (one switched off goes dark), and an edit or a setting whose row says it can
+/// (`Spec::seen`), or says nothing.
+pub fn counts(kind: Kind, args: &[String]) -> Counts {
+    use crate::commands::catalog::{Access, Seen};
+    if matches!(kind, Kind::Live | Kind::Removes | Kind::SetsUp) {
+        return Counts::Yes;
+    }
+    let (args, _) = crate::control::playlist_order_words(args);
+    let Some(parsed) = crate::commands::resolve::resolve(args) else {
+        return if kind == Kind::Reads { Counts::No } else { Counts::Yes };
+    };
+    match (parsed.spec.access, parsed.spec.seen) {
+        (Access::Read, _) | (_, Some(Seen::Never)) => Counts::No,
+        (Access::Live | Access::Remove | Access::Setup, _) | (_, None | Some(Seen::Always)) => Counts::Yes,
+        (_, Some(Seen::WhenUp(_) | Seen::Target)) => Counts::WhileUp,
+        (_, Some(Seen::Unless(settings))) => {
+            let unseen = |word: &String| {
+                let word = word.trim().to_lowercase();
+                let key = word.split_once('=').map_or(word.as_str(), |(key, _)| key);
+                settings.iter().any(|one| *one == word || *one == key)
+            };
+            if !parsed.rest().is_empty() && parsed.rest().iter().all(unseen) { Counts::No } else { Counts::Yes }
+        }
+    }
+}
+
+impl crate::App {
+    /// Whether an assistant's request changes what people see now ([`counts`]), as things are:
+    /// what Hold refuses, Live lock asks about and the rate counts. A name that finds nothing, or
+    /// words that don't read, count as one that does.
+    pub(super) fn changes_whats_up(&self, kind: Kind, args: &[String]) -> bool {
+        match counts(kind, args) {
+            Counts::No => false,
+            Counts::Yes => true,
+            Counts::WhileUp => {
+                let up = self.names_whats_up(args);
+                // A name that found nothing noted its refusal: not this command's to say.
+                crate::control::forget_noted();
+                up.unwrap_or(true)
+            }
+        }
+    }
+
+    /// Whether what the words of a `WhenUp` or `Target` row name is up; `None` when they don't say.
+    fn names_whats_up(&self, args: &[String]) -> Option<bool> {
+        use crate::commands::catalog::{Kind as Of, Param, Seen};
+        use crate::commands::objects::Target;
+        let (args, _) = crate::control::playlist_order_words(args);
+        let parsed = crate::commands::resolve::resolve(args)?;
+        let of = match parsed.spec.seen? {
+            Seen::Target => {
+                return match Target::parse(parsed.rest())?.0 {
+                    Target::Slide { song, .. } => self.is_up(Of::Song, &song),
+                    Target::Prop { prop } => self.is_up(Of::Prop, &prop),
+                    Target::Template { .. } | Target::StageLayout { .. } => None,
+                };
+            }
+            Seen::WhenUp(of) => of,
+            Seen::Never | Seen::Always | Seen::Unless(_) => return None,
+        };
+        let named = crate::commands::structured::params_of(parsed.spec, &parsed.words).ok()?;
+        let key = parsed.spec.params.iter().find_map(|param| match *crate::control::dry::bare(param) {
+            Param::Name { key, of: kind } if kind == of => Some(key),
+            _ => None,
+        })?;
+        self.is_up(of, named.get(key)?.as_str()?)
+    }
+
+    /// Whether the thing typed by its name, number or id is up now, on the slides or on a layer of
+    /// its own; `None` when nothing is found, or for a kind whose things aren't told apart here.
+    fn is_up(&self, of: crate::commands::catalog::Kind, typed: &str) -> Option<bool> {
+        use crate::announcements::Announce;
+        use crate::commands::catalog::Kind as Of;
+        let state = &self.running.as_ref()?.home_state;
+        let announced = self.announcing.as_ref().map(|on| on.what);
+        let find = |things: Vec<(String, sp_model::Uuid)>| {
+            let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) = things.into_iter().unzip();
+            crate::commands::ids::find("thing", &names, &ids, typed).ok().map(|at| ids[at])
+        };
+        match of {
+            Of::Song => {
+                let at = self.find_song_as_is(typed).ok()?;
+                let live = self.show.live().is_some_and(|live| live.presentation == at);
+                Some(live || announced == Some(Announce::Song(at)))
+            }
+            Of::Prop => {
+                let id = find(state.props.iter().map(|prop| (prop.name.clone(), prop.id)).collect())?;
+                Some(state.props_live.iter().any(|(prop, _)| prop.id == id))
+            }
+            Of::Message => {
+                let id = find(state.messages.iter().map(|message| (message.name.clone(), message.id)).collect())?;
+                Some(state.message_live.as_ref().is_some_and(|(message, _)| message.id == id))
+            }
+            Of::MediaPlaylist => {
+                let id = find(state.media_playlists.iter().map(|list| (list.name.clone(), list.id)).collect())?;
+                let plays = self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id);
+                Some(plays || announced == Some(Announce::MediaPlaylist(id)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What a request from an assistant is, at the level chosen now: by [`decide_full`] while Full
@@ -537,7 +640,7 @@ mod tests {
         ] {
             let args = words(line);
             assert_eq!(decide_full(&args), Ok(Kind::Live), "{line:?}");
-            assert!(held(Kind::Live, &args), "{line:?}");
+            assert_eq!(counts(Kind::Live, &args), Counts::Yes, "{line:?}");
             for level in [on(), Switches { screens: false, ..on() }] {
                 let (code, why, _) = decide_at(level, false, &args, &yes()).expect_err("refused below Full control");
                 assert_eq!(code, Code::RefusedAssistant, "{line:?}");
@@ -610,8 +713,7 @@ mod tests {
 
     /// Hold and the rate are asked of every command that changes what is up by its kind: each
     /// row the catalog marks `Live` is, under Full control, `Kind::Live` or refused, never a kind
-    /// that would slip past them. (An `Edit` row that changes what is showing, such as a slide's
-    /// words, is not held: the screens follow the edit as they do the computer's.)
+    /// that would slip past them.
     #[test]
     fn every_live_row_is_live_under_full_control() {
         use crate::commands::catalog::{Access, CATALOG};
@@ -630,17 +732,23 @@ mod tests {
 
     /// Hold and the rate are asked of every deletion and every screen's setup an assistant may
     /// send, as of every `Live` row: a message or a prop deleted while it shows leaves the
-    /// screens with it, and a screen switched off goes dark. Edits and reads are not held.
+    /// screens with it, and a screen switched off goes dark. A read never is, and anything else as
+    /// its row says.
     #[test]
     fn deletions_and_a_screens_setup_are_held_as_live_rows_are() {
-        use crate::commands::catalog::{Access, CATALOG};
+        use crate::commands::catalog::{Access, CATALOG, Seen};
         let mut held_rows = 0;
         for row in CATALOG.iter() {
             for example in row.examples {
                 let args = crate::commands::resolve::tests::received(row, example);
                 let Ok(kind) = decide_full(&args) else { continue };
                 let expected = matches!(row.access, Access::Live | Access::Remove | Access::Setup);
-                assert_eq!(held(kind, &args), expected, "{}: {example}", row.id);
+                if expected {
+                    assert_eq!(counts(kind, &args), Counts::Yes, "{}: {example}", row.id);
+                }
+                if row.access == Access::Read || row.seen == Some(Seen::Never) {
+                    assert_eq!(counts(kind, &args), Counts::No, "{}: {example}", row.id);
+                }
                 if expected && row.access != Access::Live {
                     held_rows += 1;
                 }
@@ -649,10 +757,63 @@ mod tests {
         assert!(held_rows > 10, "only {held_rows} deletions open under Full control");
         for shape in [&["message", "delete", "Welcome"][..], &["prop", "delete", "Logo"]] {
             let args = words(shape);
-            assert!(decide_full(&args).is_ok_and(|kind| held(kind, &args)), "{shape:?}");
+            assert!(decide_full(&args).is_ok_and(|kind| counts(kind, &args) == Counts::Yes), "{shape:?}");
         }
-        let edit = words(&["slide", "text", "River", "1", "Downstream"]);
-        assert!(decide_full(&edit).is_ok_and(|kind| !held(kind, &edit)), "an edit is not held");
+    }
+
+    /// Every row an assistant may ever send that prepares, edits or sets something says whether it
+    /// can change what people see now (`Spec::seen`): a new one fails here until somebody has
+    /// said, and until then Hold refuses it. One that names what it changes only while it is up
+    /// has a param for that name.
+    #[test]
+    fn every_edit_says_whether_it_can_change_what_is_up() {
+        use crate::commands::catalog::{Access, CATALOG, Param, Reach, Seen};
+        let asked = |row: &&crate::commands::catalog::Spec| {
+            matches!(row.access, Access::Edit | Access::Prepare | Access::Configure) && row.reach != Reach::Computer
+        };
+        let unsaid: Vec<&str> =
+            CATALOG.iter().filter(asked).filter(|row| row.seen.is_none()).map(|row| row.id).collect();
+        assert!(unsaid.is_empty(), "say whether each can change what is up (`.seen(…)`): {unsaid:?}");
+        for row in CATALOG.iter() {
+            match row.seen {
+                Some(Seen::WhenUp(of)) => assert!(
+                    row.params.iter().any(|param| {
+                        matches!(crate::control::dry::bare(param), Param::Name { of: kind, .. } if *kind == of)
+                    }),
+                    "{} names no {of:?}",
+                    row.id
+                ),
+                Some(_) => assert!(asked(&row), "{} always counts, or never does, by its access", row.id),
+                None => {}
+            }
+        }
+    }
+
+    /// What a command's words say of what people see: another input, order, look or theme for what
+    /// is up counts, and so does Live Edit switched on; a new song, a playlist's order or a
+    /// setting of the window doesn't.
+    #[test]
+    fn an_edit_that_can_change_what_is_up_counts() {
+        for (line, counted) in [
+            (&["media", "input", "set", "Camera 1", "to", "Camera 2"][..], Counts::Yes),
+            (&["settings", "set", "live_edit=on"], Counts::Yes),
+            (&["settings", "set", "view=grid", "Live_Edit=ON"], Counts::Yes),
+            (&["settings", "set", "ccli_licence=1"], Counts::Yes),
+            (&["settings", "set", "live_edit=off", "view=grid"], Counts::No),
+            (&["theme", "main", "Plain"], Counts::Yes),
+            (&["stage", "frame", "Lyrics", "1", "x=0"], Counts::Yes),
+            (&["undo"], Counts::Yes),
+            (&["slide", "move", "River", "1", "to", "3"], Counts::WhileUp),
+            (&["slide", "text", "River", "1", "Downstream"], Counts::WhileUp),
+            (&["song", "theme", "River", "Plain"], Counts::WhileUp),
+            (&["song", "new", "River"], Counts::No),
+            (&["playlist", "move", "1", "to", "2"], Counts::No),
+            (&["playlist", "move", "1", "to", "2", "--rev", "0123456789abcdef"], Counts::No),
+            (&["status"], Counts::No),
+        ] {
+            let args = words(line);
+            assert_eq!(counts(decide_full(&args).expect("open"), &args), counted, "{line:?}");
+        }
     }
 
     /// Under Full control an assistant's `undo` is let through (to take back its own session's

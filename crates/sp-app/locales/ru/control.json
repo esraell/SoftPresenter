@@ -183,7 +183,7 @@
   "control.plan.slide.web_off": "Убрать веб-страницу со слайда {slide} в «{song}».",
   "control.plan.slide.screens_now": "Это сейчас на экранах: изменение будет видно сразу.",
   "control.plan.slide.screens_when_shown": "Это сейчас на экранах: изменение будет видно, когда слайд покажут снова («Правка вживую» выключена).",
-  "control.plan.slide.screens_taken_off": "Слайд уйдёт с экранов: в песне больше нет слайда на этом месте.",
+  "control.plan.slide.screens_taken_off": "Слайд уйдёт с экранов: его больше нет в песне.",
   "control.plan.object.of_slide": "«{song}», слайд {slide}",
   "control.plan.object.of_prop": "Накладка «{prop}»",
   "control.plan.object.of_template": "Тема «{theme}», шаблон «{template}»",

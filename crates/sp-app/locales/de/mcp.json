@@ -106,6 +106,7 @@
   "mcp.confirm.macro": "Das Makro {macro} ausführen: {steps}",
   "mcp.confirm.no_steps": "(es hat keine Schritte)",
   "mcp.confirm.also": "{what} Diese Folie macht außerdem das: {steps}",
+  "mcp.confirm.undo": "{what} rückgängig machen.",
   "mcp.confirm.more_letters": ["{words} und {n} weiterer Buchstabe", "{words} und {n} weitere Buchstaben"],
   "mcp.confirm.announce_playlist": ["Die Medienliste {playlist} auf der Ebene „Ankündigungen“ abspielen: {n} Element, {first}.", "Die Medienliste {playlist} auf der Ebene „Ankündigungen“ abspielen: {n} Elemente, zuerst {first}."],
   "mcp.confirm.media_playlist": ["Die Medienliste {playlist} hinter dem Text abspielen: {n} Element, {first}.", "Die Medienliste {playlist} hinter dem Text abspielen: {n} Elemente, zuerst {first}."],

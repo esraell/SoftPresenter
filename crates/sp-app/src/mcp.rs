@@ -447,8 +447,8 @@ impl crate::App {
         // Right before it is carried out (or said to be allowed): under Full control the grant,
         // the never-list, Hold and the session's rate (`grant::Grants::admit`, a check taking
         // nothing from the rate); below it, Hold. Both for what changes what is on the screens
-        // (`policy::held`): what puts something up, moves on or takes it off, a deletion, a
-        // screen's setup.
+        // (`App::changes_whats_up`): what puts something up, moves on or takes it off, a deletion,
+        // a screen's setup, an edit to what is up.
         let mut retry_after_ms = None;
         let decided = decided.and_then(|kind| {
             let full = level.is_some_and(|(_, full)| full);
@@ -691,7 +691,7 @@ impl crate::App {
         count: bool,
         now: std::time::Instant,
     ) -> Option<grant::Refusal> {
-        let live = policy::held(kind, args);
+        let live = self.changes_whats_up(kind, args);
         let view = &mut self.running.as_mut()?.home_state.mcp;
         match token {
             Some(token) if full => view.admit(token, args, live, count, now).err(),

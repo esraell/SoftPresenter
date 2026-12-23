@@ -1887,8 +1887,8 @@ pub const SECTIONS: &[Section] = &[
                 "agents hold on|off",
                 &["agents.hold"],
                 &[
-                    "refuse assistants' commands that change what is up (go, next,",
-                    "clear, show, delete), or not; editing and reading go on",
+                    "refuse assistants' commands that change what people see (go,",
+                    "next, clear, an edit to what is up) or delete, or not",
                 ],
             ),
             line(
@@ -1896,7 +1896,7 @@ pub const SECTIONS: &[Section] = &[
                 &["agents.live-lock"],
                 &[
                     "ask in the window before each assistant's change that Hold",
-                    "refuses (go, next, clear, show, delete, a screen's setup), or not",
+                    "refuses (go, next, clear, delete, an edit to what is up), or not",
                 ],
             ),
             line(
