@@ -235,8 +235,11 @@ fn write_line(line: &str) {
 }
 
 /// Writes a problem to the log, and to the terminal for someone running the app from one.
+///
+/// Where the terminal can't take it (its window is gone, or it is sent to a file on a full disk),
+/// `eprintln!` would panic, and a problem told of would end the app.
 pub fn problem(area: &str, message: &str) {
-    eprintln!("{}", crate::i18n::english_of(message));
+    let _ = writeln!(std::io::stderr(), "{}", crate::i18n::english_of(message));
     event(area, message);
     crate::reports::stats::problem_in(area, message);
 }
@@ -441,6 +444,35 @@ mod tests {
         .unwrap();
         drop(held);
         assert!(took < std::time::Duration::from_millis(200), "the line waited {took:?}");
+    }
+
+    /// Set for the copy of this test program that says a problem to nobody.
+    const TO_NOBODY: &str = "SP_TEST_PROBLEM_TO_NOBODY";
+
+    #[test]
+    fn a_problem_the_terminal_cannot_take_does_not_end_the_app() {
+        if std::env::var_os(TO_NOBODY).is_some() {
+            // Its standard error is closed by the time this ends.
+            let _ = std::io::stdin().read_line(&mut String::new());
+            assert!(writeln!(std::io::stderr(), "heard?").is_err(), "NOTHING LEARNT: it was taken");
+            problem("test", "The disk is full");
+            println!("still here");
+            return;
+        }
+        let mut copy = std::process::Command::new(std::env::current_exe().expect("this test program"))
+            .args(["applog::tests::a_problem_the_terminal_cannot_take_does_not_end_the_app", "--exact", "--nocapture"])
+            .arg("--test-threads=1")
+            .env(TO_NOBODY, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the copy started");
+        drop(copy.stderr.take());
+        drop(copy.stdin.take());
+        let ran = copy.wait_with_output().expect("the copy ended");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("still here"), "{}: {said}", ran.status);
     }
 
     #[test]
