@@ -267,6 +267,7 @@
   "control.plan.media.crossfade": "Плавно переходити від треку до наступного за {seconds} с.",
   "control.plan.media.crossfade_off": "Без плавних переходів: кожен трек починається, коли закінчиться попередній.",
   "control.plan.media.delete": "Видалити з медіатеки: {items}. Файли залишаться на місці.",
+  "control.plan.media.delete_sent": "Видалити з медіатеки: {items}. Файли, надіслані зі сторінки, теж видаляються; інші залишаться на місці.",
   "control.plan.media.item_seconds": "У медіасписку {list} показувати {seconds} с: {items}.",
   "control.plan.media.item_seconds_usual": "У медіасписку {list} повернути звичайний час: {items}.",
   "control.plan.media.look": "Налаштувати, як {item} заповнює екран: {settings}.",

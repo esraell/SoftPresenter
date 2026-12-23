@@ -267,6 +267,7 @@
   "control.plan.media.crossfade": "Fundir cada pista con la siguiente en {seconds} s.",
   "control.plan.media.crossfade_off": "No fundir ninguna pista con la siguiente: cada una empieza cuando termina la anterior.",
   "control.plan.media.delete": "Eliminar de la mediateca: {items}. Los archivos se quedan donde están.",
+  "control.plan.media.delete_sent": "Eliminar de la mediateca: {items}. Los archivos enviados desde una página también se eliminan; los demás se quedan donde están.",
   "control.plan.media.item_seconds": "En la lista multimedia {list}, mostrar durante {seconds} segundos: {items}.",
   "control.plan.media.item_seconds_usual": "En la lista multimedia {list}, devolver su tiempo habitual: {items}.",
   "control.plan.media.look": "Ajustar cómo {item} llena la pantalla: {settings}.",

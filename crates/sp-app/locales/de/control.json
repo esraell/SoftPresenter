@@ -267,6 +267,7 @@
   "control.plan.media.crossfade": "Jeden Titel über {seconds} s in den nächsten überblenden.",
   "control.plan.media.crossfade_off": "Keine Titel überblenden: Jeder beginnt, wenn der vorige endet.",
   "control.plan.media.delete": "Aus der Mediathek löschen: {items}. Die Dateien bleiben, wo sie sind.",
+  "control.plan.media.delete_sent": "Aus der Mediathek löschen: {items}. Von einer Seite gesendete Dateien werden mitgelöscht; andere bleiben, wo sie sind.",
   "control.plan.media.item_seconds": "In der Medienliste {list} {seconds} Sekunden zeigen: {items}.",
   "control.plan.media.item_seconds_usual": "In der Medienliste {list} wieder die übliche Zeit geben: {items}.",
   "control.plan.media.look": "Einstellen, wie {item} den Bildschirm füllt: {settings}.",
