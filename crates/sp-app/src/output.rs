@@ -94,6 +94,39 @@ fn slow_copy_words(copying: Duration, making: Duration, work: sp_render::PlanesW
     )
 }
 
+/// While a Room box follows a main desk: the main's overlay as last sent, and the test pattern
+/// the box's own show has, which the screens show over the main's picture (an admin's `test
+/// bars`; the box's own pattern is switched off as the gate shuts, so a phone's isn't left there).
+#[derive(Default)]
+struct OverFollowed {
+    main: Option<Overlay>,
+    test_pattern: Option<crate::props::TestPattern>,
+}
+
+impl OverFollowed {
+    /// The main's overlay as the screens get it: the box's own test pattern over it.
+    fn shown(&self, main: &Overlay) -> Overlay {
+        Overlay { test_pattern: self.test_pattern.or(main.test_pattern), ..main.clone() }
+    }
+
+    /// The main's overlay came: as the screens get it.
+    fn main_came(&mut self, main: Overlay) -> Overlay {
+        let shown = self.shown(&main);
+        self.main = Some(main);
+        shown
+    }
+
+    /// The box's own show's overlay, while it follows: the main's again for the screens, when the
+    /// box's test pattern changed; `None` otherwise (the rest of it isn't shown).
+    fn own(&mut self, own: &Overlay) -> Option<Overlay> {
+        if own.test_pattern == self.test_pattern {
+            return None;
+        }
+        self.test_pattern = own.test_pattern;
+        self.main.as_ref().map(|main| self.shown(main))
+    }
+}
+
 /// Everything the output needs to draw one picture. Immutable once sent.
 #[derive(Clone)]
 pub struct Frame {
@@ -1991,6 +2024,8 @@ pub struct OutputHandle {
     /// A SoftPresenter Room box following a main desk: the layers its own show sends are dropped,
     /// and the main's come through [`OutputHandle::send_followed`] (`room::follow`).
     following: std::sync::atomic::AtomicBool,
+    /// While it follows: the main's overlay, and the box's own test pattern over it.
+    over_followed: Mutex<OverFollowed>,
     /// At a main desk with rooms attached: each frame and overlay sent is handed to them too
     /// (`room::link`).
     room_tee: Mutex<Option<Arc<crate::room::link::Tee>>>,
@@ -2075,6 +2110,7 @@ impl OutputHandle {
             decklink_status,
             live_preview,
             following: std::sync::atomic::AtomicBool::new(false),
+            over_followed: Mutex::default(),
             room_tee: Mutex::new(None),
             window_made: Some(window_made),
         })
@@ -2130,13 +2166,19 @@ impl OutputHandle {
         {
             tee.take(&msg);
         }
-        // A box following a main desk: what its own show has is not shown (`room::follow`).
+        // A box following a main desk: what its own show has is not shown (`room::follow`), but for
+        // its test pattern, over the main's picture (an admin's `test bars`: the admin overrides).
         if self.following()
             && matches!(
                 msg,
                 OutputMsg::Show(_) | OutputMsg::Overlay(_) | OutputMsg::Announcement(_) | OutputMsg::Backdrop(_)
             )
         {
+            if let OutputMsg::Overlay(own) = &msg
+                && let Some(shown) = self.over_followed().own(own)
+            {
+                return self.tx.send(OutputMsg::Overlay(shown)).is_ok();
+            }
             return true;
         }
         // Noted, for what is cleared here should the screens take it off (`taken_off_layers`).
@@ -2157,7 +2199,17 @@ impl OutputHandle {
     /// What the main desk a box follows has on its screens: sent past the gate, and not noted as
     /// the box's own show's.
     pub fn send_followed(&self, msg: OutputMsg) -> bool {
-        self.tx.send(msg).is_ok()
+        match msg {
+            OutputMsg::Overlay(main) => {
+                let shown = self.over_followed().main_came(main);
+                self.tx.send(OutputMsg::Overlay(shown)).is_ok()
+            }
+            msg => self.tx.send(msg).is_ok(),
+        }
+    }
+
+    fn over_followed(&self) -> std::sync::MutexGuard<'_, OverFollowed> {
+        self.over_followed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether this box follows a main desk now.
@@ -2166,6 +2218,7 @@ impl OutputHandle {
     }
 
     pub fn set_following(&self, on: bool) {
+        *self.over_followed() = OverFollowed::default();
         self.following.store(on, std::sync::atomic::Ordering::Release);
     }
 
@@ -10242,6 +10295,27 @@ mod tests {
             let line = format!("[gpu] {words}");
             assert_eq!(crate::reports::scrub::problem_line(&line, &scrubber), Some(line.clone()), "kept: {line}");
         }
+    }
+
+    /// At a Room box following a main, the box's own test pattern (an admin's `test bars`) shows
+    /// over the main's overlay, and goes again; the rest of the box's own overlay isn't shown,
+    /// and the main's own changes keep the pattern over them.
+    #[test]
+    fn a_room_boxs_test_pattern_shows_over_the_mains_picture() {
+        use crate::props::TestPattern;
+        let mut over = OverFollowed::default();
+        let main = Overlay { copyright: Some("Main's words".to_owned()), ..Overlay::default() };
+        assert_eq!(over.main_came(main.clone()), main);
+        let own =
+            |test_pattern| Overlay { copyright: Some("The box's own".to_owned()), test_pattern, ..Overlay::default() };
+        assert_eq!(over.own(&own(None)), None, "the box's own overlay isn't shown");
+        let shown = over.own(&own(Some(TestPattern::ColorBars))).expect("the bars go to the screens");
+        assert_eq!(shown.test_pattern, Some(TestPattern::ColorBars));
+        assert_eq!(shown.copyright, main.copyright, "over the main's overlay");
+        assert_eq!(over.own(&own(Some(TestPattern::ColorBars))), None, "nothing new");
+        let next = Overlay { copyright: Some("Main's next".to_owned()), ..Overlay::default() };
+        assert_eq!(over.main_came(next.clone()).test_pattern, Some(TestPattern::ColorBars), "kept over its change");
+        assert_eq!(over.own(&own(None)), Some(next), "and gone again");
     }
 
     #[test]

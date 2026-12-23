@@ -1574,14 +1574,32 @@ fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<Strin
         .collect()
 }
 
-/// Collects the pages to open or keep, and the live slide's pages the screens wait for.
+/// Whether FFmpeg, taking over a video the system's player couldn't play, plays it: as the
+/// video was, so one paused (an operator's pause, or a Room box's own video standing behind a
+/// main computer's picture) stays paused.
+fn plays_on_after_fallback(live: Option<&home::VideoLive>) -> bool {
+    live.is_none_or(|live| live.playing)
+}
+
+/// Collects the pages to open or keep, and the live slide's pages the screens wait for. At a Room
+/// box while it follows a main computer (`following`), only its stage layouts' pages: the stage
+/// screens are the box's own (VoxLive's captions there among them), but its audience-side layers
+/// aren't shown then, and a page behind the main's picture would go on costing (VoxLive's live
+/// address) or sounding; they open again as the box's own show comes back.
 fn web_pages_wanted(
+    following: bool,
     show: &Show,
     behind: Option<&Slide>,
     voxlive_slot: usize,
     state: Option<&HomeState>,
     announcement: Option<&output::Announcement>,
 ) -> (Vec<WantedWeb>, Vec<String>) {
+    let stage = state.map(stage::shown_objects).unwrap_or_default();
+    if following {
+        let mut wanted = web_boxes_wanted(&[], false, &[(&stage, true, true)], &[]);
+        wanted.truncate(MOST_WEB_PAGES);
+        return (wanted, Vec::new());
+    }
     let mut live: Vec<&[sp_model::Object]> = Vec::new();
     if let Some((_, slide)) = show.live_slide() {
         live.push(&slide.objects);
@@ -1599,7 +1617,6 @@ fn web_pages_wanted(
             && screen.look.key_of.is_none()
             && (!screen.is_off() || pictured.contains(&screen.id))
     });
-    let stage = state.map(stage::shown_objects).unwrap_or_default();
     let mut layers: Vec<(&[sp_model::Object], bool, bool)> = vec![(&stage, true, true)];
     let mut ahead: Vec<&[sp_model::Object]> = show
         .presentations()
@@ -4225,9 +4242,15 @@ struct App {
     /// True while a command from a remote page is carried out: the handlers that would open a
     /// file or folder on the computer refuse then (`only_at_the_computer`), whatever the policy let by.
     remote_call: bool,
-    /// While a remote page's command is carried out: the page signed in with the password (the
-    /// admin), not a device paired (`policy::Via`).
-    remote_admin: bool,
+    /// The page or program whose command is being carried out, while one is (`remote_call`): its
+    /// role, and how it came in. At a Room box, who asked decides what a command does while a main
+    /// computer drives it (`room::follow::Asker`); and an output is set up by the admin's page
+    /// alone (`outputs::Asked`).
+    remote_from: Option<(remote::policy::Role, remote::policy::Via)>,
+    /// Whether this box's main computer was connected as that page's command was let in
+    /// (`remote_event`): the command is carried out by what it was let in for, though the main
+    /// may connect while it runs (`room::follow::Admitted`).
+    remote_main_connected: Option<bool>,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The same while any command from outside the window is carried out (a page's, a button's, an
@@ -4318,6 +4341,10 @@ struct App {
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
     advanced: bool,
+    /// Where the box's own show was as the main computer's picture took its screens (`room::
+    /// follow`): that slide's Go to Next is cancelled, and it doesn't go on by itself once its
+    /// own show is back, until a slide is put up (the same one again among them).
+    step_cancelled: Option<AdvanceAt>,
     /// While the slide on screen goes on to the next by itself (Go to Next, `tick_advance`):
     /// a timer the next slide starts that has finished is then left at its end
     /// (`macros::slide_does`), not started again from the top as for a slide the operator puts on.
@@ -4367,8 +4394,8 @@ struct App {
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
     /// Whether an NDI source (not this computer's own cameras) is wanted, as the last look at
-    /// the sources found: on screen, in the media bin, or being chosen (the window looking for
-    /// sources). NDI not installed is then fetched by itself where it can be.
+    /// the sources found: on screen, in the media bin, or being chosen (a window or a page
+    /// looking for sources). NDI not installed is then fetched by itself where it can be.
     ndi_wanted: bool,
     /// A Show of an NDI source in the media bin asked for while the app was making NDI ready by
     /// itself (`NdiView::keeps_show_of`): the item, as it was then. It is shown once NDI is
@@ -5260,6 +5287,11 @@ impl App {
             output_changed |= self.follow_version();
             self.last_sung.set(None);
         }
+        // The slide whose Go to Next was cancelled as the main computer's picture came (`room::
+        // follow`), put up again by a command: shown afresh, its time counts from now.
+        if reselected && live == live_before && self.step_cancelled.take().is_some() {
+            self.live_since = None;
+        }
         if output_changed {
             self.refresh_output();
         }
@@ -5354,9 +5386,17 @@ impl App {
 
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
     fn tick_advance(&mut self) {
-        // Any step counts: a new slide, a click build, or the same slide at another place in
-        // the play order (a group an arrangement plays twice in a row).
-        let here = self.show.live().map(|at| (at, self.show.build_step(), self.show.position()));
+        // A box that follows a main computer steps nothing of its own show by itself: the main's
+        // states, or an admin's command, are what change its screens (the reviewer's finding,
+        // 16 Dec: a slide's Go to Next, armed before the main came, ran its next slide's macro
+        // under the main's picture). The slide it had up as the main's picture came has its Go
+        // to Next cancelled (`step_cancelled`); one put up once its own show is back counts its
+        // time from then.
+        if self.room_following() {
+            self.live_since = None;
+            return;
+        }
+        let here = self.advance_at();
         if here != self.live_since.map(|(at, _)| at) {
             // Testing aid: say when each slide went on screen.
             if std::env::var_os("SOFTPRESENTER_TRACE_LIVE").is_some() {
@@ -5365,23 +5405,41 @@ impl App {
                 eprintln!("live {slide:?} at {:?}, operator window drawn {drawn} times", self.started.elapsed());
             }
             self.live_since = here.map(|at| (at, Instant::now()));
-            self.advanced = false;
-        }
-        let Some((_, since)) = self.live_since else { return };
-        let Some(seconds) = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0) else {
-            return;
-        };
-        let due = since + Duration::from_secs_f32(seconds);
-        if Instant::now() >= due {
-            if !self.advanced {
-                self.advanced = true;
-                self.by_itself = true;
-                self.apply(vec![Command::Next]);
-                self.by_itself = false;
+            let cancelled = here.is_some() && here == self.step_cancelled;
+            if !cancelled {
+                self.step_cancelled = None;
             }
+            self.advanced = cancelled;
+        }
+        let Some(due) = self.advance_due() else { return };
+        if Instant::now() >= due {
+            self.advanced = true;
+            self.by_itself = true;
+            self.apply(vec![Command::Next]);
+            self.by_itself = false;
         } else if let Some(running) = self.running.as_mut() {
             repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Advance);
         }
+    }
+
+    /// When the slide on screen goes on to the next by itself, while it is yet to (`tick_advance`,
+    /// and the pages' countdown): never once it has, nor for a slide whose Go to Next was
+    /// cancelled as a main computer's picture came (`step_cancelled`), nor while the box follows
+    /// a main (its time isn't counted then).
+    fn advance_due(&self) -> Option<Instant> {
+        if self.advanced {
+            return None;
+        }
+        let (_, since) = self.live_since?;
+        let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
+        Some(since + Duration::from_secs_f32(seconds))
+    }
+
+    /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new
+    /// slide, a click build, or the same slide at another place in the play order, a group an
+    /// arrangement plays twice in a row).
+    fn advance_at(&self) -> Option<AdvanceAt> {
+        self.show.live().map(|at| (at, self.show.build_step(), self.show.position()))
     }
 
     /// Plays a media playlist item after item on the media layer, starting with its first.
@@ -6094,6 +6152,11 @@ impl App {
         use sp_model::VideoEnd;
         match (end, layer) {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
+            // Behind the gate of a box that follows a main computer, the show isn't stepped by
+            // itself (`tick_advance`): the video only goes off.
+            (VideoEnd::Next, sp_engine::Layer::Media) if self.room_following() => {
+                self.apply(vec![Command::Clear(layer)]);
+            }
             (VideoEnd::Next, sp_engine::Layer::Media) => {
                 if !self.end_only_takes_off() {
                     self.step_keys(true);
@@ -6265,7 +6328,9 @@ impl App {
             }
         };
         let mut wanted: Vec<String> = Vec::new();
-        if let Some((_, slide)) = self.show.live_slide() {
+        // Behind the gate of a box that follows a main computer, its own slide's videos don't
+        // play (nor are heard): they start again with its own show (`room::follow`).
+        if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
             videos_in(&slide.objects, &mut wanted);
             if let Some(behind) = self.live_layout_objects() {
                 videos_in(&behind.objects, &mut wanted);
@@ -6331,6 +6396,7 @@ impl App {
 
         let behind = self.live_layout_objects();
         let (wanted, waited_for) = web_pages_wanted(
+            self.room_following(),
             &self.show,
             behind.as_ref(),
             self.voxlive_slot,
@@ -6625,7 +6691,10 @@ impl App {
 
     fn sync_ndi_sound(&mut self) {
         let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
-        let live = ndi_in::audible_media(&self.show, on_screen, source, self.quiet());
+        // Behind the gate of a box that follows a main computer, its own media layer's source
+        // isn't heard, as in a quiet run; it is again with its own show (`room::follow`).
+        let silent = self.quiet() || self.room_following();
+        let live = ndi_in::audible_media(&self.show, on_screen, source, silent);
         self.ndi.sync_sound(live);
     }
 
@@ -6691,15 +6760,21 @@ impl App {
         let live = live.filter(visible).map(str::to_owned);
         let held = held.filter(visible);
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
+        // A page connected looks for the bin's NDI sources, as the window's open strip does, so
+        // its tiles say rightly whether each one sends.
+        let page_tiles = self.remote.page_count() > 0
+            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(|source| !ndi_in::is_capture(source));
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
         // The window that chooses a video input looks for sources, and shows each one's picture.
         let cards = running.home_state.choosing_input.is_some();
         let capture_cards = cards && (running.home_picture_visible() || self.options.capture_home.is_some());
-        let mut choosing = running.home_state.ndi_media_discovery || cards;
-        // Looking for NDI sources wants NDI here: the window choosing an input, an NDI box's
-        // source being chosen. (Not the open strip as such: a camera of this computer in it needs
-        // no NDI.)
-        let mut looking = cards;
+        // A page or `sp` choosing a video input (`inputs`) has it look too, names only.
+        let asked = running.home_state.ndi_asked_until.is_some_and(|until| until > Instant::now());
+        let mut choosing = running.home_state.ndi_media_discovery || cards || asked || page_tiles;
+        // Looking for NDI sources wants NDI here: the window or a page choosing an input, an NDI
+        // box's source being chosen. (Not the open strip as such: a camera of this computer in it
+        // needs no NDI.)
+        let mut looking = cards || asked;
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);
@@ -7571,7 +7646,9 @@ impl App {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
                         set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
-                        fallback.play();
+                        if plays_on_after_fallback(running.home_state.video_live.as_ref()) {
+                            fallback.play();
+                        }
                         self.end_video_wait();
                         self.video_wait = (!fallback.ready())
                             .then(|| video_wait::FirstPicture::new(Instant::now(), video_wait::limit()));
@@ -8519,6 +8596,10 @@ impl App {
             }
         }
         self.keep_removed();
+        // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
+        // here is the room's admin; a page is as its role says, and none known is no admin.
+        let asker = self.room_asker();
+        let admitted = self.room_admitted(args, asker);
         // What it makes happen is said as done by whoever sent it (`showstate`).
         let acting = showstate::act_as(showstate::Who::of(&by, device.as_deref()));
         // A script at the computer is told the state after its change (`data.state`); a page and
@@ -8591,7 +8672,7 @@ impl App {
         // A box following a main desk that has gone gets its own show back at the first command
         // that changes it (`room::follow`).
         if changed {
-            self.room_gate_after_command(args);
+            self.room_gate_after_command(args, asker, admitted);
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -10627,9 +10708,16 @@ impl App {
                 items.sort_unstable();
                 items.dedup();
                 let mut media_changed = false;
+                let uploads = media::uploads_folder();
+                let mut sent = Vec::new();
                 for index in items.into_iter().rev() {
                     if let Some(item) = self.show.media().get(index) {
                         applog::event("media", &format!("deleted {} from the bin", item.path.display()));
+                        if uploads.as_deref().is_some_and(|folder| media::is_sent(&item.path, folder))
+                            && !self.followed_items.contains(&item.id)
+                        {
+                            sent.push(item.path.clone());
+                        }
                     }
                     media_changed |= self.remove_bin_item(index);
                 }
@@ -10637,6 +10725,20 @@ impl App {
                     self.refresh_output();
                 }
                 self.save_media_list();
+                // A picture or video sent from a page is the bin's own (`media::UPLOADS`): its file
+                // goes with it, so a box run from a phone doesn't fill up. Not while another item
+                // still shows it, and never through a link. A file anywhere else stays.
+                for path in sent {
+                    if self.show.media().iter().any(|item| item.path == path)
+                        || !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+                    {
+                        continue;
+                    }
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
+                        Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
+                    }
+                }
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
                 }
@@ -14456,7 +14558,11 @@ impl App {
         self.sync_backdrop();
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
-        let audience_on = self.show.output_enabled();
+        // A box that follows a main computer goes by the main's audience switch (its frame's
+        // `enabled`, drawn black when off), never by its own: one left off before the main came
+        // (by a room phone, while it could) doesn't switch the room's screens off under the
+        // main's picture (the reviewer's finding, 16 Dec).
+        let audience_on = self.show.output_enabled() || self.room_following();
         let up = self.on_screen();
         let Some(running) = self.running.as_mut() else {
             return;
@@ -20663,7 +20769,8 @@ fn main() -> ExitCode {
         streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,
         remote_call: false,
-        remote_admin: false,
+        remote_from: None,
+        remote_main_connected: None,
         mcp_call: false,
         commanding: false,
         mcp_jobs: mcp::Jobs::default(),
@@ -20696,6 +20803,7 @@ fn main() -> ExitCode {
         action_depth: None,
         live_since: None,
         advanced: false,
+        step_cancelled: None,
         by_itself: false,
         started: Instant::now(),
         video: None,
@@ -21482,6 +21590,58 @@ mod tests {
         assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
     }
 
+    /// FFmpeg taking over a paused video leaves it paused: under a main computer's picture a Room
+    /// box's own video stays still.
+    #[test]
+    fn a_paused_video_stays_paused_as_ffmpeg_takes_over() {
+        let mut live = home::VideoLive {
+            name: "Clip.mp4".to_owned(),
+            position: 3.0,
+            duration: Some(60.0),
+            playing: true,
+            looping: false,
+            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            in_playlist: false,
+            settings: Default::default(),
+        };
+        assert!(plays_on_after_fallback(Some(&live)));
+        live.playing = false;
+        assert!(!plays_on_after_fallback(Some(&live)), "it played a paused video");
+        assert!(plays_on_after_fallback(None));
+    }
+
+    /// A Room box following a main computer opens none of its audience-side pages, the live
+    /// slide's (VoxLive's paid live address among them), a prop's or an announcement's; they are
+    /// wanted again as its own show comes back. Its stage layouts' pages go on: the stage screens
+    /// are its own.
+    #[test]
+    fn a_room_box_following_a_main_opens_only_its_stage_layouts_pages() {
+        let mut song = sp_model::parse_song_text("Live", "[Verse 1]\nOne\n");
+        song.groups[0].slides[0].objects.push(sp_model::Object::web("https://example.com/live".to_owned()));
+        let mut show = Show::new(vec![Arc::new(song)]);
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let mut state = HomeState::default();
+        let mut prop = props::Prop::new("clock".to_owned());
+        prop.slide.objects.push(sp_model::Object::web("https://example.com/clock".to_owned()));
+        state.props_live.push((prop, Instant::now()));
+        let live = |wanted: &[WantedWeb]| wanted.iter().filter(|(.., live)| *live).count();
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
+        assert_eq!(live(&wanted), 2, "the slide's page and the prop's: {wanted:?}");
+        let (wanted, waited) = web_pages_wanted(true, &show, None, 0, Some(&state), None);
+        assert!(wanted.is_empty() && waited.is_empty(), "behind the main's picture: {wanted:?} {waited:?}");
+        // The stage screens are the box's own: their layout's page goes on.
+        state.stage_layouts[0].objects.push(sp_model::Object::web("https://example.com/stage".to_owned()));
+        let mut stage = screens::Screen::stage("Stage".to_owned(), screens::Output::Window);
+        stage.on = true;
+        state.screens.push(stage);
+        state.stage_on = true;
+        let (wanted, waited) = web_pages_wanted(true, &show, None, 0, Some(&state), None);
+        let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
+        assert_eq!(pages, [("https://example.com/stage", true)], "behind the main's picture");
+        assert!(waited.is_empty());
+    }
+
     #[test]
     fn live_prop_web_boxes_are_wanted_without_a_live_slide() {
         let show = Show::new(Vec::new());
@@ -21492,12 +21652,12 @@ mod tests {
             state.props_live.push((prop, Instant::now()));
         }
         assert!(show.live_slide().is_none());
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
         assert_eq!(pages, [("https://example.com/clock", true), ("https://example.com/notices", true)]);
         assert!(waited.is_empty());
         assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
-        assert!(web_pages_wanted(&show, None, 0, Some(&state), None).0.is_empty());
+        assert!(web_pages_wanted(false, &show, None, 0, Some(&state), None).0.is_empty());
     }
 
     #[test]
@@ -21515,7 +21675,7 @@ mod tests {
         let live = state.props.last().unwrap().clone();
         state.props_live.push((live, Instant::now()));
 
-        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), MOST_WEB_PAGES);
         assert_eq!(wanted[0].1, format!("https://example.com/prop/{}", MOST_WEB_PAGES - 1));
         assert!(wanted[0].4);
@@ -21534,12 +21694,12 @@ mod tests {
         state.props_live.push((prop.clone(), Instant::now()));
         state.props.push(prop);
 
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), 2);
         assert_eq!((wanted[0].1.as_str(), wanted[0].4), (live_url, true));
         assert!(waited.is_empty());
         assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
-        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), 1);
         assert_eq!(
             (wanted[0].1.as_str(), wanted[0].4),
@@ -21558,7 +21718,7 @@ mod tests {
         state.props_live.push((prop, Instant::now()));
         let stand_in = format!("{live_url}?demo=1");
         let check = |state: &HomeState, captions, free_live| {
-            let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(state), None);
+            let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(state), None);
             let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
             let caption_page = (if captions { live_url } else { stand_in.as_str() }, captions);
             let free_page = (free_url, free_live);
@@ -21603,11 +21763,11 @@ mod tests {
         };
         let mut state = HomeState::default();
         state.screens[0].look.slides = false;
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), Some(&announcement));
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), Some(&announcement));
         let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
         assert_eq!(pages, [("https://example.com/announcement", true), ("https://example.com/layout", true)]);
         assert!(waited.is_empty());
-        assert!(web_pages_wanted(&show, None, 0, Some(&state), None).0.is_empty());
+        assert!(web_pages_wanted(false, &show, None, 0, Some(&state), None).0.is_empty());
     }
 
     #[test]
@@ -21627,7 +21787,7 @@ mod tests {
             on_slide_screens: false,
         };
         let check = |state: &HomeState, announcement: &output::Announcement, live| {
-            let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(state), Some(announcement));
+            let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(state), Some(announcement));
             let pages: Vec<_> = wanted.into_iter().map(|(_, url, .., live)| (url, live)).collect();
             assert_eq!(
                 pages,

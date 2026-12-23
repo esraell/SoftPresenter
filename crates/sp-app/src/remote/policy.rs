@@ -135,13 +135,31 @@ pub fn refusal_code(role: Role, args: &[String]) -> crate::commands::codes::Code
 /// alone already), are a password sign-in's only. `None` when it may.
 pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
     let parsed = crate::commands::resolve::resolve(args)?;
-    (parsed.spec.opens.password && via != Via::Password).then(|| {
-        crate::commands::policy::Refusal {
-            code: crate::commands::codes::Code::RefusedRole,
-            why: crate::commands::policy::Why::Admin(parsed.words[..2.min(parsed.words.len())].join(" ")),
-        }
-        .words()
+    (parsed.spec.opens.password && via != Via::Password)
+        .then(|| crate::commands::policy::admins_alone(parsed.spec, &parsed.words).words())
+}
+
+/// Why a program paired with a Room box, or a key of a Stream Deck plugged into it, may not send
+/// this command there, with its reply's code (`commands::policy::admins_at_a_room_box`): it is
+/// the admin's, as it is for a room phone. `None` when it may.
+pub fn refusal_at_a_room_box(args: &[String]) -> Option<(crate::commands::codes::Code, String)> {
+    let parsed = crate::commands::resolve::resolve(args)?;
+    crate::commands::policy::admins_at_a_room_box(parsed.spec).then(|| {
+        let name = parsed.words[..2.min(parsed.words.len())].join(" ");
+        let why = crate::commands::policy::Why::RoomAdmin(name);
+        let refused = crate::commands::policy::Refusal { code: crate::commands::codes::Code::RefusedRole, why };
+        (refused.code, refused.words())
     })
+}
+
+/// A change to a theme that an audience screen draws with as its own, refused as that screen's
+/// setup, with its reply's code (`App::refused_at_a_room_box`).
+pub fn refused_as_a_screens_setup(role: Role, args: &[String]) -> (crate::commands::codes::Code, String) {
+    use crate::commands::policy::Why;
+    let name = args[..2.min(args.len())].join(" ");
+    let why = if role == Role::Room { Why::Room(name) } else { Why::RoomAdmin(name) };
+    let refused = crate::commands::policy::Refusal { code: crate::commands::codes::Code::RefusedRole, why };
+    (refused.code, refused.words())
 }
 
 /// Why a page or device in this role, come in `via` this way, may not send this command
@@ -781,6 +799,44 @@ mod tests {
         }
     }
 
+    /// A video input found on the network is added from a page that runs the show (Control) and
+    /// from a room phone, never from a device paired for buttons; an AI assistant's list is its
+    /// own (`mcp::policy`), and doesn't have it.
+    #[test]
+    fn video_inputs_are_added_from_control_and_room_only() {
+        for line in ["media input add STREAM-PC (Camera 1)", "media input add in0123456789abcdef"] {
+            let args = words(line);
+            assert_eq!(refusal(Role::Control, &args), None, "{line}");
+            assert_eq!(refusal(Role::Room, &args), None, "{line}");
+            assert!(refusal(Role::Buttons, &args).is_some(), "{line}");
+        }
+    }
+
+    /// At a Room box, the admin signed in with the password may read the main computer paired
+    /// with it and disconnect the box from it, or let it follow again (owner, 16 Dec); a room
+    /// phone and a program paired to run the show may not. Attaching, letting go of and taking
+    /// boxes, and detaching them, are done at the main computer, never from a page.
+    #[test]
+    fn only_the_admins_page_disconnects_a_room_from_its_main() {
+        for line in ["room main", "room main disconnect", "room main connect"] {
+            let args = words(line);
+            assert_eq!(refusal(Role::Control, &args), None, "{line}");
+            assert!(refusal(Role::Room, &args).is_some(), "{line}");
+            assert!(refusal(Role::Buttons, &args).is_some(), "{line}");
+            assert!(refusal(Role::Main, &args).is_some(), "{line}");
+        }
+        for line in [
+            "room",
+            "room list",
+            "room attach 192.168.1.50:443 --code 482913 --check 3FA2-0B1C-9D4E-77AA",
+            "room release Hall",
+            "room take Hall",
+            "room detach Hall",
+        ] {
+            assert!(refusal(Role::Control, &words(line)).is_some(), "{line}");
+        }
+    }
+
     #[test]
     fn song_reports_are_readable_by_control_only() {
         for line in ["songs report", "songs report --from 2026-11-01 --to 2026-11-30 --csv"] {
@@ -1121,10 +1177,11 @@ mod tests {
     }
 
     /// The video inputs: a page with Control lists them and makes and changes the bin's input
-    /// tiles; a device paired to run the show only lists them; a room phone and a program paired
-    /// to read get none of it.
+    /// tiles, and so does a room phone (owner, 16 Dec: what the presentation needs, but its list
+    /// is of what comes over the network); a device paired to run the show only lists them; a
+    /// program paired to read gets none of it.
     #[test]
-    fn the_video_inputs_are_listed_by_control_and_buttons_and_their_tiles_changed_by_control() {
+    fn the_video_inputs_are_listed_by_control_room_and_buttons_and_changed_by_the_first_two() {
         let changes = [
             "media input add 2",
             "media input set Camera to \"STREAM-PC (Camera 2)\"",
@@ -1134,12 +1191,12 @@ mod tests {
         for line in changes {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
             assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
-            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for a room phone");
+            assert_eq!(refusal(Role::Room, &words(line)), None, "{line} for a room phone");
             assert!(refusal(Role::Read, &words(line)).is_some(), "{line} for a program paired to read");
         }
         assert_eq!(refusal(Role::Control, &words("inputs")), None);
         assert_eq!(refusal(Role::Buttons, &words("inputs")), None, "a paired device lists them");
-        assert!(refusal(Role::Room, &words("inputs")).is_some(), "a room phone doesn't");
+        assert_eq!(refusal(Role::Room, &words("inputs")), None, "a room phone does");
         assert!(refusal(Role::Read, &words("inputs")).is_some(), "nor a program paired to read");
         assert!(refusal(Role::Buttons, &words("inputs --json")).is_some(), "bare, as the other lists");
         // Showing an input tile stays as it was for each.
@@ -1368,6 +1425,7 @@ mod tests {
         "song new X",
         "song rename X Y",
         "slide style X 1 1 weight=bold",
+        "media input add Camera 1",
         "playlist add X",
         "playlist remove 2",
         "playlist new Y",
@@ -1842,6 +1900,9 @@ mod tests {
         "clear announcements",
         // Media and the sound.
         "media show 2",
+        "inputs",
+        "media input add STREAM-PC (Camera 1)",
+        "media delete 2 --yes",
         "media next",
         "media-playlist play Walk-in",
         "video pause",
@@ -1977,7 +2038,6 @@ mod tests {
         "song delete X --yes",
         "SONG DELETE X --yes",
         "song --library Hymns delete X --yes",
-        "media delete 2 --yes",
         "bible remove KJV --yes",
         "theme delete Christmas --yes",
         "library delete Hymns",
@@ -2064,12 +2124,6 @@ mod tests {
         "video.level",
         "video.level-set",
         "stage.layout-delete",
-        "media.delete",
-        "inputs",
-        "media.input.add",
-        "media.input.set",
-        "media.input.rename",
-        "media.input.mute",
         "timer.delete",
         "value.list",
         "value.set",
@@ -2138,6 +2192,9 @@ mod tests {
         "keys.reset",
         "keys.layout",
         "keys.click",
+        "room.main",
+        "room.main-disconnect",
+        "room.main-connect",
     ];
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
@@ -2448,6 +2505,14 @@ mod tests {
                 }
             }
         }
+        // At a box, only its admin's page tells it to follow its main computer or not, however a
+        // paired program's role reads.
+        for line in ["room main", "room main disconnect", "room main connect"] {
+            assert_eq!(refusal_by(Role::Control, Via::Password, &words(line)), None, "{line}");
+            for via in [Via::Paired, Via::Deck] {
+                assert!(refusal_by(Role::Control, via, &words(line)).is_some(), "{line}: {via:?}");
+            }
+        }
         // Nothing else asks how the sender came in.
         for line in RUNNING_THE_SHOW.iter().chain(BUTTONS_KEEP).chain(ROOM_ADMIN) {
             if !line.to_lowercase().starts_with("output ") {
@@ -2460,6 +2525,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// At a room's box, a program paired to control the show or a Stream Deck's key is no admin:
+    /// what a room phone may not send and changes how the room is set up, or deletes, is refused
+    /// to it there, as the room's admin's. What runs the show and prepares it stays theirs.
+    #[test]
+    fn at_a_room_box_setting_up_and_deleting_is_the_admins_alone() {
+        use crate::commands::policy::{admins_at_a_room_box, row_open};
+        use crate::i18n::{Language, with_language};
+        for line in [
+            "screen set Front name=Hall",
+            "screen add audience Front on display Projector",
+            "screen delete Front --yes",
+            "settings set continuous=on",
+            "theme main Christmas",
+            "song delete X --yes",
+            "library delete Hymns",
+            "room main disconnect",
+            "room main connect",
+        ] {
+            let (code, said) = with_language(Language::English, || refusal_at_a_room_box(&words(line)))
+                .unwrap_or_else(|| panic!("{line} is the admin's"));
+            assert_eq!(code, Code::RefusedRole, "{line}");
+            assert!(said.starts_with("Only the room's admin can use \u{201c}"), "{line}: {said}");
+        }
+        for line in [
+            "next",
+            "status",
+            "clear all",
+            "stage off",
+            "audience off",
+            "playlist new Evening",
+            "song new X",
+            "media delete 2 --yes",
+            "media input add Camera 1",
+            "value set Raised 5",
+        ] {
+            assert_eq!(refusal_at_a_room_box(&words(line)), None, "{line}");
+        }
+        // Never what a room phone may send.
+        for spec in crate::commands::catalog::CATALOG {
+            assert!(!(admins_at_a_room_box(spec) && row_open(Role::Room, spec)), "{}", spec.id);
+        }
+    }
+
+    /// Files are sent (`POST /api/media/upload`) by whoever may add to the media bin: a page with
+    /// Control and a room phone.
+    #[test]
+    fn files_are_sent_by_control_and_room_alone() {
+        use crate::commands::policy::sends_files;
+        assert!(sends_files(Role::Control) && sends_files(Role::Room));
+        assert!(!sends_files(Role::Buttons) && !sends_files(Role::Read) && !sends_files(Role::Main));
     }
 
     /// Read sends no more than Control, and of every command line the tests here know, exactly

@@ -1821,9 +1821,26 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
+                "room release NAME",
+                &["room.release"],
+                &[
+                    "let go of a room: it keeps its picture and its phone may run it;",
+                    "no link is made again, even after a restart, until room take",
+                ],
+            ),
+            line("room take NAME", &["room.take"], &["take control of a room let go: it follows this computer again"]),
+            line(
                 "room detach NAME",
                 &["room.detach"],
                 &["let a room go; the box forgets this computer if it is connected"],
+            ),
+            line(
+                "room main [disconnect|connect]",
+                &["room.main", "room.main-disconnect", "room.main-connect"],
+                &[
+                    "at a box: its main computer; the admin disconnects the box from",
+                    "it (it stays paired, and is let in no more) or lets it follow again",
+                ],
             ),
         ],
     },

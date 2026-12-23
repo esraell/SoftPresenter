@@ -521,6 +521,11 @@ impl crate::App {
                     session: session.as_ref().map(|who| who.id.clone()).unwrap_or_default(),
                     name: session.as_ref().map(|who| who.client.clone()).unwrap_or_default(),
                 };
+                // An assistant set up at this box is the room's admin, by the rule `sp` here
+                // has (`room::follow`): while a main computer drives the room, its change to the
+                // show takes the screens until the main's next change; its preparing doesn't.
+                let asker = self.room_asker();
+                let admitted = self.room_admitted(&args, asker);
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&args, &call).unwrap_or_else(|why| crate::control::refusal_of(why, "screen"))
@@ -597,6 +602,9 @@ impl crate::App {
                         audit::keep(&audit::record(&call, &request.args, &tool, &answer));
                     }
                     let _ = reply.send(answer);
+                }
+                if changed {
+                    self.room_gate_after_command(&args, asker, admitted);
                 }
                 // A change reaches the screens now, not at the window's next redraw, and the
                 // remote pages now, not once the window has been drawn for it (`run_control`).

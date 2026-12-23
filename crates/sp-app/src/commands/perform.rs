@@ -690,8 +690,10 @@ mod tests {
         // port`: whether the port opens is known only once it is tried, and `certificate new`
         // makes a key. `overlays logo` and `overlays custom example` read and write files, and
         // `room attach` asks the box at the address it is given: a plan, which looks at no file
-        // and asks nothing, can't say whether they would do it, or that anything is there.
-        (Area::Remote, 9),
+        // and asks nothing, can't say whether they would do it, or that anything is there. The
+        // four that hand a room over (`room release|take`, `room main disconnect|connect`) open
+        // or close its link at once.
+        (Area::Remote, 13),
     ];
 
     /// Which rows are on plan and apply and which aren't yet, area by area (`--nocapture`

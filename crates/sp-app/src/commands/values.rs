@@ -285,7 +285,7 @@ pub(crate) fn asked(app: &crate::App, parsed: &Parsed) -> Asked {
 fn asked_by(reader: Reader) -> Asked {
     match reader {
         Reader::Computer => Asked::Computer,
-        // As `App::remote_admin` is set: the password's page is the admin's, any other a device.
+        // As `App::remote_from` says: the password's page is the admin's, any other a device.
         Reader::Page { via: Via::Password, .. } => Asked::Page,
         Reader::Page { .. } => Asked::Device,
         Reader::Assistant { .. } => Asked::Assistant,

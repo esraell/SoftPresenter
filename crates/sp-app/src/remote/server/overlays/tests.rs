@@ -59,6 +59,11 @@ impl Backend for FakeBackend {
     }
 
     fn log(&self, _line: &str) {}
+
+    fn media_uploaded(&self, _caller: super::super::Caller, _file: PathBuf, _placed: bool) -> oneshot::Receiver<Reply> {
+        self.0.asked_more.store(true, Ordering::Release);
+        oneshot::channel().1
+    }
 }
 
 struct Test {

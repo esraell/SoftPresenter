@@ -11,7 +11,8 @@
 //! 1. Connections: at most [`MOST_CONNECTIONS`], [`MOST_FROM_ONE_ADDRESS`] from one address; the
 //!    TLS handshake must finish within [`HANDSHAKE_WITHIN`]; HTTP/1.1 only (no h2), headers within
 //!    [`HEADERS_WITHIN`] and [`MOST_HEADER_BYTES`]; a connection lasts [`LONGEST_CONNECTION`] (a
-//!    WebSocket, once upgraded, lives on its own).
+//!    WebSocket, once upgraded, lives on its own; one a page is sending a file on, signed in and
+//!    let send it, [`upload::LONGEST_SENDING`]).
 //! 2. `Host` must be the address the connection came in on, with the port (or `localhost` on
 //!    this computer): a page from another site that got its name pointed here (DNS rebinding)
 //!    is refused.
@@ -151,6 +152,13 @@ pub mod close {
     pub const TOO_MUCH: u16 = 4413;
     /// On `/api/room`: the main's protocol version isn't this box's. Update one of them.
     pub const PROTOCOL: u16 = 4426;
+    /// On `/api/room`, from the box: the room's admin disconnected this box from its main
+    /// computer (`sp room main disconnect`). The main stays paired; it tries again now and then,
+    /// and is let in once an admin turns following back on (refused meanwhile with `423`).
+    pub const MAIN_OFF: u16 = 4423;
+    /// On `/api/room`, from the main: it let go of the room (`sp room release`). The box keeps
+    /// its picture, and a room phone may take over, as when the main has gone.
+    pub const LET_GO: u16 = 4411;
 }
 
 /// Whether the room phone holds the room now (the same rule as `Remote::room_hold`).
@@ -358,6 +366,11 @@ pub trait Backend: Send + Sync + 'static {
     /// The main desk sent something on `/api/room`, or its link opened or closed: what it holds
     /// is in [`Shared::follow`], for the main thread to hand to the screens.
     fn room_changed(&self) {}
+    /// A picture or video a page sent, in the Media folder now (`upload`): added to the media
+    /// bin as a file dropped on the window is, and the reply the page is given. `placed` says the
+    /// file was put there for it (not one there already with the same contents), so the app
+    /// takes it away again when it can't be added.
+    fn media_uploaded(&self, caller: Caller, file: std::path::PathBuf, placed: bool) -> oneshot::Receiver<Reply>;
 }
 
 /// One page connected, as Settings lists them.
@@ -516,6 +529,8 @@ pub struct Shared {
     /// This box's id, as a main desk is told it: made from its key's fingerprint, so it stays
     /// the same while the key does (set as the server starts).
     box_id: OnceLock<Uuid>,
+    /// The pictures and videos pages are sending, and where they go (`upload`).
+    uploads: Mutex<upload::Uploads>,
 }
 
 impl Shared {
@@ -561,6 +576,7 @@ impl Shared {
             follow: Mutex::new(crate::room::follow::Follower::default()),
             main_link: Mutex::new(None),
             box_id: OnceLock::new(),
+            uploads: Mutex::new(upload::Uploads::default()),
         })
     }
 
@@ -588,6 +604,18 @@ impl Shared {
     /// The language the app's words are in, as last set (English until the app sets one).
     pub fn language(&self) -> Language {
         Language::ALL.get(usize::from(self.language.load(Ordering::Acquire))).copied().unwrap_or(Language::English)
+    }
+
+    /// Whether this box's main computer is connected and in control now: `true` too when its lock
+    /// was poisoned (a phone then only watches; `room::follow::or_refused`).
+    pub fn main_connected(&self) -> bool {
+        crate::room::follow::or_refused(&self.follow, |follow| follow.connected)
+    }
+
+    /// Whether the room's admin disconnected this box from its main computer: `true` too when the
+    /// store's lock was poisoned (the main then isn't let in; `room::follow::or_refused`).
+    pub fn main_off(&self) -> bool {
+        crate::room::follow::or_refused(&self.store, auth::Store::main_off)
     }
 
     /// Words the server says to a page (a sign-in answer, a refusal, an error), made in the
@@ -669,6 +697,17 @@ impl Shared {
     pub fn sign_out(&self, device: &str) {
         self.kick_where(|page| page.device == device, close::SIGNED_OUT);
         self.kick_main_link(Some(device), close::SIGNED_OUT);
+    }
+
+    /// The room's admin disconnected this box from its main computer, or lets it follow again
+    /// (`sp room main disconnect|connect`): kept, and the main's link, if one is open, closed
+    /// with [`close::MAIN_OFF`] so the main can say why.
+    pub fn set_main_off(&self, off: bool) -> Result<(), String> {
+        self.store.lock().map_err(|_| "Busy.".to_owned())?.set_main_off(off)?;
+        if off {
+            self.kick_main_link(None, close::MAIN_OFF);
+        }
+        Ok(())
     }
 
     /// Closes the pages of the room phone let go at the computer (it was forgotten), with
@@ -1133,6 +1172,28 @@ struct Conn {
     peer: SocketAddr,
 }
 
+/// When a connection ends: [`LONGEST_CONNECTION`] after it opened, unless a request on it lets it
+/// last longer (a file being sent, `upload`). Each request on the connection carries it.
+#[derive(Clone)]
+struct Longest(Arc<Mutex<tokio::time::Instant>>);
+
+impl Longest {
+    fn new() -> Longest {
+        Longest(Arc::new(Mutex::new(tokio::time::Instant::now() + LONGEST_CONNECTION)))
+    }
+
+    fn until(&self) -> tokio::time::Instant {
+        self.0.lock().map_or_else(|_| tokio::time::Instant::now(), |until| *until)
+    }
+
+    /// Lets the connection last at least `more` from now.
+    fn at_least(&self, more: Duration) {
+        if let Ok(mut until) = self.0.lock() {
+            *until = (*until).max(tokio::time::Instant::now() + more);
+        }
+    }
+}
+
 /// A place among the connections, given back when the connection ends.
 struct Slot {
     shared: Arc<Shared>,
@@ -1207,9 +1268,12 @@ async fn serve(
             let conn = Conn { local, peer };
             let streaming = Arc::new(api::Streaming::new());
             let held = streaming.clone();
+            let longest = Longest::new();
+            let lets_last = longest.clone();
             let service = hyper::service::service_fn(move |mut request: Request<hyper::body::Incoming>| {
                 request.extensions_mut().insert(conn);
                 request.extensions_mut().insert(held.clone());
+                request.extensions_mut().insert(lets_last.clone());
                 tower::ServiceExt::oneshot(router.clone(), request)
             });
             let mut http = hyper::server::conn::http1::Builder::new();
@@ -1219,13 +1283,19 @@ async fn serve(
                 .max_headers(64)
                 .keep_alive(true);
             let serving = http.serve_connection(hyper_util::rt::TokioIo::new(stream), service).with_upgrades();
-            tokio::pin!(serving);
-            if tokio::time::timeout(LONGEST_CONNECTION, serving.as_mut()).await.is_err() {
-                // An event stream outlives the limit for as long as its reader keeps taking what
-                // it is sent; one that stops is let go, its connection with it.
-                while let Some(left) = streaming.left() {
-                    if tokio::time::timeout(left, serving.as_mut()).await.is_ok() {
-                        break;
+            let mut serving = std::pin::pin!(serving);
+            // Ends at its time, looked at again when that comes: a request may have moved it on
+            // (a file being sent), and an event stream outlives it for as long as its reader
+            // keeps taking what it is sent; one that stops is let go, its connection with it.
+            loop {
+                match tokio::time::timeout_at(longest.until(), serving.as_mut()).await {
+                    Ok(_) => break,
+                    Err(_) if longest.until() > tokio::time::Instant::now() => {}
+                    Err(_) => {
+                        let Some(left) = streaming.left() else { break };
+                        if tokio::time::timeout(left, serving.as_mut()).await.is_ok() {
+                            break;
+                        }
                     }
                 }
             }
@@ -1263,6 +1333,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/state/{part}", any(api::state_part))
         .route("/api/v1/now", any(api::now))
         .route("/api/v1/events", any(api::events))
+        .route("/api/media/upload", any(upload::receive))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .route("/overlay", any(overlays::at))
         .route("/overlay/", any(overlays::at))
@@ -1324,12 +1395,7 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         _ => host,
     };
     let ip = conn.peer.ip();
-    // A program's token comes in `Authorization: Bearer …`, a page's in its cookie. A request
-    // with that header is read by it alone, never by a cookie besides.
-    let (token, bearer) = match bearer_token(parts) {
-        Some(token) => (token, true),
-        None => (cookie(parts), false),
-    };
+    let (token, bearer) = token(parts);
     let mut via = policy::Via::Paired;
     let device = token.and_then(|token| {
         let store = shared.store.lock().ok()?;
@@ -1404,6 +1470,16 @@ fn origin_allowed(parts: &Parts, host: &str) -> bool {
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{host}")))
+}
+
+/// The device token a request carries, and whether it came in `Authorization: Bearer …` (a
+/// program's) rather than in a cookie (a page's). A request with that header is read by it
+/// alone, never by a cookie besides.
+fn token(parts: &Parts) -> (Option<String>, bool) {
+    match bearer_token(parts) {
+        Some(token) => (token, true),
+        None => (cookie(parts), false),
+    }
 }
 
 /// The token a program sends as `Authorization: Bearer TOKEN`: `None` without that header,
@@ -2413,8 +2489,13 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     // (none is drawn then): any code is told that someone is running the room, untried and
     // uncounted, so the answer says nothing of what was sent. With none drawn and the room not
     // held (a moment after a start, or after a hold ends), the screens are said to be in use,
-    // untried and uncounted too. A copy with a window answers as before.
+    // untried and uncounted too. A copy with a window answers as before. While a main computer
+    // is connected no phone joins, untried and uncounted: a code still drawn a moment after the
+    // main connected (the screen takes it off at its next picture) lets nobody in.
     if shared.is_room_box() {
+        if shared.main_connected() {
+            return refuse(StatusCode::CONFLICT, shared.said(crate::room::follow::main_in_control));
+        }
         if shared.room_holding(now) == RoomHolding::Held {
             return refuse(StatusCode::CONFLICT, room_held_said(&shared));
         }
@@ -3690,3 +3771,4 @@ pub mod overlays;
 mod room;
 #[cfg(test)]
 mod tests;
+pub mod upload;

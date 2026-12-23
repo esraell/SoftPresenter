@@ -9,7 +9,12 @@
 //!   ([`Pinned`]), opens `/api/room` with the token kept at attach, says hello, and sends the
 //!   theme documents this connection hasn't sent, then the newest state, at most 25 a second.
 //!   Dropped, it tries again after 0.5 s, doubling to 8 s; told the main is forgotten (4401, 4403),
-//!   the protocol differs (4426) or a message was refused (4413), it stops and says why.
+//!   the protocol differs (4426) or a message was refused (4413), it stops and says why. Told the
+//!   room's admin disconnected it (4423, or 423 before the link opens), it says so and tries
+//!   again every 15 s, so it follows once the admin turns that back on.
+//! - **Let go** (`sp room release`): the link closes with 4411, so the box knows the main let go
+//!   and a room phone may take over, and isn't made again, even when this computer starts again,
+//!   until "Take control" (`sp room take`).
 //! - **The WebSocket** is tungstenite's own, driven over an in-memory [`Pipe`] that the link
 //!   fills from and empties to the TLS stream. tokio-tungstenite's async client would need
 //!   futures-util as a dependency, which only the tests have (owner's yes covered
@@ -61,6 +66,9 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// How long a write to the box may take before the link is given up and made again.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
+/// How often a main the room's admin disconnected tries again (half a second in the unit tests,
+/// so they don't wait).
+const HELD_WAIT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(15) };
 /// Heartbeats, as the box's own (`remote::server`): a ping every 15 s, given up after 45 s silent.
 const BEAT_EVERY: Duration = Duration::from_secs(15);
 const SILENT_FOR: Duration = Duration::from_secs(45);
@@ -177,6 +185,10 @@ pub struct Room {
     pub fingerprint: String,
     /// Its device id at the box.
     pub device: String,
+    /// This computer let go of the room (`sp room release`): no link is made to it until "Take
+    /// control" (`sp room take`). Left out of the file while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub let_go: bool,
 }
 
 /// What `room/rooms.json` holds.
@@ -227,6 +239,10 @@ pub struct LinkStatus {
     pub problem: Option<String>,
     /// It has stopped trying: the box forgot this main, or the protocol differs.
     pub stopped: bool,
+    /// The room's admin disconnected this main at the box: it tries again now and then.
+    pub admin_off: bool,
+    /// This computer let go of the room: no link until it takes control again.
+    pub let_go: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +251,8 @@ enum Stop {
     Quit,
     /// Tell the box to forget this main, then stop.
     Detach,
+    /// Tell the box this main lets go of the room (close 4411), then stop.
+    Release,
 }
 
 /// A link to one box, running.
@@ -252,6 +270,11 @@ impl Link {
     #[cfg(test)]
     pub fn detach_for_test(&self) {
         self.stop.send_replace(Stop::Detach);
+    }
+
+    #[cfg(test)]
+    pub fn release_for_test(&self) {
+        self.stop.send_replace(Stop::Release);
     }
 }
 
@@ -610,6 +633,8 @@ enum Ended {
     Again { problem: String, welcomed: bool },
     /// Don't try again, and say why.
     GiveUp(String),
+    /// The room's admin disconnected this main: say so, and try again after [`HELD_WAIT`].
+    AdminOff,
 }
 
 /// What a close code from the box means for the link.
@@ -625,6 +650,7 @@ fn ended_by(code: u16, reason: &str, welcomed: bool) -> Ended {
             "The box and this main computer speak different versions: {reason}",
             &[("reason", reason)],
         )),
+        close::MAIN_OFF => Ended::AdminOff,
         close::TOO_MUCH => Ended::GiveUp(crate::i18n::tf(
             "room.link.refused_sent",
             "The box refused what was sent (a fault in SoftPresenter): {reason}",
@@ -763,6 +789,7 @@ async fn connect_once(
                         )
                         .to_owned(),
                     ),
+                    423 => Ended::AdminOff,
                     status => again(crate::i18n::tf(
                         "room.link.refused_link",
                         "The box refused the link ({status}).",
@@ -819,6 +846,7 @@ async fn connect_once(
                         status.room = Some(crate::remote::auth::program_name(&name));
                         status.applied = applied;
                         status.problem = None;
+                        status.admin_off = false;
                     }
                     if box_id != room.box_id {
                         crate::applog::event(
@@ -872,7 +900,21 @@ async fn connect_once(
                     Stop::Run if changed.is_err() => Stop::Quit,
                     asked => asked,
                 };
-                if asked == Stop::Detach {
+                if asked == Stop::Release {
+                    let frame = tungstenite::protocol::CloseFrame {
+                        code: crate::remote::server::close::LET_GO.into(),
+                        reason: "Let go.".into(),
+                    };
+                    let _ = ws.close(Some(frame));
+                    let _ = pipe.send(&mut tls).await;
+                    // The box answers the close; waited for a moment, so the close reaches it.
+                    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+                    while let Ok(Ok(())) = tokio::time::timeout_at(until, pipe.fill(&mut tls)).await {
+                        if !matches!(take_messages(&mut ws), Ok((_, None))) {
+                            break;
+                        }
+                    }
+                } else if asked == Stop::Detach {
                     let detach = serde_json::to_string(&RoomMsg::Detach).unwrap_or_default();
                     if put(&mut ws, Message::text(detach)).is_ok() && pipe.send(&mut tls).await.is_ok() {
                         // The box forgets this main, then closes: waited for a moment.
@@ -977,9 +1019,33 @@ async fn run(
         let ended = connect_once(&room, &token, &me, &tee, &mut stop, &status).await;
         if let Ok(mut status) = status.lock() {
             status.connected = false;
+            status.admin_off = ended == Ended::AdminOff;
+            if *stop.borrow() == Stop::Release {
+                status.let_go = true;
+                status.problem = None;
+            }
         }
         match ended {
             Ended::Stopped => return,
+            Ended::AdminOff => {
+                let problem = crate::i18n::t(
+                    "room.link.admin_off",
+                    "The room's admin disconnected this computer from the room; it follows again once the admin turns that back on.",
+                )
+                .to_owned();
+                let said = status.lock().ok().and_then(|status| status.problem.clone());
+                if said.as_deref() != Some(problem.as_str()) {
+                    crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
+                }
+                if let Ok(mut status) = status.lock() {
+                    status.problem = Some(problem);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(HELD_WAIT) => {}
+                    _ = stop.changed() => {}
+                }
+                wait = FIRST_WAIT;
+            }
             Ended::GiveUp(problem) => {
                 crate::applog::event("room", &format!("The link to {} stopped: {problem}", room.address));
                 if let Ok(mut status) = status.lock() {
@@ -1005,6 +1071,12 @@ async fn run(
             }
         }
     }
+}
+
+/// A box this computer let go of: kept and listed, with no link running.
+fn let_go_link(room: Room) -> Link {
+    let status = LinkStatus { let_go: true, ..LinkStatus::default() };
+    Link { room, status: Arc::new(Mutex::new(status)), stop: watch::channel(Stop::Release).0 }
 }
 
 fn spawn(room: Room, token: String, me: Me, tee: Arc<Tee>) -> Result<Link, String> {
@@ -1115,6 +1187,7 @@ pub async fn attach(address: Address, code: String, check: String, name: String)
             address: address.to_string(),
             fingerprint,
             device: device.to_owned(),
+            let_go: false,
         },
         token: token.to_owned(),
     })
@@ -1159,10 +1232,15 @@ impl Rooms {
         self.started = true;
         let kept = read_kept();
         for room in kept.rooms {
+            if room.let_go {
+                self.links.push(let_go_link(room));
+                continue;
+            }
             if let Err(problem) = self.link(room) {
                 crate::applog::event("room", &problem);
             }
         }
+        // A tee only while a box is followed (`link` makes it).
         self.tee.clone()
     }
 
@@ -1245,7 +1323,58 @@ impl Rooms {
                     || link.room.address == which
                     || link.room.box_id.to_string() == which
             })
-            .ok_or_else(|| format!("No room attached is {which}."))
+            .ok_or_else(|| crate::i18n::tf("room.link.no_such", "No room attached is {which}.", &[("which", which)]))
+    }
+
+    /// Notes in what is kept whether this computer let go of a box.
+    fn keep_let_go(&self, box_id: Uuid, let_go: bool) -> Result<(), String> {
+        let mut kept = read_kept();
+        for room in &mut kept.rooms {
+            if room.box_id == box_id {
+                room.let_go = let_go;
+            }
+        }
+        write_kept(&kept)
+    }
+
+    /// Lets go of a box (`sp room release`), by its name, address or id: its link closes, telling
+    /// the box so, and none is made again, even when this computer starts again, until
+    /// [`Rooms::take`]. The box keeps the picture and a room phone may take over. Its room, and
+    /// whether it was connected; `Ok(None)` when it was let go already.
+    pub fn release(&mut self, which: &str) -> Result<Option<(Room, bool)>, String> {
+        let at = self.find(which)?;
+        if self.links[at].status().let_go {
+            return Ok(None);
+        }
+        let box_id = self.links[at].room.box_id;
+        self.keep_let_go(box_id, true)?;
+        let link = &mut self.links[at];
+        let connected = link.status().connected;
+        link.room.let_go = true;
+        link.stop.send_replace(Stop::Release);
+        if let Ok(mut status) = link.status.lock() {
+            status.let_go = true;
+        }
+        Ok(Some((link.room.clone(), connected)))
+    }
+
+    /// Takes control of a box again (`sp room take`), by its name, address or id: its link is made
+    /// again, and the box follows this computer's screens as soon as it connects. `Ok(None)` when
+    /// this computer hadn't let go of it.
+    pub fn take(&mut self, which: &str) -> Result<Option<Room>, String> {
+        let at = self.find(which)?;
+        if !self.links[at].status().let_go {
+            return Ok(None);
+        }
+        let mut room = self.links[at].room.clone();
+        self.keep_let_go(room.box_id, false)?;
+        room.let_go = false;
+        if let Err(problem) = self.link(room.clone()) {
+            // Still let go, as before: kept so, for the next start too.
+            let _ = self.keep_let_go(room.box_id, true);
+            return Err(problem);
+        }
+        Ok(Some(room))
     }
 
     /// Detaches a box, by its name, address or id: the box is told to forget this main if it is
@@ -1314,6 +1443,39 @@ mod tests {
         for bad in ["3FA2-0B1C-9D4E", "3FA2-0B1C-9D4E-77AG", "3FA2-0B1C-9D4E-77AA-1"] {
             assert!(typed_check(bad).is_err(), "{bad}");
         }
+    }
+
+    /// How a link ends decides whether it tries again: a main the room's admin disconnected
+    /// tries again now and then (4423 as its link closes, 423 while it stays disconnected), so it
+    /// follows once the admin turns that back on; a forgotten one stops.
+    #[test]
+    fn a_main_the_admin_disconnected_tries_again_and_a_forgotten_one_stops() {
+        use crate::remote::server::close;
+        assert_eq!(ended_by(close::MAIN_OFF, "", true), Ended::AdminOff);
+        assert!(matches!(ended_by(close::SIGNED_OUT, "", true), Ended::GiveUp(_)));
+        assert!(matches!(ended_by(close::NOT_MAIN, "", false), Ended::GiveUp(_)));
+        assert!(matches!(ended_by(close::DISCONNECTED, "", true), Ended::Again { welcomed: true, .. }));
+    }
+
+    /// A box let go of is kept so: `let_go` in `rooms.json`, left out while false, so a file from
+    /// before reads as it did.
+    #[test]
+    fn a_room_let_go_is_kept_so_and_left_out_while_not() {
+        let room = Room {
+            box_id: Uuid::from_u128(7),
+            name: "Hall".to_owned(),
+            address: "192.168.1.50:443".to_owned(),
+            fingerprint: "AB".to_owned(),
+            device: "d".to_owned(),
+            let_go: false,
+        };
+        let text = serde_json::to_string(&room).expect("JSON");
+        assert!(!text.contains("let_go"), "{text}");
+        let read: Room = serde_json::from_str(&text).expect("read");
+        assert!(!read.let_go);
+        let let_go = Room { let_go: true, ..room };
+        let read: Room = serde_json::from_str(&serde_json::to_string(&let_go).expect("JSON")).expect("read");
+        assert!(read.let_go);
     }
 
     #[test]

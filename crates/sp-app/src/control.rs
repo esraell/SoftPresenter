@@ -2946,7 +2946,13 @@ Rooms (SoftPresenter Room boxes this computer drives, slides only for now)
   room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX
                                attach a box once, with the code and key check it shows; it
                                follows this computer's screens whenever both are on
+  room release NAME            let go of a room: it keeps its picture and its phone may run it;
+                               no link is made again, even after a restart, until room take
+  room take NAME               take control of a room let go: it follows this computer again
   room detach NAME             let a room go; the box forgets this computer if it is connected
+  room main [disconnect|connect]
+                               at a box: its main computer; the admin disconnects the box from
+                               it (it stays paired, and is let in no more) or lets it follow again
 
 AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial)
   mirror [status]              on or off, the name devices see, who is showing a screen, who
@@ -5390,6 +5396,44 @@ impl crate::App {
         self.show.media().iter().map(|item| item.name.clone()).collect()
     }
 
+    /// The NDI sources this computer finds now, as pages get them (the `inputs` part): whether
+    /// NDI can look (`ndi`: `found` once it has had time to, `looking` before, `getting_ready`
+    /// while the app fetches NDI by itself, `none` without NDI, `failed` when its finder can't
+    /// run), and each
+    /// source by its page id, its whole name, its short name and its computer. Names only: no
+    /// source is received to show its picture. A camera or capture card on this computer isn't
+    /// listed: a page adds only what comes over the network.
+    pub(crate) fn media_inputs(&self) -> serde_json::Value {
+        let Some(view) = self.running.as_ref().map(|r| &r.home_state.ndi) else {
+            return serde_json::json!({"ndi": "looking", "sources": []});
+        };
+        let ndi = if view.getting_ready() {
+            "getting_ready"
+        } else if view.not_installed() {
+            "none"
+        } else if view.finder_failure.is_some() {
+            "failed"
+        } else if view.looked {
+            "found"
+        } else {
+            "looking"
+        };
+        let sources: Vec<serde_json::Value> = view
+            .sources
+            .iter()
+            .filter(|source| !crate::ndi_in::is_capture(source))
+            .map(|source| {
+                serde_json::json!({
+                    "id": crate::ndi_in::page_id(source),
+                    "source": source,
+                    "name": sp_model::ndi_short_name(source),
+                    "computer": sp_model::ndi_computer(source),
+                })
+            })
+            .collect();
+        serde_json::json!({"ndi": ndi, "sources": sources})
+    }
+
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
         // Next, previous, set, move, delete, and an input tile renamed or muted: by plan and apply.
         if let Some(done) = self.media_now(args) {
@@ -7426,6 +7470,7 @@ mod tests {
             "slide delete River 2",
             "slide media River 2",
             "media show 1",
+            "media input add Camera 1",
             "media-playlist play Loop",
             "audio play Welcome",
             "settings set columns=4",

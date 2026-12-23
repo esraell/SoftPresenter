@@ -57,13 +57,20 @@ fn ndi_word(view: &NdiView) -> &'static str {
     }
 }
 
+/// The inputs offered: the network's sources, then, with `devices`, this computer's own cameras
+/// and capture cards.
+fn offered(view: &NdiView, devices: bool) -> impl Iterator<Item = &String> {
+    view.inputs().filter(move |source| devices || !crate::ndi_in::is_capture(source))
+}
+
 /// What `inputs` says: each input the window that adds one offers, numbered in its order, with
 /// how it comes in, the tiles already made for it and its trouble; then whether the app is still
-/// looking, and NDI's state, in the window's words.
-pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem]) -> Reply {
+/// looking, and NDI's state, in the window's words. Without `devices` (a room phone's), what
+/// comes over the network alone, which is numbered first.
+pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem], devices: bool) -> Reply {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
-    for (at, source) in view.inputs().enumerate() {
+    for (at, source) in offered(view, devices).enumerate() {
         let tiles: Vec<&str> = media
             .iter()
             .filter(|item| item.ndi_source() == Some(source.as_str()))
@@ -120,10 +127,27 @@ pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem]) -> Reply {
         json!({
             "inputs": rows,
             "looking": looking,
-            "devices_looking": !view.devices_looked,
+            "devices_looking": devices && !view.devices_looked,
             "ndi": ndi_word(view),
         }),
     )
+}
+
+/// The input these words name, of those [`offered`] ([`crate::App::input_typed`]).
+fn named(view: &NdiView, devices: bool, typed: &str) -> Result<String, String> {
+    let sources: Vec<&String> = offered(view, devices).collect();
+    if let Some(source) = sources.iter().find(|source| crate::ndi_in::page_id(source) == typed.trim()) {
+        return Ok((*source).clone());
+    }
+    let names: Vec<String> = sources.iter().map(|source| source_name(source).to_owned()).collect();
+    let still_looking = !view.looked && !view.unavailable();
+    match find("input", &names, typed) {
+        Ok(at) => Ok(sources[at].clone()),
+        Err(why) if still_looking && names.is_empty() => {
+            Err(format!("{why} Still looking for video inputs\u{2026} ask again in a few seconds (sp inputs)."))
+        }
+        Err(why) => Err(format!("{why} sp inputs lists them.")),
+    }
 }
 
 /// The words before the first `to` (any case) and after: `None` without it. A name with the
@@ -142,37 +166,35 @@ impl crate::App {
             return Err("inputs".to_owned());
         }
         self.look_for_inputs();
+        let devices = self.inputs_with_devices();
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let media = self.show.media();
-        Ok(crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media)))
+        Ok(crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media, devices)))
     }
 
-    /// The finder looks, as for the window that chooses an input (`ndi_media_discovery`), and
-    /// goes on a while by itself after; the flag is the frame's, so it is given back.
+    /// Whether whoever sent this command is offered this computer's own cameras and capture cards:
+    /// everyone but a room phone (anyone who scanned the room's code), which is offered what comes
+    /// over the network, so it can't switch on a camera in the room.
+    fn inputs_with_devices(&self) -> bool {
+        !(self.remote_call && self.remote_from.is_some_and(|(role, _)| role == crate::remote::policy::Role::Room))
+    }
+
+    /// The finder looks for a while from now (`ndi_in::ASKED_LOOKS`), as it does while the window
+    /// that chooses an input is open.
     fn look_for_inputs(&mut self) {
-        let Some(running) = self.running.as_mut() else { return };
-        let before = std::mem::replace(&mut running.home_state.ndi_media_discovery, true);
+        let until = std::time::Instant::now() + crate::ndi_in::ASKED_LOOKS;
+        self.with_state(|state| state.ndi_asked_until = Some(until));
         self.sync_ndi();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.ndi_media_discovery = before;
-        }
     }
 
-    /// An input as `inputs` lists it, by its number there, its whole name or its own: refused,
-    /// naming `inputs`, when none is, or while the app is still looking for it.
+    /// An input as `inputs` lists it to whoever asks, by its number there, its whole name or its
+    /// own, or the id a page has for it (`ndi_in::page_id`): refused, naming `inputs`, when none
+    /// is, or while the app is still looking for it.
     fn input_typed(&mut self, typed: &str) -> Result<String, String> {
         self.look_for_inputs();
+        let devices = self.inputs_with_devices();
         let view = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.ndi;
-        let sources: Vec<String> = view.inputs().cloned().collect();
-        let names: Vec<String> = sources.iter().map(|source| source_name(source).to_owned()).collect();
-        let still_looking = !view.looked && !view.unavailable();
-        match find("input", &names, typed) {
-            Ok(at) => Ok(sources[at].clone()),
-            Err(why) if still_looking && names.is_empty() => {
-                Err(format!("{why} Still looking for video inputs\u{2026} ask again in a few seconds (sp inputs)."))
-            }
-            Err(why) => Err(format!("{why} sp inputs lists them.")),
-        }
+        named(view, devices, typed)
     }
 
     /// The media bin's tile for a video input, by its name or number: refused for a picture or
@@ -299,7 +321,7 @@ mod tests {
     use super::*;
 
     fn english(view: &NdiView, media: &[sp_model::MediaItem]) -> Reply {
-        crate::i18n::with_language(crate::i18n::Language::English, || listing(view, media))
+        crate::i18n::with_language(crate::i18n::Language::English, || listing(view, media, true))
     }
 
     /// The network's sources first, then this computer's devices, each numbered, with how it
@@ -327,6 +349,50 @@ mod tests {
         assert_eq!(rows[1]["trouble"], "no_signal");
         assert!(!reply.data.to_string().contains('\u{1}'), "nothing as the app keeps it: {}", reply.data);
         assert_eq!((&reply.data["looking"], &reply.data["ndi"]), (&false.into(), &"installed".into()));
+    }
+
+    /// A room phone is offered what comes over the network, never this computer's own cameras and
+    /// capture cards, by whatever words; a page's id names a source whatever its name holds.
+    #[test]
+    fn a_room_phone_is_offered_the_networks_inputs_alone() {
+        let camera = sp_model::capture_source("builtin", "FaceTime Camera", "0x99");
+        let odd = "PC: a, b/c (Camera 1)";
+        let view = NdiView {
+            sources: vec![odd.to_owned()],
+            devices: vec![camera.clone()],
+            looked: true,
+            devices_looked: true,
+            ..NdiView::default()
+        };
+        let reply = crate::i18n::with_language(crate::i18n::Language::English, || listing(&view, &[], false));
+        assert_eq!(reply.data["inputs"].as_array().map(Vec::len), Some(1), "{}", reply.data);
+        assert!(!reply.text.contains("FaceTime"), "{}", reply.text);
+        assert_eq!(english(&view, &[]).data["inputs"].as_array().map(Vec::len), Some(2));
+        for typed in [camera.as_str(), "FaceTime Camera", "2", &crate::ndi_in::page_id(&camera)] {
+            assert!(named(&view, false, typed).is_err(), "{typed}");
+        }
+        assert_eq!(named(&view, true, "FaceTime Camera").as_deref(), Ok(camera.as_str()));
+        for devices in [true, false] {
+            assert_eq!(named(&view, devices, &crate::ndi_in::page_id(odd)).as_deref(), Ok(odd));
+            assert_eq!(named(&view, devices, "1").as_deref(), Ok(odd));
+        }
+    }
+
+    /// Two computers have a Camera 1: that name alone names neither, and each one's id does.
+    #[test]
+    fn an_input_named_by_two_computers_is_named_by_its_id() {
+        let view = NdiView {
+            sources: vec!["STREAM-PC (Camera 1)".to_owned(), "LOBBY-MAC (Camera 1)".to_owned()],
+            looked: true,
+            devices_looked: true,
+            ..NdiView::default()
+        };
+        assert!(named(&view, false, "Camera 1").is_err());
+        for source in &view.sources {
+            let id = crate::ndi_in::page_id(source);
+            assert!(id.chars().all(|c| c.is_ascii_alphanumeric()) && id.len() <= 64, "{id}");
+            assert_eq!(named(&view, false, &id).as_ref(), Ok(source));
+        }
     }
 
     /// Still looking, and NDI not here: said as the window says them.

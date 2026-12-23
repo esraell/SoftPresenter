@@ -394,6 +394,7 @@ impl crate::App {
             // The sound desk and the video switcher (`gear`): small, and whole each time.
             ("mixer", self.gear.mixer_part()),
             ("atem", self.gear.atem_part()),
+            ("inputs", self.media_inputs()),
         ];
         // The flat set for overlays and button labels, from the parts just made.
         let now = self.now_part(&parts);
@@ -589,10 +590,9 @@ impl crate::App {
             Some((at, slide)) => (Some(slide.id), Some(self.thumb_address(at, &slide, version_on))),
             None => (None, None),
         };
-        let advance_at = self.live_since.and_then(|(_, since)| {
-            let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
-            Some(clock.ms(since + Duration::from_secs_f32(seconds)))
-        });
+        // No countdown for a slide that won't go on by itself now (`App::advance_due`): one whose
+        // Go to Next was cancelled under a main computer's picture showed one that never came.
+        let advance_at = self.advance_due().map(|due| clock.ms(due));
         let next = self.page_next(live_item).json();
         let last_item = self.item_last_up().map(|at| at + 1);
         let next_item = self.item_next_starts_from().map(|at| at + 1);
@@ -683,21 +683,40 @@ impl crate::App {
         self.remote.published = None;
     }
 
-    /// The media bin, each item with its poster's address, and the media playlists.
+    /// The media bin, each item with its poster's address, and the media playlists. A video
+    /// input (an NDI source, or a camera or capture card on this computer) has `input` (its page
+    /// id, short name and computer) and no poster: it has no picture of its own to draw.
     fn remote_bin(&mut self) -> Value {
-        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool)> = self
+        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool, Option<String>)> = self
             .show
             .media()
             .iter()
-            .map(|item| (item.id, item.name.clone(), item.fit, item.looping, crate::media::is_video(&item.path)))
+            .map(|item| {
+                let video = crate::media::is_video(&item.path);
+                (item.id, item.name.clone(), item.fit, item.looping, video, item.ndi_source().map(str::to_owned))
+            })
+            .collect();
+        // A picture or video sent from a page is deleted with its item: the page says so first.
+        let uploads = crate::media::uploads_folder();
+        let sent: Vec<bool> = self
+            .show
+            .media()
+            .iter()
+            .map(|item| uploads.as_deref().is_some_and(|folder| crate::media::is_sent(&item.path, folder)))
             .collect();
         let entries: Vec<Value> = items
             .into_iter()
+            .zip(sent)
             .enumerate()
-            .map(|(at, (id, name, fit, looping, video))| {
-                let poster = format!("/thumb/{id}/usual/{}.jpg", self.media_look(id));
+            .map(|(at, ((id, name, fit, looping, video, input), sent))| {
+                let poster = input.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", self.media_look(id)));
+                let input = input.map(|source| {
+                    json!({"id": crate::ndi_in::page_id(&source), "name": sp_model::ndi_short_name(&source),
+                           "computer": sp_model::ndi_computer(&source)})
+                });
                 json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
-                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster})
+                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input,
+                       "sent": sent})
             })
             .collect();
         // Membership comes from files. The per-file settings only hold exceptions, such as

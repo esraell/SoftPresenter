@@ -470,6 +470,8 @@ pub struct HomeState {
     pub media_scroll_to: Option<sp_model::Uuid>,
     /// The open media strip has NDI items, or an NDI source menu is open.
     pub ndi_media_discovery: bool,
+    /// `inputs` asked (a page choosing a video input): the finder looks until then.
+    pub ndi_asked_until: Option<std::time::Instant>,
     pub media_anchor: Option<usize>,
     /// The items of the playlist in front picked out (several with Command or Shift).
     pub item_picks: ItemPicks,
@@ -2764,6 +2766,7 @@ impl Default for HomeState {
             input_stats_open: false,
             media_scroll_to: None,
             ndi_media_discovery: false,
+            ndi_asked_until: None,
             media_anchor: None,
             item_picks: ItemPicks::default(),
             removed: Vec::new(),
@@ -9874,10 +9877,23 @@ fn confirm_delete_media(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             &[("n", &crate::i18n::count(many.len() as u64))],
         ),
     };
-    let note = if items.len() == 1 {
-        t("dialogs.delete_media.note", "The file stays where it is on your Mac.")
-    } else {
-        t("dialogs.delete_media.many.note", "The files stay where they are on your Mac.")
+    // A picture or video sent from the phone remote goes with its file (`media::UPLOADS`).
+    let uploads = crate::media::uploads_folder();
+    let sent = items
+        .iter()
+        .filter_map(|at| show.media().get(*at))
+        .filter(|item| uploads.as_deref().is_some_and(|folder| crate::media::is_sent(&item.path, folder)))
+        .count();
+    let note = match (items.len() == 1, sent) {
+        (true, 0) => t("dialogs.delete_media.note", "The file stays where it is on your Mac."),
+        (true, _) => {
+            t("dialogs.delete_media.sent_note", "It was sent from the phone remote, so its file is deleted too.")
+        }
+        (false, 0) => t("dialogs.delete_media.many.note", "The files stay where they are on your Mac."),
+        (false, _) => t(
+            "dialogs.delete_media.many.sent_note",
+            "Files sent from the phone remote are deleted too; the others stay where they are on your Mac.",
+        ),
     };
     if let Some(delete) = confirm_delete(ui, &question, note) {
         state.confirm_delete_media.clear();

@@ -568,7 +568,7 @@ impl crate::App {
     pub(crate) fn asked_by(&self) -> Asked {
         if self.mcp_call {
             Asked::Assistant
-        } else if self.remote_call && self.remote_admin {
+        } else if self.remote_call && matches!(self.remote_from, Some((_, crate::remote::policy::Via::Password))) {
             Asked::Page
         } else if self.remote_call {
             Asked::Device

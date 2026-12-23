@@ -64,6 +64,9 @@ pub enum Why {
     Main,
     /// Only a page signed in with the password sets up outputs: this command.
     Admin(String),
+    /// Only a page signed in with the password disconnects a Room box from its main computer, or
+    /// lets it follow again: this command.
+    RoomAdmin(String),
     /// Not a shape an AI assistant may send.
     Assistant,
 }
@@ -153,6 +156,11 @@ impl Refusal {
                 "A paired device or a Stream Deck key can't use {command}: outputs are set up at the computer, or from a page signed in with the password.",
                 &[("command", &named(name))],
             ),
+            Why::RoomAdmin(name) => tf(
+                "remote.refused.room_admin",
+                "Only the room's admin can use {command}: at the room's computer, or from its page signed in with the password.",
+                &[("command", &named(name))],
+            ),
             Why::Assistant => "AI assistants can't use that in SoftPresenter.".to_owned(),
         }
     }
@@ -229,11 +237,36 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
     if let Some(why) = refused {
         return Err(Refusal::new(Code::RefusedRole, why));
     }
-    // The outputs that send song words and notices off the computer are set up by the admin.
+    // The outputs that send song words and notices off the computer are set up by the admin, and a
+    // Room box is disconnected from its main computer by its own.
     if spec.opens.password && via != Via::Password {
-        return Err(Refusal::new(Code::RefusedRole, Why::Admin(words[..2.min(words.len())].join(" "))));
+        return Err(admins_alone(spec, words));
     }
     Ok(())
+}
+
+/// An admin's command (`Opens::password`) from one who didn't sign in with the password.
+pub fn admins_alone(spec: &Spec, words: &[String]) -> Refusal {
+    let name = words[..2.min(words.len())].join(" ");
+    let why = if spec.words[0] == "room" { Why::RoomAdmin(name) } else { Why::Admin(name) };
+    Refusal::new(Code::RefusedRole, why)
+}
+
+/// Whether a row is the admin's alone at a Room box: closed to room phones, and a setting, the
+/// screens' setup, a secret, the app itself, or the deleting of something kept. A program paired
+/// with the box (`sp remote pair`, with editing allowed or not) and a key of a Stream Deck
+/// plugged into it may not send it there, though elsewhere their role may: they count as phones
+/// (the owner, 16 Dec 2026), and one could otherwise switch the room's screen off for good.
+/// Reading, running the show and making things stay as their role says.
+pub fn admins_at_a_room_box(spec: &Spec) -> bool {
+    use Access::{Configure, Machine, Remove, Secret, Setup};
+    !row_open(Role::Room, spec) && matches!(spec.access, Configure | Machine | Remove | Secret | Setup)
+}
+
+/// Whether a page or device in this role may send files to the media bin (`server::upload`): it
+/// goes by the row that makes a tile there, as a file sent is one more.
+pub fn sends_files(role: Role) -> bool {
+    CATALOG.iter().find(|spec| spec.id == "media.input.add").is_some_and(|spec| row_open(role, spec))
 }
 
 /// Of a page with Control, what no page may send, and why.
@@ -514,7 +547,10 @@ mod tests {
                 "output.remove",
                 "output.pause",
                 "output.resume",
-                "output.test"
+                "output.test",
+                "room.main",
+                "room.main-disconnect",
+                "room.main-connect"
             ]
         );
         let by_number: Vec<&str> = CATALOG.iter().filter(|spec| spec.opens.by_number).map(|spec| spec.id).collect();

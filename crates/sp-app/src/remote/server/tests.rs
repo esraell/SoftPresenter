@@ -38,6 +38,8 @@ struct Fake {
     seen: Mutex<Vec<Option<u64>>>,
     /// How long the app takes to answer a command.
     answers_after: Mutex<Duration>,
+    /// The files pages sent, as the server handed them over: where, and whether put there for it.
+    uploaded: Mutex<Vec<(PathBuf, bool)>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -125,6 +127,16 @@ impl Backend for FakeBackend {
         if let Ok(mut logged) = self.0.logged.lock() {
             logged.push(line.to_owned());
         }
+    }
+
+    fn media_uploaded(&self, _caller: Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let _ = reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        if let Ok(mut uploaded) = self.0.uploaded.lock() {
+            uploaded.push((file, placed));
+        }
+        answer
     }
 }
 
@@ -3402,6 +3414,493 @@ mod room_link {
         second_link.detach_for_test();
         wait_for("the box to forget it", || test.shared.store.lock().unwrap().saved.main.is_empty());
         wait_for("the box to let it go", || test.shared.follow.lock().unwrap().main.is_none());
+    }
+
+    /// Rule 4 (owner, 16 Dec): the room's admin disconnects the box from its main: the main's
+    /// link closes with 4423 and the main says why; it stays paired, and is refused with 423,
+    /// sending nothing, until the admin turns following back on, when it is let in again and its
+    /// newest state followed.
+    #[test]
+    fn the_admins_disconnect_keeps_the_main_out_until_it_is_turned_back_on() {
+        let test = start_test("room-admin-off");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.set_main_off(true).expect("disconnected");
+        wait_for("the main to say why", || {
+            let status = link.status();
+            status.admin_off && !status.connected && status.problem.is_some_and(|p| p.contains("admin disconnected"))
+        });
+        wait_for("the box to see it gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!link.status().stopped, "it tries again");
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        // Refused at the door, as a main the admin disconnected.
+        test.runtime.block_on(async {
+            match room_socket(&test, Some(&attached.token)).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 423),
+                other => panic!("let in: {:?}", other.map(|_| "a socket")),
+            }
+        });
+        // What the main shows meanwhile isn't followed.
+        show(&tee, "While disconnected");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(applied_seq(&test), Some(1));
+        // Turned back on: let in again, and its newest state followed.
+        test.shared.set_main_off(false).expect("connected");
+        wait_for("the main followed again", || applied_seq(&test) == Some(2));
+        wait_for("the main's status", || {
+            let status = link.status();
+            status.connected && !status.admin_off
+        });
+    }
+
+    /// Rule 5 (owner, 16 Dec): the main lets go of the room: its link closes with 4411, the box
+    /// says the main let go (so the room phone may take over, as when the main has gone), keeps
+    /// what it applied, and the main doesn't come back by itself.
+    #[test]
+    fn a_main_that_lets_go_says_so_and_does_not_come_back_by_itself() {
+        let test = start_test("room-let-go");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        link.release_for_test();
+        wait_for("the box to see the main let go", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.let_go && !follow.connected
+        });
+        wait_for("the main's status", || link.status().let_go && !link.status().connected);
+        assert_eq!(applied_seq(&test), Some(1), "the picture kept");
+        show(&tee, "After");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!test.shared.follow.lock().unwrap().connected, "it came back by itself");
+        assert_eq!(applied_seq(&test), Some(1));
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+    }
+}
+
+/// Pictures and videos sent from a page (`upload`).
+mod uploads {
+    use std::path::Path;
+
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// A disk with room to spare.
+    fn plenty(_: &Path) -> Option<u64> {
+        Some(100 * GIB)
+    }
+
+    /// A disk with 3000 bytes free.
+    fn nearly_full(_: &Path) -> Option<u64> {
+        Some(3000)
+    }
+
+    /// A disk whose free space can't be read.
+    fn unknown(_: &Path) -> Option<u64> {
+        None
+    }
+
+    /// An MP4's first 64 bytes.
+    fn ftyp_mp4() -> Vec<u8> {
+        let mut head = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2".to_vec();
+        head.resize(64, 0);
+        head
+    }
+
+    /// A PNG's first bytes, then `size` bytes in all, made different by `mark`.
+    fn png(size: usize, mark: u8) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.resize(size, mark);
+        bytes
+    }
+
+    /// Percent-encoded, as the page's `encodeURIComponent` sends a name.
+    fn encoded(name: &str) -> String {
+        name.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    }
+
+    struct Folders {
+        media: PathBuf,
+        uploading: PathBuf,
+    }
+
+    impl Folders {
+        fn in_media(&self) -> Vec<String> {
+            names_in(&self.media)
+        }
+
+        fn left_writing(&self) -> Vec<String> {
+            names_in(&self.uploading)
+        }
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    impl Test {
+        /// Takes files into the test's own folders, leaving `keep_free` on a disk with `free`.
+        fn take_files(&self, keep_free: u64, free: fn(&Path) -> Option<u64>) -> Folders {
+            let folders = Folders { media: self.folder.join("Media"), uploading: self.folder.join(".uploading") };
+            self.shared.set_upload_place(Some(upload::Place {
+                media: folders.media.clone(),
+                uploading: folders.uploading.clone(),
+                keep_free,
+                free,
+            }));
+            folders
+        }
+
+        /// A file sent as the page sends it: this server's Origin, the device's cookie, the bytes
+        /// as `application/octet-stream`, the name percent-encoded; `?check` with `check` as the
+        /// size the page says, and `body` the first bytes.
+        async fn upload_request(&self, token: Option<&str>, name: &str, body: &[u8], check: Option<u64>) -> Answer {
+            let (origin, name) = (self.origin(), encoded(name));
+            let cookie = token.map(|token| format!("{COOKIE}={token}"));
+            let size = check.map(|size| size.to_string());
+            let mut headers = vec![
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/octet-stream"),
+                ("X-SP-Name", name.as_str()),
+            ];
+            if let Some(cookie) = &cookie {
+                headers.push(("Cookie", cookie.as_str()));
+            }
+            if let Some(size) = &size {
+                headers.push(("X-SP-Size", size.as_str()));
+            }
+            let path = if check.is_some() { "/api/media/upload?check" } else { "/api/media/upload" };
+            self.post(path, &headers, body).await
+        }
+
+        /// A POST with its body in the same write as its head, and the answer read even when the
+        /// server answers before reading the body (a refusal), as a browser reads it.
+        async fn post(&self, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+            let mut stream = self.tls().await.expect("connected");
+            let mut request = format!(
+                "POST {path} HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nContent-Length: {}\r\n",
+                self.host(),
+                body.len()
+            );
+            for (name, value) in headers {
+                request.push_str(&format!("{name}: {value}\r\n"));
+            }
+            request.push_str("\r\n");
+            let mut bytes = request.into_bytes();
+            bytes.extend_from_slice(body);
+            let _ = stream.write_all(&bytes).await;
+            let _ = stream.flush().await;
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+            Answer::parse(&answer)
+        }
+
+        fn upload(&self, token: Option<&str>, name: &str, body: &[u8]) -> Answer {
+            self.runtime.block_on(self.upload_request(token, name, body, None))
+        }
+
+        fn upload_check(&self, token: &str, name: &str, size: u64, head: &[u8]) -> Answer {
+            self.runtime.block_on(self.upload_request(Some(token), name, head, Some(size)))
+        }
+
+        /// A file begun and not finished: `sent` of the `size` bytes it says, on a connection
+        /// held open until it is dropped.
+        async fn upload_begun(&self, token: &str, name: &str, size: usize, sent: usize) -> TlsStream<TcpStream> {
+            let mut stream = self.tls().await.expect("connected");
+            let head = format!(
+                "POST /api/media/upload HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nOrigin: {}\r\nCookie: {COOKIE}={token}\r\n\
+                 Content-Type: application/octet-stream\r\nX-SP-Name: {}\r\nContent-Length: {size}\r\n\r\n",
+                self.host(),
+                self.origin(),
+                encoded(name)
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.write_all(&png(size, 1)[..sent]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            stream
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_picture_sent_from_a_page_is_written_moved_into_media_and_added() {
+        let test = start_test("upload-added");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let answer = test.upload(Some(&token), "Sky.png", &png(3000, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(said(&answer)["ok"], true);
+        assert_eq!(said(&answer)["text"], "Added Sky.png to the media bin.");
+        // The connection let last for the sending ends with it.
+        assert_eq!(answer.header("connection"), Some("close"));
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        assert_eq!(std::fs::read(folders.media.join("Sky.png")).expect("kept"), png(3000, 1));
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+        // Another picture of the same name is numbered, never written over the first.
+        let answer = test.upload(Some(&token), "Sky.png", &png(3000, 2));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky 2.png", "Sky.png"]);
+        // The same picture again is the one there: nothing more is kept.
+        let answer = test.upload(Some(&token), "Again.png", &png(3000, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky 2.png", "Sky.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+        let uploaded = test.fake.uploaded.lock().unwrap().clone();
+        let expected = [
+            (folders.media.join("Sky.png"), true),
+            (folders.media.join("Sky 2.png"), true),
+            (folders.media.join("Sky.png"), false),
+        ];
+        assert_eq!(uploaded, expected);
+    }
+
+    #[test]
+    fn a_file_larger_than_what_is_gathered_at_once_comes_whole_and_in_order() {
+        let test = start_test("upload-large");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        // A PNG's head, then 2.5 MB that differ from place to place, so a piece written twice,
+        // left out or out of order shows.
+        let mut bytes = png(16, 0);
+        bytes.extend((0..5 * 1024 * 1024 / 2).map(|at: u32| (at.wrapping_mul(2_654_435_761) >> 13) as u8));
+        let answer = test.upload(Some(&token), "Large.png", &bytes);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let kept = std::fs::read(folders.media.join("Large.png")).expect("kept");
+        assert_eq!(kept.len(), bytes.len());
+        assert!(kept == bytes, "the file kept isn't the one sent");
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    #[test]
+    fn only_a_device_that_runs_the_show_from_this_page_may_send_a_file() {
+        let test = start_test("upload-who");
+        let folders = test.take_files(0, plenty);
+        // No device.
+        let answer = test.upload(None, "Sky.png", &png(300, 1));
+        assert_eq!(answer.status, 401, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "Sign in again to add pictures and videos from here.");
+        // A program paired for buttons.
+        let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+        let buttons = test.paired_token(&code, "Deck");
+        let answer = test.upload(Some(&buttons), "Sky.png", &png(300, 1));
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "This device can't add pictures and videos.");
+        // A signed-in page elsewhere: no Origin of this server's.
+        let token = test.token();
+        let cookie = format!("{COOKIE}={token}");
+        let headers = [
+            ("Origin", "https://elsewhere.example"),
+            ("Cookie", cookie.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", "Sky.png"),
+        ];
+        let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        // As a form or as text, which another site's page could send without asking first.
+        for kind in ["text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded"] {
+            let origin = test.origin();
+            let headers = [
+                ("Origin", origin.as_str()),
+                ("Cookie", cookie.as_str()),
+                ("Content-Type", kind),
+                ("X-SP-Name", "Sky.png"),
+            ];
+            let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+            assert_eq!(answer.status, 415, "{kind}: {}", answer.text());
+        }
+        // A GET.
+        assert_eq!(test.get("/api/media/upload", Some(&token)).status, 405);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        assert!(test.fake.uploaded.lock().unwrap().is_empty());
+        // The room's phone may, as a page signed in with the password may.
+        let code = test.shared.open_room().expect("a code");
+        let room = test.joined_token(&code);
+        let answer = test.upload(Some(&room), "Room.png", &png(300, 3));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let answer = test.upload(Some(&token), "Desk.png", &png(300, 4));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Desk.png", "Room.png"]);
+    }
+
+    #[test]
+    fn the_wrong_kind_and_too_little_room_are_refused_and_leave_nothing() {
+        let test = start_test("upload-limits");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        // Neither a picture nor a video, by its name.
+        for name in ["notes.txt", "song.pro", "show.exe", "Sky", "Sky.png.exe", ".png", "Sky.svg", "Sky.psd"] {
+            let answer = test.upload(Some(&token), name, &png(300, 1));
+            assert_eq!(answer.status, 415, "{name}: {}", answer.text());
+        }
+        // A picture by its name that isn't one by its bytes, or another kind than its name says.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.resize(300, 0);
+        for (name, bytes) in
+            [("Sky.png", jpeg.clone()), ("Sky.jpg", png(300, 1)), ("Clip.mp4", png(300, 1)), ("Sky.png", vec![0; 300])]
+        {
+            let answer = test.upload(Some(&token), name, &bytes);
+            assert_eq!(answer.status, 415, "{name}: {}", answer.text());
+            assert_eq!(said(&answer)["text"], format!("{name} isn't what its name says it is, so it isn't added."));
+        }
+        // A JPEG named as one is taken.
+        let answer = test.upload(Some(&token), "Sky.JPG", &jpeg);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky.jpg"]);
+        // Leaving less than the floor: 3000 free, 2000 to keep, 1500 asked.
+        let test = start_test("upload-floor");
+        let folders = test.take_files(2000, nearly_full);
+        let token = test.token();
+        let answer = test.upload(Some(&token), "Sky.png", &png(1500, 1));
+        assert_eq!(answer.status, 507, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "There isn't room for Sky.png on this computer: it would leave less than 1 MB free."
+        );
+        let answer = test.upload(Some(&token), "Small.png", &png(900, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Small.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    #[test]
+    fn a_name_with_folders_dots_or_hidden_characters_is_kept_as_its_last_part() {
+        let test = start_test("upload-names");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let sent = [
+            ("../../Escape.png", "Escape.png"),
+            ("/etc/Rooted.png", "Rooted.png"),
+            ("C:\\Users\\Back.png", "Back.png"),
+            ("..Hidden.png", "Hidden.png"),
+            ("\u{202E}Turned.png", "Turned.png"),
+            ("Colon: and star*.png", "Colon- and star-.png"),
+        ];
+        for (at, (name, _)) in sent.iter().enumerate() {
+            let answer = test.upload(Some(&token), name, &png(300, at as u8));
+            assert_eq!(answer.status, 200, "{name}: {}", answer.text());
+        }
+        let mut kept: Vec<String> = sent.iter().map(|(_, kept)| (*kept).to_owned()).collect();
+        kept.sort();
+        assert_eq!(folders.in_media(), kept);
+        // Nothing outside the Media folder.
+        assert_eq!(names_in(&test.folder).iter().filter(|name| name.ends_with(".png")).count(), 0);
+        // A name that turns `.exe` around to look like a picture's is no picture's.
+        let answer = test.upload(Some(&token), "Photo\u{202E}gnp.exe", &png(300, 9));
+        assert_eq!(answer.status, 415, "{}", answer.text());
+    }
+
+    #[test]
+    fn one_file_at_a_time_from_a_device_and_two_in_all() {
+        let test = start_test("upload-one-at-a-time");
+        let folders = test.take_files(0, plenty);
+        let first = test.token();
+        let second = test.token();
+        let third = test.token();
+        let mut going = test.runtime.block_on(test.upload_begun(&first, "Slow.png", 5000, 100));
+        wait_until("the first file is being written", || folders.left_writing().len() == 1);
+        // The same device again, sending or asking first.
+        let answer = test.upload(Some(&first), "Other.png", &png(300, 1));
+        assert_eq!(answer.status, 409, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "One file at a time: wait until the one being sent is in.");
+        assert_eq!(test.upload_check(&first, "Other.png", 300, &png(64, 1)).status, 409);
+        // Another device may send one meanwhile.
+        let mut also = test.runtime.block_on(test.upload_begun(&second, "Also.png", 5000, 100));
+        wait_until("the second file is being written", || folders.left_writing().len() == 2);
+        // A third waits for one of them.
+        let answer = test.upload(Some(&third), "Third.png", &png(300, 1));
+        assert_eq!(answer.status, 429, "{}", answer.text());
+        // The first is given up part way: its file goes, and its device may send again.
+        test.runtime.block_on(async {
+            let _ = going.shutdown().await;
+        });
+        drop(going);
+        wait_until("the file given up is taken away", || folders.left_writing().len() == 1);
+        let answer = test.upload(Some(&first), "Next.png", &png(300, 2));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        // The second finishes.
+        test.runtime.block_on(async {
+            also.write_all(&png(5000, 1)[100..]).await.expect("sent");
+            also.flush().await.expect("sent");
+            let mut bytes = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), also.read_to_end(&mut bytes)).await;
+            let answer = Answer::parse(&bytes);
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        });
+        assert_eq!(folders.in_media(), ["Also.png", "Next.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    #[test]
+    fn a_check_says_what_a_send_would_and_writes_nothing() {
+        let test = start_test("upload-check");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let answer = test.upload_check(&token, "Sky.png", 900, &png(64, 1));
+        assert_eq!((answer.status, said(&answer)["ok"].clone()), (200, serde_json::json!(true)), "{}", answer.text());
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // No largest file: 60 GB is taken on a disk with 100 GB free and 2 GB to keep, 99 GB isn't.
+        let test = start_test("upload-check-size");
+        let folders = test.take_files(2 * GIB, plenty);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Long.mp4", 60 * GIB, &ftyp_mp4()).status, 200);
+        let answer = test.upload_check(&token, "Long.mp4", 99 * GIB, &ftyp_mp4());
+        assert_eq!(answer.status, 507, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "There isn't room for Long.mp4 on this computer: it would leave less than 2.0 GB free."
+        );
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // Free space that can't be read takes nothing.
+        let test = start_test("upload-check-unknown");
+        let folders = test.take_files(2 * GIB, unknown);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 900, &png(64, 1)).status, 507);
+        assert_eq!(test.upload(Some(&token), "Sky.png", &png(900, 1)).status, 507);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        let test = start_test("upload-check-more");
+        let folders = test.take_files(0, nearly_full);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 5000, &png(64, 1)).status, 507);
+        assert_eq!(test.upload_check(&token, "Sky.jpg", 900, &png(64, 1)).status, 415);
+        assert_eq!(test.upload_check(&token, "Sky.txt", 900, &png(64, 1)).status, 415);
+        assert_eq!(test.upload_check(&token, "Sky.png", 0, &png(64, 1)).status, 411);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        assert!(test.fake.uploaded.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_stop_left_part_way_is_taken_away_when_the_server_starts() {
+        let test = start_test("upload-sweep");
+        let uploading = test.folder.join(".uploading");
+        std::fs::create_dir_all(&uploading).expect("made");
+        std::fs::write(uploading.join("up-0123.png"), b"part").expect("written");
+        std::fs::write(uploading.join("keep.txt"), b"not ours").expect("written");
+        test.take_files(0, plenty);
+        assert_eq!(names_in(&uploading), ["keep.txt"]);
     }
 }
 

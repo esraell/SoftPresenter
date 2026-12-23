@@ -78,14 +78,15 @@ pub struct Spec {
 pub struct Opens {
     /// A room phone (anyone who scanned the room's code) may send it, as Control may. A room
     /// phone runs the whole presentation and edits what is shown (the owner, 15 and 20 Dec 2026),
-    /// but changes no setting, deletes nothing kept, and has none of the sound desk, the live
+    /// but changes no setting, deletes nothing kept but the media bin's items, and has none of the sound desk, the live
     /// values or a Stream Deck.
     pub room: bool,
     /// A program paired to read may send it: it only reads, asks nothing of the internet, starts
     /// no job and reads none of the computer's folders.
     pub read: bool,
     /// Only a page signed in with the password (the admin) may send it, never a paired device or
-    /// a Stream Deck key: it sets up where song words and notices are sent off the computer.
+    /// a Stream Deck key: it sets up where song words and notices are sent off the computer, or
+    /// says whether a Room box follows its main computer.
     pub password: bool,
     /// A device paired to run the show gives it by number only (`playlist 2`): a name might be
     /// one of the command's own words.
@@ -1294,6 +1295,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Add the sample backgrounds to the media bin.")
         .ex(&["media samples"]),
     row("media.delete", Media, &["media", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
+        .room()
         .params(&[MEDIA, YES])
         .undo(Irreversible)
         .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
@@ -1309,27 +1311,33 @@ pub const CATALOG: &[Spec] = &[
         .says("Move a picture or video to a place in the media bin.")
         .ex(&["media move 2 to 1"]),
     // The video inputs, as the window's Add a video input offers them; asking looks for them
-    // a while, as that window does.
+    // a while, as that window does. A room phone is offered the network's alone
+    // (`App::inputs_with_devices`).
     row("inputs", Media, &["inputs"], Read, Everyone)
+        .room()
         .since(UNRELEASED)
         .says("The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards.")
         .ex(&["inputs"]),
     row("media.input.add", Media, &["media", "input", "add"], Prepare, NotButtons)
+        .room()
         .since(UNRELEASED)
         .params(&[INPUT])
         .says("A tile for a video input, at the end of the media bin, named after it.")
         .ex(&["media input add \"Camera 1\"", "media input add 2"]),
     row("media.input.set", Media, &["media", "input", "set"], Edit, NotButtons)
+        .room()
         .since(UNRELEASED)
         .params(&[MEDIA, Param::Name { key: "to", of: Kind::Input }])
         .says("Another input for an input tile; on the screens too, if it is up.")
         .ex(&["media input set \"Camera 1\" to \"STREAM-PC (Camera 2)\""]),
     row("media.input.rename", Media, &["media", "input", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room()
         .since(UNRELEASED)
         .params(&[MEDIA, Param::Optional(&NEW_NAME)])
         .says("An input tile's name; left out, its input's own name again.")
         .ex(&["media input rename \"Camera 1\" to Pulpit", "media input rename Pulpit"]),
     row("media.input.mute", Media, &["media", "input", "mute"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room()
         .since(UNRELEASED)
         .params(&[MEDIA, ON_OFF])
         .says("Whether an input tile's sound is heard when it is up.")
@@ -1433,7 +1441,7 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Delete a timer.")
         .ex(&["timer delete Countdown"]),
-    // Live values. Room phones may set none of them (`room_refuses`): the room's code is on its
+    // Live values. Room phones may set none of them (`Opens::room`): the room's code is on its
     // screen for anyone to scan. What a value holds reaches the boxes linked to it through the
     // event loop's live value tick, not by drawing the window again (`redraws_after`).
     row("values", Values, &["values"], Read, Everyone)
@@ -2162,7 +2170,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["timelychurch disconnect --yes"]),
     // The sound desk. Pages are open to how it stands and a channel's mute (a page or a paired
     // device mutes channels only, never Main LR, an output, a group or a DCA); the rest is set at
-    // the computer. Room phones get none of it (`room_refuses`). The desk isn't in the window, so
+    // the computer. Room phones get none of it (`Opens::room`). The desk isn't in the window, so
     // nothing of it draws the window again (`redraws_after`); Settings › Integrations draws its
     // card when what it shows changes.
     row("mixer", Settings, &["mixer"], Read, Everyone)
@@ -2490,7 +2498,7 @@ pub const CATALOG: &[Spec] = &[
     // A Stream Deck plugged into this computer. Its keys as they stand and its page are open to
     // a device paired to run the show; setting a key needs editing allowed; a key's picture is a
     // file on the computer; which decks are used is chosen at the computer. Room phones get
-    // none of it (`room_refuses`). A deck's own keys draw nothing in the window
+    // none of it (`Opens::room`). A deck's own keys draw nothing in the window
     // (`redraws_after`).
     row("deck", Settings, &["deck"], Read, Everyone)
         .since(UNRELEASED)
@@ -4140,12 +4148,40 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on.")
         .ex(&["room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA"]),
+    row("room.release", Remote, &["room", "release"], Configure, Admin)
+        .params(&[Param::Name { key: "room", of: Kind::Room }])
+        .since(UNRELEASED)
+        .says("Let go of a room: it keeps its picture, and its phone may run it, until this computer takes control again.")
+        .ex(&["room release Hall"]),
+    row("room.take", Remote, &["room", "take"], Configure, Admin)
+        .params(&[Param::Name { key: "room", of: Kind::Room }])
+        .since(UNRELEASED)
+        .says("Take control of a room let go: it follows this computer's screens again.")
+        .ex(&["room take Hall"]),
     row("room.detach", Remote, &["room", "detach"], Configure, Admin)
         .runs(&REMOTE_ROWS)
         .params(&[Param::Name { key: "room", of: Kind::Room }])
         .since(UNRELEASED)
         .says("Let a room go; the box forgets this computer if it is connected.")
         .ex(&["room detach Hall"]),
+    // At a Room box: its main computer, and its admin's disconnect from it (the owner, 16 Dec
+    // 2026: "should be able to disconnect box from main if admin says so").
+    row("room.main", Remote, &["room", "main"], Read, NotButtons)
+        .password()
+        .touches(REDRAW)
+        .since(UNRELEASED)
+        .says("At a Room box: the main computer paired with it, and whether it follows it.")
+        .ex(&["room main"]),
+    row("room.main-disconnect", Remote, &["room", "main", "disconnect"], Configure, NotButtons)
+        .password()
+        .since(UNRELEASED)
+        .says("At a Room box: stop following the main computer and show the box's own screens; it stays paired.")
+        .ex(&["room main disconnect"]),
+    row("room.main-connect", Remote, &["room", "main", "connect"], Configure, NotButtons)
+        .password()
+        .since(UNRELEASED)
+        .says("At a Room box: let it follow its main computer again.")
+        .ex(&["room main connect"]),
     // AirPlay.
     row("mirror", Settings, &["mirror"], Read, Admin)
         .touches(REDRAW)
@@ -4415,7 +4451,7 @@ mod tests {
 
     /// A room phone gets none of the sound desk, the Stream Decks or the live values, though
     /// Control may send some of each: the room's code is on its screen for anyone to scan
-    /// (`room_refuses`). `reach` has no word for a room phone yet, so this says it for the rows,
+    /// (`Opens::room`). `reach` has no word for a room phone yet, so this says it for the rows,
     /// for when the policies are made from the table.
     #[test]
     fn room_phones_get_no_desk_deck_or_value() {

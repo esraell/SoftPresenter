@@ -215,13 +215,31 @@ fn with_corner(mut words: WaitingWords, phone: bool) -> WaitingWords {
     words
 }
 
+/// Who holds the room: its empty screens are black for them, with no waiting screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// A room phone (`Remote::room_hold`), until it leaves or has been away long enough.
+    Phone,
+    /// The main computer: the box follows it, or it is connected (`room::follow`).
+    Main,
+}
+
+impl Holder {
+    /// The log's line as the waiting screen is taken off for them.
+    fn taken_off(self) -> &'static str {
+        match self {
+            Holder::Phone => "The waiting screen is off: a phone holds the room.",
+            Holder::Main => "The waiting screen is off: the main computer holds the room.",
+        }
+    }
+}
+
 /// All the waiting screen is made from. While it is the same, nothing is made again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(crate) door: RoomDoor,
-    /// A phone holds the room (`Remote::room_hold`): the empty screens are black for it, with
-    /// no waiting screen, until it leaves or has been away long enough.
-    pub(crate) held: bool,
+    /// Who holds the room, if anyone ([`Holder`]).
+    pub(crate) held: Option<Holder>,
     /// A room phone is remembered (`Remote::room_phone`): once its hold has lapsed, a new phone
     /// may join over what the screens show, and a screen showing something has the code in its
     /// corner ([`with_corner`]).
@@ -252,6 +270,8 @@ pub(crate) struct Kept {
     /// How many times the screens' thread had dropped the waiting screen at the last look
     /// (`Output::waiting_dropped`).
     dropped: u32,
+    /// Who the waiting screen was last taken off for, as the log said.
+    taken_off_for: Option<Holder>,
 }
 
 /// What a look at the waiting screen has to hand: each is asked only when it is needed.
@@ -325,14 +345,15 @@ impl Kept {
         if self.seen.as_ref() == Some(&seen) {
             return again;
         }
-        // Held by a phone: the empty screens are black. The waiting screen is taken off once,
-        // and comes back by the same road as ever when the hold ends.
-        if seen.held {
+        // Held by a phone or the main computer: the empty screens are black. The waiting screen
+        // is taken off once, and comes back by the same road as ever when the hold ends.
+        if let Some(holder) = seen.held {
             if self.sent.is_some() {
                 if !(look.send)(None) {
                     return again;
                 }
-                crate::applog::event("room", "The waiting screen is off: a phone holds the room.");
+                crate::applog::event("room", holder.taken_off());
+                self.taken_off_for = Some(holder);
                 self.sent = None;
             }
             self.seen = Some(seen);
@@ -389,16 +410,24 @@ impl crate::App {
                 // box that runs its screens only draws its own, so its TV always has one to
                 // scan (after a start, and when a hold ends).
                 // A box that follows a main desk is held by it the same way: no code over the
-                // main's words, even after the main has gone (`room::follow`).
-                let held = output.following() || remote.room_hold(Instant::now()).is_some();
-                if held {
+                // main's words, even after the main has gone (`room::follow`). So is one whose
+                // main is connected while an admin's command has the box's own show on the
+                // screens: no new phone joins while the main is in control, as the leaving card
+                // says ("use the room's code once it is back on the screen"). A poisoned lock
+                // counts as connected (`Remote::main_connected`).
+                let held = if output.following() || remote.main_connected() {
+                    Some(Holder::Main)
+                } else {
+                    remote.room_hold(Instant::now()).map(|_| Holder::Phone)
+                };
+                if held.is_some() {
                     remote.close_room();
                 } else if remote.room_door(lan) == RoomDoor::Closed {
                     let _ = remote.open_room();
                 }
                 Seen {
                     // What the door is doesn't matter while the room is held.
-                    door: if held { RoomDoor::Closed } else { remote.room_door(lan) },
+                    door: if held.is_some() { RoomDoor::Closed } else { remote.room_door(lan) },
                     held,
                     phone: remote.room_phone().is_some(),
                     // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
@@ -475,7 +504,7 @@ mod tests {
     const ADDRESS: &str = "https://192.168.100.200:14316/join/K7M2-Q9XW";
 
     fn seen(door: RoomDoor) -> Seen {
-        Seen { door, held: false, phone: false, attach: None, name: "Hall".to_owned(), language: Language::English }
+        Seen { door, held: None, phone: false, attach: None, name: "Hall".to_owned(), language: Language::English }
     }
 
     /// One look, counting what it asked for: the address on the network, what there is to
@@ -545,7 +574,7 @@ mod tests {
         let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let ready = seen(open(ADDRESS));
-        let held = Seen { held: true, ..seen(RoomDoor::Closed) };
+        let held = Seen { held: Some(Holder::Phone), ..seen(RoomDoor::Closed) };
         counted.look(&mut kept, true, at(0), 0, &ready);
         assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (1, 0));
         for second in 1..5 {
@@ -558,6 +587,22 @@ mod tests {
         let (mut kept, counted) = (Kept::default(), Counted::default());
         counted.look(&mut kept, true, at(0), 0, &held);
         assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (0, 0));
+    }
+
+    /// A box that follows the main computer, or whose main is connected, is held by it the same
+    /// way, and the log says the main holds the room, not a phone (the line said "a phone" for
+    /// both, 16 Dec).
+    #[test]
+    fn the_main_computer_holds_the_room_in_the_logs_words() {
+        let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        counted.look(&mut kept, true, at(0), 0, &seen(open(ADDRESS)));
+        let by_main = Seen { held: Some(Holder::Main), ..seen(RoomDoor::Closed) };
+        counted.look(&mut kept, true, at(1), 0, &by_main);
+        assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (1, 1), "taken off, once");
+        assert_eq!(kept.taken_off_for, Some(Holder::Main));
+        assert_eq!(Holder::Main.taken_off(), "The waiting screen is off: the main computer holds the room.");
+        assert_eq!(Holder::Phone.taken_off(), "The waiting screen is off: a phone holds the room.");
     }
 
     /// A look costs next to nothing while nothing changed: at most one a second, the address

@@ -438,7 +438,8 @@ mod tests {
         state.props.push(prop.clone());
         // The pages the screens have, as the window asks for them (`App::sync_web_pages`), and
         // what that says is on screen, as `App::on_screen` reads them.
-        let wanted = |state: &crate::home::HomeState| crate::web_pages_wanted(&show, None, 0, Some(state), None).0;
+        let wanted =
+            |state: &crate::home::HomeState| crate::web_pages_wanted(false, &show, None, 0, Some(state), None).0;
         let up = |wanted: &[crate::WantedWeb], state: &crate::home::HomeState| {
             web_pages(wanted.iter().map(|(key, .., live)| (key.as_str(), *live)), Some(state))
         };

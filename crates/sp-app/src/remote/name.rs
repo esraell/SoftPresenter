@@ -473,6 +473,15 @@ mod tests {
         // The request names the host, and is a PEM request.
         let csr = request(&folder, NAME).unwrap();
         assert!(csr.starts_with("-----BEGIN CERTIFICATE REQUEST-----\n"));
+        // It reads back as a request, carrying the name in a subjectAltName (2.5.29.17), which
+        // a CA issues for, and this computer's public key.
+        let der = rustls::pki_types::CertificateSigningRequestDer::from_pem_slice(csr.as_bytes()).expect("a request");
+        let der = der.as_ref();
+        assert!(der.windows(5).any(|w| w == [0x06, 0x03, 0x55, 0x1d, 0x11]), "a subjectAltName");
+        assert!(der.windows(NAME.len()).any(|w| w == NAME.as_bytes()));
+        use rcgen::PublicKeyData;
+        let spki = key.subject_public_key_info();
+        assert!(der.windows(spki.len()).any(|w| w == spki.as_slice()), "this computer's key");
         assert!(request(&folder, "*.r.example.com").is_err());
         assert!(request(&folder, "box.local").is_err());
         // A good chain: installed, its dates read to the day.
