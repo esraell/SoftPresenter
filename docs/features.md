@@ -889,12 +889,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   finished while the next item waits (Enter starts it), and Next at its last slide starts the
   item opened (Previous at its first slide stays). Next always moves what the audience sees;
   opening an item only lines it up. A picture, video or media playlist opened that is on
-  screen already isn't started again: with words on screen, hidden or not, Next and Previous go on with them, and
+  screen already isn't started again: with words on screen, Next and Previous go on with them, and
   with no slide on, to the song or passage after it or before it (with Continuous off they stay).
+  After Hide the Words over a picture, Next shows the song's next slide with its words.
   Words of the playlist cleared while it is up, for an instrumental, are gone on with first, until
   their last slide (Previous: their first); then it is on from the later of the two in the playlist
   (Previous: the earlier). So it is once the video has ended or Clear Media took it off: it isn't
-  started again. Clear All forgets them.
+  started again, also when its row has been opened again, which only lines it up; Enter or a click
+  on its tile starts it. Clear All forgets them.
   It stays on behind the words. (For one on the Announcements layer they still start it, which
   changes nothing.)
   ↑ and ↓ open the item above or below (passing over headers), and say so at either end;

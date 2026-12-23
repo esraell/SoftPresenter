@@ -5505,6 +5505,69 @@ fn next_goes_on_with_words_hidden_over_an_opened_picture() {
     }
 }
 
+/// A song's words cleared over a video that has ended, and the video's row clicked again, with another
+/// row clicked before or not: opening only lines up, so Next goes on in the song. What asks for the
+/// video itself starts it: Enter (`go --aim ITEM` starts an item as Enter does), and a click on its
+/// tile, which `media show` stands for; Next is then on from the video.
+#[test]
+fn an_ended_videos_row_opened_again_leaves_next_in_the_song_and_enter_or_its_tile_starts_it() {
+    let name = "an_ended_videos_row_opened_again_leaves_next_in_the_song_and_enter_or_its_tile_starts_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 3) else { return };
+    let click = run.file("Open this item");
+    let copy = run.start(&[("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Walk-in.mkv"]);
+    copy.ok(&["song", "new", "Closing", "--words", "One\n\nTwo"]);
+    copy.ok(&["playlist", "add", "Closing"]);
+    copy.ok(&["continuous", "on"]);
+    let click_row = |item: usize| {
+        std::fs::write(&click, (item - 1).to_string()).expect("the click");
+        copy.wait_for("the row to be opened", SOON, |status| status["playlist"]["item"] == item && !click.exists());
+    };
+    // Morning Field's first slide on, the video behind it, the words cleared, the video at its end,
+    // and its row clicked again.
+    let ended_and_opened = |another_first: bool| {
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", "1", "1"]);
+        copy.ok(&["playlist", "go", "9", "1"]);
+        copy.ok(&["video", "pause"]);
+        copy.ok(&["video", "end", "clear"]);
+        copy.ok(&["clear", "slide"]);
+        copy.ok(&["video", "play"]);
+        copy.wait_for("the video off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+        if another_first {
+            click_row(5);
+        }
+        click_row(9);
+        assert_eq!(copy.live(), None, "opening puts nothing on");
+        assert!(copy.status()["media"].is_null(), "nor the video");
+    };
+    for another_first in [false, true] {
+        for by in PicturesAmongSongs::WAYS {
+            let what = format!("another row clicked before: {another_first}, {by}");
+            ended_and_opened(another_first);
+            let line = service.line();
+            assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{what}: {line:?}");
+            service.press(by, "next", "9");
+            assert_eq!(copy.live(), Some(("Morning Field".to_owned(), 2)), "{what}: on in the song");
+            assert!(copy.status()["media"].is_null(), "{what}: the video isn't started again");
+        }
+        for start in [&["go", "--aim", "9"][..], &["media", "show", "Walk-in.mkv"]] {
+            let what = format!("another row clicked before: {another_first}, {start:?}");
+            ended_and_opened(another_first);
+            copy.ok(start);
+            copy.ok(&["video", "pause"]);
+            assert_eq!(copy.status()["media"], "Walk-in.mkv", "{what}: the video is started");
+            assert_eq!(copy.live(), None, "{what}: by itself");
+            service.press("sp", "next", "9");
+            assert_eq!(copy.live(), Some(("Closing".to_owned(), 1)), "{what}: Next is on from the video");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Words cleared over an opened picture, video or media playlist that then comes off by itself
 /// (Clear Media, or a video at its end): Next and Previous go on in their song, as while it was up,
 /// and it isn't started again; from the last slide it is on from the later of the two. The line, and
