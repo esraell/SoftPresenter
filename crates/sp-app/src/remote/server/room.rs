@@ -105,7 +105,7 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
             match main {
                 Some((device, name)) => follow(shared, socket, device, name, ip).await,
                 None => {
-                    close_with(&mut socket, close::NOT_MAIN, "This device isn't a main computer attached here.").await
+                    close_with(&mut socket, close::NOT_MAIN, "This device isn't a main computer attached here.").await;
                 }
             }
         });

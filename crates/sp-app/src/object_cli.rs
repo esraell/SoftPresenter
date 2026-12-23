@@ -199,7 +199,7 @@ impl App {
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
             for id in ids {
-                running.thumbs.forget(id, &mut running.egui_renderer);
+                running.thumbs.forget(id);
             }
             if let Some(open) = running.home_state.editing.take_if(|open| open.at.presentation == at) {
                 running.home_state.editing = EditDraft::of(&self.show, open.at).map(|draft| draft.going_on(&open));

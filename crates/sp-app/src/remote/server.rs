@@ -620,17 +620,22 @@ impl Shared {
 
     /// Closes one page's connection (its device stays remembered).
     pub fn disconnect(&self, id: u64) {
+        // A page whose network was silent has connected again before its old connection is given up,
+        // and is listed twice meanwhile: both go, whichever was pressed.
+        let mut ids = vec![id];
         if let Ok(pages) = self.pages.lock()
             && let Some((device, called)) = called(&pages, id)
             && let Ok(mut gone) = self.disconnected.lock()
         {
+            let same = |c: &&Connected| c.page.device == device && c.called.as_ref() == Some(&called);
+            ids.extend(pages.iter().filter(same).map(|c| c.page.id));
             gone.retain(|(d, c, _)| (d, c) != (&device, &called));
             gone.push_back((device, called, Instant::now()));
             if gone.len() > MOST_DISCONNECTED {
                 gone.pop_front();
             }
         }
-        self.kick_where(|page| page.id == id, close::DISCONNECTED);
+        self.kick_where(|page| ids.contains(&page.id), close::DISCONNECTED);
     }
 
     /// Notes what a page calls itself. Whether it was disconnected at the computer and may not know:

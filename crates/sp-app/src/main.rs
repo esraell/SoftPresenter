@@ -8132,7 +8132,7 @@ impl App {
                     && at(&self.show) == before
                     && matches!(command, Command::Next | Command::Previous)
                 {
-                    let end = running::End::Slide { last: forward };
+                    let end = running::End::Slide { last: command == Command::Next };
                     return Ok(Some(running::Said { words: end.words(), at_end: true }));
                 }
             }
