@@ -484,7 +484,10 @@ The app puts both on its own clock, one that never jumps, so setting the compute
 changes nothing, and measures how long after its time a picture is handed to the screens. **The
 sound is moved to the picture, never the picture to the sound**: a picture held back would show
 whoever holds the phone a lag. It is moved by playing up to 0.3% faster or slower, as an NDI
-source's is on a Room box; more than 60 ms off, a piece is left out or a silence put in, faded.
+source's is on a Room box; more than 60 ms off, the sound that waits is thrown away as far as
+needed, or a silence put in, with its edges faded. Where pictures are shown is the middle one of
+the last 31, so one picture held up moves nothing. Beyond two and a half seconds the sound is not
+held any longer. On a Room box the display itself says when a picture reached it.
 Where the picture is shown sooner than the sound card can play, the sound stays that much behind.
 
 **Volume.** The volume keys on the phone change nothing here: the operator's volume and mute are
@@ -506,7 +509,9 @@ The app starts the helper when the feature is switched on and stops it when it i
 off or the app quits. Between them: the helper's standard output carries pictures and sound (a small
 header with a size, then the bytes); its standard error carries one JSON line per event
 (a device asks, connected, size changed, stopped, a problem in plain words); its standard
-input takes commands (allow, refuse, stop, the name to show). A helper that dies is started
+input takes commands (allow, refuse, stop, the name to show). A picture longer than 64 KB goes
+in parts, and sound that waits goes between two of them, so it never waits for a whole picture
+(`sp-mirror`'s `decode.rs`, `Kind::Part`). A helper that dies is started
 again; its sessions are lost and the phones reconnect by hand.
 
 ### Threads, and the screens' thread
