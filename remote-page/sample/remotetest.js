@@ -561,12 +561,17 @@
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });
+  await run('The slide face', async () => {
+    const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
+  const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));
+    const got = await facesLoaded(); ok('its four files load from beside the page, under the app’s policy', got.every(Boolean));
+  });
   await run('A press on a network that went silent', async () => {
     // A phone's Wi-Fi can go silent with nobody told: what is pressed then comes to the computer when it is back, up to a minute later.
     // The app refuses what says it was pressed too long ago. Here: each press says so, on the app's clock, and the page notices the silence.
     if (REMOTE.status !== 'on') { REMOTE.hold = false; remoteConnect(); } await until(() => REMOTE.status === 'on' && !REMOTE.waiting.size); await stepped();
     const sock = REMOTE.socket, real = sock.send.bind(sock), got = []; let silent = true;
-    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command') return real(text); got.push(m); if (!silent) remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }); };
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !['next', 'clear', 'audience', 'songs'].includes(m.args[0])) return real(text); got.push(m); if (!silent) remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }); };
     const answer = m => remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }), press = async () => { const i = got.length; REMOTE.lastStep = 0; step(1); await wait(5); return got[i]; };
     const beat = now => remoteTake({ type: 'beat', now }), near = (a, b) => Math.abs(a - b) < 400, HOUR = 3600000, now0 = Date.now();
     REMOTE.clock = null; silent = false;
@@ -578,9 +583,9 @@
     ok('and one set forward, from the refusal of the press before: the next one is right', near((await press()).sent, Date.now() + HOUR));
     { remoteSend(['songs'], true); await wait(5); ok('what only reads says no time', !('sent' in got[got.length - 1])); }
 
-    silent = true; const first = await press(); await wait(1500); const t2 = Date.now(), none = await press();
+    silent = true; const first = await press(); await wait(500); const t2 = Date.now(), none = await press();
     ok('a Next pressed before the answer waits here', !!first && !none && REMOTE.stepAgain === 1 && q('#rmAway').hidden);
-    answer(first); await wait(20); const second = got[got.length - 1];
+    await wait(1000); answer(first); await wait(20); const second = got[got.length - 1];
     ok('once sent, it says when it was pressed, not when it was sent', second !== first && near(second.sent, t2 + HOUR));
     answer(second); await wait(20);
 
@@ -591,7 +596,7 @@
     await wait(1200); const band = q('#rmAway');
     ok('after four the page says that it waits for the app, and goes grey', !band.hidden && /Waiting for SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && REMOTE.status === 'on');
     const n1 = got.length, r1 = refusals; await press(); clear('all'); A.out(['audience']); await wait(20);
-    ok('and takes no more presses: Next, Clear and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 3);
+    ok('and takes no more presses: Next, Clear and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 3 && REMOTE.waiting.size === 1);
     beat(Date.now()); await wait(5); ok('a beat doesn’t end it: the app is there, but the press may still be waiting in it', !band.hidden);
     answer(lost); await wait(20); ok('its answer does, and the press kept before is not sent after it', band.hidden && !document.body.classList.contains('rm-away') && got.length === n1);
     silent = false; ok('and Next goes again', !!await press()); silent = true;
@@ -605,11 +610,6 @@
     { const s = REMOTE.socket; let shut = 0; Object.defineProperty(s, 'readyState', { get: () => 0 }); s.close = () => { shut++; }; REMOTE.status = 'lost'; REMOTE.since = Date.now() - 11000; remoteWatch();
       ok('a connection that doesn’t open for ten seconds is asked for again', shut === 1 && await until(() => REMOTE.status === 'on' && REMOTE.socket !== s)); }
     await until(() => !REMOTE.waiting.size);
-  });
-  await run('The slide face', async () => {
-    const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
-  const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));
-    const got = await facesLoaded(); ok('its four files load from beside the page, under the app’s policy', got.every(Boolean));
   });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
   pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read

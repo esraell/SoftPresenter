@@ -868,7 +868,11 @@ fn a_command_pressed_too_long_ago_never_reaches_the_app() {
             page.send(tungstenite::Message::text(command(id, &[word], (at - 10_000).into()))).await.expect("sent");
             let reply = next_json(&mut page).await;
             assert_eq!((&reply["type"], &reply["id"]), (&"reply".into(), &id.into()));
-            assert_eq!((&reply["reply"]["ok"], &reply["reply"]["data"]["late"]), (&false.into(), &true.into()), "{reply}");
+            assert_eq!(
+                (&reply["reply"]["ok"], &reply["reply"]["data"]["late"]),
+                (&false.into(), &true.into()),
+                "{reply}"
+            );
             assert_eq!(reply["reply"]["text"], "That came too late, so nothing changed.");
             assert!((at..=now_ms()).contains(&reply["now"].as_u64().expect("the clock now")), "{reply}");
         }
@@ -893,7 +897,10 @@ fn a_command_pressed_too_long_ago_never_reaches_the_app() {
         // A time that is right lets nothing by that is refused without it.
         page.send(tungstenite::Message::text(command(12, &["remote", "off"], now_ms().into()))).await.expect("sent");
         let closed = next_json(&mut page).await;
-        assert_eq!((&closed["reply"]["ok"], &closed["reply"]["data"]["late"]), (&false.into(), &serde_json::Value::Null));
+        assert_eq!(
+            (&closed["reply"]["ok"], &closed["reply"]["data"]["late"]),
+            (&false.into(), &serde_json::Value::Null)
+        );
         // One too old that is refused anyway is told why it is, not that it came late.
         page.send(tungstenite::Message::text(command(13, &["remote", "off"], 1.into()))).await.expect("sent");
         assert_eq!(next_json(&mut page).await["reply"]["text"], closed["reply"]["text"]);

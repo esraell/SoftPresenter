@@ -2274,9 +2274,10 @@ async fn take_message(
             // is no reason to refuse a press that came in time.
             let now = now_ms();
             if let Some(late) = too_late(&message, now) {
-                shared.backend.log(&format!("a command came {} ms after it was pressed: not carried out", late.as_millis()));
-                let words =
-                    shared.said(|| t("remote.refused.too_late", "That came too late, so nothing changed."));
+                shared
+                    .backend
+                    .log(&format!("a command came {} ms after it was pressed: not carried out", late.as_millis()));
+                let words = shared.said(|| t("remote.refused.too_late", "That came too late, so nothing changed."));
                 return Some(late_message(&id, words, now));
             }
             let expect = match message.get("expect") {
