@@ -125,7 +125,10 @@ type Verse = Option<(String, String)>;
 /// A Bible read for the picture on a thread of its own: once the thread is done, the verse it
 /// found and the Bible it read, for the shelf to keep. Shared, so the setup's copies all see it.
 #[derive(Clone, Default)]
-pub(super) struct Reading(pub(super) Arc<OnceLock<(Verse, Option<(ReadFrom, Arc<sp_bible::Bible>)>)>>);
+pub(super) struct Reading(pub(super) Arc<OnceLock<(Verse, Option<ReadBible>)>>);
+
+/// A Bible read, and which putting on the shelf it was read from.
+type ReadBible = (ReadFrom, Arc<sp_bible::Bible>);
 
 impl std::fmt::Debug for Reading {
     // A Bible is a few megabytes of words: only whether it has come.
