@@ -13,9 +13,11 @@
 //! - its text in the copy still has its checksum. The copy is refused whole when its own list is
 //!   damaged, it is cut short, or it is from another version or for another folder.
 //!
-//! What it can't notice: a disk that says nothing of a change. FAT and exFAT keep no change time:
-//! on Windows such files are always opened. (A Mac or Linux gives the written time for it there;
-//! they keep no copy unless a testing switch asks for one, [`kept`].)
+//! There is no copy where the listing can't be gone by: on a network folder, or a disk that keeps
+//! no change times (FAT, exFAT). What it can't notice: on Windows the listing doesn't tell of a
+//! file another program has written and still holds open, neither closed nor flushed. That song is
+//! as it was copied until it is opened, when the app looks at the file's own time and size
+//! (`outside`), or until the next start after the other program let go of it.
 //!
 //! The copy is written a few seconds after the start, on a thread of its own, from the texts just
 //! read, and only when something differs. A file joins it only if its look is the same before its
@@ -151,8 +153,9 @@ pub fn place() -> Option<PathBuf> {
     place_on(cfg!(windows), |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// Whether a copy is kept: on Windows, where opening a file is slow. On a Mac 10,000 songs opened
-/// one by one took 0.1 s, and the copy saved nothing.
+/// Whether a copy is kept: only on Windows, where opening a file the system hasn't looked into
+/// before took 3 ms (22 Dec 2026, its virus protection on): 28 s for 10,000 songs, 0.2 s with the
+/// copy. On a Mac they took 0.1 s, and the copy saved nothing.
 fn kept(switch: Option<&str>, windows: bool) -> bool {
     match switch {
         Some("off") => false,

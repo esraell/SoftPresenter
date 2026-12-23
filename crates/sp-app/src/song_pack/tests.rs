@@ -248,6 +248,26 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     assert!(!library.place().exists());
 }
 
+/// The one change Windows' listing doesn't tell of. The song is as it was until it is opened: the
+/// app then finds its file changed.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_still_holds_open_is_found_changed_when_the_song_is_opened() {
+    let library = Library::new("held-open");
+    let mut held = File::options().write(true).open(library.file(13)).unwrap();
+    held.write_all(to_json(&song(13, "in the evening")).as_bytes()).unwrap();
+    let start = load(&library.songs(), Some(&library.place()));
+    let read = start.songs.iter().find(|song| song.path == library.file(13)).unwrap();
+    let mut stamps = crate::outside::Stamps::default();
+    stamps.note_as(&read.path, read.stamp);
+    if to_json(&read.song).contains("in the morning") {
+        println!("the listing doesn't tell of it");
+        assert_eq!(stamps.check(&read.path), crate::outside::Now::Changed);
+    }
+    drop(held);
+    assert_eq!(library.start(), SONGS - 1, "told once it is closed");
+}
+
 #[test]
 fn a_file_with_two_names_or_behind_a_link_is_always_opened() {
     let library = Library::new("links");

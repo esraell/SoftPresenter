@@ -467,7 +467,8 @@ On Windows, with 256 song files or more, `songs-at-start.cache` holds a copy of 
 so a start opens one file instead of thousands (`song_pack.rs`). It is in
 `%LOCALAPPDATA%\SoftPresenter`, or in the data folder with `SOFTPRESENTER_DATA`. It is only a copy, and can be deleted at any time: the song files are the
 library, and a file that isn't as it was when it was copied is read itself. A song deleted leaves
-it the next time it is written, about five seconds after the next start has read the songs.
+it the next time it is written, about five seconds after the next start has read the songs. There is none for a
+library on a network folder or on an exFAT or FAT disk.
 
 Private copies of large font files are made in `~/Library/Caches/SoftPresenter/font copies`
 (on Linux, `SoftPresenter/font copies` in the caches folder; with `SOFTPRESENTER_DATA`, `font

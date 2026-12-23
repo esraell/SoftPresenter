@@ -8,12 +8,14 @@ use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
+use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_STANDARD_INFO,
     FileBasicInfo, FileIdBothDirectoryInfo, FileStandardInfo, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW,
 };
 
 use crate::listing::{FileLook, FolderFile, entries_of, parts as dir_info};
@@ -33,10 +35,49 @@ const _: () = {
 #[repr(C, align(8))]
 struct Answer([u8; 64 * 1024]);
 
-/// Every file and folder in the folder at `path`, or why not all of them could be listed.
+/// The name of the file system an open file or folder is on: `NTFS`, `exFAT`…
+fn file_system_of(file: &File) -> io::Result<String> {
+    let mut name = [0u16; 32];
+    // SAFETY: `file` is an open handle for the whole call. The one answer asked for, the file
+    // system's name, is written with its ending NUL into `name`, of the length given and borrowed
+    // by nothing else; the others may be null.
+    let asked = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default()))
+}
+
+/// Whether a listing of the folder `path` (its whole path, links followed) can be gone by: it is
+/// on a disk of this computer whose file system keeps the time of every change. Over a network the
+/// listing may be one kept from a moment ago, and FAT and exFAT keep no such time.
+fn can_be_gone_by(path: &Path, file_system: &str) -> bool {
+    let over_a_network = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    );
+    !over_a_network && matches!(file_system, "NTFS" | "ReFS")
+}
+
+/// Every file and folder in the folder at `path`, or why not all of them could be listed, or not
+/// so that the listing can be gone by.
 pub fn list_folder(path: &Path) -> io::Result<Vec<FolderFile>> {
     let folder =
         File::options().access_mode(FILE_LIST_DIRECTORY).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    if !can_be_gone_by(&std::fs::canonicalize(path)?, &file_system_of(&folder)?) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
     let mut answer = Box::new(Answer([0; 64 * 1024]));
     let mut files = Vec::new();
     loop {
@@ -149,7 +190,20 @@ mod tests {
         assert_eq!((after.size, after.modified), (before.size, before.modified));
         assert_ne!(after.changed, before.changed);
         assert!(list_folder(&folder.join("gone")).is_err());
+        assert_eq!(file_system_of(&File::open(folder.join(name)).unwrap()).unwrap(), "NTFS");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_a_listing_of_a_disk_here_that_keeps_change_times_is_gone_by() {
+        let here = Path::new(r"\\?\C:\Users\a\Songs");
+        assert!(can_be_gone_by(here, "NTFS") && can_be_gone_by(here, "ReFS"));
+        for other in ["exFAT", "FAT32", "FAT", "", "ntfs-3g"] {
+            assert!(!can_be_gone_by(here, other), "{other}");
+        }
+        for share in [r"\\?\UNC\server\share\Songs", r"\\server\share\Songs"] {
+            assert!(!can_be_gone_by(Path::new(share), "NTFS"), "{share}");
+        }
     }
 
     /// Says when the folder's listing tells of a change made in the ways it may lag behind: through

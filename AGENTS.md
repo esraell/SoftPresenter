@@ -298,7 +298,8 @@ process, and nextest gives each test a process of its own). One test alone:
   reading, writing and removing the user's entries in Credential Manager, where keys are kept,
   and, in its `folder` part, listing a folder with the time each file last changed in any way and
   asking the same of an open file, for the packed copy of the songs
-  (`GetFileInformationByHandleEx`),
+  (`GetFileInformationByHandleEx`, and `GetVolumeInformationByHandleW` for whether its disk keeps
+  such times),
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
   `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
