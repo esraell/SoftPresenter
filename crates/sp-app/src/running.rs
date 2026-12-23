@@ -10,7 +10,7 @@
 //! item only lines it up (the owner, 2026-11-25). An open item that can't be shown now (a missing
 //! picture) is gone past while words are on screen, and refused otherwise ([`step_past`]).
 //! An open picture, video or media playlist that is on screen already isn't started again: with
-//! words on, Next and Previous go on with them, as with words cleared over it, and with no words
+//! words on, hidden or not, Next and Previous go on with them, as with words cleared over it, and with no words
 //! on since, from the item to the song or passage after or before it ([`step_from_up`]).
 //! At the end of a song Next goes on into the next song or Bible passage when Continuous is on,
 //! passing over headers, placeholders, pictures and videos; Previous goes back the same way,
@@ -232,17 +232,17 @@ pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
 
 /// What Next (`forward`) or Previous does with an open picture, video or media playlist that is on
 /// screen already: Next moves what the audience sees, and starting it again would move nothing. With
-/// a slide on and its words showing (`words_on`) they go on with it, as if the item weren't open.
+/// a slide on, its words hidden or not, they go on with it, as if the item weren't open (and the step
+/// brings hidden words back, as ever).
 /// With no slide on, the item is where the show is: with Continuous on they go into the song or
 /// passage after or before it. Words of the playlist cleared over it (for an instrumental) are gone
 /// on with first, as long as they have a slide in that direction; after that Next goes on from
 /// whichever of the two is later in the playlist, and Previous from the earlier, so neither turns
-/// back. With the words hidden it is started again, which changes nothing: whether the hidden words
-/// or the item then lead isn't decided.
-pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do {
+/// back.
+pub fn step_from_up(situation: &Situation, forward: bool) -> Do {
     let decided = step(situation, forward);
     let Do::Start { item, .. } = decided else { return decided };
-    if Some(item) != situation.open || (situation.showing && !words_on) {
+    if Some(item) != situation.open {
         return decided;
     }
     if situation.showing {
@@ -631,7 +631,7 @@ mod tests {
         playlist.1[4] = "Garden".to_owned();
         let step = |open, here, (at_end, at_start), continuous, showing, forward| {
             let s = Situation { continuous, showing, ..situation(&playlist, here, Some(open), at_end, at_start) };
-            step_from_up(&s, showing, forward)
+            step_from_up(&s, forward)
         };
         let (next, previous) = (Do::Show(Command::Next), Do::Show(Command::Previous));
         let (first, last) = (|item| Do::Start { item, last: false }, |item| Do::Start { item, last: true });
@@ -673,7 +673,7 @@ mod tests {
             showing: false,
             ..situation(&playlist, Here::Nothing, Some(4), false, false)
         };
-        assert!(matches!(step_from_up(&picked, false, true), Do::Say(_)));
+        assert!(matches!(step_from_up(&picked, true), Do::Say(_)));
     }
 
     /// Words cleared over the open picture (at 4, between Beta at 3 and Delta at 5) are gone on with.
@@ -685,7 +685,7 @@ mod tests {
         playlist.0[4] = Stop::Media(Some(1));
         let step = |here, (at_end, at_start), continuous, forward| {
             let s = situation(&playlist, here, Some(4), at_end, at_start);
-            step_from_up(&Situation { continuous, showing: false, words_cleared: true, ..s }, false, forward)
+            step_from_up(&Situation { continuous, showing: false, words_cleared: true, ..s }, forward)
         };
         let (mid, end, start) = ((false, false), (true, false), (false, true));
         for continuous in [true, false] {
@@ -714,13 +714,28 @@ mod tests {
         }
     }
 
-    /// The words hidden with the open picture on screen: not decided, so nothing changes, as before.
+    /// The words hidden over an open item that is on screen: Next and Previous go on in their song, as
+    /// with them showing, and bring words back. The item isn't started again; one that isn't on screen
+    /// yet is.
     #[test]
-    fn with_the_words_hidden_an_open_picture_on_screen_is_still_what_next_starts() {
-        let playlist = service();
-        for forward in [true, false] {
-            let hidden = situation(&playlist, Here::Item(2), Some(0), false, false);
-            assert_eq!(step_from_up(&hidden, false, forward), Do::Start { item: 0, last: false });
+    fn words_hidden_over_an_open_picture_are_gone_on_with() {
+        let mut playlist = service();
+        playlist.0[4] = Stop::Media(Some(1));
+        let song = |title: &str| std::sync::Arc::new(sp_model::parse_song_text(title, "One\n\nTwo\n\nThree\n"));
+        let mut show = Show::new(vec![song("Alpha"), song("Beta")]);
+        let at = |presentation, slide| SlideRef { presentation, slide };
+        for open in [0, 4, 8] {
+            for (forward, then) in [(true, 2), (false, 0)] {
+                show.apply(Command::GoTo(at(0, 1)));
+                show.apply(Command::HideWords);
+                let s = situation(&playlist, Here::Item(2), Some(open), false, false);
+                assert_eq!(step(&s, forward), Do::Start { item: open, last: false }, "not on screen yet");
+                let Do::Show(command) = step_from_up(&s, forward) else { panic!("the show's own step") };
+                show.apply(command);
+                assert_eq!((show.live(), show.words_hidden()), (Some(at(0, then)), false), "{open} open");
+            }
+            let s = situation(&playlist, Here::Item(2), Some(open), true, false);
+            assert_eq!(step_from_up(&s, true), Do::Start { item: 3, last: false }, "from the song's end");
         }
     }
 

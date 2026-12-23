@@ -7762,7 +7762,7 @@ impl App {
             let decided = if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
             } else if open.is_some_and(|item| self.item_is_up(item, &stops)) {
-                running::step_from_up(&situation, running::words_on(&self.show), forward)
+                running::step_from_up(&situation, forward)
             } else {
                 running::step(&situation, forward)
             };
