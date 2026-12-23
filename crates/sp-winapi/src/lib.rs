@@ -435,7 +435,28 @@ pub fn sign_in() -> Option<String> {
     }
 }
 
-/// A small window with a few words in it while the program's own isn't up yet (see [`Sign::new`]).
+/// What the small window that says the program is starting shows ([`Sign`]), made for the display's
+/// scale: every size is in the display's own pixels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignFace {
+    /// The line of words, which is the window's name too.
+    pub words: String,
+    /// The picture's size, and the window's.
+    pub width: u32,
+    pub height: u32,
+    /// The picture: its rows from the top, each pixel blue, green, red and a byte not looked at.
+    pub pixels: Vec<u8>,
+    /// Where the words stand, in the middle: left, top, right, bottom.
+    pub words_at: [i32; 4],
+    /// The height of their letters (a font's own size), and their colour (red, green, blue).
+    pub letters: i32,
+    pub words_colour: [u8; 3],
+    /// The line around the window where Windows draws none itself.
+    pub edge: [u8; 3],
+}
+
+/// A small window with a picture and a line of words while the program's own isn't up yet (see
+/// [`Sign::new`]).
 #[cfg(windows)]
 pub use windows::Sign;
 

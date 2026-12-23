@@ -112,6 +112,7 @@ mod songbooks;
 mod stage;
 mod stage_editor;
 mod stall;
+mod starting;
 mod studio;
 mod surface_setup;
 mod sweep;
@@ -17180,9 +17181,14 @@ impl ApplicationHandler<AppEvent> for App {
         // window system is up, which a message window needs.
         if self.unfinished_starts > 0 {
             unfinished_start::say(self.unfinished_starts, self.software_first, self.quiet());
+            // Every other start has had it up since its log opened (`main`).
+            starting::up(self.quiet());
         }
+        // The language a start that fails says why in: what goes on starting learns it again.
         #[cfg(windows)]
-        let sign = one_copy::starting_sign(self.quiet());
+        if !self.quiet() {
+            one_copy::learn_language();
+        }
         // The step is let go before the work (locals drop last first), so it is counted in it.
         let _stall = stall::busy();
         let _starting = stall::inside(stall::Doing::Starting);
@@ -17438,10 +17444,7 @@ impl ApplicationHandler<AppEvent> for App {
                 start_steps::mark("start finished");
                 self.show_home_window(el);
                 applog::last_run::opened();
-                #[cfg(windows)]
-                if sign.is_some_and(sp_winapi::Sign::end) {
-                    applog::event("start", "the start was slow: a small window said so until this one was up");
-                }
+                starting::window_is_up();
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -17455,8 +17458,6 @@ impl ApplicationHandler<AppEvent> for App {
                 // report would say which computers can't run it. Graphics that can't draw say so
                 // in their own words; anything else (a display asked for that isn't there, a
                 // home window that couldn't be made) in what went wrong.
-                #[cfg(windows)]
-                drop(sign);
                 let failure =
                     self.no_graphics.take().unwrap_or_else(|| no_graphics::Failure::Other(i18n::english_of(&message)));
                 no_graphics::start_failed(&failure, self.quiet());
@@ -18927,6 +18928,13 @@ fn main() -> ExitCode {
     });
     let (unfinished_starts, software_first) =
         last_run.as_ref().map_or((0, false), |last_run| (last_run.unfinished, last_run.software));
+    // On Windows a small window says that SoftPresenter is starting, from here, before the songs
+    // are read (5 s with 9,900 of them), until its own window is up. What comes before
+    // takes some 10 ms, and this copy now has the folder. Not yet when the last start never finished: that is
+    // said first (`resumed`).
+    if !options.list_displays && unfinished_starts == 0 {
+        starting::up(options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some());
+    }
     start_steps::mark("log opened");
     if hold.is_some() {
         applog::event("start", &one_copy::held_words(&held_at.1, held_at.0.elapsed()));

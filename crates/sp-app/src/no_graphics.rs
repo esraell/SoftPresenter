@@ -186,6 +186,8 @@ const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// message window of the system's own, which is waited for. Then the report is given a few
 /// seconds to go. Nothing is on screen: no screen ever opened.
 pub fn start_failed(failure: &Failure, quiet: bool) {
+    // "SoftPresenter is starting…" is no longer true, and would stand beside the message.
+    crate::starting::down();
     let system = System::here();
     eprintln!("{}", crate::i18n::english_of(&failure.words(system)));
     crate::applog::event("start", &failure.log_line());
