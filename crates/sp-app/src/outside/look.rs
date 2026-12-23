@@ -479,10 +479,17 @@ mod tests {
         let dir = Folder::new("half");
         let alpha = dir.write("alpha", "one");
         let (mut look, mut at) = (dir.look(), Instant::now());
+        // All of it may pass within one tick of the computer's clock: every write has the same date,
+        // and only its length tells it from the others.
+        let date = stamp(&alpha).unwrap().0;
+        let write = |text: &str| {
+            std::fs::write(&alpha, text).unwrap();
+            std::fs::File::options().write(true).open(&alpha).unwrap().set_modified(date).unwrap();
+        };
         let whole = song_json("alpha", "one, and a great deal more");
         // Growing at every look: not read.
         for part in 1..4 {
-            std::fs::write(&alpha, &whole[..whole.len() * part / 4]).unwrap();
+            write(&whole[..whole.len() * part / 4]);
             look.look(at);
             at += SECOND / 2;
             assert!(look.settled(at, SETTLED).is_empty(), "still being written");
@@ -491,14 +498,14 @@ mod tests {
         // Left half written for longer: said to be unreadable, once.
         assert_eq!(kinds(&turn(&mut look, &mut at)), [("alpha".to_owned(), "unreadable")]);
         assert!(turn(&mut look, &mut at).is_empty());
-        std::fs::write(&alpha, &whole).unwrap();
+        write(&whole);
         let changes = turn(&mut look, &mut at);
         let What::Song(song) = &changes[0].what else { panic!("{changes:?}") };
         assert!(sp_model::to_song_text(song).contains("a great deal more"));
         // Written between the look and the read: it settles again.
-        std::fs::write(&alpha, song_json("alpha", "two")).unwrap();
+        write(&song_json("alpha", "two words"));
         look.look(at);
-        std::fs::write(&alpha, song_json("alpha", "two, then three")).unwrap();
+        write(&song_json("alpha", "two, then three"));
         at += SECOND;
         assert!(look.settled(at, SETTLED).is_empty());
         at += SECOND;
