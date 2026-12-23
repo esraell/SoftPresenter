@@ -3080,7 +3080,7 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
     }
 }
 
-/// A job's reply for a page or an assistant that didn't start it: whether it is done, and well or
+/// A job's reply for a page or an assistant whose kind of caller didn't start it: whether it is done, and well or
 /// not, without its words. Those may name files and folders of the computer (`songs find`, a song
 /// pack, a Bible's file), which are never read from outside.
 fn without_words(job: u64, reply: Reply) -> Reply {
