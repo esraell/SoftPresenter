@@ -9724,7 +9724,7 @@ function phRemoteDraw() {
 // PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
 // while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
 // ?phonelive=tabs is the six layer keys over the tabs, as before.
-const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announce'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
+const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announcements'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
 // On the remote page the parts the app does not send yet are not listed (they would open on words that send you to the computer).
 const PH_APP_LATER = ['Stage', 'VoxLive'];
 // A part with nothing in it says so on the phone, where its page would otherwise be blank.
@@ -9740,9 +9740,10 @@ function phLiveDraw() {
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
-  // and what opens is a list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; a tap
+  // clears it; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
+  // list of rows with an arrow
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span><span class="ph-act">Clear</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
