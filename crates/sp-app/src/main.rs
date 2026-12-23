@@ -17197,9 +17197,12 @@ impl ApplicationHandler<AppEvent> for App {
         // The last start never finished: said before this one tries. Nothing is open yet, and the
         // window system is up, which a message window needs.
         if self.unfinished_starts > 0 {
-            unfinished_start::say(self.unfinished_starts, self.software_first, self.quiet());
-            // Every other start has had it up since its log opened (`main`).
-            starting::up(self.quiet());
+            let left_open = unfinished_start::say(self.unfinished_starts, self.software_first, self.quiet());
+            // Every other start has had it up since its log opened (`main`). Not over a message
+            // still open: it would cover its keys, and the message says that it is starting.
+            if !left_open {
+                starting::up(self.quiet());
+            }
         }
         // The language a start that fails says why in: what goes on starting learns it again.
         #[cfg(windows)]

@@ -44,7 +44,8 @@ On Windows, a small dark window with SoftPresenter's mark and "SoftPresenter is 
 as soon as SoftPresenter is opened, and goes when its own window is up. It is drawn for the main
 display's scale (100 to 250 %), takes no keyboard focus and lets other windows go over it. If
 SoftPresenter can't start, only the message saying why shows. If the last start never finished, the
-message about it shows first, and the small window once it is answered, or 30 seconds have passed.
+message about it shows first, and the small window once it is answered; if it is left open, the
+start goes on after 30 seconds without the small window.
 
 No list, page or menu in the app shows a scroll bar: everything scrolls by the trackpad, the
 mouse wheel (with Shift for sideways) or the keys, and the whole width is the content's.
