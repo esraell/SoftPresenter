@@ -953,7 +953,9 @@ fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
 /// Whether a line FFmpeg wrote says its `av1` decoder can't decode a video. That decoder works only
 /// through the graphics chip's: where the chip can't take the video, or isn't asked, it never goes
 /// on by itself as other codecs' do, but says this of every picture and gives none
-/// (`libavcodec/av1dec.c`).
+/// (`libavcodec/av1dec.c`). FFmpeg takes it only when asked for the chip (`-hwaccel`), or where it
+/// has no other: the Mac app's has dav1d, which it takes when the chip isn't asked for; the Windows
+/// and Linux packages' have no other.
 fn av1_needs_a_chip(line: &str) -> bool {
     line.contains("doesn't support hardware accelerated AV1 decoding")
 }
@@ -1458,9 +1460,8 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     let (w, h) = fitted(&info, max_side, max_side);
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
-    // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
-    // needs it. One that can't be set up gets nothing, and this picture is asked for again
-    // without it.
+    // decoder where it doesn't). One that can't be set up gets nothing, and this picture is asked
+    // for again without it, which for AV1 needs an FFmpeg with dav1d (the Mac app's).
     let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
@@ -5425,6 +5426,8 @@ mod tests {
 
     /// A tenth of a second in 4:4:4, which no graphics chip's decoder takes.
     const AV1_444: &[u8] = include_bytes!("../testdata/av1-444.mkv");
+    /// A tenth of a second in 4:2:0.
+    const AV1_420: &[u8] = include_bytes!("../testdata/av1-420.mkv");
     /// A second and a half in 4:2:0, which a chip with AV1 takes, then the same again in 4:4:4.
     const AV1_CHANGES: &[u8] = include_bytes!("../testdata/av1-changes.mkv");
 
@@ -5466,6 +5469,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(pictures, 3, "{problem:?}, {asked}");
         assert!(HARDWARE.is_none() || asked.starts_with("decoding on the processor;"), "{asked}");
+    }
+
+    /// FFmpeg asked for the graphics chip as the app asks it takes its own `av1` decoder, the one
+    /// that has the chip's, though dav1d comes before it in FFmpeg; not asked for the chip, it takes
+    /// a decoder for the processor, where it has one (the Windows and Linux packages' have none).
+    #[test]
+    fn av1_goes_to_the_chips_decoder_where_the_chip_is_asked_for() {
+        let Some((dir, path)) = av1_video("av1-chosen", AV1_420) else { return };
+        let info = probe(&path).expect("ffprobe reads it");
+        assert_eq!(info.codec, Codec::Av1);
+        let said = |hardware: Option<&str>| {
+            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false };
+            let command = pictures.command(&tool("ffmpeg").unwrap(), &path, &info, hardware, (0.0, false, None));
+            let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            assert!(!args.iter().any(|arg| arg == "-c:v"), "no decoder is named: {args:?}");
+            let loud = args.iter().map(|arg| if arg == "error" { "verbose" } else { arg.as_str() });
+            let out = Command::new(command.get_program()).args(loud).output().expect("FFmpeg runs");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let processor = said(None);
+        // Linux's chip decoder depends on the graphics that draw, so it isn't asked here.
+        let chip = HARDWARE.filter(|_| !cfg!(target_os = "linux")).map(|decoder| said(Some(decoder)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!processor.contains("Selecting decoder"), "{processor}");
+        let none = !cfg!(target_os = "macos") && av1_needs_a_chip(&processor);
+        assert!(none || processor.contains("libdav1d") || processor.contains("libaom-av1"), "{processor}");
+        if let Some(chip) = chip {
+            assert!(chip.contains("Selecting decoder 'av1' because of requested hwaccel"), "{chip}");
+        }
     }
 
     /// A video the chip's decoder gives up in the middle goes on on the processor, to its end.

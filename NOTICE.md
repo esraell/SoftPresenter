@@ -165,6 +165,10 @@ built from are in the Mac app's `Contents/Resources/FFmpeg`, the Windows package
 folder and the Linux package's `/usr/share/doc/softpresenter`. No FFmpeg code is in or linked with SoftPresenter itself.
 On a PC, the Linux package's FFmpeg is built with NVIDIA's codec headers (nv-codec-headers, MIT
 licence) for NVIDIA's video decoder; their notices are in `nv-codec-headers.txt` in that folder.
+The Mac app's FFmpeg programs decode AV1 with dav1d 1.5.4, linked into them unchanged: copyright ©
+2018-2025, VideoLAN and dav1d authors, under the BSD 2-clause licence. Its licence, that of the
+x86inc.asm file in it (ISC, the x264 project) and the Alliance for Open Media's patent licence that
+comes with it are in `SOURCE.txt` beside FFmpeg's licence.
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 [`docs/licences/ffmpeg.md`](docs/licences/ffmpeg.md) explains.
 
