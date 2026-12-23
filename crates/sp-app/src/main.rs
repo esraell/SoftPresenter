@@ -10600,7 +10600,8 @@ impl App {
     /// Testing aid: SOFTPRESENTER_NOTICES fills the notices for each look of the NOTICES key,
     /// a few frames after the start, in a quiet run as in a capture: `new` (information only),
     /// `trouble`, `warn` (a warning), `update` (a version ready), `ask` (the song shown changed
-    /// outside SoftPresenter), `list` (all of them, with the list open), `refuse` (a key refused,
+    /// outside SoftPresenter), `list` (all of them, with the list open), `open` (the list open, with
+    /// only what the run itself brings), `refuse` (a key refused,
     /// again every two seconds so a picture finds its cue). Nothing else is changed: no file is
     /// read or written for it.
     fn notices_testing_aid(&mut self) {
@@ -10638,7 +10639,7 @@ impl App {
         if matches!(look.as_str(), "update" | "list") {
             notices.update("Version 0.9.1 is ready.");
         }
-        if matches!(look.as_str(), "list") {
+        if matches!(look.as_str(), "list" | "open") {
             egui::Popup::open_id(&running.egui_ctx, notices::list_id());
         }
         running.home_window.request_redraw();
