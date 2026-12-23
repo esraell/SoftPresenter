@@ -396,6 +396,15 @@ impl Thumbs {
         }
     }
 
+    /// Has every thumbnail drawn again, for when a theme changes. Each is shown as it was until
+    /// then: a box dragged in the Theme Editor comes here at every frame.
+    pub fn forget_all(&mut self) {
+        self.scenes.all_changed();
+        for thumb in self.pictures.cache.values_mut() {
+            thumb.outdated = true;
+        }
+    }
+
     /// The thumbnail of `layers` kept under `key`, drawn when it isn't kept or is out of date.
     /// `live` says it is an NDI tile's, whose picture changes under the same key.
     #[allow(clippy::too_many_arguments)]
@@ -834,6 +843,34 @@ mod tests {
             assert!(frame(&mut thumbs).is_some(), "never a gap");
         }
         assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "the new one is there");
+    }
+
+    /// A theme that changes at every frame, as a box dragged in the Theme Editor changes it: the
+    /// thumbnails are there all the time, and follow it. Where there is no graphics card, this
+    /// isn't tried.
+    #[test]
+    fn thumbnails_follow_a_theme_changed_at_every_frame() {
+        let mut cx = sp_render::vello::util::RenderContext::new();
+        let Some(id) = pollster::block_on(cx.device(None)) else { return };
+        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let song = crate::parse_song_text("Song", "Morning light");
+        let (slide, theme) = (&song.groups[0].slides[0], Theme::builtin());
+        let until = Instant::now() + Duration::from_secs(20);
+        // The first one comes though the theme never rests, and once there it never goes.
+        let (mut shown, mut drawn) = (None, 0);
+        while drawn < 5 {
+            assert!(Instant::now() < until, "{drawn} drawn while the theme changed");
+            thumbs.forget_all();
+            thumbs.begin_frame();
+            let now = thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme).map(|(id, _)| id);
+            assert!(now.is_some() || shown.is_none(), "a gap");
+            drawn += u32::from(now != shown);
+            shown = now;
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The window's frames while 50 presentations are chosen one after another, timed off the

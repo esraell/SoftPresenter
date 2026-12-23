@@ -13450,7 +13450,7 @@ impl App {
             shared.forget_pictures();
         }
         if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
+            running.thumbs.forget_all();
             running.canvas_for = None;
             let state = &mut running.home_state;
             state.list_themes(&self.themes);
