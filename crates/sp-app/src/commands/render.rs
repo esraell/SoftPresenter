@@ -1673,7 +1673,7 @@ pub const SECTIONS: &[Section] = &[
         heading: "Anonymous reports (Settings › About)",
         lines: &[
             line("reports", &["reports"], &["whether they are on, and how many have gone this run"]),
-            line("reports show", &["reports.show"], &["the next report, exactly as it would be sent"]),
+            line("reports show", &["reports.show"], &["the next regular report, as it stands now"]),
             line(
                 "reports on | reports off",
                 &["reports.switch"],

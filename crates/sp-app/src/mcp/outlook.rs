@@ -486,20 +486,24 @@ impl crate::App {
                     false => self.playlist_media(list.id),
                 };
                 let first = self.show.media().get(*items.first()?)?;
-                let (key, one, more) = match layer {
-                    true => (
+                let (list, first, n) = (quoted(&list.name), quoted(&first.name), items.len() as u64);
+                let named: &[(&str, &str)] = &[("playlist", &list), ("first", &first)];
+                Some(match layer {
+                    true => tn(
                         "mcp.confirm.announce_playlist",
+                        n,
                         "Play the media playlist {playlist} on the Announcements layer: {n} item, {first}.",
                         "Play the media playlist {playlist} on the Announcements layer: {n} items, {first} first.",
+                        named,
                     ),
-                    false => (
+                    false => tn(
                         "mcp.confirm.media_playlist",
+                        n,
                         "Play the media playlist {playlist} behind the words: {n} item, {first}.",
                         "Play the media playlist {playlist} behind the words: {n} items, {first} first.",
+                        named,
                     ),
-                };
-                let named = [("playlist", quoted(&list.name)), ("first", quoted(&first.name))];
-                Some(tn(key, items.len() as u64, one, more, &[(named[0].0, &named[0].1), (named[1].0, &named[1].1)]))
+                })
             }
             "atem.macro-run" => {
                 let known = self.gear.atem.known().filter(|known| known.status == crate::atem::Status::Connected)?;

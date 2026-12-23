@@ -468,7 +468,7 @@ its number but not its name, say, or a transition with no direction.
 | `notices seen` | `notices seen` | Mark every notice seen, as closing the list does. | Computer, Control, Room | What is on screen or playing |
 | `notices clear` | `notices clear` | Clear the notices; a question stays until it is answered. | Computer, Control, Room | What is on screen or playing |
 | `reports` | `reports` | Whether anonymous reports are on, and how many have gone this run. | Computer | Nothing |
-| `reports show` | `reports show` | The next report, exactly as it would be sent. | Computer | Nothing |
+| `reports show` | `reports show` | The next regular report, as it stands now. | Computer | Nothing |
 | `reports` | `reports on` | Switch anonymous reports on or off; off deletes what was waiting. | Computer | A setting |
 | `reports reset-id` | `reports reset-id` | A new random anonymous id. | Computer | A setting; nothing takes it back |
 | `mirror` | `mirror` | AirPlay: on or off, the name devices see, who is showing a screen, who waits. | Computer | Nothing |

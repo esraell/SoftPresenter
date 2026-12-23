@@ -4000,7 +4000,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["reports"]),
     row("reports.show", Settings, &["reports", "show"], Read, Admin)
         .touches(REDRAW)
-        .says("The next report, exactly as it would be sent.")
+        .says("The next regular report, as it stands now.")
         .ex(&["reports show"]),
     row("reports.switch", Settings, &["reports"], Configure, Computer)
         .params(&[ON_OFF])
