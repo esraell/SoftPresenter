@@ -5416,6 +5416,8 @@ impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
     /// Presses `next` or `previous` one of the `WAYS`, a page's aimed at `item`: what the reply
     /// said, but for the window's menu. The page has first heard all that has happened.
     fn press(&self, by: &str, word: &str, item: &str) -> Option<String> {
+        // By `sp` and the window too, or on a slow computer it is let go before its own turn.
+        self.page.hear(&mut self.socket.borrow_mut().0);
         match by {
             "sp" => Some(self.copy.ok(&[word]).text),
             "the window" => {
@@ -11927,9 +11929,20 @@ mod remote {
         /// Reads and drops what has come already, as a browser does by itself all the time: that
         /// answers the server's pings, and a page that answers none for 45 s is let go.
         pub fn hear(&self, socket: &mut Socket) {
+            self.come(socket);
+        }
+
+        /// The same, with the JSON messages that had come.
+        pub fn come(&self, socket: &mut Socket) -> Vec<Value> {
             self.runtime.block_on(async {
-                while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(5), socket.next()).await {}
-            });
+                let mut all = Vec::new();
+                while let Ok(Some(Ok(next))) = tokio::time::timeout(Duration::from_millis(5), socket.next()).await {
+                    if let Message::Text(text) = next {
+                        all.push(serde_json::from_str(&text).expect("JSON from the server"));
+                    }
+                }
+                all
+            })
         }
 
         /// Hears all that has happened, asking twice as `AimingPage::catch_up` does; `id` is the last
@@ -12219,8 +12232,21 @@ impl AimingPage<'_> {
         }
     }
 
-    /// Reads on until the page's parts satisfy `ready`.
+    /// Takes in what has come already, as a browser does by itself all the time (`Page::come`).
+    fn take_in(&mut self) {
+        for message in self.page.come(&mut self.socket) {
+            if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+        }
+    }
+
+    /// Reads on until the page's parts satisfy `ready`, what has come already first: a page whose
+    /// parts did so all along would else read nothing, and be let go.
     fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) {
+        self.take_in();
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(20) {
             if ready(&self.parts) {
