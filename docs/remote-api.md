@@ -282,7 +282,7 @@ is either **plain text in English** (for the program's author) or **JSON in the 
 | `405` | text: "Pair with POST." | Any other method, with `Allow: POST` |
 | `403` | text: "Not from this page." | An `Origin` that isn't `https://` + the Host: another page's, `null`, or unreadable |
 | `415` | text: "Send JSON." | No `Content-Type: application/json` |
-| `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even read |
+| `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even looked at |
 | `413` | text: "Too long." | A body over 4 KB |
 | `400` | text: `Send {"code": "…", "name": "…"}.` | The body could not be read or has the wrong shape. The code is a string of its six figures, and `name` may be left out |
 | `409` | JSON, "No pairing is open: choose Pair a Device in SoftPresenter first." | None is open, or it was closed (above) |

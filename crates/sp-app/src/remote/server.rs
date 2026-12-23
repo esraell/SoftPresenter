@@ -1171,6 +1171,9 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Read before anything is refused: a refusal that leaves it unread cuts the connection off,
+    // and the page may say that the computer didn't answer instead of how long to wait.
+    let body = read_credentials(body).await;
     if parts.method != Method::POST {
         return not_allowed(host, "POST", "Sign in with POST.");
     }
@@ -1203,7 +1206,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         return refuse_wait(wait);
     }
     let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"password\": \"…\"}.");
-    let body = match read_credentials(body).await {
+    let body = match body {
         Ok(body) => body,
         Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
         Err(BodyRead::Failed) => return bad_request(),
@@ -1345,6 +1348,8 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Read before anything is refused, as for a sign-in.
+    let body = read_credentials(body).await;
     // The guard counts wrong passwords and codes together, so its wait is said of neither.
     let refuse_wait = |wait: Duration| {
         wait_answer(host, wait, |seconds| {
@@ -1368,12 +1373,12 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     if !is_json(&parts) {
         return plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, host, "Send JSON.");
     }
-    // An address that must wait isn't even read.
+    // An address that must wait has no code looked at.
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
     }
     let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\", \"name\": \"…\"}.");
-    let body = match read_credentials(body).await {
+    let body = match body {
         Ok(body) => body,
         Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
         Err(BodyRead::Failed) => return bad_request(),
@@ -1468,12 +1473,14 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
 
 /// POST /api/logout: this device is forgotten, and its pages close.
 async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
-    let (parts, _) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let gate = match gate(&shared, &parts) {
         Ok(gate) => gate,
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // Nothing in it counts, but the answer could be lost with it left unread, as for a sign-in.
+    let _ = read_credentials(body).await;
     if parts.method != Method::POST {
         return not_allowed(host, "POST", "Sign out with POST.");
     }

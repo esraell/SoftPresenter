@@ -1250,6 +1250,41 @@ fn credential_body_read_errors_are_bad_requests_unless_too_long() {
     });
 }
 
+/// A sign-in, a pairing or a sign-out is answered once its body has come, even one refused
+/// whatever is in it: answered before, the connection was cut off with the body unread, and the
+/// answer could be lost.
+#[test]
+fn a_request_refused_whatever_its_body_says_is_answered_after_the_body() {
+    let test = start_test("refused-after-body");
+    let now = Instant::now();
+    for _ in 0..10 {
+        test.shared.guard.lock().unwrap().wrong(IpAddr::from([127, 0, 0, 1]), now);
+    }
+    let body = r#"{"password":"x"}"#;
+    test.runtime.block_on(async {
+        for (path, status) in [("/api/login", 429), ("/api/pair", 429), ("/api/logout", 401)] {
+            let mut stream = test.tls().await.expect("connected");
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                test.host(),
+                test.origin(),
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.flush().await.expect("sent");
+            let mut bytes = vec![0; 1];
+            let early = tokio::time::timeout(Duration::from_millis(500), stream.read_exact(&mut bytes)).await;
+            assert!(early.is_err(), "{path} was answered before its body came");
+            stream.write_all(body.as_bytes()).await.expect("sent");
+            stream.flush().await.expect("sent");
+            bytes.clear();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut bytes)).await;
+            assert_eq!(Answer::parse(&bytes).status, status, "{path}");
+        }
+    });
+}
+
 #[test]
 fn commands_work_before_hello() {
     let test = start_test("before-hello");
