@@ -3025,7 +3025,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (&["object", "add", "prop", "Welcome", "text", "a", "name="], r##"failed | An object's name can't be empty."##),
     (
         &["object", "add", "prop", "Welcome", "text", "a", "shows=Clock"],
-        r##"failed | shows isn't a setting slide style knows (see slide style keys)."##,
+        r##"bad_request | shows isn't a setting slide style knows (see slide style keys)."##,
     ),
     (
         &["object", "add", "prop", "Welcome", "web"],
@@ -3129,7 +3129,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "add", "slide", "River", "1", "media", "Sunrise.png", "name=Photo"],
-        r##"ok | River, slide 1: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "stage", "Band", "ndi"],
@@ -3145,15 +3145,15 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "add", "slide", "River", "1", "shape", "name=Bar", "fill=#c00000"],
-        r##"ok | River, slide 1: Bar added (shape), named Bar, fill #c00000. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar added (shape), named Bar, fill #c00000. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "text", "Second box", "name=Second"],
-        r##"ok | River, slide 1: Second added (text), says "Second box", named Second. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Second added (text), says "Second box", named Second. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "linked", "Slide Notes", "name=Notes"],
-        r##"ok | River, slide 1: Notes added (linked), named Notes. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Notes added (linked), named Notes. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["object", "add", "slide", "River", "9", "shape"], r##"failed | Slide numbers go from 1 to 2."##),
     (
@@ -3246,8 +3246,8 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
         &["object", "set", "prop", "Welcome", "Title", "text=Hi\\nthere", "size=90", "weight=bold"],
         r##"ok | the prop Welcome: Title says "Hi / there", size 90, weight bold. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
     ),
-    (&["object", "set", "prop", "Welcome", "Title", "size=nan"], r##"failed | size goes from 1 to 1000, not nan."##),
-    (&["object", "set", "prop", "Welcome", "Title", "size=1001"], r##"failed | size goes from 1 to 1000, not 1001."##),
+    (&["object", "set", "prop", "Welcome", "Title", "size=nan"], r##"bad_request | size goes from 1 to 1000, not nan."##),
+    (&["object", "set", "prop", "Welcome", "Title", "size=1001"], r##"bad_request | size goes from 1 to 1000, not 1001."##),
     (
         &["object", "set", "prop", "Welcome", "Title", "reset"],
         r##"ok | the prop Welcome: Title back to the theme's look. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
@@ -3286,7 +3286,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "set", "prop", "Welcome", "Title", "shows=Clock", "size=nan"],
-        r##"failed | size goes from 1 to 1000, not nan."##,
+        r##"bad_request | size goes from 1 to 1000, not nan."##,
     ),
     (&["object", "set", "prop", "Welcome", "Bar", "shows=Clock"], r##"failed | Only a text box shows linked text."##),
     (
@@ -3354,15 +3354,15 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (&["object", "set", "stage", "Band", "Bar", "x=nan"], r##"failed | x is a number, not nan."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
-        r##"ok | River, slide 1: Main build in Dissolve, size 90. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main build in Dissolve, size 90. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
-        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "Bar", "x=10", "y=20", "w=300", "h=40"],
-        r##"ok | River, slide 1: Bar at x=10 y=20 w=300 h=40. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar at x=10 y=20 w=300 h=40. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["object", "set", "slide", "River", "x", "Bar", "x=10"], r##"failed | Slide numbers go from 1 to 2."##),
     (
@@ -3411,7 +3411,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "build", "slide", "River", "1", "main", "out", "dissolve"],
-        r##"ok | River, slide 1: Main build out Dissolve. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main build out Dissolve. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "build", "stage", "Band", "Bar", "in", "fly"],
@@ -3483,7 +3483,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "order", "slide", "River", "1", "Bar", "1"],
-        r##"ok | River, slide 1: Bar is number 1 of 5 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar is number 1 of 5 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "rename", "prop", "Welcome", "Bar"],
@@ -3519,7 +3519,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "rename", "slide", "River", "1", "Bar", "Line"],
-        r##"ok | River, slide 1: Line renamed Line. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line renamed Line. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "hide", "prop", "Welcome", "Bar"],
@@ -3551,7 +3551,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "hide", "slide", "River", "1", "Line"],
-        r##"ok | River, slide 1: Line hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "lock", "prop", "Welcome", "Bar"],
@@ -3579,7 +3579,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "lock", "slide", "River", "1", "Line"],
-        r##"ok | River, slide 1: Line locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "duplicate"],
@@ -3615,7 +3615,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "duplicate", "slide", "River", "1", "Second"],
-        r##"ok | River, slide 1: Second duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Second duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "delete"],
@@ -3651,33 +3651,33 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "delete", "slide", "River", "1", "Notes"],
-        r##"ok | River, slide 1: Notes deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Notes deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "main"],
-        r##"ok | River, slide 1: Main deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "2"],
-        r##"ok | River, slide 1: Photo deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Photo deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "info", "slide", "River", "1", "Notes"],
         r##"ok | River, slide 1:
  5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
-    linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
+    linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
     ),
     (
         &["object", "keys", "more"],
@@ -3739,7 +3739,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
  3. Main (text) at x=120 y=240 w=1680 h=600  #ID
  4. Second (text) at x=240 y=135 w=1440 h=810  #ID
  5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
- 6. Second (text) at x=280 y=175 w=1440 h=810  #ID | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+ 6. Second (text) at x=280 y=175 w=1440 h=810  #ID | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "builds", "prop", "Welcome"],
@@ -3752,19 +3752,19 @@ Click order:
     (&["go", "River", "1"], r##"ok | On screen: River, slide 1 of 2 (Verse 1)."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=60"],
-        r##"ok | River, slide 1: Main size 60. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main size 60. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "main", "size=60"],
-        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "rename", "slide", "River", "2", "main", "On two"],
-        r##"ok | River, slide 2: On two renamed On two. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"On two"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"On two","number":1,"role":"primary"},"of":{"at":{"slide":2,"song":7},"kind":"slide","name":"River, slide 2"}}"##,
+        r##"ok | River, slide 2: On two renamed On two. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"On two"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"On two","number":1,"role":"primary"},"of":{"at":{"slide":2,"song":9},"kind":"slide","name":"River, slide 2"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "shape", "name=Dot"],
-        r##"ok | River, slide 1: Dot added (shape), named Dot. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Dot added (shape), named Dot. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "template", "Evening", "Two languages", "1", "x=30"],
@@ -3773,11 +3773,11 @@ Click order:
     (&["settings", "set", "live_edit=on"], r##"ok | Settings: Live Edit on."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=65"],
-        r##"ok | River, slide 1: Main size 65. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main size 65. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "Dot"],
-        r##"ok | River, slide 1: Dot deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Dot deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["prop", "show", "Welcome"], r##"ok | Showing the prop Welcome."##),
     (
@@ -3961,7 +3961,7 @@ const SONG_MADE_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to Sample song copy, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Sample song copy"}],"number":29,"song":"Sample song copy"}"##,
+        r##"ok | Undid a change to Sample song copy, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Sample song copy"}],"number":31,"song":"Sample song copy"}"##,
     ),
 ];
 
@@ -4224,7 +4224,7 @@ const NEWER_STEPS: &[(&[&str], &str)] = &[
     (&["catalog", "use-newer", "Morning Star"], r##"failed | Morning Star has no newer version waiting."##),
     (
         &["undo"],
-        r##"ok | Undid a change to Morning Star, its slides (now 1), made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"number":8,"song":"Morning Star"}"##,
+        r##"ok | Undid a change to Morning Star, its slides (now 1), made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"number":10,"song":"Morning Star"}"##,
     ),
     (
         &["catalog", "use-newer", "Morning Star"],
