@@ -706,8 +706,9 @@ fn a_sender_that_goes_silent_is_let_go_within_seconds() {
 
 /// A sender that pairs first (as one does when the receiver says it supports legacy pairing,
 /// and as some do anyway) mixes the shared secret into the key; the pictures still decode.
-/// A decoder that takes nothing: the sender finds its connection full after a few pictures,
-/// instead of seconds of its screen waiting where nothing can be left out of them.
+/// A decoder that keeps up, then takes nothing: the sender finds its connection full after a
+/// few pictures, instead of seconds of its screen waiting where nothing can be left out of them.
+/// (It keeps up first because a network buffer left to itself grows while it is read quickly.)
 #[test]
 #[cfg(unix)]
 fn seconds_of_a_screen_never_wait_in_the_network_buffer() {
@@ -715,7 +716,7 @@ fn seconds_of_a_screen_never_wait_in_the_network_buffer() {
     let folder = std::env::temp_dir().join(format!("sp-mirror-stuck-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let stuck = folder.join("stuck");
-    std::fs::write(&stuck, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::write(&stuck, "#!/bin/sh\nhead -c 8000000 > /dev/null\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
     let helper = Helper::start(false, Some(stuck));
     let mut sender = Sender::connect(helper.control);
@@ -731,12 +732,15 @@ fn seconds_of_a_screen_never_wait_in_the_network_buffer() {
     video.stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
     let picture = [vec![0x41; 60_000]];
     let mut taken = 0;
-    while taken < 8_000_000 && video.try_picture(&picture) {
+    while taken < 20_000_000 && video.try_picture(&picture) {
         taken += picture[0].len();
     }
     std::fs::remove_dir_all(&folder).unwrap();
     // Linux keeps twice what it is asked for, and the decoder's own pipe holds some more.
-    assert!(taken < 1_500_000, "{taken} bytes went in before the sender was told to wait");
+    let waiting = taken.saturating_sub(8_000_000);
+    assert!(taken > 8_000_000, "the decoder kept up at first, and {taken} bytes went in");
+    assert!(waiting < 1_500_000, "{waiting} bytes went in before the sender was told to wait");
+    println!("{waiting} bytes waited");
     drop((sender, helper));
 }
 
