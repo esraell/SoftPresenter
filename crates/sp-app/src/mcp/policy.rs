@@ -91,7 +91,8 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
 pub const NOT_UNDOABLE: &str = "This can't be undone, and SoftPresenter's window has no question for it, so it is done at the computer, never by an AI assistant, even with full control.";
 
 /// The refusal of a command whose outcome comes later than its reply, while Full control is the
-/// choice (the tools' own such commands, a Bible download among them, stay open).
+/// choice (the tools' own such commands, a Bible download among them, stay open, and so do the
+/// audio tracks', whose reply the app holds until the track is heard, refused or waiting).
 pub const FINISHES_LATER: &str =
     "AI assistants can't send this command yet: its outcome comes after its reply. It is done at the computer.";
 
@@ -113,7 +114,8 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///     a files output, by its id);
 ///   - one that can't be undone (or is confirmed with `--yes`) unless the window has a question
 ///     for it, whose yes is then asked there, last, and `--yes` is not taken from the assistant
-///     (`confirm`); or one whose outcome comes after its reply.
+///     (`confirm`); or one whose outcome comes after its reply (`Finishes`), but for a track
+///     played, whose reply is held until its outcome is known (`App::send_audio_reply`).
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
@@ -166,7 +168,9 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if !undoable_or_asked(args) {
         return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
-    if row.finishes != Finishes::Now {
+    // A track's reply says what became of it: heard, refused with why, or still waiting for the
+    // sound output (`control::AudioReply`).
+    if !matches!(row.finishes, Finishes::Now | Finishes::Track) {
         return Err((Code::RefusedHere, FINISHES_LATER.to_owned()));
     }
     Ok(match row.access {
@@ -470,8 +474,8 @@ mod tests {
     }
 
     /// Every row of the catalog, by its own examples: one kept at the computer, one that can't be
-    /// undone and one that finishes later are refused under Full control unless the tools already
-    /// send that very shape; and some rows the levels below keep shut are open.
+    /// undone and one that finishes later (but for a track played, whose reply is held) are refused
+    /// under Full control unless the tools already send that very shape; and some rows the levels below keep shut are open.
     #[test]
     fn full_control_follows_the_catalog_row_by_row() {
         use crate::commands::catalog::{CATALOG, Finishes, Param, Reach, Undo};
@@ -490,7 +494,7 @@ mod tests {
                 }
                 let strict = row.reach == Reach::Computer
                     || (row.undo == Undo::Irreversible && !asked)
-                    || row.finishes != Finishes::Now
+                    || !matches!(row.finishes, Finishes::Now | Finishes::Track)
                     || row
                         .params
                         .iter()
@@ -505,6 +509,40 @@ mod tests {
             }
         }
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
+    }
+
+    /// Playing a track, and going to the next or the one before, is open under Full control only:
+    /// the levels below refuse it and say which level opens it. Hold, Live lock and the rate are
+    /// asked of it, as it is `Live`. No other command that finishes later came open with it.
+    #[test]
+    fn a_track_is_played_under_full_control_only() {
+        use crate::commands::catalog::{CATALOG, Finishes};
+        use crate::commands::codes::Code;
+        for line in [
+            &["audio", "play", "Prelude"][..],
+            &["Audio", "PLAY", "Prelude"],
+            &["audio", "next"],
+            &["audio", "previous"],
+            &["audio", "prev"],
+            &["audio", "back"],
+        ] {
+            let args = words(line);
+            assert_eq!(decide_full(&args), Ok(Kind::Live), "{line:?}");
+            assert!(held(Kind::Live, &args), "{line:?}");
+            for level in [on(), Switches { screens: false, ..on() }] {
+                let (code, why, _) = decide_at(level, false, &args, &yes()).expect_err("refused below Full control");
+                assert_eq!(code, Code::RefusedAssistant, "{line:?}");
+                assert!(why.starts_with(NEEDS_FULL), "{line:?}: {why}");
+            }
+            let off = decide_at(Switches::default(), false, &args, &yes());
+            assert_eq!(off.map_err(|(_, why, _)| why), Err(SWITCHED_OFF.to_owned()), "{line:?}");
+        }
+        for row in CATALOG.iter().filter(|row| !matches!(row.finishes, Finishes::Now | Finishes::Track)) {
+            for example in row.examples {
+                let args = crate::commands::resolve::tests::received(row, example);
+                assert!(kind_of(&args).is_ok() || decide_full(&args).is_err(), "{}: {example} is open", row.id);
+            }
+        }
     }
 
     /// Under Full control a command that can't be undone is open only when SoftPresenter's window

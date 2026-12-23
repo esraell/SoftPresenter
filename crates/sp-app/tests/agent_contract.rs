@@ -3246,8 +3246,14 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
         &["object", "set", "prop", "Welcome", "Title", "text=Hi\\nthere", "size=90", "weight=bold"],
         r##"ok | the prop Welcome: Title says "Hi / there", size 90, weight bold. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
     ),
-    (&["object", "set", "prop", "Welcome", "Title", "size=nan"], r##"bad_request | size goes from 1 to 1000, not nan."##),
-    (&["object", "set", "prop", "Welcome", "Title", "size=1001"], r##"bad_request | size goes from 1 to 1000, not 1001."##),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "size=nan"],
+        r##"bad_request | size goes from 1 to 1000, not nan."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "size=1001"],
+        r##"bad_request | size goes from 1 to 1000, not 1001."##,
+    ),
     (
         &["object", "set", "prop", "Welcome", "Title", "reset"],
         r##"ok | the prop Welcome: Title back to the theme's look. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
@@ -5950,17 +5956,10 @@ fn a_live_lock_yes_for_what_cant_be_seen_before_ends_with_an_edit() {
     copy.quit();
 }
 
-/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
-/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
-/// playlists as they are.
-#[test]
-fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
-    let name = "a_live_lock_yes_to_another_track_is_for_the_one_named";
-    let Some(run) = Run::new(name) else { return };
-    assistants_let_in(&run);
-    let Some(copy) = with_full_control(&run) else { return };
-    // Two minutes of silence each (mono, 16 bits, 8000 samples a second): none ends in the test.
-    for track in ["Prelude", "Organ", "Choir"] {
+/// Adds tracks of two minutes of silence each (mono, 16 bits, 8000 samples a second): none ends in
+/// a test.
+fn silent_tracks(run: &Run, copy: &Copy<'_>, names: &[&str]) {
+    for track in names {
         let (path, bytes) = (run.root.join(format!("{track}.wav")), 120 * 16000u32);
         let mut wav = b"RIFF".to_vec();
         wav.extend((36 + bytes).to_le_bytes());
@@ -5974,6 +5973,78 @@ fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
         std::fs::write(&path, wav).expect("the sound");
         copy.ok(&["audio", "add", &path.to_string_lossy()]);
     }
+}
+
+/// Playing a track, the next and the one before are open to an assistant with Full control only:
+/// it is told what became of each (it plays, or why it can't be played, or that it waits for the
+/// sound output). At the level below they are refused, and nothing plays.
+#[test]
+fn a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said() {
+    let name = "a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let steps = [&["audio", "play", "Prelude"][..], &["audio", "next"], &["audio", "previous"]];
+    let copy = run.start();
+    silent_tracks(&run, &copy, &["Prelude", "Organ"]);
+    let broken = run.root.join("Broken.wav");
+    std::fs::write(&broken, b"not a sound").expect("the broken sound");
+    copy.ok(&["audio", "add", &broken.to_string_lossy()]);
+    let (token, _) = hello(&copy, "claude-code");
+    for step in steps {
+        let refused = unhurried(&copy, &token, step);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_assistant")), "{refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("Full control")), "{refused}");
+    }
+    assert!(copy.ok(&["status"]).data()["audio"]["track"].is_null(), "nothing plays");
+    copy.quit();
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    // What a track's reply may say: that it plays, or that it waits for an output slow to start.
+    let said = |reply: &Value, track: &str| {
+        let text = reply["text"].as_str().unwrap_or_default();
+        assert_eq!(reply["ok"], true, "{reply}{}", run.context());
+        let waits = format!("{track} is waiting for the sound output to start. It plays once the output starts.");
+        assert!(text == format!("Playing {track}.") || text == waits, "{reply}");
+        assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], track);
+    };
+    let plays = unhurried(&copy, &token, &["audio", "play", "Prelude"]);
+    if plays["ok"] == false && plays["text"].as_str().is_some_and(|text| text.contains("sound output")) {
+        let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({plays})");
+        copy.quit();
+        return;
+    }
+    said(&plays, "Prelude");
+    let moved = unhurried(&copy, &token, &["audio", "next"]);
+    assert_eq!(moved["ok"], true, "{moved}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Organ", "{moved}");
+    let back = unhurried(&copy, &token, &["audio", "previous"]);
+    assert_eq!(back["ok"], true, "{back}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Prelude", "{back}");
+    // One that can't be played is refused with why, not said to play.
+    let refused = unhurried(&copy, &token, &["audio", "play", "Broken"]);
+    assert_eq!(refused["ok"], false, "{refused}{}", run.context());
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("Broken")), "{refused}");
+    // While Live lock is on it asks first, and nothing changes until the yes.
+    copy.ok(&["agents", "live-lock", "on"]);
+    let organ = ["audio", "play", "Organ"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &organ));
+    assert!(question.contains("Organ"), "{question}");
+    assert_ne!(copy.ok(&["status"]).data()["audio"]["track"], "Organ", "asked first");
+    allow(&copy, &question);
+    said(&confirmed(&copy, &token, &organ, &first), "Organ");
+    copy.quit();
+}
+
+/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
+/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
+/// playlists as they are.
+#[test]
+fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
+    let name = "a_live_lock_yes_to_another_track_is_for_the_one_named";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    silent_tracks(&run, &copy, &["Prelude", "Organ", "Choir"]);
     let plays = copy.sp(&["audio", "play", "Prelude"]);
     if !plays.ok() && plays.text().contains("sound output") {
         let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({})", plays.text());
