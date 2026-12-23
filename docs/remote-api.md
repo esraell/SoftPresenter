@@ -448,10 +448,13 @@ pictures. The page sends at most 64 KB a message.
 
 The first thing to send, within 10 seconds:
 
-    {"type": "hello", "preview": true, "resume": {"epoch": "Hk3…", "version": 41}}
+    {"type": "hello", "preview": true, "page": "1kq9x0c7f", "resume": {"epoch": "Hk3…", "version": 41}}
 
 `preview` (optional) starts the live preview; `resume` (optional) is the epoch and version the
-page last had. The answer is a snapshot, or (resuming) a change with exactly what was missed.
+page last had. `page` (optional) is a name the page makes up, at most 64 characters: the same each
+time it connects again by itself, a new one when a person loads it again or asks to connect. A
+page disconnected at the computer while its network was silent never heard so; with the same
+`page` it is closed with 4000 when it comes back, for up to an hour. The answer is a snapshot, or (resuming) a change with exactly what was missed.
 Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
 for `hello` still applies, and state updates begin after it.
 

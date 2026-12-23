@@ -8977,10 +8977,11 @@ function remoteWatch() {
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
   REMOTE.socket = ws; ws.binaryType = 'blob'; REMOTE.since = Date.now(); REMOTE.clock = null; REMOTE.heard = 0;
+  REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
     if (REMOTE.socket !== ws) return ws.close();
     REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
-    const hello = { type: 'hello', preview: true };
+    const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
   });
@@ -9484,7 +9485,7 @@ remoteWrap('renderTop', orig => {
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';
   c.title = REMOTE.status === 'on' ? `Running SoftPresenter${REMOTE.you ? ` as ${REMOTE.you.device}` : ''}` : REMOTE.status === 'stopped' ? 'Disconnected at the computer: click to connect again' : 'Waiting for SoftPresenter';
 });
-A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
+A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.page = null; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
 M.link = () => REMOTE.on ? [
   { head: REMOTE.you ? REMOTE.you.device : 'This device' },
   REMOTE.status === 'stopped' ? { t: 'Connect Again', f: () => A.remoteAgain() } : null,

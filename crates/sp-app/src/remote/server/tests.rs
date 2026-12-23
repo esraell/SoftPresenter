@@ -632,6 +632,50 @@ fn a_page_disconnected_while_it_is_sending_still_hears_why() {
     });
 }
 
+/// A page disconnected while its network was silent never hears it, and connects again by itself
+/// once the network is back. It is told then, and only it: not another page of the same device, nor
+/// the page itself once somebody has loaded it again or pressed Connect Again.
+#[test]
+fn a_page_disconnected_in_a_silence_is_told_when_it_connects_again_by_itself() {
+    let test = start_test("told-later");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let hello = async |page: Option<&str>| {
+            let mut socket = test.socket(&token, Some(&test.origin())).await.expect("connected");
+            let mut hello = serde_json::json!({"type": "hello"});
+            if let Some(page) = page {
+                hello["page"] = page.into();
+            }
+            socket.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+            socket
+        };
+        let mut silent = hello(Some("one")).await;
+        assert_eq!(next_json(&mut silent).await["type"], "snapshot");
+        test.shared.disconnect(test.shared.pages()[0].id);
+        // Nothing of it reaches the page, which connects again before the app has given up on the
+        // old connection, or after.
+        for wait in [Duration::from_millis(100), CLOSE_WITHIN + Duration::from_millis(500)] {
+            tokio::time::sleep(wait).await;
+            let again = hello(Some("one")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(test.shared.pages().is_empty(), "it is not let in");
+            // Not read either: it still doesn't know.
+            drop(again);
+        }
+        for (page, whose) in [(Some("two"), "another page, or the same loaded again"), (None, "one that doesn't say")] {
+            let mut other = hello(page).await;
+            assert_eq!(next_json(&mut other).await["type"], "snapshot", "{whose}");
+        }
+        let mut again = hello(Some("one")).await;
+        assert_eq!(closed_with(&mut again).await, Some(close::DISCONNECTED));
+        // Its answer to that goes out as it reads on; it has been told now.
+        let _ = again.next().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(test.shared.disconnected.lock().unwrap().is_empty(), "forgotten once told");
+        assert_eq!(next_json(&mut hello(Some("one")).await).await["type"], "snapshot");
+    });
+}
+
 /// The same for a page whose network took nothing while it was disconnected: the app was still
 /// writing to it, and gave that up.
 #[test]

@@ -76,6 +76,10 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
 pub const WRITE_WITHIN: Duration = Duration::from_secs(10);
 /// A page that is disconnected is given this long to hear why.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
+/// A page disconnected at the computer that didn't say it heard so is remembered this long, and at
+/// most this many are ([`Shared::disconnected`]).
+const DISCONNECTED_FOR: Duration = Duration::from_secs(60 * 60);
+const MOST_DISCONNECTED: usize = 32;
 /// A page that has never answered a ping is given this long to ([`Seen`]).
 const SEEN_WITHIN: Duration = Duration::from_secs(10);
 /// Commands from one page waiting for the app at once; and how many a second it may send,
@@ -332,6 +336,9 @@ impl Kick {
 
 struct Connected {
     page: Page,
+    /// What the page calls itself in its hello: the same when it connects again by itself, another
+    /// once it is loaded again or its Connect Again is pressed.
+    called: Option<String>,
     kick: Arc<Kick>,
 }
 
@@ -339,6 +346,12 @@ impl Connected {
     fn active(&self) -> bool {
         self.kick.code.load(Ordering::Acquire) == 0
     }
+}
+
+/// A connected page's device, and what the page calls itself if it said.
+fn called(pages: &[Connected], id: u64) -> Option<(String, String)> {
+    let connected = pages.iter().find(|c| c.page.id == id)?;
+    Some((connected.page.device.clone(), connected.called.clone()?))
 }
 
 /// A slide picture kept, by slide and version: its look and its JPEG.
@@ -386,6 +399,10 @@ pub struct Shared {
     hub: Mutex<Hub>,
     hub_tx: watch::Sender<u64>,
     pages: Mutex<Vec<Connected>>,
+    /// Pages disconnected at the computer that may not have heard it (their network was silent), by
+    /// device and what the page calls itself: each is told when it connects again by itself. Locked
+    /// after `pages`.
+    disconnected: Mutex<VecDeque<(String, String, Instant)>>,
     page_count: AtomicUsize,
     next_page: AtomicU64,
     guard: Mutex<auth::Guard>,
@@ -428,6 +445,7 @@ impl Shared {
             hub: Mutex::new(Hub::new(epoch)),
             hub_tx: watch::channel(0).0,
             pages: Mutex::new(Vec::new()),
+            disconnected: Mutex::new(VecDeque::new()),
             page_count: AtomicUsize::new(0),
             next_page: AtomicU64::new(1),
             guard: Mutex::new(auth::Guard::default()),
@@ -516,7 +534,44 @@ impl Shared {
 
     /// Closes one page's connection (its device stays remembered).
     pub fn disconnect(&self, id: u64) {
+        if let Ok(pages) = self.pages.lock()
+            && let Some((device, called)) = called(&pages, id)
+            && let Ok(mut gone) = self.disconnected.lock()
+        {
+            gone.retain(|(d, c, _)| (d, c) != (&device, &called));
+            gone.push_back((device, called, Instant::now()));
+            if gone.len() > MOST_DISCONNECTED {
+                gone.pop_front();
+            }
+        }
         self.kick_where(|page| page.id == id, close::DISCONNECTED);
+    }
+
+    /// Notes what a page calls itself. Whether it was disconnected at the computer and may not know:
+    /// it is disconnected again then, and told so.
+    fn is_called(&self, id: u64, name: &str) -> bool {
+        let known = self.pages.lock().is_ok_and(|mut pages| {
+            let Some(connected) = pages.iter_mut().find(|c| c.page.id == id) else { return false };
+            connected.called = Some(name.to_owned());
+            self.disconnected.lock().is_ok_and(|mut gone| {
+                gone.retain(|(_, _, since)| since.elapsed() < DISCONNECTED_FOR);
+                gone.iter().any(|(device, called, _)| *device == connected.page.device && called == name)
+            })
+        });
+        if known {
+            self.disconnect(id);
+        }
+        known
+    }
+
+    /// A page heard that it was disconnected.
+    fn told(&self, id: u64) {
+        if let Ok(pages) = self.pages.lock()
+            && let Some((device, called)) = called(&pages, id)
+            && let Ok(mut gone) = self.disconnected.lock()
+        {
+            gone.retain(|(d, c, _)| (d, c) != (&device, &called));
+        }
     }
 
     /// Closes the connections of a device that was forgotten.
@@ -1786,6 +1841,7 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
             ip: caller.ip,
             since: SystemTime::now(),
         },
+        called: None,
         kick,
     });
     shared.update_page_count(&pages);
@@ -1898,15 +1954,20 @@ async fn say(socket: &mut WebSocket, message: Message) -> bool {
 /// What the page still sends (its answer to a ping, mostly) is read and dropped until then: a
 /// connection let go with something unread is cut off, not closed, and the page may lose the
 /// reason with it. It would take that for a lost connection, and connect again by itself after
-/// Disconnect at the computer.
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
+/// Disconnect at the computer. Whether the page said that it heard.
+async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) -> bool {
+    let mut heard = false;
     let frame = CloseFrame { code, reason: reason.into() };
     let _ = tokio::time::timeout(CLOSE_WITHIN, async {
         if socket.send(Message::Close(Some(frame))).await.is_ok() {
-            while let Some(Ok(_)) = socket.recv().await {}
+            while let Some(Ok(message)) = socket.recv().await {
+                // It says the same code back; a page that closed by itself says its own.
+                heard |= matches!(message, Message::Close(Some(said)) if said.code == code);
+            }
         }
     })
     .await;
+    heard
 }
 
 /// A rolling second of commands requiring a full state publish for one page.
@@ -2180,7 +2241,9 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     let code = kick.code.load(Ordering::Acquire);
     if code != 0 {
         let reason = if code == close::SIGNED_OUT { "Signed out." } else { "Disconnected at the computer." };
-        close_with(&mut socket, code, reason).await;
+        if close_with(&mut socket, code, reason).await && code == close::DISCONNECTED {
+            shared.told(caller.client);
+        }
     }
     let _ = started;
 }
@@ -2236,6 +2299,10 @@ async fn take_message(
                 return Some(error_message(
                     shared.said(|| t("remote.error.signed_out", "This device has been signed out.")),
                 ));
+            }
+            let called = message.get("page").and_then(serde_json::Value::as_str).filter(|page| page.len() <= 64);
+            if called.is_some_and(|page| shared.is_called(registered.id, page)) {
+                return None;
             }
             if let Some(on) = message.get("preview").and_then(serde_json::Value::as_bool) {
                 registered.watch(on);

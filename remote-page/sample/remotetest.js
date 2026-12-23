@@ -614,11 +614,14 @@
     ok('what still comes from the old connection is not listened to', !!gone && REMOTE.version === v && REMOTE.status === 'on');
     { const s = REMOTE.socket; let shut = 0; Object.defineProperty(s, 'readyState', { get: () => 0 }); s.close = () => { shut++; }; REMOTE.status = 'lost'; REMOTE.since = Date.now() - 11000; remoteWatch();
       ok('a connection that doesn’t open for ten seconds is asked for again', shut === 1 && await until(() => REMOTE.status === 'on' && REMOTE.socket !== s)); }
+    const hellos = [], sendF = FixtureSocket.prototype.send; FixtureSocket.prototype.send = function (text) { const m = JSON.parse(text); if (m.type === 'hello') hellos.push(m.page); return sendF.call(this, text); };
     // Disconnect at the computer while the network was silent: said only on the connection let go of, after the page has connected again
     { const old = REMOTE.socket; old.close = () => {}; REMOTE.lastBeat = Date.now() - 31000; remoteWatch(); await until(() => REMOTE.status === 'on' && REMOTE.socket !== old); const since = REMOTE.socket;
       old.dispatchEvent(new CloseEvent('close', { code: 4000 })); await wait(700);
       ok('disconnected at the computer meanwhile, the page stays disconnected, its new connection too', REMOTE.status === 'stopped' && !REMOTE.socket && since.readyState === 3 && !q('#rmAway [data-a="remoteAgain"]').hidden);
       click('remoteAgain'); ok('until Connect Again', await until(() => REMOTE.status === 'on' && q('#rmAway').hidden)); }
+    REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && hellos.length === 3); FixtureSocket.prototype.send = sendF;
+    ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
     await until(() => !REMOTE.waiting.size);
   });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
