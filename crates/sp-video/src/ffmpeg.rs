@@ -150,6 +150,25 @@ fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
+/// Why an AV1 video can't be played where nothing decodes it, after its name, and what to do.
+pub const NO_AV1: &str = "this computer can't play AV1 video. Save it as H.264 (.mp4) and add it again.";
+
+/// What is said of a video FFmpeg gave no picture of, for which it `said` this. The app's own FFmpeg
+/// decodes AV1 only on the graphics chip (docs/licences/ffmpeg.md), and many computers' chips can't.
+fn unplayable(name: &str, said: &str) -> String {
+    if av1_needs_a_chip(said) {
+        format!("{name}: {NO_AV1}")
+    } else {
+        format!("{name}: FFmpeg could not play the video: {said}")
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_NO_AV1=1 behaves as on a computer whose graphics chip can't decode AV1,
+/// for every video: the system says that it can't play it, and FFmpeg has its own AV1 decoder alone.
+pub(crate) fn no_av1_aid() -> bool {
+    crate::testing_aid("SOFTPRESENTER_NO_AV1").is_some()
+}
+
 fn missing(path: &Path) -> String {
     format!(
         "{}: this video needs FFmpeg to play, and FFmpeg isn't on this computer. Most MP4 and MOV videos play without it.",
@@ -620,7 +639,8 @@ fn decoder_for_in(
         Some(MACHINE) => linux_decoder::for_video(info.codec, DecoderKind::size_of(info), still),
         other => other,
     };
-    let Some(decoder) = hardware.filter(|decoder| !spoils(decoder, info)) else { return (None, None) };
+    let hardware = hardware.filter(|decoder| !spoils(decoder, info) && !no_av1_aid());
+    let Some(decoder) = hardware else { return (None, None) };
     if device_failed_before(devices, decoder) {
         return (None, Some(Refused::Device(decoder)));
     }
@@ -2048,6 +2068,9 @@ impl Pictures {
         if let Some(threads) = threads.filter(|_| !self.on_chip) {
             command.args(["-threads", &threads.to_string()]);
         }
+        if info.codec == Codec::Av1 && no_av1_aid() {
+            command.args(["-c:v", "av1"]);
+        }
         input(&mut command, path, Some(from), goes_round);
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
@@ -2546,7 +2569,7 @@ impl Direct {
                     } else {
                         let first = kept_error.lock().map(|first| first.clone()).unwrap_or_default();
                         if let Ok(mut problem) = problem_errors.lock() {
-                            problem.get_or_insert(format!("{name_errors}: FFmpeg could not play the video: {first}"));
+                            problem.get_or_insert(unplayable(&name_errors, &first));
                         }
                         given_up_v.store(true, Ordering::Relaxed);
                     }
@@ -2625,7 +2648,7 @@ impl Direct {
                         }
                         let first = if said.is_empty() { "it could not decode the video".to_owned() } else { said };
                         if let Ok(mut problem) = problem.lock() {
-                            *problem = Some(format!("{name}: FFmpeg could not play the video: {first}"));
+                            *problem = Some(unplayable(&name, &first));
                         }
                     }
                     if let Some(limit) = limit.filter(|_| shown > 0) {

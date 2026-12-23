@@ -7161,7 +7161,7 @@ impl App {
         let in_playlist = self.playlist_shows_live_media();
         let (_, player) = self.video.as_mut()?;
         let running = self.running.as_mut()?;
-        if let Some(problem) = player.problem() {
+        if let Some(problem) = player.problem().map(media::player_problem) {
             applog::event("video", &problem);
             // The system's player couldn't play it (an AV1 video on a Mac without AV1 hardware,
             // say): FFmpeg plays it instead, from where it was.

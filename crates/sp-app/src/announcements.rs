@@ -775,7 +775,7 @@ impl crate::App {
         }
         let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace));
         let handed = player.take_handed_over();
-        let problem = player.problem();
+        let problem = player.problem().map(crate::media::player_problem);
         if let Some((path, (shown, fps))) = behind {
             self.say_video_behind(&path, shown, fps);
         }

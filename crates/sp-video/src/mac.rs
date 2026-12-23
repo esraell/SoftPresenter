@@ -310,7 +310,7 @@ impl Loaded {
         // Testing aid: SOFTPRESENTER_SYSTEM_SAYS_PLAYS=1 takes the system's player to say of every
         // video that it can play it.
         let says_so = crate::testing_aid("SOFTPRESENTER_SYSTEM_SAYS_PLAYS").is_some();
-        let pictures = pictures_play(&asset).map(|plays| plays || says_so);
+        let pictures = pictures_play(&asset).map(|plays| (plays || says_so) && !crate::ffmpeg::no_av1_aid());
         let loses_sound = pictures == Some(true) && loses_sound(&asset, Path::new(text));
         // SAFETY: a plain getter on a live asset, whose header has been read just above.
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);

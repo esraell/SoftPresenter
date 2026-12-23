@@ -4235,6 +4235,28 @@ fn a_video_that_plays_on_with_no_picture_goes_to_ffmpeg_and_is_remembered() {
     copy.quit().assert_clean(&run);
 }
 
+/// An AV1 video where neither the system nor FFmpeg has a decoder for it is refused with that and what
+/// to do about it, not left black.
+#[test]
+fn an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why() {
+    let name = "an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Downloaded.mp4");
+    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-pix_fmt", "yuv420p", "-c:v", "libsvtav1"];
+    if !made_with_ffmpeg(name, &video, &bars) {
+        return;
+    }
+    // Testing aid: SOFTPRESENTER_NO_AV1 behaves as on a computer whose graphics chip can't decode it.
+    let copy = run.start(&[("SOFTPRESENTER_NO_AV1", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let _ = copy.sp(&["media", "show", "downloaded"]);
+    wait_until(&run, "the operator told why", Duration::from_secs(10), || {
+        let notices = copy.ok(&["notices"]).data.to_string();
+        notices.contains("Downloaded.mp4: this computer can\u{2019}t play AV1 video. Save it as H.264 (.mp4)")
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// One FFmpeg can't play either is refused once, naming it, and not tried in turns by the two: whether
 /// the system says at once that it can't play it, or gives no picture though it said it could.
 #[cfg(target_os = "macos")]

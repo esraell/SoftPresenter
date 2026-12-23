@@ -45,6 +45,8 @@ pub use ffmpeg::{
     wait_for_players_let_go,
 };
 
+pub use ffmpeg::NO_AV1;
+
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 

@@ -864,6 +864,20 @@ pub fn needs_missing_ffmpeg(path: &Path) -> bool {
     is_video(path) && !system && !sp_video::ffmpeg_found()
 }
 
+/// What a player says is wrong with a video, in the operator's language where the app has the words.
+pub(crate) fn player_problem(problem: String) -> String {
+    match problem.strip_suffix(sp_video::NO_AV1) {
+        Some(name) => format!(
+            "{name}{}",
+            t(
+                "notices.media.no_av1",
+                "this computer can\u{2019}t play AV1 video. Save it as H.264 (.mp4) and add it again.",
+            )
+        ),
+        None => problem,
+    }
+}
+
 /// How to get FFmpeg on this system, for the end of a sentence about a video that needs it;
 /// while the app is fetching its own (Windows, `ffmpeg_fetch`), that it is.
 pub fn ffmpeg_advice() -> String {
