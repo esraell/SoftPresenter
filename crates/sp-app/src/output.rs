@@ -5189,7 +5189,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                 }
                 OutputMsg::NextPictureCame => window_came = true,
-                OutputMsg::Painted => painted_came = true,
+                OutputMsg::Painted => {
+                    painted_came = true;
+                    if trace_values() {
+                        let painted = output.painter.worker_paints().1;
+                        crate::applog::event("output", &format!("The slide painter has painted {painted} pictures"));
+                    }
+                }
                 OutputMsg::Shutdown => {
                     output.panic_aid(PanicPlace::Shutdown);
                     output.stop_ndi();
@@ -7381,6 +7387,9 @@ impl Output {
         let ahead_before = self.painter.worker_paints().0;
         self.draw_now(new_picture, which);
         self.drawing_picture_changes = before;
+        if new_picture && trace_values() {
+            self.say_new_picture(since, started, ahead_before);
+        }
         if self.painter.paints_on_worker() {
             self.waited_for(since < started, self.painter.worker_paints().0 > ahead_before);
             if whole {
@@ -7484,6 +7493,25 @@ impl Output {
         }
         self.owed = Some(owed);
         None
+    }
+
+    /// Testing aid: `SOFTPRESENTER_TRACE_LIVE` also says in the log how long after a new picture
+    /// was asked for its first drawing was handed to the screens, and whether that waited for its
+    /// pictures to be painted.
+    fn say_new_picture(&self, asked: Instant, began: Instant, ahead_before: u64) {
+        let (used, painted, _) = self.painter.worker_paints();
+        let how = match (asked < began, used > ahead_before) {
+            (true, _) => "it waited for its pictures to be painted",
+            (false, true) => "its pictures were painted before",
+            (false, false) => "its pictures were painted as it was drawn",
+        };
+        let ms = asked.elapsed().as_secs_f64() * 1000.0;
+        crate::applog::event(
+            "output",
+            &format!(
+                "A new picture was handed to the screens {ms:.1} ms after it was asked for: {how} ({painted} painted in all)"
+            ),
+        );
     }
 
     /// Notes how a drawing went that was made where slides are painted on a thread of their

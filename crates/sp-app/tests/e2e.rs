@@ -12197,6 +12197,145 @@ fn slides_painted_on_their_own_thread_end_on_the_slide_asked_for() {
     assert_clean_but_for_panics(&copy.quit(), &run, 0);
 }
 
+/// What the log says of each new picture handed to the screens, from a place in it on, in a copy
+/// started with `SOFTPRESENTER_TRACE_LIVE` whose slides are painted on the thread for it.
+fn new_pictures_handed(run: &Run, from: usize) -> Vec<String> {
+    let log = run.log();
+    let since = log.get(from..).unwrap_or_default();
+    since.lines().filter(|line| line.contains("A new picture was handed to the screens")).map(str::to_owned).collect()
+}
+
+/// Opens an item of the playlist in front (from 1) as a click on its row does.
+fn open_a_row(copy: &Copy<'_>, click: &std::path::Path, item: usize) {
+    std::fs::write(click, (item - 1).to_string()).expect("the click");
+    copy.wait_for("the item to be opened", Duration::from_secs(20), |status| {
+        status["playlist"]["item"] == item && !click.exists()
+    });
+}
+
+/// Opens an item of the playlist in front (from 1) as a click on its row does, with nothing on
+/// screen, and waits until the slide painter is quiet. Nothing goes to the screens meanwhile.
+fn open_and_wait_for_the_painter(run: &Run, copy: &Copy<'_>, click: &std::path::Path, item: usize) {
+    let from = run.log().len();
+    open_a_row(copy, click, item);
+    wait_for_the_painter(run);
+    assert_eq!(copy.live(), None, "opening puts nothing on");
+    assert_eq!(new_pictures_handed(run, from), Vec::<String>::new(), "nothing went to the screens{}", run.context());
+}
+
+/// Waits until the slide painter has painted nothing for a second.
+fn wait_for_the_painter(run: &Run) {
+    let count = || run.log().matches("The slide painter has painted").count();
+    let mut seen = (count(), Instant::now());
+    while seen.1.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+        if count() != seen.0 {
+            seen = (count(), Instant::now());
+        }
+    }
+}
+
+/// Presses Next with nothing on screen and asserts that the slide's pictures were there already.
+fn next_finds_its_pictures(run: &Run, copy: &Copy<'_>, slide: (&str, u64)) {
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    assert_eq!(copy.live(), Some((slide.0.to_owned(), slide.1)));
+    wait_for_log(run, from, "A new picture was handed to the screens", Duration::from_secs(20));
+    let handed = new_pictures_handed(run, from);
+    say(&format!("{slide:?}: {}", handed[0]));
+    assert!(handed[0].contains("its pictures were painted before"), "{slide:?}: {handed:?}{}", run.context());
+}
+
+/// Where slides are painted on the processor, the slide Next puts on an empty screen is painted
+/// before Next is pressed: a song's or a passage's first when its item is opened, and the next one
+/// after a clear. Before, it was painted only after the press.
+#[test]
+fn a_slide_brought_up_from_an_empty_screen_was_painted_before_next_was_pressed() {
+    let name = "a_slide_brought_up_from_an_empty_screen_was_painted_before_next_was_pressed";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [
+        ON_THE_PROCESSOR,
+        ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ];
+    let copy = copy_whose_screens_panic(&run, "", &more);
+    a_reading_among_songs(&run, &copy);
+    // (Cleared, and the clear's own picture gone to the screens.)
+    let clear = || {
+        copy.ok(&["clear", "all"]);
+        wait_for_the_painter(&run);
+    };
+    clear();
+    let next = |slide| next_finds_its_pictures(&run, &copy, slide);
+    // A song whose first slide was never shown.
+    open_and_wait_for_the_painter(&run, &copy, &click, 3);
+    next(("Beta", 1));
+    // Cleared: Next goes on with the slide after it, painted while this one was on screen.
+    clear();
+    next(("Beta", 2));
+    // A passage of the playlist, whose slides are made as it is opened.
+    clear();
+    open_and_wait_for_the_painter(&run, &copy, &click, 2);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    wait_for_log(&run, from, "A new picture was handed to the screens", Duration::from_secs(20));
+    let handed = new_pictures_handed(&run, from);
+    assert!(handed[0].contains("its pictures were painted before"), "the passage: {handed:?}{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
+}
+
+/// A slide painted ahead is never shown for what it was: its words, then its theme, changed while
+/// nothing is on screen, Next shows it as it is now, on NDI and DeckLink too, which are sent
+/// nothing until then; and what was changed was painted ahead again.
+#[test]
+fn a_slide_changed_after_it_was_painted_ahead_goes_on_as_it_is_now() {
+    let name = "a_slide_changed_after_it_was_painted_ahead_goes_on_as_it_is_now";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [
+        ON_THE_PROCESSOR,
+        ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ];
+    let copy = copy_whose_screens_panic(&run, "", &more);
+    let (nothing, dim) = first_slide_goes_on(&run, &copy);
+    let from = run.log().len();
+    copy.ok(&["clear", "all"]);
+    sent_comes_to(&run, from, &nothing, "cleared");
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["theme", "main", "Evening"]);
+    copy.ok(&["song", "new", "Dawn", "--words", "I\n\nMMMMMM\nMMMMMM\nMMMMMM"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Brighter", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Dawn", "to", "Sunday"]);
+    open_and_wait_for_the_painter(&run, &copy, &click, 2);
+    // The words.
+    let from = run.log().len();
+    copy.ok(&["slide", "text", "Dawn", "1", "MMMMM\nMMMMM\nMMMMM"]);
+    wait_for_the_painter(&run);
+    assert!(new_pictures_handed(&run, from).is_empty(), "a change shows nothing{}", run.context());
+    let shown = run.log().len();
+    next_finds_its_pictures(&run, &copy, ("Dawn", 1));
+    let bright = sent_leaves(&run, shown, &nothing, "the slide with its new words");
+    for (id, mean) in &bright {
+        assert!(mean - dim[id] > 1.0, "the words before went on {id}: {dim:?} {bright:?}{}", run.context());
+    }
+    // The theme: smaller letters, so a darker picture of the second slide, with the same words.
+    copy.ok(&["clear", "all"]);
+    wait_for_the_painter(&run);
+    copy.ok(&["theme", "box", "Evening", "One language", "main", "size=30"]);
+    wait_for_the_painter(&run);
+    let shown = run.log().len();
+    next_finds_its_pictures(&run, &copy, ("Dawn", 2));
+    let small = sent_leaves(&run, shown, &nothing, "the slide in its new theme");
+    for (id, mean) in &small {
+        assert!(bright[id] - mean > 1.0, "the theme before went on {id}: {bright:?} {small:?}{}", run.context());
+    }
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
+}
+
 #[test]
 fn the_screens_start_again_after_a_panic_in_a_drawing() {
     the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_drawing", "draw", false, false);
