@@ -4,6 +4,8 @@ window.SP_REMOTE = true;
 
 /* ═════════ dom.js ═════════ */
 'use strict';
+// The phone view: a narrow window, or a touch phone held sideways (22 December). The page's styles use the same query.
+const PH_QUERY = '(max-width: 720px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-width: 500px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px)';
 // The page's one way to draw.
 //
 // html`…` keeps the page's own markup (the fixed text of the template, written here) apart from every value put
@@ -1029,7 +1031,7 @@ A.goLiveSlide = () => { const l = state.live; if (!l) return; if (state.mode !==
 function followLive(sel = '.live') {
   const el = document.querySelector(`#slides ${sel}[data-a^="go"]`) || document.querySelector(`${sel}[data-a^="go"]`), how = 'auto';      // at once: an animated scroll can be cut short by the next key press and leave the slide out of view
   if (el && el.closest('#slides')) {
-    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
+    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
     if (r.top < b.top + top) box.scrollTo({ top: box.scrollTop + r.top - b.top - top, behavior: how });
     else if (r.bottom > b.bottom - bottom) box.scrollTo({ top: box.scrollTop + r.bottom - b.bottom + bottom, behavior: how });
   } else if (el) el.scrollIntoView({ block: 'nearest', behavior: how });
@@ -1525,7 +1527,7 @@ const addItem = it => mutate(() => { const items = playlist().items, at = items.
 M.addItem = () => [
   { t: 'A song…', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id })) },
   /* not on the phone: it leads to the Bible page, which the phone does not have yet */
-  document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
+  document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
   { t: 'A header…', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }), { placeholder: 'Worship' }) },
   { t: 'A placeholder…', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }), { placeholder: 'Sermon slides' }) },
   { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'media', media: m.id }) })) },
@@ -9494,7 +9496,7 @@ A.nav = () => document.body.classList.toggle('nav-open');
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
 // (the items, an item's slides, the media, Find, and adding to it). Screen is what is on now and the extras. ?phonenav=four is the four places before.
 // a phone on the remote page: what the app cannot take from a page is not offered at all (body.ph-app; the app session's test, 15 December)
-const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches;
+const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches;
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
 // Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
@@ -9569,7 +9571,7 @@ A.phRemove = ([id]) => { removeItems([id]); state.itemPick = []; state.phEditUnd
 A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo--; render(); phEditDraw(); };
 // Edit on the slides page: while it is on, tapping a slide opens its words to change and nothing goes on screen.
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
-const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
+const phWordsOn = () => !!state.phWords && matchMedia(PH_QUERY).matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
 // On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
 // stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
@@ -9760,12 +9762,12 @@ A.phView = ([v]) => phView(v);
 { let due = false, seen = null; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
-    if (next && matchMedia('(max-width: 720px)').matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
+    if (next && matchMedia(PH_QUERY).matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
       const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
-const PH_NARROW = matchMedia('(max-width: 720px)');
+const PH_NARROW = matchMedia(PH_QUERY);
 { let from = null;      // a press and a release in one spot, not a click: a phone sends no click for a picture
   document.addEventListener('pointerdown', e => { from = PH_NARROW.matches && document.body.classList.contains('ph2') && e.target.closest('#program .monitor') ? [e.clientX, e.clientY] : null; });
   document.addEventListener('pointerup', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 12 && e.target.closest('#program .monitor')) document.body.classList.toggle('ph-wide'); from = null; }); }
@@ -10197,7 +10199,7 @@ function findAdd() {
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
-  const onPhone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
+  const onPhone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);
   if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
   setCue(d.key, null, +k); render();
@@ -10556,4 +10558,4 @@ for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const o
 // The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.
-{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
+{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }

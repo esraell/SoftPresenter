@@ -68,7 +68,7 @@
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
   });
   await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
     const bar = q('#mobilebar');
     ok('the bar under the tabs holds Prev and Next, and no Clear All a thumb could hit instead', !!bar.querySelector('[data-a="step:-1"]') && !!bar.querySelector('[data-a="step:1"]') && !bar.querySelector('[data-a="clear:all"]'));
@@ -202,6 +202,34 @@
     i = REMOTE.sent.length; state.audience = false; render(); await wait(); click('out:audience');
     ok('switching them on again is one tap, with no question', sent(i).join('|') === 'audience on' && !open());
     state.audience = was.audience; state.stage = was.stage; render(); await wait();
+  });
+  await run('The phone view holds for a phone held sideways, and lays out for it', async () => {
+    // The checks run upright, so this reads the rules: a touch phone held sideways (no hover, landscape, at most 500 px high)
+    // gets every phone rule, the page's own test for the phone view says so too, and the sideways layout keeps Prev and Next on screen.
+    const SIDE = '(hover: none) and (orientation: landscape) and (max-height: 500px)', SHORT = ['(max-device-width: 500px)', '(max-device-height: 500px)'];
+    const media = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules]; } catch { return []; } }).filter(r => r.media).map(r => r.media.mediaText);
+    const phone = media.filter(m => m.includes('max-width: 720px'));
+    ok('every phone rule holds for a phone held sideways too', phone.length > 50 && phone.every(m => m.includes(SIDE) && SHORT.every(x => m.includes(x))));
+    ok('the page’s own phone test says so too', typeof PH_QUERY === 'string' && PH_QUERY.includes('(max-width: 720px)') && PH_QUERY.includes(SIDE) && SHORT.every(x => PH_QUERY.includes(x)));
+    ok('a tablet never counts: only a screen whose short side is at most 500 px', phone.every(m => m.split(',').filter(q => q.includes(SIDE)).every(q => SHORT.some(x => q.includes(x)))));
+    // and lays out for it: the sideways rules put into force here, upright, then measured (the page's own sheet, so the policy allows it)
+    if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches) {
+      const sheet = [...document.styleSheets].find(sh => { try { return [...sh.cssRules].some(r => r.media && r.media.mediaText.includes(SIDE)); } catch { return false; } });
+      const inner = [...sheet.cssRules].filter(r => r.media && r.media.mediaText.includes(SIDE) && !r.media.mediaText.includes('720px') && !r.media.mediaText.includes('640px')).flatMap(r => [...r.cssRules].map(x => x.cssText));
+      const at = sheet.cssRules.length; inner.forEach((t, k) => sheet.insertRule(t, at + k));
+      const was = document.body.dataset.ph; if (q('[data-a="phTab:remote"]')) click('phTab:remote'); await wait();
+      const box = n => n && n.getBoundingClientRect(), nav = box(q('.mobilebar > .ph-nav')), prev = box(q('.mobilebar [data-a="step:-1"]')), next = box(q('.mobilebar [data-a="step:1"]'));
+      const now = box(q('#phRemote > .phr-now')), pad = box(q('#phRemote > .phr-next')), words = box(q('#phRemote > .phr-now .phr-words'));
+      ok('sideways, the tabs, Prev and Next share one row along the bottom', nav && prev && next && Math.abs((nav.top + nav.bottom) / 2 - (prev.top + prev.bottom) / 2) < 8 && nav.right <= prev.left && prev.right <= next.left);
+      ok('sideways, what is on screen and the Next pad sit side by side, as tall as each other', now && pad && Math.abs(now.top - pad.top) < 1 && now.right <= pad.left && Math.abs(now.height - pad.height) < 1);
+      ok('and the words on screen show', words && words.height >= 40);
+      const small = [...document.querySelectorAll('.mobilebar button, #phRemote > .phr-item, #phRemote > .phr-next')].filter(x => x.getClientRects().length).filter(x => { const r = x.getBoundingClientRect(); return r.height < 44; });      // their width comes from the phone's width, which the checks can't make sideways
+      ok('and every key there is at least 44 px high', small.length === 0);
+      const bar = box(q('.mobilebar'));
+      ok('and they fill the room down to the bottom row', now && bar && bar.top - now.bottom >= 0 && bar.top - now.bottom < 24);
+      for (let k = inner.length - 1; k >= 0; k--) sheet.deleteRule(at + k);
+      if (was && was !== 'remote' && q(`[data-a="phTab:${was}"]`)) click(`phTab:${was}`); await wait();
+    }
   });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
@@ -502,7 +530,7 @@
     state.on = on; render();
   });
   await run('The phone: long words fit their keys in every language', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     // a name is cut when its words run past the key it is on (German, Spanish, Russian and Ukrainian are longer than English)
     const cut = () => all('#phLive .layer .nm, #phLive .ph-open .nm, .ph-nav button').filter(e => e.getClientRects().length).filter(e => {
       const b = (e.closest('button') || e).getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect();
