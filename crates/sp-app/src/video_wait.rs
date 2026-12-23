@@ -143,6 +143,17 @@ pub fn web_page_going_on(has_picture: bool, now: Instant, limit: Duration) -> Op
     (!has_picture).then(|| FirstPicture::new(now, limit))
 }
 
+/// What the operator is told of a video the screens steadily fall behind on: they show `shown` of
+/// its `fps` pictures a second.
+pub fn behind(name: &str, shown: f64, fps: f64) -> String {
+    crate::i18n::tf(
+        "notices.media.video_behind",
+        "{name}: this computer doesn\u{2019}t keep up with this video, so it stutters on the screens (about \
+         {shown} of its {fps} pictures a second).",
+        &[("name", name), ("shown", &format!("{shown:.0}")), ("fps", &format!("{fps:.0}"))],
+    )
+}
+
 /// What the operator is told, naming the video, when its first picture hasn't come within
 /// `limit`: the screens went on without it. On a Mac it says too that macOS may be asking
 /// whether the app can open its folder: a file in a folder SoftPresenter hasn't been allowed

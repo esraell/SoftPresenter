@@ -94,6 +94,43 @@ impl PaceMinute {
     }
 }
 
+/// How long the video plays between two looks at whether it keeps up.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// How many looks in a row it must have fallen behind at: one hiccup is over by the second.
+const LOOKS: u32 = 2;
+/// It falls behind when the screens showed fewer than this part of the pictures the eye takes for
+/// smooth ([`SMOOTH`], or the video's own if fewer): a 30 fps video is down to 20 pictures a second.
+const ENOUGH: f64 = 2.0 / 3.0;
+/// More pictures a second than this aren't missed: a 60 fps video on a 30 Hz screen is no fault.
+const SMOOTH: f64 = 30.0;
+
+/// Whether the screens keep up with a playing video (see [`Pace::take_behind`]).
+#[derive(Debug, Default)]
+struct KeepsUp {
+    played: Duration,
+    shown: u64,
+    /// Looks in a row it had fallen behind at, and the pictures a second shown at the last.
+    behind: u32,
+    a_second: f64,
+}
+
+impl KeepsUp {
+    fn played(&mut self, more: Duration, fps: f64) {
+        self.played += more;
+        if self.played < LOOK_EVERY {
+            return;
+        }
+        // Testing aid: SOFTPRESENTER_VIDEO_BEHIND=<n> takes the screens to show only n of a
+        // video's pictures a second.
+        let said = crate::testing_aid("SOFTPRESENTER_VIDEO_BEHIND").and_then(|n| n.trim().parse().ok());
+        self.a_second = said.unwrap_or(self.shown as f64 / self.played.as_secs_f64());
+        // None at all is another thing: no screen is on, or the video gives no picture.
+        let behind = fps > 0.0 && self.shown > 0 && self.a_second < fps.min(SMOOTH) * ENOUGH;
+        self.behind = if behind { self.behind + 1 } else { 0 };
+        (self.played, self.shown) = (Duration::ZERO, 0);
+    }
+}
+
 /// A rate as the log says it: `30`, `29.97`, `23.976`.
 pub fn fps_words(fps: f64) -> String {
     let said = format!("{fps:.3}");
@@ -130,6 +167,7 @@ struct Counts {
     went_round: bool,
     /// When the player was last seen playing, to add the time since.
     playing_since: Option<Instant>,
+    keeps_up: KeepsUp,
 }
 
 impl Pace {
@@ -173,6 +211,7 @@ impl Pace {
         if first_of_pass {
             counts.went_round = false;
         }
+        counts.keeps_up.shown += 1;
         let fps = counts.minute.fps;
         let minute = &mut counts.minute;
         minute.shown += 1;
@@ -231,13 +270,26 @@ impl Pace {
         let mut counts = self.counts();
         counts.since.get_or_insert(now);
         if let Some(since) = counts.playing_since {
-            counts.minute.played += now.saturating_duration_since(since);
+            let (played, fps) = (now.saturating_duration_since(since), counts.minute.fps);
+            counts.minute.played += played;
+            counts.keeps_up.played(played, fps);
         }
         counts.playing_since = playing.then_some(now);
         if !playing {
             counts.last = None;
             counts.went_round = false;
         }
+    }
+
+    /// The pictures a second the screens show of a video that has steadily fallen behind (twenty
+    /// seconds of play), with its own; said once, until it falls behind anew.
+    pub(crate) fn take_behind(&self) -> Option<(f64, f64)> {
+        let mut counts = self.counts();
+        if counts.keeps_up.behind < LOOKS {
+            return None;
+        }
+        counts.keeps_up.behind = 0;
+        Some((counts.keeps_up.a_second, counts.minute.fps))
     }
 
     /// Once a minute of counting has passed, or at once with `now_anyway` (the video is
@@ -255,7 +307,9 @@ impl Pace {
         }
         // The time played up to now belongs to this minute.
         if let Some(playing) = counts.playing_since {
-            counts.minute.played += now.saturating_duration_since(playing);
+            let (played, fps) = (now.saturating_duration_since(playing), counts.minute.fps);
+            counts.minute.played += played;
+            counts.keeps_up.played(played, fps);
             counts.playing_since = Some(now);
         }
         let fps = counts.minute.fps;
@@ -313,6 +367,34 @@ mod tests {
         }
         let minute = pace.take_at(true, start + Duration::from_secs(2)).expect("it played");
         assert_eq!((minute.expected, minute.shown, minute.dropped, minute.repeated, minute.late), (120, 60, 59, 59, 0));
+    }
+
+    /// Twenty seconds of too few pictures is falling behind, said once; a hiccup of ten isn't, nor is
+    /// a 60 fps video on a 30 Hz screen, nor one no screen shows.
+    #[test]
+    fn a_video_falls_behind_only_when_it_does_steadily() {
+        // The pictures a second shown in each second of play.
+        let look = |fps: f64, seconds: &[u32]| {
+            let (pace, start) = (pace(fps), Instant::now());
+            let mut said = Vec::new();
+            for (second, shown) in seconds.iter().enumerate() {
+                let began = start + Duration::from_secs(second as u64);
+                pace.tick_now(true, began);
+                for n in 0..*shown {
+                    let at = second as f64 + f64::from(n) / f64::from(*shown);
+                    pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
+                }
+                said.extend(pace.take_behind());
+            }
+            said
+        };
+        assert_eq!(look(30.0, &[30; 60]), []);
+        assert_eq!(look(24.0, &[23; 60]), []);
+        assert_eq!(look(60.0, &[30; 60]), [], "a 30 Hz screen");
+        assert_eq!(look(30.0, &[0; 60]), [], "no screen");
+        let hiccup = [vec![30; 20], vec![5; 10], vec![30; 30]].concat();
+        assert_eq!(look(30.0, &hiccup), [], "one hiccup");
+        assert_eq!(look(30.0, &[12; 25]), [(12.0, 30.0)]);
     }
 
     #[test]

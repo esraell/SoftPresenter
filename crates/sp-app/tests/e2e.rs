@@ -4262,6 +4262,29 @@ fn a_late_first_picture_or_none_in_the_file_leaves_the_systems_player_be() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video this computer steadily falls behind on is named to the operator once while the app runs,
+/// however often it is shown; one that keeps up never is.
+#[test]
+fn a_video_the_computer_falls_behind_on_is_said_once() {
+    let name = "a_video_the_computer_falls_behind_on_is_said_once";
+    for (shown, told) in [("9", 1), ("30", 0)] {
+        let Some(run) = Run::new(name) else { return };
+        let Some(video) = video_for_ffmpeg(&run, name) else { return };
+        // Testing aid: SOFTPRESENTER_VIDEO_BEHIND takes the screens to show that many a second.
+        let copy = run.start(&[("SOFTPRESENTER_VIDEO_BEHIND", shown)]);
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        for _ in 0..2 {
+            copy.ok(&["media", "show", "grey"]);
+            std::thread::sleep(Duration::from_secs(25));
+            copy.ok(&["clear", "media"]);
+        }
+        let notices = copy.ok(&["notices"]).data.to_string();
+        assert_eq!(notices.matches("keep up with this video").count(), told, "{notices}{}", run.context());
+        assert!(!run.log().contains("no picture of"), "it gave pictures{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
 /// How many of a video's pictures the screens showed, as the log's last line of its pace says.
 fn pictures_shown(log: &str, file: &str) -> Option<u64> {
     let line = log.lines().rev().find(|line| line.contains(&format!("{file} at ")) && line.contains(" shown, "))?;

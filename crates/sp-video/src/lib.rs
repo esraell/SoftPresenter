@@ -1146,6 +1146,12 @@ impl Player {
         self.pace.take(now_anyway)
     }
 
+    /// The pictures a second the screens show of it, and its own, once it has steadily fallen
+    /// behind (for twenty seconds of play): said once each time it does.
+    pub fn take_behind(&mut self) -> Option<(f64, f64)> {
+        self.pace.take_behind()
+    }
+
     pub fn uses_ffmpeg(&self) -> bool {
         matches!(self.engine, Engine::Ffmpeg(_))
     }

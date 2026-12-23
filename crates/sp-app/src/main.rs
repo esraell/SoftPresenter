@@ -4131,6 +4131,9 @@ struct App {
     /// The video on the media layer that FFmpeg (or the system) said can't play, by its media
     /// bin item: a playing media playlist goes on from it.
     video_refused: Option<Uuid>,
+    /// The videos the operator was told this computer doesn't keep up with: once each while the app
+    /// runs.
+    videos_behind: std::collections::HashSet<std::path::PathBuf>,
     /// What the operator was told of videos a playing media playlist went on from because no
     /// picture came in time, by their media bin item: taken back once that item plays.
     skipped_videos: HashMap<Uuid, String>,
@@ -7082,6 +7085,19 @@ impl App {
         change
     }
 
+    /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
+    /// with a video on the screens.
+    fn say_video_behind(&mut self, path: &std::path::Path, shown: f64, fps: f64) {
+        if !self.videos_behind.insert(path.to_owned()) {
+            return;
+        }
+        let text = video_wait::behind(&file_name(path), shown, fps);
+        applog::event("video", &text);
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.trouble(text);
+        }
+    }
+
     /// Keeps the video on screen going (a looping one starts again at its end) and the
     /// operator's view of it up to date. Says when to look again.
     fn tick_video(&mut self) -> Option<Instant> {
@@ -7115,8 +7131,12 @@ impl App {
         while let Some(note) = player.take_note() {
             applog::event("video", &note);
         }
+        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace));
         let handed = player.take_handed_over();
         let id = *id;
+        if let Some((path, (shown, fps))) = behind {
+            self.say_video_behind(&path, shown, fps);
+        }
         match handed {
             Some(Ok(path)) => {
                 applog::event("video", &format!("{} took over at the end of the pass", file_name(&path)));
@@ -19626,6 +19646,7 @@ fn main() -> ExitCode {
         following: Default::default(),
         lined_up_wait: Default::default(),
         video_refused: None,
+        videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
         cycle_failed: 0,
         unsaved_since: None,
