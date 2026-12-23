@@ -5698,6 +5698,44 @@ fn a_page_is_told_the_opened_picture_next_goes_on_from() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page is told whether a video set to go on at its end does (`goes_on`): not with its own item
+/// open, nor once Next went on from it, when it is only taken off.
+#[test]
+fn a_page_is_told_whether_a_video_goes_on_at_its_end() {
+    let name = "a_page_is_told_whether_a_video_goes_on_at_its_end";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 24) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Walk-in.mkv", "at", "1"]);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    copy.ok(&["video", "pause"]);
+    let goes_on = |phone: &mut AimingPage, end: &str, on: bool| {
+        phone.until(&format!("a video set to {end} that goes on: {on}"), |parts| {
+            let video = &parts["media"]["video"];
+            video["end_action"] == end && video["goes_on"] == on
+        });
+    };
+    copy.ok(&["video", "end", "clear"]);
+    goes_on(&mut phone, "clear", false);
+    copy.ok(&["video", "end", "next"]);
+    goes_on(&mut phone, "next", false);
+    // Another item opened is what it goes on to.
+    copy.ok(&["playlist", "go", "2"]);
+    goes_on(&mut phone, "next", true);
+    copy.ok(&["playlist", "go", "1"]);
+    goes_on(&mut phone, "next", false);
+    // Gone on from: the song is up, and the video's end moves it no further.
+    copy.ok(&["next"]);
+    copy.assert_live("Morning Field", 1);
+    assert_eq!(copy.status()["playlist"]["item"], 2, "the song's item is the one open");
+    goes_on(&mut phone, "next", false);
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.

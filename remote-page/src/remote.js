@@ -298,7 +298,7 @@ function remoteTimes() {
     let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
     if (v.started_at && v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);      // only a running video goes round: paused at its end point, it is at its end point
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
-      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
+      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action, goesOn: v.goes_on });
     // The design draws the points on the media item itself: the groove's hatching (in, out) and the handle's “Then …” (end)
     const on = state.mediaOn && mediaById(state.mediaOn);
     if (on && on.video) { if (length != null) on.length = length; on.in = trimmed ? startsAt : 0; on.out = trimmed && endsAt != null && length != null && endsAt < length - 0.001 ? endsAt : 0; on.end = ['stop', 'clear', 'loop', 'next'].includes(v.end_action) ? v.end_action : null; }

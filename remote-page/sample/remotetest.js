@@ -238,6 +238,10 @@
     ok('a video’s end action is the handle’s words', !!q('.vd-handle .vd-then') && q('.vd-handle .vd-then').textContent === 'Then clears');
     const seek = q('#vSeek'); ok('its start and end points are the groove’s hatching', !!seek && Math.abs(parseFloat(seek.style.getPropertyValue('--in')) - 10 / 120 * 100) < 0.01 && Math.abs(parseFloat(seek.style.getPropertyValue('--out')) - 75) < 0.01);
     ok('and the time left counts to the end point', !!q('#vLeft') && q('#vLeft').textContent === '-1:10');
+    { const live = REMOTE.parts.live, line = async goes_on => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live: null, live_item: null }, media: { ...none, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 10, ends_at: 90, end_action: 'next', goes_on, loop: false, mute: false, volume: 80 } } } }); await wait(20); return q('#lvNext').textContent; };
+      ok('a video set to go on at its end says so', / then the next item$/.test(await line(true)));
+      ok('and with its own item open, that it is only taken off', / then clears$/.test(await line(false)));
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); }
     let i = REMOTE.sent.length; click('video:play'); ok('Play goes to the app', sentSince(i).includes('video play'));
     if (!q('.vd-handle.open')) click('vidFold');
     i = REMOTE.sent.length; click('vidEnd:loop'); click('vidMark:in'); click('vidMark:out'); click('video:back10'); click('video:fwd1'); await wait(40);

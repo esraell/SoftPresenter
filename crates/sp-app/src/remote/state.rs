@@ -566,11 +566,15 @@ impl crate::App {
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
         let level = state.map_or(100, |s| s.video_level);
         let video = state.and_then(|s| s.video_live.clone());
+        let set_to_go_on =
+            |video: &crate::home::VideoLive| !video.in_playlist && video.end_action == sp_model::VideoEnd::Next;
+        let goes_on = video.as_ref().is_some_and(set_to_go_on) && !self.end_only_takes_off();
         let video = video.map(|video| {
             let position = Duration::try_from_secs_f64(video.position.max(0.0)).unwrap_or_default();
             let started_at = video.playing.then(|| self.remote.looks.anchor(VIDEO, now, position));
             let mut data = video.points_json(level);
             data["name"] = json!(video.name);
+            data["goes_on"] = json!(goes_on);
             data["playing"] = json!(video.playing);
             data["loop"] = json!(video.looping);
             data["mute"] = json!(video.muted);

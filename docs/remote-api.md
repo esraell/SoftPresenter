@@ -852,7 +852,7 @@ changes or an item leaves it.
 
     {"showing": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
-               "end_action", "starts_at", "ends_at", "volume"},
+               "end_action", "goes_on", "starts_at", "ends_at", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
@@ -862,7 +862,9 @@ to advance. It is null while the current item has no countdown.
 
 The video reports its playable range in seconds as `starts_at` and `ends_at`, and as `volume`
 the level (0–100) every video plays at (Settings › Sound, VOLUME under the preview). `end_action` is `stop`, `clear`, `loop` or `next`. It is null
-while a media playlist runs the video. `ends_at` can be null while the file opens.
+while a media playlist runs the video. `goes_on` is whether Next is pressed for it at its end: with
+`next`, true, unless its own item is the one open at the computer or Next went on from it already,
+when it is only taken off, as with `clear`. `ends_at` can be null while the file opens.
 `media.ndi_muted` is the live NDI input's mute setting, or `null` without an NDI mute setting.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
