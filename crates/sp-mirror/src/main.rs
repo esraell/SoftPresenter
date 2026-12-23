@@ -1,7 +1,7 @@
 //! `softpresenter-mirror`: receives an iPhone, iPad or Mac screen for SoftPresenter.
 //!
 //! Someone picks SoftPresenter in Screen Mirroring (AirPlay) on their device; this program
-//! speaks to the device, decodes its picture with FFmpeg, and hands the pictures to
+//! speaks to the device, decodes its picture and its sound with FFmpeg, and hands them to
 //! SoftPresenter, which started it. It is **unofficial**: it is not made, licensed or supported
 //! by Apple, and an Apple update may stop it working.
 //!
@@ -27,14 +27,15 @@
 //!   (`rgba`, `nv12` or `h264`: [`decode::Wanted`]); then `{"allow":3}`, `{"deny":3}` (the operator's answer to a sender that asked) and `{"stop":true}` (end the
 //!   session). When standard input closes the program stops, so it never outlives SoftPresenter.
 //! - **Standard error**, a JSON object on each line: `listening`, `asks`, `connected`,
-//!   `picture_size`, `stopped`, `refused`, `log`, `problem` ([`events`]).
-//! - **Standard output**, pictures only: 32 bytes ([`decode::header`]: `SPM2`, what it is, width,
+//!   `picture_size`, `sound`, `no_sound`, `stopped`, `refused`, `log`, `problem` ([`events`]).
+//! - **Standard output**, pictures and sound only: 32 bytes ([`decode::header`]: `SPM2`, what it is, width,
 //!   height, session, length, the sender's time for it; little-endian) and then as many bytes as
 //!   the header says. Only the newest decoded picture is ever waiting; what must arrive whole
-//!   and in order (pictures still coded) is queued.
+//!   and in order (pictures still coded, and sound) is queued.
 //!
 //! No key, and nothing secret, crosses any of these or is written to the log.
 
+mod clock;
 mod decode;
 mod discovery;
 mod events;
@@ -43,6 +44,7 @@ mod keys;
 mod plists;
 mod request;
 mod server;
+mod sound;
 mod stream;
 
 use std::io::Read;

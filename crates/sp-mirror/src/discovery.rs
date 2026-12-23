@@ -16,7 +16,7 @@ pub const PI: &str = "2e388006-13ba-4041-9a67-25dd4a43d536";
 
 /// The first word of the features: UxPlay's `0x5A7FFEE6` with bit 27 (legacy pairing) off, so a
 /// sender connects at once instead of pairing first. Bit 7 is screen mirroring; bit 9 (audio)
-/// stays on though no sound is played yet, or senders leave after a minute.
+/// is the sound; without it senders leave after a minute.
 pub const FEATURES_1: u32 = 0x527F_FEE6;
 /// The second word: bit 42, several video codecs (a sender may then send HEVC).
 pub const FEATURES_2: u32 = 0x400;

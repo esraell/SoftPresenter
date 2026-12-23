@@ -1,5 +1,5 @@
 //! What this program tells SoftPresenter: one JSON object on a line of standard error for each
-//! thing that happens. Standard output carries pictures and nothing else.
+//! thing that happens. Standard output carries pictures and sound, nothing else.
 //!
 //! Text that came from a sender (a device's name, its model) is cleaned before it is said, and
 //! no key is ever said at all.
