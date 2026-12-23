@@ -5,7 +5,11 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Words you are typing in Edit Words are kept, even when the song is changed some other way or its songbook is removed. You can remove a free songbook while something is on screen, and Next no longer gets stuck on a missing picture or video.
+Nothing yet.
+
+## 1.0.1 — 23 December 2026
+
+On Windows, SoftPresenter shows at once that it is starting, and slow starts with many songs are much shorter. Clear All on a phone has moved away from Next, so a thumb can't hit it by mistake. Words you are typing in Edit Words are kept, even when the song is changed some other way or its songbook is removed. Next no longer gets stuck on a missing picture or video.
 
 ### Better
 
