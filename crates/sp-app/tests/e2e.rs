@@ -311,10 +311,15 @@ impl Run {
     /// The program started, with its standard output and error going to files of their own, and
     /// the error's.
     fn spawn(&self, more: &[(&str, &str)]) -> (Child, PathBuf) {
+        self.spawn_with(&[], more)
+    }
+
+    fn spawn_with(&self, args: &[&str], more: &[(&str, &str)]) -> (Child, PathBuf) {
         let number = self.started.fetch_add(1, Ordering::Relaxed);
         let out = self.root.join(format!("app-{number}.out"));
         let err = self.root.join(format!("app-{number}.err"));
         let mut command = self.program();
+        command.args(args);
         for (name, value) in more {
             command.env(name, value);
         }
@@ -5460,6 +5465,44 @@ fn next_goes_on_with_words_cleared_over_an_opened_picture() {
     copy.ok(&["next"]);
     assert_eq!(copy.live(), Some(("Morning Field".to_owned(), 2)), "after the media playlist went on");
     copy.quit().assert_clean(&run);
+}
+
+/// Words hidden (Hide the Words) over an opened picture that is on screen: Next goes on in their song
+/// and brings the words back, by each of the ways, also aimed at the picture. Only a key hides them,
+/// and a test has no keyboard: the copy is a run that saves a picture of the window, which hides them
+/// for it once a slide is on, and is quit long before it would save one.
+#[test]
+fn next_goes_on_with_words_hidden_over_an_opened_picture() {
+    let Some(run) = Run::new("next_goes_on_with_words_hidden_over_an_opened_picture") else { return };
+    let copy = run.start(&[]);
+    PicturesAmongSongs::new(&run, &copy);
+    copy.quit().assert_clean(&run);
+    let picture = run.file("never saved.png");
+    for by in PicturesAmongSongs::WAYS {
+        let hiding = [
+            // Morning Field chosen, its first slide on over Garden.png, and the words hidden.
+            ("SOFTPRESENTER_OPEN_ITEM", "0"),
+            ("SOFTPRESENTER_CAPTURE_SLIDE", "1"),
+            ("SOFTPRESENTER_CAPTURE_HIDE_WORDS", "1"),
+            ("SOFTPRESENTER_CAPTURE_AFTER", "600"),
+        ];
+        let (child, err) = run.spawn_with(&["--capture-home", &picture.to_string_lossy()], &hiding);
+        let mut copy = Copy { run: &run, child, exit: None, err };
+        copy.wait_until_it_answers();
+        let hidden = || copy.ok(&["status"]).text.contains("(words hidden)");
+        wait_until(&run, "the words hidden", Duration::from_secs(60), hidden);
+        copy.ok(&["playlist", "open", "Sunday"]);
+        copy.ok(&["playlist", "go", "4"]);
+        copy.assert_live("Morning Field", 1);
+        assert_eq!(copy.status()["media"], "Garden.png");
+        assert!(hidden(), "still, with the picture opened");
+        let (page, socket, _, token) = page_for_confirmation_test(&copy);
+        let service = PicturesAmongSongs { copy: &copy, page, socket: std::cell::RefCell::new((socket, 0)), token };
+        service.press(by, "next", "4");
+        service.assert_up(Some(("Morning Field", 2)), "Garden.png", by);
+        assert!(!hidden(), "{by}: the words are back");
+        copy.quit().assert_clean(&run);
+    }
 }
 
 /// Words cleared over an opened picture, video or media playlist that then comes off by itself
