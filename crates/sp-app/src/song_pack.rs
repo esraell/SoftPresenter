@@ -1,23 +1,23 @@
-//! One packed copy of the library's song files, so the start of a large library opens one file
-//! instead of thousands: on a Windows PC with 9,890 songs, opening each took 1.8 to 5.8 s, while
-//! listing their folder took a tenth of a second.
+//! One packed copy of the library's song files, so the start of a large library on Windows opens
+//! one file instead of thousands. Opening a file the system hasn't looked into lately is slow
+//! there with virus protection on: on a PC with 9,890 songs it took 1.8 to 5.8 s in all.
 //!
-//! The song files stay the truth. The Songs folder's listing says which songs there are; the copy
-//! is only looked up for the text of one, and that text is read as a song by the same reader as
-//! the file's. The text is taken from the copy only when all of this holds, else the song's own
-//! file is opened, as without the copy:
-//! - the file has the name, the size, the written time, the **change time** and the file number it
-//!   had when it was copied. The change time is the system's own, set at any change and by no
-//!   ordinary program, so a file edited or restored with its old size and date is told apart;
+//! The song files stay the truth. The Songs folder says which songs there are; the copy is only
+//! looked up for the text of one, and that text is read as a song by the same reader as the
+//! file's. The text is taken from the copy only when all of this holds, else the song's own file
+//! is opened, as without the copy:
+//! - the file, asked itself at this start, has the name, the size, the written time, the **change
+//!   time** and the file number it had when it was copied. The change time is the system's own, set
+//!   at any change and by no ordinary program, so a file edited or restored with its old size and
+//!   date is told apart. Asking opens none of its words, and is quick. (The folder's listing says
+//!   the same, but on Windows not of a file another program has written and still holds open.)
 //! - it is an ordinary file with one name (hard link), whose words are on this computer;
 //! - its text in the copy still has its checksum. The copy is refused whole when its own list is
 //!   damaged, it is cut short, or it is from another version or for another folder.
 //!
-//! There is no copy where the listing can't be gone by: on a network folder, or a disk that keeps
-//! no change times (FAT, exFAT). What it can't notice: on Windows the listing doesn't tell of a
-//! file another program has written and still holds open, neither closed nor flushed. That song is
-//! as it was copied until it is opened, when the app looks at the file's own time and size
-//! (`outside`), or until the next start after the other program let go of it.
+//! There is no copy for a network folder, or on a disk that keeps no change times (FAT, exFAT).
+//! What it can't notice: a program that changes a file and then sets its change time back too, or
+//! one that has written it through a memory map and not yet let go of it.
 //!
 //! The copy is written a few seconds after the start, on a thread of its own, from the texts just
 //! read, and only when something differs. A file joins it only if its look is the same before its
@@ -37,8 +37,7 @@ use crate::load::{self, Loaded, NotRead, Unreadable};
 
 /// A smaller library has no copy: opening this many files costs little anywhere.
 const FEWEST: usize = 256;
-/// A library whose files are larger than this together has none: it is held in memory as it is
-/// read and written.
+/// A library whose files are larger than this together has none.
 const LARGEST: u64 = 256 * 1024 * 1024;
 /// How long after the songs are read the copy is written, so it holds up nothing of the start.
 const WAIT: Duration = Duration::from_secs(5);
@@ -64,10 +63,16 @@ impl Look {
         Some((SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
     }
 
-    /// The look of an open file, as the file itself says it. `None` for one that is always
-    /// opened (see the top). `listed` is what the folder's listing said.
+    /// The look of the file at `path`, asked of the file itself, its words not opened. `None` for
+    /// one that is always opened (see the top).
     #[cfg(unix)]
-    fn of_open(file: &File, _listed: Option<Look>) -> Option<Look> {
+    fn of_path(path: &Path) -> Option<Look> {
+        Look::of(&std::fs::symlink_metadata(path).ok()?)
+    }
+
+    /// The same of an open file.
+    #[cfg(unix)]
+    fn of_open(file: &File) -> Option<Look> {
         Look::of(&file.metadata().ok()?)
     }
 
@@ -97,17 +102,22 @@ impl Look {
     }
 
     #[cfg(windows)]
-    fn of_open(file: &File, listed: Option<Look>) -> Option<Look> {
-        let (look, names) = sp_winapi::look_at(file).ok()?;
-        if names != 1 { None } else { Look::of(&look, listed?.number) }
+    fn of_path(path: &Path) -> Option<Look> {
+        Look::of(&sp_winapi::look_of(path).ok()?)
     }
 
     #[cfg(windows)]
-    fn of(look: &sp_winapi::FileLook, number: u64) -> Option<Look> {
+    fn of_open(file: &File) -> Option<Look> {
+        Look::of(&sp_winapi::look_at(file).ok()?)
+    }
+
+    #[cfg(windows)]
+    fn of(look: &sp_winapi::FileLook) -> Option<Look> {
         let since = |at: u64| sp_winapi::system_time_of(at)?.duration_since(SystemTime::UNIX_EPOCH).ok();
         // A change time of 0 (none is kept) is before 1970, so no look.
         look.is_plain().then_some(())?;
-        Some(Look { size: look.size, modified: since(look.modified)?, changed: since(look.changed)?, number })
+        let (modified, changed) = (since(look.modified)?, since(look.changed)?);
+        Some(Look { size: look.size, modified, changed, number: look.number })
     }
 }
 
@@ -123,23 +133,33 @@ impl Listed {
     }
 }
 
-/// The song files in `songs`, in the order the system lists them.
-#[cfg(unix)]
+/// The song files in `songs`, in the order the system lists them, each asked for its look. An
+/// error for a folder there can be no copy of (see the top).
 fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
-    Ok(std::fs::read_dir(songs)?
-        .flatten()
-        .filter(|entry| load::is_song_file(&entry.path()))
-        .map(|entry| Listed { path: entry.path(), look: entry.metadata().ok().and_then(|meta| Look::of(&meta)) })
-        .collect())
+    #[cfg(windows)]
+    if !sp_winapi::tells_of_changes(songs)? {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    let paths = song_files(songs)?;
+    let looks = load::by_readers(&paths, |path| Look::of_path(path));
+    Ok(paths.into_iter().zip(looks).map(|(path, look)| Listed { path, look }).collect())
 }
 
-#[cfg(windows)]
-fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
-    Ok(sp_winapi::list_folder(songs)?
-        .into_iter()
-        .map(|file| Listed { path: songs.join(&file.name), look: Look::of(&file.look, file.number) })
-        .filter(|file| load::is_song_file(&file.path))
-        .collect())
+fn song_files(songs: &Path) -> io::Result<Vec<PathBuf>> {
+    let files = std::fs::read_dir(songs)?.flatten().map(|entry| entry.path());
+    Ok(files.filter(|path| load::is_song_file(path)).collect())
+}
+
+/// Takes away the copy at `place`, and one half-written when the app ended.
+fn remove(place: &Path) -> io::Result<()> {
+    for file in [place, &place.with_extension("part")] {
+        if let Err(error) = std::fs::remove_file(file)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Where the copy is kept: on this computer, not in the library, which may be shared between
@@ -153,9 +173,10 @@ pub fn place() -> Option<PathBuf> {
     place_on(cfg!(windows), |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// Whether a copy is kept: only on Windows, where opening a file the system hasn't looked into
-/// before took 3 ms (22 Dec 2026, its virus protection on): 28 s for 10,000 songs, 0.2 s with the
-/// copy. On a Mac they took 0.1 s, and the copy saved nothing.
+/// Whether a copy is kept: only on Windows. There, on a PC with virus protection on, a start with
+/// 10,000 songs whose files hadn't been opened since they were written took 29 s without the copy
+/// and 0.6 to 0.7 s with it; one straight after another took under 0.7 s either way (22 Dec 2026).
+/// On a Mac opening them all took 0.1 s, and the copy saved nothing.
 fn kept(switch: Option<&str>, windows: bool) -> bool {
     match switch {
         Some("off") => false,
@@ -275,18 +296,24 @@ struct Read {
     packed: bool,
 }
 
+/// Whether a library of these files has a copy: enough of them, and not larger than `largest`
+/// together, as the copy is held in memory while it is read and written.
+fn is_worth_a_copy(files: &[Listed], largest: u64) -> bool {
+    let size = files.iter().filter_map(|file| file.look).fold(0, |size: u64, look| size.saturating_add(look.size));
+    files.len() >= FEWEST && size <= largest
+}
+
 /// Reads the library's own song files (`load::load_library`), the texts of those that are as they
 /// were from the copy at `place`.
 pub fn load(songs: &Path, place: Option<&Path>) -> Start {
     let began = Instant::now();
     let files = place.and_then(|place| Some((place, listing(songs).ok()?)));
-    let Some((place, files)) = files.filter(|(_, files)| files.len() >= FEWEST) else {
-        // A library grown small leaves no copy of its songs behind.
+    let Some((place, files)) = files.filter(|(_, files)| is_worth_a_copy(files, LARGEST)) else {
+        // A library that has none now leaves no copy of its songs behind.
         if let Some(place) = place {
-            let _ = std::fs::remove_file(place);
+            let _ = remove(place);
         }
-        let entries = std::fs::read_dir(songs).into_iter().flatten().flatten();
-        let paths: Vec<PathBuf> = entries.map(|entry| entry.path()).filter(|path| load::is_song_file(path)).collect();
+        let paths = song_files(songs).unwrap_or_default();
         let (songs, unreadable) = load::load_library(&paths);
         let took = began.elapsed().as_millis();
         crate::applog::event("start", &format!("songs: all {} files opened, in {took} ms", paths.len()));
@@ -336,10 +363,9 @@ fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
     {
         return Ok(Read { song, text: None, packed: true });
     }
-    let ((text, stamp), look) = load::read_text(&file.path, |open| Look::of_open(open, file.look))?;
+    let ((text, stamp), look) = load::read_text(&file.path, Look::of_open)?;
     let song = load::song_of(&file.path, &text, stamp, true)?;
-    // Its folder's listing and the file itself must say the same of it, or the listing can't be
-    // gone by.
+    // Not a file changed since it was asked: its text may be from before or after.
     let may_join = look.is_some() && look == file.look && look.is_some_and(|look| look.size == text.len() as u64);
     Ok(Read { song, text: may_join.then_some(text), packed: false })
 }
@@ -381,7 +407,7 @@ impl Next {
             listing(&self.songs)?.into_iter().filter_map(|file| Some((file.path, file.look?))).collect();
         let settled = now.checked_sub(SETTLED).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
         self.files.sort_by(|a, b| a.path.cmp(&b.path));
-        let (mut songs, mut texts, mut size) = (Vec::new(), Vec::new(), 0);
+        let (mut songs, mut texts) = (Vec::new(), Vec::new());
         for file in &self.files {
             let (Some(name), Some(look)) = (file.name(), file.look) else { continue };
             // Not a file changed since its text was read, nor just before now.
@@ -395,18 +421,14 @@ impl Next {
                     None => continue,
                 },
             };
-            size += look.size;
             songs.push(Entry { name: name.to_owned(), look, sum });
             texts.push(text);
         }
         if self.pack.as_ref().is_some_and(|pack| pack.songs == songs) {
             return Ok(None);
         }
-        if songs.is_empty() || size > LARGEST {
-            return match std::fs::remove_file(&self.place) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(None),
-            };
+        if songs.is_empty() {
+            return remove(&self.place).map(|()| None);
         }
         let count = songs.len();
         let list = serde_json::to_vec(&Contents { folder: self.folder, songs })?;

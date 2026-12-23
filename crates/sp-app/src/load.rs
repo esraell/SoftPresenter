@@ -154,6 +154,11 @@ fn read_by<F: Sync, T: Send>(
     (songs, unreadable)
 }
 
+/// `each` of every item, in the items' order, by as many threads as read a library of that size.
+pub(crate) fn by_readers<I: Sync, R: Send>(items: &[I], each: impl Fn(&I) -> R + Sync) -> Vec<R> {
+    in_order(items, library_readers(items.len()), each)
+}
+
 /// `each` of every item, in the items' order, by up to `threads` threads at once. The items are
 /// cut into that many runs, one after another; the calling thread takes the first run itself,
 /// so with one thread nothing is started and the items are taken one after another, here. A

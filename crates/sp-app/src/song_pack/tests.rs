@@ -248,24 +248,41 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     assert!(!library.place().exists());
 }
 
-/// The one change Windows' listing doesn't tell of. The song is as it was until it is opened: the
-/// app then finds its file changed.
-#[cfg(windows)]
+/// Windows' own listing of the folder doesn't tell of this one.
 #[test]
-fn a_file_another_program_still_holds_open_is_found_changed_when_the_song_is_opened() {
+fn a_file_another_program_has_written_and_still_holds_open_is_read_from_its_file() {
     let library = Library::new("held-open");
     let mut held = File::options().write(true).open(library.file(13)).unwrap();
     held.write_all(to_json(&song(13, "in the evening")).as_bytes()).unwrap();
-    let start = load(&library.songs(), Some(&library.place()));
-    let read = start.songs.iter().find(|song| song.path == library.file(13)).unwrap();
-    let mut stamps = crate::outside::Stamps::default();
-    stamps.note_as(&read.path, read.stamp);
-    if to_json(&read.song).contains("in the morning") {
-        println!("the listing doesn't tell of it");
-        assert_eq!(stamps.check(&read.path), crate::outside::Now::Changed);
-    }
+    assert_eq!(library.start(), SONGS - 1);
     drop(held);
-    assert_eq!(library.start(), SONGS - 1, "told once it is closed");
+    library.start();
+    library.assert_all_packed();
+    assert!(library.copy_has("Field 0013 in the evening"));
+}
+
+/// Another file as long and as old in every way as the one copied, but not that file.
+#[test]
+fn a_file_with_another_number_is_read_from_its_file() {
+    let library = Library::new("number");
+    let files = listing(&library.songs()).unwrap();
+    let numbers: HashSet<u64> = files.iter().map(|file| file.look.unwrap().number).collect();
+    assert_eq!(numbers.len(), SONGS, "each file has its own");
+    let mut pack = Pack::read(&library.place(), &folder_key(&library.songs())).unwrap();
+    let file = &files[14];
+    assert!(read_one(file, Some(&pack)).unwrap().packed);
+    let copied = pack.songs.iter_mut().find(|song| Some(song.name.as_str()) == file.name()).unwrap();
+    copied.look.number ^= 1;
+    assert!(!read_one(file, Some(&pack)).unwrap().packed);
+}
+
+#[test]
+fn a_library_too_large_to_hold_in_memory_has_no_copy() {
+    let library = Library::new("large");
+    let files = listing(&library.songs()).unwrap();
+    let size = files.iter().map(|file| file.look.unwrap().size).sum();
+    assert!(is_worth_a_copy(&files, size) && !is_worth_a_copy(&files, size - 1));
+    assert!(!is_worth_a_copy(&files[1..FEWEST], size));
 }
 
 #[test]
@@ -304,9 +321,11 @@ fn a_small_library_has_no_copy_and_leaves_none_behind() {
     for n in FEWEST - 1..SONGS {
         std::fs::remove_file(library.file(n)).unwrap();
     }
+    let partial = library.place().with_extension("part");
+    std::fs::write(&partial, "half-written when the app ended").unwrap();
     let start = load(&library.songs(), Some(&library.place()));
     assert_eq!((start.songs.len(), start.next.is_none()), (FEWEST - 1, true));
-    assert!(!library.place().exists());
+    assert!(!library.place().exists() && !partial.exists());
 }
 
 #[cfg(unix)]
@@ -371,7 +390,7 @@ fn where_the_time_of_reading_a_library_goes() {
     let ms = |took: Duration| took.as_secs_f64() * 1000.0;
     let began = Instant::now();
     let files = listing(&songs).unwrap();
-    println!("listing {} files: {:.1} ms", files.len(), ms(began.elapsed()));
+    println!("listing and asking {} files: {:.1} ms", files.len(), ms(began.elapsed()));
     if let Some(copy) = std::env::var_os("SP_COPY") {
         let began = Instant::now();
         let copy = std::fs::read(copy).unwrap();
@@ -388,7 +407,7 @@ fn where_the_time_of_reading_a_library_goes() {
         };
         let mut open = File::open(&file.path).unwrap();
         part(0);
-        let _ = Look::of_open(&open, file.look);
+        let _ = Look::of_open(&open);
         part(1);
         let mut text = String::new();
         io::Read::read_to_string(&mut open, &mut text).unwrap();

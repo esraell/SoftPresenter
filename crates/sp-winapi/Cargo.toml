@@ -30,7 +30,7 @@ license.workspace = true
 # revocation checked, and whose (WinVerifyTrust, and the signer's certificates, names and key
 # usages from the state it checked), reading a program's version resource, and loading libraries
 # from System32 only, telling one sign-in from another, and a small window saying the program is
-# starting while its own isn't up yet, and listing a folder with the time each file last changed
+# starting while its own isn't up yet, and asking a file for the time it last changed
 # in any way, which std can't say. windows-sys is already in the build (winit and others use it), and so is windows (sp-video and sp-capture);
 # this adds no crate.
 [target.'cfg(windows)'.dependencies]

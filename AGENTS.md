@@ -296,10 +296,9 @@ process, and nextest gives each test a process of its own). One test alone:
   control socket's folder, finding the user the app runs as and telling one sign-in from another
   (the token's `TokenStatistics`, so a start a shut-down cut short isn't taken for a crash), and, in its `credentials` part,
   reading, writing and removing the user's entries in Credential Manager, where keys are kept,
-  and, in its `folder` part, listing a folder with the time each file last changed in any way and
-  asking the same of an open file, for the packed copy of the songs
-  (`GetFileInformationByHandleEx`, and `GetVolumeInformationByHandleW` for whether its disk keeps
-  such times),
+  and, in its `look` part, asking a file for the time it last changed in any way, for the packed copy
+  of the songs (`GetFileInformationByHandleEx` and `GetFileInformationByHandle`, and
+  `GetVolumeInformationByHandleW` for whether its disk keeps such times),
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
   `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of

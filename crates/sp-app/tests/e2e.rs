@@ -8514,8 +8514,9 @@ fn a_free_songbook_removed_comes_off_the_screens() {
 }
 
 /// A large library's second start takes the songs from the packed copy the first one wrote; one
-/// changed by the app since, and one changed by another program that kept its size and date, show
-/// their new words; one deleted is gone; and no song is taken for one changed outside.
+/// changed by the app since, one changed by another program that kept its size and date, and one
+/// another program has written and still holds open, reached by Next in a playlist, show their new
+/// words; one deleted is gone; and no song is taken for one changed outside.
 #[test]
 fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     const SONGS: usize = 300;
@@ -8545,6 +8546,9 @@ fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     assert!(packed_said(&run).starts_with("songs: 0 of 300 files taken from the packed copy (not used"));
     wait_until(&run, "the copy written", WRITTEN, || written(&run) == 1);
     copy.ok(&["slide", "text", "Field 001", "1", "The evening the app wrote"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Field 004", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Field 005", "to", "Sunday"]);
     copy.quit().assert_clean(&run);
 
     let meta = std::fs::metadata(&files[2]).expect("a song's file");
@@ -8555,9 +8559,18 @@ fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
     drop(file);
     assert_eq!(std::fs::metadata(&files[2]).expect("a song's file").len(), meta.len());
     std::fs::remove_file(&files[3]).expect("a song deleted");
+    let words = std::fs::read_to_string(&files[5]).expect("a song's file");
+    let mut held = std::fs::File::options().write(true).open(&files[5]).expect("a song's file");
+    held.write_all(words.replace("The morning of", "The evening of").as_bytes()).expect("changed, still open");
 
     let copy = run.start(&ON);
-    assert!(packed_said(&run).starts_with("songs: 297 of 299 files"), "{}", packed_said(&run));
+    assert!(packed_said(&run).starts_with("songs: 296 of 299 files"), "{}", packed_said(&run));
+    // From one playlist song into the next, which nobody has opened.
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["live"]["words"], "The evening of field 005");
+    drop(held);
     let live = |copy: &Copy<'_>, song: &str| {
         copy.ok(&["go", song]);
         copy.status()["live"]["words"].clone()
