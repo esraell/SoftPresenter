@@ -22806,3 +22806,97 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
     main.quit().assert_clean(&run);
     boxed.quit().assert_clean(&room_run);
 }
+
+/// Once the main computer has gone, any phone may run the room (owner, 16 Dec: "when main shuts
+/// down, room should be able to take over"), also with no room phone remembered: the room's code
+/// is drawn as soon as the main lets go or quits, a phone joins with it over the main's last
+/// picture, and that picture stays until the phone shows something.
+#[test]
+fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
+    let Some(run) = Run::new("a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits") else { return };
+    const PASSWORD: &str = "a password for this test";
+    let room_run = run.beside();
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e31","name":"Room TV","output":"window"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
+    let boxed = room_run.start_with(&["--screens-only"], &[]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    // The box's own show has a slide up behind the main's picture: it is no reason to refuse.
+    boxed.ok(&["go", "Sample song", "1"]);
+    let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    let main = run.start(&[]);
+    main.ok(&["song", "new", "Room Hymn", "--words", &song_text(&[("Verse 1", "Morning has broken")])]);
+    let address = format!("127.0.0.1:{port}");
+    main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    let room = |boxed: &Copy<'_>| boxed.status()["room"].clone();
+    let followed = |boxed: &Copy<'_>| {
+        let room = room(boxed);
+        room["following"] == true && room["connected"] == true
+    };
+    // Whether a code may be drawn: a test copy listens on this computer only and draws none by
+    // itself, so the test draws one, which the box closes at its next look (each second) while
+    // the room is held.
+    let code_stays = |boxed: &Copy<'_>| {
+        boxed.ok(&["remote", "room", "open"]);
+        std::thread::sleep(Duration::from_secs(3));
+        boxed.ok(&["remote", "room"]).data["open"] == true
+    };
+    // A phone nobody knew joins with the room's code: its token.
+    let join = |boxed: &Copy<'_>| {
+        let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+        let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+        let body = serde_json::json!({ "code": code }).to_string();
+        let joined =
+            page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+        assert_eq!(joined.status, 200, "{}{}", joined.body, run.context());
+        joined
+            .header("set-cookie")
+            .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+            .and_then(|rest| rest.split(';').next())
+            .expect("the phone's token")
+            .to_owned()
+    };
+    wait_until(&run, "the box following the main", Duration::from_secs(20), || followed(&boxed));
+    assert!(!code_stays(&boxed), "a code over the main's picture");
+
+    // The main lets go: the code is drawn, and a phone nobody knew joins. The picture stays.
+    main.ok(&["room", "release", &address]);
+    let gone = |boxed: &Copy<'_>| room(boxed)["connected"] == false;
+    wait_until(&run, "the main's link closed", Duration::from_secs(20), || gone(&boxed));
+    assert!(code_stays(&boxed), "no code once the main let go{}", run.context());
+    assert_eq!(room(&boxed)["following"], true, "the main's last picture went: {}", room(&boxed));
+    let token = join(&boxed);
+    assert_eq!(room(&boxed)["following"], true, "joining took the picture away: {}", room(&boxed));
+
+    // The main takes control, and the phone leaves while it only watches: no code meanwhile.
+    main.ok(&["room", "take", &address]);
+    wait_until(&run, "the main in control again", Duration::from_secs(20), || followed(&boxed));
+    let cookie = format!("{}={token}", remote::COOKIE);
+    assert_eq!(page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &cookie)], "").status, 200);
+    assert!(!code_stays(&boxed), "a code over the main's picture");
+
+    // The main quits: the code again, for a new phone, which takes the screens with its command.
+    main.quit().assert_clean(&run);
+    wait_until(&run, "the main's link closed", Duration::from_secs(20), || gone(&boxed));
+    assert!(code_stays(&boxed), "no code once the main quit{}", run.context());
+    let token = join(&boxed);
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    assert_eq!(room(&boxed)["following"], true, "{}", room(&boxed));
+    assert_eq!(page.command(&mut phone, 1, &["go", "Sample song", "2"])["ok"], true);
+    wait_until(&run, "the phone's slide on the screens", Duration::from_secs(20), || {
+        room(&boxed)["following"] == false
+    });
+    boxed.assert_live("Sample song", 2);
+    boxed.quit().assert_clean(&room_run);
+}

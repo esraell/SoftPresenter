@@ -2523,8 +2523,12 @@ go by the main's audience switch, not its own, which is switched on again as the
 comes, so one left off before the main came doesn't black out the room later. As the main
 connects, the audio playing stops, `identify` goes off and the stage screens are switched on; an
 admin may play sound, identify the screens or switch the stage screens off over the main's picture
-as ever. No room code is drawn while the main is connected, nor while the box shows its picture,
-and no phone joins while the main is connected ("The main computer is in control of this room.").
+as ever. No room code is drawn, and no phone joins, while the main is connected ("The main computer is in
+control of this room."). Once it lets go or quits, the code is drawn at once, in a corner over its
+last picture, and any phone may join; the picture stays until that phone shows something. When the
+link is lost without a word (the network, or the computer gone), the code comes after 10 minutes,
+so a hiccup doesn't put one on the screens. A phone remembered already, and the admin, don't wait:
+their first command that changes the show takes the screens.
 
     $ sp remote pair --main           # at the box
     Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.

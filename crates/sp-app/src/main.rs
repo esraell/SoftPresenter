@@ -18039,6 +18039,8 @@ impl App {
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
         stall::quitting();
+        // The rooms attached are told first: a box keeps the last picture, and a phone may join.
+        self.rooms.goodbye();
         // No more values come in, and a `source test` still running is answered.
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();

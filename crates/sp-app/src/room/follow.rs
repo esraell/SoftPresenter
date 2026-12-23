@@ -58,6 +58,10 @@
 //! - **The main's let go** (`sp room release` at the main): it closes its link with 4411 and
 //!   tries no more until "Take control" there; the box keeps its picture and the room phone may
 //!   take over, as when the main has gone.
+//! - **Who may join once the main has gone** ([`Follower::holds`]): with the main let go or quit,
+//!   the room's code is drawn at once, in a corner over its last picture; with its link lost
+//!   without a word, after [`MAIN_LOST_FOR`]. The picture stays until the phone that joins shows
+//!   something.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -72,6 +76,11 @@ use crate::control::Reply;
 use crate::i18n::{t, tf};
 use crate::output::{Frame, OutputMsg, Overlay};
 use crate::remote::policy::{Role, Via};
+
+/// How long a box is kept for its main desk once the link is lost without a word (the network, or
+/// the computer gone): a hiccup in a service doesn't put a code to scan on the screens. A main
+/// that quits or lets go keeps nothing: the room is free at once.
+pub const MAIN_LOST_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// The main desk connected, or last connected, to this box.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +117,9 @@ pub struct Follower {
     /// The main let go of this room as its link last closed (`sp room release` there): it won't
     /// be back until someone there takes control again.
     pub let_go: bool,
+    /// When its link was lost without a word: the room is kept for it for [`MAIN_LOST_FOR`]
+    /// ([`Follower::holds`]). `None` while it is connected, and once it quit or let go.
+    lost: Option<Instant>,
     /// The words of the main's slide on screen, for `status`.
     pub words: Option<String>,
     /// Theme documents the state named that hadn't come.
@@ -173,6 +185,7 @@ impl Follower {
         self.main = Some(main);
         self.connected = true;
         self.let_go = false;
+        self.lost = None;
         self.changed = true;
         self.came = true;
         self.held = None;
@@ -188,13 +201,33 @@ impl Follower {
         self.let_go = true;
     }
 
-    /// The link closed.
-    pub fn disconnect(&mut self) {
+    /// The link closed: said by the main (`goodbye`: it quit, or let go), or lost without a word.
+    pub fn disconnect(&mut self, goodbye: bool) {
         if self.connected {
             self.connected = false;
             self.changed = true;
+            self.lost = (!goodbye).then(Instant::now);
         }
         self.held = None;
+    }
+
+    /// Whether the room is the main's now: it is connected, or its link was lost less than
+    /// [`MAIN_LOST_FOR`] ago. No code is drawn then, and no new phone joins; after that any phone
+    /// may, over the main's last picture (owner, 16 Dec: "when main shuts down, room should be
+    /// able to take over"). A phone remembered already, and an admin, don't wait for it.
+    pub fn holds(&self, now: Instant) -> bool {
+        self.connected || self.lost.is_some_and(|at| now.saturating_duration_since(at) < MAIN_LOST_FOR)
+    }
+
+    /// When the main's link was lost, for the server started again at once in this one's place
+    /// ([`Follower::was_lost`]), whose start closes it too.
+    pub fn lost_for_restart(&self, now: Instant) -> Option<Instant> {
+        if self.connected { Some(now) } else { self.lost }
+    }
+
+    /// The main's link was lost as the server before this one stopped, or before.
+    pub fn was_lost(&mut self, at: Option<Instant>) {
+        self.lost = at;
     }
 
     /// The box's own show is back on its screens with the main gone (a command then, the main's
@@ -241,6 +274,7 @@ impl Follower {
     pub fn detached(&mut self) {
         self.main = None;
         self.connected = false;
+        self.lost = None;
         self.changed = true;
     }
 
@@ -982,7 +1016,7 @@ mod tests {
         };
         follow.connect(main);
         assert!(follow.connected);
-        follow.disconnect();
+        follow.disconnect(false);
         assert!(!follow.connected && follow.main.is_some(), "gone, still the main");
         follow.detached();
         assert!(follow.main.is_none());
@@ -1204,11 +1238,50 @@ mod tests {
         };
         follow.connect(main());
         follow.let_go();
-        follow.disconnect();
+        follow.disconnect(true);
         assert!(follow.let_go && !follow.connected);
         assert_eq!(follow.status_json(true)["let_go"], true);
         follow.connect(main());
         assert!(!follow.let_go && follow.connected);
+    }
+
+    /// The room is kept for the main while it is connected, and for a time once its link is lost
+    /// without a word; not at all once it let go or quit, nor before any main came.
+    #[test]
+    fn the_room_is_kept_for_a_main_lost_without_a_word_and_not_for_one_that_said_so() {
+        let main = || MainSeen {
+            id: Uuid::new_v4(),
+            name: "Hall Mac".to_owned(),
+            device: "d".to_owned(),
+            epoch: "one".to_owned(),
+            since: SystemTime::now(),
+        };
+        let mut follow = Follower::default();
+        assert!(!follow.holds(Instant::now()), "no main yet");
+        follow.connect(main());
+        assert!(follow.holds(Instant::now() + 2 * MAIN_LOST_FOR), "connected");
+        // Lost: kept until the time is up, and a second closing doesn't start it anew.
+        let before = Instant::now();
+        follow.disconnect(false);
+        let after = Instant::now();
+        follow.disconnect(true);
+        assert!(follow.holds(before + MAIN_LOST_FOR - Duration::from_secs(1)));
+        assert!(!follow.holds(after + MAIN_LOST_FOR));
+        // Its hello again, and a goodbye: free at once.
+        follow.connect(main());
+        follow.disconnect(true);
+        assert!(!follow.holds(Instant::now()));
+        // Detached while its link is lost: nothing is kept for it.
+        follow.connect(main());
+        follow.disconnect(false);
+        follow.detached();
+        assert!(!follow.holds(Instant::now()));
+        // The server started again under it: kept as for a link lost then.
+        follow.connect(main());
+        let mut next = Follower::default();
+        let now = Instant::now();
+        next.was_lost(follow.lost_for_restart(now));
+        assert!(next.holds(now) && !next.holds(now + MAIN_LOST_FOR));
     }
 
     /// Each hello is the main connecting, said once to the main thread (which resets Identify,
@@ -1229,7 +1302,7 @@ mod tests {
         follow.connect(main());
         assert!(follow.take_came());
         assert!(!follow.take_came(), "said once");
-        follow.disconnect();
+        follow.disconnect(false);
         follow.left();
         assert!(!follow.take_came(), "a link closing isn't a coming");
         follow.connect(main());
@@ -1237,7 +1310,7 @@ mod tests {
         // A hello whose state isn't followed (refused as already applied) before the box's own
         // show comes back: let go then, never said at a later state.
         follow.connect(main());
-        follow.disconnect();
+        follow.disconnect(false);
         follow.left();
         assert!(!follow.take_came(), "a coming from before the box's own show came back");
     }
@@ -1284,12 +1357,12 @@ mod tests {
         assert!(follow.take_came());
         follow.set_aside();
         assert!(follow.take_change().is_some_and(|newest| newest.is_none()), "nothing to follow");
-        follow.disconnect();
+        follow.disconnect(false);
         follow.connect(seen());
         assert!(!take(&mut follow, 1), "the same state sent again took the screens back");
         assert!(!follow.take_came(), "a link back with the same state is no coming");
         assert!(take(&mut follow, 2), "the main's next change");
-        follow.disconnect();
+        follow.disconnect(false);
         follow.left();
         follow.connect(seen());
         assert!(take(&mut follow, 2), "with the main gone, the same state puts its picture back");
@@ -1308,7 +1381,7 @@ mod tests {
         assert!(follow.take_change().is_some_and(|newest| newest.is_some()), "the main's state is followed next");
         assert!(follow.take_came(), "and its coming acted on");
         assert!(take(&mut follow, 2));
-        follow.disconnect();
+        follow.disconnect(false);
         follow.left();
         assert!(follow.take_change().is_some_and(|newest| newest.is_none()), "a gone main's last state isn't followed");
     }
@@ -1322,17 +1395,17 @@ mod tests {
         follow.connect(seen());
         assert!(take(&mut follow, 1));
         follow.take_change();
-        follow.disconnect();
+        follow.disconnect(false);
         follow.connect(seen());
         assert!(!take(&mut follow, 1), "sent again on the link back: refused");
         follow.left();
         assert!(follow.take_change().is_some_and(|newest| newest.is_some()), "the main's state is followed next");
         assert!(follow.take_came(), "and its coming acted on");
         assert!(!take(&mut follow, 1), "applied now");
-        follow.disconnect();
+        follow.disconnect(false);
         follow.connect(seen());
         assert!(!take(&mut follow, 1));
-        follow.disconnect();
+        follow.disconnect(false);
         follow.left();
         assert!(follow.take_change().is_some_and(|newest| newest.is_none()), "a gone main's state isn't followed");
     }

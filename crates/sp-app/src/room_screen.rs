@@ -203,10 +203,11 @@ fn code_typed(address: &str) -> String {
 
 /// The waiting screen's words with those of the corner card, which a screen showing something
 /// has while a phone may join over it: a room phone is remembered and its hold has lapsed (no
-/// screen is sent while a phone holds the room), and there is a code to scan. With no room phone
+/// screen is sent while a phone holds the room), or what shows is the last picture of a main
+/// computer that has gone; and there is a code to scan. With neither
 /// (the box run with the password, say), a screen showing something shows nothing of the room.
-fn with_corner(mut words: WaitingWords, phone: bool) -> WaitingWords {
-    if let (true, WaitingState::Ready { address, .. }) = (phone, &words.state) {
+fn with_corner(mut words: WaitingWords, over: bool) -> WaitingWords {
+    if let (true, WaitingState::Ready { address, .. }) = (over, &words.state) {
         words.corner = Some(Box::new(WaitingCorner {
             line: t("room.tv.corner", "Scan to run the screens").to_owned(),
             code: code_typed(address),
@@ -220,7 +221,8 @@ fn with_corner(mut words: WaitingWords, phone: bool) -> WaitingWords {
 pub(crate) enum Holder {
     /// A room phone (`Remote::room_hold`), until it leaves or has been away long enough.
     Phone,
-    /// The main computer: the box follows it, or it is connected (`room::follow`).
+    /// The main computer: it is connected, or its link was lost a short while ago with its
+    /// picture still on the screens (`room::follow`).
     Main,
 }
 
@@ -243,7 +245,8 @@ pub(crate) struct Seen {
     /// A room phone is remembered (`Remote::room_phone`): once its hold has lapsed, a new phone
     /// may join over what the screens show, and a screen showing something has the code in its
     /// corner ([`with_corner`]).
-    pub(crate) phone: bool,
+    /// So it is while the box still shows the last picture of a main computer that has gone.
+    pub(crate) over: bool,
     /// The testing aid's figures (`SOFTPRESENTER_ROOM_ATTACH`).
     pub(crate) attach: Option<String>,
     pub(crate) name: String,
@@ -369,7 +372,7 @@ impl Kept {
         let last_modules = self.last_modules.unwrap_or(WAITING_MODULES);
         let wanted = crate::i18n::with_language(seen.language, || {
             match wanted_with(screens_only, &seen.door, seen.attach.as_deref(), &seen.name, last_modules, code_of) {
-                Wanted::Show(words) => Wanted::Show(with_corner(words, seen.phone)),
+                Wanted::Show(words) => Wanted::Show(with_corner(words, seen.over)),
                 other => other,
             }
         });
@@ -409,16 +412,18 @@ impl crate::App {
                 // A phone that holds the room leaves no code drawn; with none holding it, a
                 // box that runs its screens only draws its own, so its TV always has one to
                 // scan (after a start, and when a hold ends).
-                // A box that follows a main desk is held by it the same way: no code over the
-                // main's words, even after the main has gone (`room::follow`). So is one whose
-                // main is connected while an admin's command has the box's own show on the
-                // screens: no new phone joins while the main is in control, as the leaving card
-                // says ("use the room's code once it is back on the screen"). A poisoned lock
-                // counts as connected (`Remote::main_connected`).
-                let held = if output.following() || remote.main_connected() {
+                // A box that follows a main desk is held by it the same way, while the main is
+                // connected and for a time once its link is lost without a word
+                // (`Follower::holds`); once it has quit or let go, the code is in a corner over
+                // its last picture. One whose main is connected while an admin's command has the
+                // box's own show on the screens is held too: no new phone joins while the main
+                // is in control, as the leaving card says ("use the room's code once it is back
+                // on the screen"). A poisoned lock counts as connected (`Remote::main_connected`).
+                let now = Instant::now();
+                let held = if remote.main_connected() || (output.following() && remote.main_holds(now)) {
                     Some(Holder::Main)
                 } else {
-                    remote.room_hold(Instant::now()).map(|_| Holder::Phone)
+                    remote.room_hold(now).map(|_| Holder::Phone)
                 };
                 if held.is_some() {
                     remote.close_room();
@@ -429,7 +434,7 @@ impl crate::App {
                     // What the door is doesn't matter while the room is held.
                     door: if held.is_some() { RoomDoor::Closed } else { remote.room_door(lan) },
                     held,
-                    phone: remote.room_phone().is_some(),
+                    over: remote.room_phone().is_some() || output.following(),
                     // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
                     // copy's waiting screen show them as the code to type at a main computer, which
                     // nothing else shows until attaching is built.
@@ -504,7 +509,7 @@ mod tests {
     const ADDRESS: &str = "https://192.168.100.200:14316/join/K7M2-Q9XW";
 
     fn seen(door: RoomDoor) -> Seen {
-        Seen { door, held: None, phone: false, attach: None, name: "Hall".to_owned(), language: Language::English }
+        Seen { door, held: None, over: false, attach: None, name: "Hall".to_owned(), language: Language::English }
     }
 
     /// One look, counting what it asked for: the address on the network, what there is to

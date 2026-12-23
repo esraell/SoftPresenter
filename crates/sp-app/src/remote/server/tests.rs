@@ -3479,6 +3479,44 @@ mod room_link {
         assert!(!test.shared.follow.lock().unwrap().connected, "it came back by itself");
         assert_eq!(applied_seq(&test), Some(1));
         assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        assert!(!test.shared.main_holds(Instant::now()), "the room is still kept for a main that let go");
+    }
+
+    /// A main that quits says so as its link closes, and the room is free at once; one whose link
+    /// breaks off without a word has the room kept for it for a time.
+    #[test]
+    fn a_main_that_quits_frees_the_room_at_once_and_a_link_lost_does_not() {
+        let test = start_test("room-goodbye");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        assert!(test.shared.main_holds(Instant::now()));
+        drop(link);
+        wait_for("the box to see the main gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!test.shared.main_holds(Instant::now()), "kept for a main that quit");
+        // Linked, and cut without a close.
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&attached.token)).await.expect("connected");
+            let hello = RoomMsg::Hello {
+                protocol: room_wire::PROTOCOL,
+                model: sp_model::FORMAT_VERSION,
+                app: "test".to_owned(),
+                main_id: sp_model::Uuid::from_u128(7),
+                main_name: "Test main".to_owned(),
+                epoch: "two".to_owned(),
+            };
+            let hello = serde_json::to_string(&hello).expect("json");
+            socket.send(tungstenite::Message::text(hello)).await.expect("sent");
+            while !test.shared.follow.lock().unwrap().connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        wait_for("the box to see the link lost", || !test.shared.follow.lock().unwrap().connected);
+        let now = Instant::now();
+        assert!(test.shared.main_holds(now), "a hiccup frees the room");
+        assert!(!test.shared.main_holds(now + crate::room::follow::MAIN_LOST_FOR));
     }
 }
 

@@ -350,6 +350,9 @@ pub struct Remote {
     /// The room phone and when it was last here, kept the same way: one put down locked a few
     /// minutes before still holds the room on the server started again.
     room_last_kept: Option<(String, Instant)>,
+    /// When the main computer's link was lost, kept the same way: a box goes on being kept for a
+    /// main that links again in a moment.
+    main_lost_kept: Option<Instant>,
     /// This computer's lookup of its public name (`name`), for the join address.
     lookup: name::Lookup,
     /// Why a Room box listens on the port kept rather than [`ROOM_PORT`], when it couldn't.
@@ -446,6 +449,7 @@ impl Remote {
             wrong_said: false,
             room_kept: None,
             room_last_kept: None,
+            main_lost_kept: None,
             lookup: name::Lookup::default(),
             port_problem: None,
             name_problem: None,
@@ -693,6 +697,11 @@ impl Remote {
         if let Some((phone, at)) = self.room_last_kept.take() {
             shared.room_present(&phone, at);
         }
+        if let Some(at) = self.main_lost_kept.take()
+            && let Ok(mut follow) = shared.follow.lock()
+        {
+            follow.was_lost(Some(at));
+        }
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
@@ -771,6 +780,13 @@ impl Remote {
             let room = running.shared.take_room();
             self.room_kept = room.filter(|_| restarting);
             self.room_last_kept = running.shared.take_room_last(Instant::now()).filter(|_| restarting);
+            self.main_lost_kept = running
+                .shared
+                .follow
+                .lock()
+                .ok()
+                .and_then(|follow| follow.lost_for_restart(Instant::now()))
+                .filter(|_| restarting);
             self.stopping = running.stop();
             crate::applog::event("remote", "Switched off.");
         }
@@ -787,6 +803,7 @@ impl Remote {
             // Off now: the room's code isn't kept for some later switch on, nor its phone's hold.
             self.room_kept = None;
             self.room_last_kept = None;
+            self.main_lost_kept = None;
             // It stays off, for the next start too.
             if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
                 let _ = store.switched_off();
@@ -987,6 +1004,11 @@ impl Remote {
     /// lock was poisoned). Never with Remote Control off: no main can be connected then.
     pub fn main_connected(&self) -> bool {
         self.shared().is_some_and(|shared| shared.main_connected())
+    }
+
+    /// Whether the room is kept for its main computer now ([`server::Shared::main_holds`]).
+    pub fn main_holds(&self, now: Instant) -> bool {
+        self.shared().is_some_and(|shared| shared.main_holds(now))
     }
 
     /// Disconnects this box from its main computer (the pairing kept), closing its link if one is
@@ -2354,7 +2376,14 @@ impl crate::App {
             // Seen by `tick_remote`, which runs once the event loop has nothing else to do.
             ToApp::Pages => {}
             ToApp::ScreensInUse { reply } => {
-                let _ = reply.send(self.audience_screens_in_use());
+                // A box that still shows the picture of a main that has gone: a phone may join over
+                // it, whatever its own show has behind it, once the room isn't kept for the main.
+                let in_use = if self.room_following() {
+                    self.remote.main_holds(Instant::now())
+                } else {
+                    self.audience_screens_in_use()
+                };
+                let _ = reply.send(in_use);
             }
             ToApp::Room => {
                 // The gate shut or opened: the screens go by another audience switch now.
