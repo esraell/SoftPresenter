@@ -22,8 +22,8 @@
 //!   - an admin, `sp` at the box, an AI assistant set up there or a page signed in with its
 //!     password, always acts ("there should be admin override to box even if main is connected"),
 //!     by one rule ([`Asker::of_call`], used by `run_control` and `mcp_control`): its command
-//!     that changes what the box's own show puts on the screens (as `status` says it, before and
-//!     after), or clears
+//!     that changes what the box's own show puts on the screens (compared before and after, by ids
+//!     and the slide's words, never by names or places), or clears
 //!     a layer, starts a timer, plays or pauses the video, or chooses the main theme or a look,
 //!     puts the box's own show back on the screens, and the main's next change takes them again
 //!     ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
@@ -68,6 +68,7 @@ use serde_json::json;
 use sp_model::{Slide, Uuid};
 
 use super::wire::{Applied, DocKind, Docs, LeftOut, RoomMsg, RoomState, SkippedObjects, doc_hash};
+use crate::announcements::Announce;
 use crate::commands::catalog::{Area, AtABox, Param};
 use crate::commands::codes::Code;
 use crate::commands::resolve::{Parsed, resolve};
@@ -344,23 +345,6 @@ fn words_of(slide: &Slide) -> String {
     slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
 }
 
-/// The parts of `status` that say what the box's own show puts on its screens behind the gate
-/// (`OutputHandle::send` drops them while it follows): the slide, media, backdrop, message,
-/// props, announcement, stage message, and whether the audience screens are on. Identify, the
-/// stage screens' switch and layouts and a screen's setup reach the screens past the gate, and
-/// aren't here. (A look is the frame's: the main's frame comes in the main's look.)
-const OWN_SHOW: &[&str] = &[
-    "live",
-    "media",
-    "media_ndi_source",
-    "backdrop",
-    "message",
-    "props",
-    "announcements",
-    "audience_on",
-    "stage_message",
-];
-
 /// A command meant for what the room sees, by its row ([`AtABox::Shows`]): it takes the screens
 /// even when the box's own show had that already (the same slide sent again after the main took the
 /// screens back) or had nothing there to clear. (While the box follows, its screens show the main's
@@ -417,7 +401,7 @@ impl Asker {
 /// The room link as a command was let in at a box (`App::room_admitted`), what it is carried out
 /// by afterwards (`App::room_gate_after_command`): whether the box followed a main, whether the
 /// main was connected, and, for a command that doesn't only read at a box a main has sent a
-/// picture to, what the box's own show put on its screens before ([`OWN_SHOW`]).
+/// picture to, what the box's own show put on its screens before (`App::room_own_show`).
 pub struct Admitted {
     pub following: bool,
     pub main_connected: bool,
@@ -722,9 +706,48 @@ impl crate::App {
         Admitted { following, main_connected, own_before }
     }
 
+    /// What the box's own show puts on its screens behind the gate (`OutputHandle::send` drops it
+    /// while it follows), to tell whether a command changed it: each thing by its id, and the
+    /// slide's words. Never by a name, a number or a place in a playlist: renaming a prop or an
+    /// input, or moving a playlist's items, changes nothing people see, and leaves the main's
+    /// picture. Identify, the stage screens' switch and layouts and a screen's setup reach the
+    /// screens past the gate, and aren't here. (A look is the frame's: the main's frame comes in
+    /// the main's look.)
     fn room_own_show(&self) -> serde_json::Value {
-        let data = self.status_reply(false).data;
-        OWN_SHOW.iter().map(|key| ((*key).to_owned(), data.get(*key).cloned().unwrap_or_default())).collect()
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let song_id = |at: usize| self.show.presentations().get(at).map(|song| song.id);
+        let live = self.show.live_slide().map(|(_, slide)| {
+            let values = state.map(|state| state.live_values.shared());
+            json!({
+                "song": self.show.live().and_then(|at| song_id(at.presentation)),
+                "slide": slide.id,
+                "words": words_of(slide),
+                // As the screens show them, when it follows live values.
+                "shown_words": values.as_ref().and_then(|values| crate::links::shown_words(slide, values)),
+                "shown_pictures": values.as_ref().and_then(|values| crate::links::shown_pictures(slide, values)),
+            })
+        });
+        let media = self.show.live_media().and_then(|at| self.show.media().get(at));
+        let announcing = self.announcing.as_ref().map(|on| {
+            let song = match on.what {
+                Announce::Song(at) => self.show.presentations().get(at),
+                Announce::Media(_) | Announce::MediaPlaylist(_) => None,
+            };
+            let slide = song.and_then(|song| song.slide(on.at)).map(|(_, slide)| slide.id);
+            json!([song.map(|song| song.id), slide, on.item, on.on_slide_screens])
+        });
+        json!({
+            "live": live,
+            "media": media.map(|item| item.id),
+            // An input tile given another input shows another picture.
+            "media_input": media.and_then(sp_model::MediaItem::ndi_source),
+            "backdrop": state.and_then(|s| s.backdrop.as_ref().map(|backdrop| (backdrop.id, s.backdrop_missing))),
+            "message": state.and_then(|s| s.message_live.as_ref()).map(|(message, _)| message.id),
+            "props": state.map(|s| s.props_live.iter().map(|(prop, _)| prop.id).collect::<Vec<_>>()),
+            "announcements": announcing,
+            "audience_on": self.show.output_enabled(),
+            "stage_message": state.and_then(|s| s.stage_message_live.then_some(s.stage_message.as_str())),
+        })
     }
 
     /// After a command carried out at this box (by `asker`, let in as `admitted` says): one that

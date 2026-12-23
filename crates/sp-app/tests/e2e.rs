@@ -22906,6 +22906,184 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
     boxed.quit().assert_clean(&room_run);
 }
 
+/// At a SoftPresenter Room box that follows its main, renaming what the box's own show has up
+/// (a prop, an input tile, the playlist its song came from), or moving its item in the playlist,
+/// changes nothing people see and leaves the main's picture: from `sp`, from an assistant with
+/// Full control, and from a room phone once the main has gone. A real change still takes it off.
+#[test]
+fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
+    let Some(run) = Run::new("a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture") else { return };
+    const PASSWORD: &str = "a password for this test";
+    let room_run = run.beside();
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room TV","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Room Stage","output":"window","kind":"stage"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
+    let boxed = room_run.start_with(
+        &["--screens-only"],
+        &[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)"), ("SOFTPRESENTER_FULL_CONTROL_TEST", "1")],
+    );
+    // The box's own show: a prop, an input tile and a song from the playlist in front, an item
+    // after it. Both slides of the song have the very same words.
+    let words = song_text(&[("Verse 1", "Lamps are lit"), ("Verse 2", "Lamps are lit")]);
+    boxed.ok(&["song", "new", "Own Hymn", "--words", &words]);
+    boxed.ok(&["playlist", "new", "Own List"]);
+    boxed.ok(&["playlist", "add", "Own Hymn", "to", "Own List"]);
+    boxed.ok(&["playlist", "add", "Sample song", "to", "Own List"]);
+    boxed.ok(&["playlist", "open", "Own List"]);
+    boxed.ok(&["prop", "new", "Own Logo"]);
+    boxed.ok(&["media", "input", "add", "Lectern"]);
+    boxed.ok(&["go", "Own Hymn", "1"]);
+    boxed.ok(&["prop", "show", "Own Logo"]);
+    boxed.ok(&["media", "show", "Lectern"]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let phone_token = joined
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the phone's token")
+        .to_owned();
+    let mut phone = page.socket(&phone_token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    let main = run.start(&[]);
+    main.ok(&[
+        "song",
+        "new",
+        "Room Hymn",
+        "--words",
+        &song_text(&[("Verse 1", "Morning has broken"), ("Verse 2", "Like the first morning")]),
+    ]);
+    let address = format!("127.0.0.1:{port}");
+    main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    let room = |boxed: &Copy<'_>| boxed.status()["room"].clone();
+    wait_until(&run, "the box following the main", Duration::from_secs(20), || {
+        let room = room(&boxed);
+        room["following"] == true && room["connected"] == true
+    });
+    let status = boxed.status();
+    assert_eq!(status["live"]["item"], 1, "the box's own show has its song from the playlist: {status}");
+    assert_eq!(status["props"].as_array().map(Vec::len), Some(1), "{status}");
+    assert_eq!(status["media"], "Lectern", "{status}");
+
+    // Each there and back again, so that the next to ask finds the same.
+    const RENAMES: &[&[&str]] = &[
+        &["prop", "rename", "Own Logo", "to", "Own Crest"],
+        &["prop", "rename", "Own Crest", "to", "Own Logo"],
+        &["media", "input", "rename", "Lectern", "to", "Pulpit"],
+        &["media", "input", "rename", "Pulpit", "to", "Lectern"],
+        &["playlist", "rename", "Own List", "to", "Own Evening"],
+        &["playlist", "rename", "Own Evening", "to", "Own List"],
+        // The item on the screens goes from the first place to the second, and back.
+        &["playlist", "move", "2", "to", "1", "in", "Own List"],
+        &["playlist", "move", "2", "to", "1", "in", "Own List"],
+    ];
+    let mut took = Vec::new();
+    let mut leaves_the_picture = |who: &str, args: &[&str], done: &Value| {
+        assert_eq!(done["ok"], true, "{who}: {args:?}: {done}{}", run.context());
+        std::thread::sleep(Duration::from_millis(300));
+        if room(&boxed)["following"] != true {
+            took.push(format!("{who}: {}", args.join(" ")));
+            // The main's picture back, for the next.
+            main.ok(&["go", "Room Hymn", "2"]);
+            main.ok(&["go", "Room Hymn", "1"]);
+            wait_until(&run, "the main's picture back", Duration::from_secs(20), || room(&boxed)["following"] == true);
+        }
+    };
+    // By `sp` at the box, the main connected.
+    for args in RENAMES {
+        leaves_the_picture("sp", args, &serde_json::json!({ "ok": boxed.sp(args).ok }));
+    }
+    // By an assistant with Full control, set up at the box.
+    #[cfg(unix)]
+    {
+        use std::io::BufRead;
+        let ask = |mcp: Value, args: &[&str]| -> Value {
+            let mut stream = std::os::unix::net::UnixStream::connect(&room_run.socket).expect("the box's socket");
+            let request = serde_json::json!({ "v": 3, "id": "a", "args": args, "mcp": mcp });
+            stream.write_all(format!("{request}\n").as_bytes()).expect("sent");
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).expect("answered");
+            serde_json::from_str(line.trim()).expect("a reply")
+        };
+        let hello = ask(serde_json::json!({ "tool": "hello" }), &["agent", "hello", "tester"]);
+        let session = hello["data"]["session"].as_str().expect("the assistant's session").to_owned();
+        for args in RENAMES {
+            let mcp = serde_json::json!({ "tool": "run_command", "asked": true, "session": session });
+            leaves_the_picture("an assistant", args, &ask(mcp, args));
+        }
+    }
+    // By a room phone, once the main has let go.
+    main.ok(&["room", "release", &address]);
+    let let_go = || {
+        let room = room(&boxed);
+        room["connected"] == false && room["following"] == true
+    };
+    wait_until(&run, "the main let go", Duration::from_secs(20), let_go);
+    let mut by_phone = Vec::new();
+    for (id, args) in (1..).zip(RENAMES) {
+        let done = page.command(&mut phone, id, args);
+        assert_eq!(done["ok"], true, "a phone: {args:?}: {done}");
+        std::thread::sleep(Duration::from_millis(300));
+        if room(&boxed)["following"] != true {
+            by_phone.push(args.join(" "));
+            main.ok(&["room", "take", &address]);
+            main.ok(&["go", "Room Hymn", "2"]);
+            main.ok(&["go", "Room Hymn", "1"]);
+            wait_until(&run, "the main's picture back", Duration::from_secs(45), || {
+                let room = room(&boxed);
+                room["connected"] == true && room["following"] == true
+            });
+            main.ok(&["room", "release", &address]);
+            wait_until(&run, "the main let go again", Duration::from_secs(20), let_go);
+        }
+    }
+    assert!(took.is_empty() && by_phone.is_empty(), "took the main's picture off: {took:?}, a phone: {by_phone:?}");
+
+    // A change of what the box's own show puts up is still noticed, by commands with no mark of
+    // their own: the live slide deleted (the other has the very same words), the words changed
+    // under a slide on the screens, and a prop that is up deleted.
+    main.ok(&["room", "take", &address]);
+    let changes: [&[&str]; 3] = [
+        &["slide", "delete", "Own Hymn", "1", "--yes"],
+        &["song", "words", "Own Hymn", "[Verse 1]\nLamps are out"],
+        &["prop", "delete", "Own Logo", "--yes"],
+    ];
+    for args in changes {
+        if args[0] == "song" {
+            boxed.ok(&["go", "Own Hymn", "1"]);
+        }
+        main.ok(&["go", "Room Hymn", "2"]);
+        main.ok(&["go", "Room Hymn", "1"]);
+        wait_until(&run, "the main's picture before the change", Duration::from_secs(45), || {
+            let room = room(&boxed);
+            room["connected"] == true && room["following"] == true && room["words"] == "Morning has broken"
+        });
+        boxed.ok(args);
+        wait_until(&run, &format!("{args:?} on the screens"), Duration::from_secs(20), || {
+            room(&boxed)["following"] == false
+        });
+    }
+    main.quit().assert_clean(&run);
+    boxed.quit().assert_clean(&room_run);
+}
+
 /// Once the main computer has gone, any phone may run the room (owner, 16 Dec: "when main shuts
 /// down, room should be able to take over"), also with no room phone remembered: the room's code
 /// is drawn as soon as the main lets go or quits, a phone joins with it over the main's last
