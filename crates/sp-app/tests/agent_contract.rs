@@ -6220,6 +6220,42 @@ fn hold_and_live_lock_keep_what_is_up_from_an_assistants_edits() {
     copy.quit();
 }
 
+/// `macro run` names each step that did nothing because what it acts on is gone, and doesn't say
+/// that the macro ran when none of its steps did anything.
+#[test]
+fn a_macros_reply_names_each_step_that_did_nothing() {
+    let Some(run) = Run::new("a_macros_reply_names_each_step_that_did_nothing") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["timer", "new", "Sermon", "countdown", "60"]);
+    copy.ok(&["song", "new", "River", "--words", "One"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    for step in ["show message Welcome", "show prop Logo", "start timer Sermon", "song River", "clear media"] {
+        let words: Vec<&str> = ["macro", "add", "Opening"].into_iter().chain(step.split(' ')).collect();
+        copy.ok(&words);
+    }
+    let whole = copy.ok(&["macro", "run", "Opening"]);
+    assert!(whole.text().starts_with("Ran the macro Opening."), "{}", whole.reply);
+    assert!(whole.data()["did_nothing"].is_null(), "{}", whole.reply);
+    copy.ok(&["message", "delete", "Welcome"]);
+    copy.ok(&["prop", "delete", "Logo"]);
+    copy.ok(&["timer", "delete", "Sermon"]);
+    let part = copy.ok(&["macro", "run", "Opening"]);
+    assert!(part.text().starts_with("Ran 2 of the 5 steps of the macro Opening."), "{}", part.reply);
+    let nothing = part.data()["did_nothing"].as_array().cloned().unwrap_or_default();
+    let steps: Vec<u64> = nothing.iter().filter_map(|step| step["step"].as_u64()).collect();
+    assert_eq!(steps, [1, 2, 3], "{}", part.reply);
+    assert!(part.text().contains("Step 1 did nothing: Show Message:"), "{}", part.reply);
+    copy.ok(&["macro", "new", "Lost"]);
+    copy.ok(&["message", "new", "Bye", "Goodbye"]);
+    copy.ok(&["macro", "add", "Lost", "show", "message", "Bye"]);
+    copy.ok(&["message", "delete", "Bye"]);
+    let lost = copy.ok(&["macro", "run", "Lost"]);
+    assert!(lost.text().starts_with("The macro Lost did nothing."), "{}", lost.reply);
+    copy.quit();
+}
+
 /// The slides of the song on screen moved, copied, added to or taken out, by anybody: the screens
 /// keep the slide that is up, wherever it now is, and only its own deletion takes it off.
 #[test]

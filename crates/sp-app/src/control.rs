@@ -5746,29 +5746,61 @@ impl crate::App {
         let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|m| m.id).collect();
         let at = find_by_id("macro", &names, &ids, &rest(args, 2))?;
         let actions = state.macros[at].actions.clone();
-        // A "go to song" step whose song can't be found is said, not passed over in silence.
-        let lost = actions
+        // A step whose thing is gone does nothing: said, not passed over in silence.
+        let lost: Vec<(usize, String)> = actions
             .iter()
-            .filter(|action| match action {
-                sp_model::ShowAction::Song { .. }
-                | sp_model::ShowAction::Announce { what: sp_model::Announced::Song { .. } } => {
-                    crate::macros::step_song(&self.show, state, action).is_none()
-                }
-                _ => false,
-            })
-            .count();
+            .enumerate()
+            .filter(|(_, action)| !self.step_finds_its_thing(action))
+            .map(|(at, action)| (at + 1, self.action_words(action)))
+            .collect();
+        let steps = actions.len();
         self.with_state(|state| state.run_later(actions, true));
         if !self.run_actions() {
             return Err(format!("The macro {} didn't run. {CHAIN_STOPPED}", names[at]));
         }
-        let mut text = format!("Ran the macro {}. {}", names[at], self.live_words());
-        if lost > 0 {
-            text.push_str(match lost {
-                1 => "\nIts \"go to song\" step found no song.",
-                _ => "\nSome of its \"go to song\" steps found no song.",
-            });
+        let mut text = match lost.len() {
+            0 => format!("Ran the macro {}. {}", names[at], self.live_words()),
+            gone if gone == steps => format!("The macro {} did nothing. {}", names[at], self.live_words()),
+            gone => {
+                format!("Ran {} of the {steps} steps of the macro {}. {}", steps - gone, names[at], self.live_words())
+            }
+        };
+        for (step, does) in &lost {
+            text.push_str(&format!("\nStep {step} did nothing: {does}."));
         }
-        Ok(Reply::done(text))
+        let mut reply = Reply::done(text);
+        if !lost.is_empty() {
+            let steps: Vec<_> =
+                lost.iter().map(|(step, does)| serde_json::json!({"step": step, "does": does})).collect();
+            reply.put("did_nothing", serde_json::json!(steps));
+        }
+        Ok(reply)
+    }
+
+    /// Whether what a step acts on is there: a message, prop, timer, song, picture or video, media
+    /// playlist (with something in it to play) or theme version. A step that names nothing always
+    /// has it.
+    fn step_finds_its_thing(&self, step: &sp_model::ShowAction) -> bool {
+        use sp_model::{Announced, ShowAction};
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        let media = |id: &sp_model::Uuid| self.show.media().iter().any(|item| item.id == *id);
+        match step {
+            ShowAction::Message { id, .. } => state.messages.iter().any(|message| message.id == *id),
+            ShowAction::Prop { id, .. } => state.props.iter().any(|prop| prop.id == *id),
+            ShowAction::Timer { id, .. } => state.timers.iter().any(|timer| timer.id == *id),
+            ShowAction::Song { .. } | ShowAction::Announce { what: Announced::Song { .. } } => {
+                crate::macros::step_song(&self.show, state, step).is_some()
+            }
+            ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } => media(id),
+            ShowAction::Announce { what: Announced::MediaPlaylist { id } } => {
+                !self.announcement_playlist_media(*id, false).is_empty()
+            }
+            ShowAction::Version { id: Some(id), .. } => state.versions.iter().any(|version| version.id == *id),
+            ShowAction::Version { id: None, .. }
+            | ShowAction::Clear { .. }
+            | ShowAction::Audience { .. }
+            | ShowAction::CanvaSync => true,
+        }
     }
 
     /// Does one slide action now, as a slide or a macro does it, or says why it wasn't done.
