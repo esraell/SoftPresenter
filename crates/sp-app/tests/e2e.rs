@@ -7707,10 +7707,20 @@ fn resizing_the_operators_window_never_stops_ndi() {
     copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Resized choir"]);
     copy.ok(&["go", "Hill Road"]);
     // Fades one after another, each begun before the last has ended, while the window is
-    // resized, until an answer has been dropped.
+    // resized, until the first round is over and an answer has been dropped since the resizing
+    // began: the window's first set-up can drop one too, seconds before it.
     let mut steps = ["next", "previous"].into_iter().cycle();
     let began = Instant::now();
-    while !run.log().contains(DROPPED) && began.elapsed() < Duration::from_secs(60) {
+    let mut resizing_from = None;
+    let met = |resizing_from: &mut Option<usize>| {
+        let said = std::fs::read_to_string(&copy.err).unwrap_or_default();
+        if resizing_from.is_none() && said.contains("resize step 1: ") {
+            *resizing_from = Some(run.log().len());
+        }
+        said.contains("resize step 40: ")
+            && resizing_from.is_some_and(|from| run.log().get(from..).is_some_and(|log| log.contains(DROPPED)))
+    };
+    while !met(&mut resizing_from) && began.elapsed() < Duration::from_secs(60) {
         copy.ok(&[steps.next().unwrap_or("next")]);
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -7734,7 +7744,8 @@ fn resizing_the_operators_window_never_stops_ndi() {
     let raced = log.matches("met other work on the GPU as it was set up").count();
     let dropped: Vec<&str> = log.lines().filter(|line| line.contains(DROPPED)).collect();
     let too_long = log.matches("Nothing was said of an NDI picture's copy back").count();
-    let met = match dropped.first() {
+    let while_resized = resizing_from.and_then(|from| log.get(from..)).unwrap_or_default();
+    let met = match while_resized.lines().find(|line| line.contains(DROPPED)) {
         Some(first) => format!("the first answer was dropped after {met_after:.0?} ({first})"),
         None => format!("no answer was dropped in {met_after:.0?}: the fault was not met on this computer"),
     };
