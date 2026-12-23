@@ -1096,6 +1096,163 @@ mod tests {
         "mirror.stop",
     ];
 
+    /// Every row that can change what people see has both answers: the Room box's
+    /// ([`Spec::at_a_box`], [`Spec::restyles`]) and the one Hold and Live lock go by
+    /// ([`Spec::seen`]). A new one fails here until both are given. What only the computer itself may
+    /// send is never asked of Hold.
+    ///
+    /// [`Spec::at_a_box`]: crate::commands::catalog::Spec::at_a_box
+    /// [`Spec::restyles`]: crate::commands::catalog::Spec::restyles
+    /// [`Spec::seen`]: crate::commands::catalog::Spec::seen
+    #[test]
+    fn every_row_that_changes_what_people_see_answers_for_the_room_and_for_hold() {
+        use crate::commands::catalog::{Access, CATALOG, Reach, Seen};
+        let asked = || CATALOG.iter().filter(|spec| spec.access != Access::Read && spec.reach != Reach::Computer);
+        // For Hold, what is put up, deleted or set up always counts; the rest says so.
+        let counts = |spec: &crate::commands::catalog::Spec| {
+            matches!(spec.access, Access::Live | Access::Remove | Access::Setup) || spec.seen != Some(Seen::Never)
+        };
+        for spec in asked() {
+            let marked = spec.at_a_box != AtABox::Nothing;
+            assert!(!marked || counts(spec), "{}: the room sees it, and Hold lets it through", spec.id);
+        }
+        let ids = |rows: Vec<&crate::commands::catalog::Spec>| rows.iter().map(|spec| spec.id).collect::<Vec<_>>();
+        // The two answers differ here: a Room box keeps these for its admin where a screen draws
+        // with that theme, and Hold lets them through.
+        assert_eq!(ids(asked().filter(|spec| spec.restyles && !counts(spec)).collect()), RESTYLES_AND_PASSES_HOLD);
+        // Unmarked for the Room: found by comparing what the box's own show puts up, before and
+        // after (`App::room_own_show`). (The `Live` ones: `LIVE_AND_NOTHING_AT_A_BOX`.)
+        let compared = |spec: &&crate::commands::catalog::Spec| {
+            counts(spec) && spec.access != Access::Live && spec.at_a_box == AtABox::Nothing && !spec.restyles
+        };
+        assert_eq!(ids(asked().filter(compared).collect()), COMPARED_AT_A_BOX);
+    }
+
+    /// A theme's templates and versions made, named or put in order: nothing drawn now changes.
+    const RESTYLES_AND_PASSES_HOLD: &[&str] = &[
+        "theme.template-add",
+        "theme.template-duplicate",
+        "theme.template-copy-to",
+        "theme.template-rename",
+        "theme.template-move",
+        "version.add",
+        "version.rename",
+    ];
+
+    /// Rows that count for Hold and don't take a Room box's screens by themselves.
+    const COMPARED_AT_A_BOX: &[&str] = &[
+        "video.loop",
+        "video.end",
+        "video.starts-at",
+        "video.ends-at",
+        "media.set",
+        "stage.picture",
+        "stage.frame",
+        "stage.layout-delete",
+        "stage.layout-move",
+        "media.delete",
+        "media.input.set",
+        "media.input.mute",
+        "timer.set",
+        "timer.delete",
+        "value.edit",
+        "value.remove",
+        "source.remove",
+        "source.resume",
+        "output.remove",
+        "output.test",
+        "message.set",
+        "message.delete",
+        "prop.delete",
+        "prop.set",
+        "prop.set-picture",
+        "prop.link",
+        "macro.delete",
+        "audio.playlist.delete",
+        "audio.track.remove",
+        "media-playlist.add",
+        "media-playlist.remove",
+        "media-playlist.off",
+        "media-playlist.on",
+        "media-playlist.seconds",
+        "media-playlist.item-seconds",
+        "media-playlist.delete",
+        "voxlive.look-set",
+        "voxlive.disconnect",
+        "canva.sync",
+        "canva.presentation",
+        "canva.divider",
+        "timelychurch.use-newer",
+        "mixer.follow-set",
+        "mixer.follow-off",
+        "mixer.follow-clear",
+        "atem.keyer",
+        "atem.dsk-sources",
+        "atem.dsk-premultiplied",
+        "deck.clear",
+        "deck.clear-all",
+        "bible.remove",
+        "song.delete",
+        "playlist.delete",
+        "playlist.remove",
+        "library.delete",
+        "library.remove",
+        "song.rename",
+        "song.theme",
+        "song.transition",
+        "song.info-set",
+        "song.words",
+        "song.loop",
+        "song.arrangement.use",
+        "song.arrangement.set",
+        "song.arrangement.delete",
+        "song.arrangement.chorus-after",
+        "catalog.use-newer",
+        "catalog.remove",
+        "songbook.remove",
+        "theme.delete",
+        "playlist.item-show-with",
+        "song.reload",
+        "song.reload-all",
+        "slide.text",
+        "slide.style",
+        "slide.frame",
+        "slide.add",
+        "slide.add-blank",
+        "slide.add-media",
+        "slide.delete",
+        "slide.duplicate",
+        "slide.move",
+        "slide.group",
+        "slide.label",
+        "slide.notes",
+        "slide.enable",
+        "slide.disable",
+        "slide.checked",
+        "slide.hotkey",
+        "slide.transition",
+        "slide.go-next",
+        "slide.template",
+        "slide.media",
+        "slide.macro",
+        "slide.timer",
+        "slide.web-off",
+        "slide.link",
+        "screen.add",
+        "screen.set",
+        "screen.voxlive",
+        "screen.delete",
+        "settings.set",
+        "undo",
+        "redo",
+        "notices.answer",
+        "room.release",
+        "room.take",
+        "room.detach",
+        "room.main-disconnect",
+        "room.main-connect",
+    ];
+
     /// The rows that change how a theme looks, all of them.
     #[test]
     fn the_rows_that_restyle_a_theme_are_all_marked() {

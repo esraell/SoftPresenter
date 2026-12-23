@@ -1,5 +1,6 @@
 {
   "control.audio.quit_waiting": "{name} no empezó porque SoftPresenter se cerró mientras esperaba a que arrancara la salida de sonido.",
+  "control.audio.still_opening": "{name} todavía se está abriendo. Sonará en cuanto se abra; si no se puede reproducir, SoftPresenter lo dirá en sus avisos.",
   "control.audio.waiting_for_output": "{name} espera a que arranque la salida de sonido. Sonará en cuanto arranque.",
   "control.audio.waiting_for_output_paused": "{name} espera a que arranque la salida de sonido y está en pausa.",
   "control.undo.slide_count": ", sus diapositivas (ahora son {n})",
@@ -183,7 +184,7 @@
   "control.plan.slide.web_off": "Quitar la página web de la diapositiva {slide} de {song}.",
   "control.plan.slide.screens_now": "Está en las pantallas, que muestran el cambio enseguida.",
   "control.plan.slide.screens_when_shown": "Está en las pantallas, que muestran el cambio la próxima vez que se muestre la diapositiva (En vivo está desactivado).",
-  "control.plan.slide.screens_taken_off": "La diapositiva en pantalla se quita: la canción ya no tiene diapositiva en ese lugar.",
+  "control.plan.slide.screens_taken_off": "La diapositiva en pantalla se quita: la canción ya no la tiene.",
   "control.plan.object.of_slide": "{song}, diapositiva {slide}",
   "control.plan.object.of_prop": "Gráfico {prop}",
   "control.plan.object.of_template": "Tema {theme}, plantilla {template}",

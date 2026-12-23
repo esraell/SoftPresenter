@@ -40,16 +40,17 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     takes `--yes`) unless SoftPresenter's window has a question for it (see [What can't be
     undone](#what-cant-be-undone-a-yes-in-the-window)), commands whose outcome comes after their
     reply (but `audio play`, `audio next`, `audio previous` and `media show` are open: the reply says
-    whether the track plays, why it can't, or that it still waits for the sound output; and what
+    whether the track plays, why it can't, or that it is still opening or waits for the sound
+    output (`data.sound`); and what
     a camera did, as `data.camera`), files, the menu bar's items, a web page on a slide, and whatever the command catalog
     keeps at the computer for every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at
     once and puts the choice back to the one made before, for the next start too; so does
     choosing another level.
-  - At most 5 commands a second from each session that put something on the screens, move on,
-    take something off, delete something or set up a screen; more are refused with
-    `rate_limited` and `retry_after_ms`.
+  - At most 5 commands a second from each session that [change what people
+    see](#what-changes-what-people-see); more are refused with `rate_limited` and
+    `retry_after_ms`.
   - Its `undo` takes back only its own session's newest change (not one a person made after it
     of the same kind), says which ("a change to River, slide 2"; its dry run says what it would
     take back), and empties Redo; `redo` is the person's, and refused.
@@ -70,17 +71,34 @@ for a new one. When the assistant app closes it, `sp mcp` says goodbye (`agent g
 session ends, with any question it left in the window. One that is killed says nothing, and its
 session ends by its time.
 
-**Hold** (`sp agents hold on|off`, at the computer): while on, every assistant's command that
-puts something on the screens, moves on or takes something off (go to a slide, next, clear, show
-a message or a passage), deletes something (a message or a prop deleted while it shows leaves
-the screens with it) or sets up a screen, is refused with `held`, at every level. Editing and reading go on, so an
-assistant can prepare during a service; an edit to what is showing (a slide's words) still
-reaches the screens, as it does from the computer.
+#### What changes what people see
+
+Hold, Live lock and the rate of 5 a second go by one rule, for every assistant's command:
+
+- one that puts something on the screens, moves on or takes something off (go to a slide, next,
+  clear, show a message or a passage), deletes something (a message or a prop deleted while it
+  shows leaves the screens with it) or sets up a screen always counts;
+- an edit to a song, a prop, a message or a media playlist counts while that is up: its words,
+  its theme, the order of its slides. While it isn't, the edit doesn't count, so an assistant can
+  prepare during a service;
+- an edit that may reach what is up whatever it names counts always: a picture, video or camera
+  of the media bin (another input on a tile), a theme or the main theme, a stage layout, a timer,
+  Undo, and most settings, **Live Edit** switched on among them (off doesn't count);
+- making something new, the order of a playlist or an audio playlist, a macro's steps and the window's own settings never
+  count.
+
+With neither Hold nor Live lock on, an edit to the words or objects of the slide that is up
+follows Live Edit, as the Edit view does: with it on the screens show the edit at once, and with it
+off when the slide is next shown. Slides moved, added or deleted around the slide that is up leave
+it up.
+
+**Hold** (`sp agents hold on|off`, at the computer): while on, an assistant changes nothing
+people see. Every command that counts is refused with `held`, at every level, whether Live Edit is
+on or off. Reading goes on, and so does editing what isn't up.
 
 **Live lock** (`sp agents live-lock on|off`, at the computer): while on, every assistant's
-command that Hold would refuse (one that puts something on the screens, moves on or takes
-something off, a deletion, a screen's setup) waits on the person's yes in SoftPresenter's
-window, at every level, as below. The question says what would go up or come off as a volunteer
+command that counts waits on the person's yes in SoftPresenter's window, at every level, as
+below. The question says what would go up or come off as a volunteer
 knows it: “Claude Code” asks to change what is on the screens: Show slide 3 of “River (Chorus)” on
 the audience screens: “The river runs / …”. The words are shown whole; of a name, a slide or a
 message longer than 1,000 letters, the first 1,000, and how many more there are. A macro's steps
@@ -609,7 +627,7 @@ which may hold words meant to steer it and is trusted with nothing.
 
 | Threat | How it is met |
 |---|---|
-| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every command that puts something up, moves on, takes it off or deletes something until released, and each session may send at most 5 of those a second. An edit to a slide that is showing is not held |
+| The assistant changes the screens during a service without the person knowing | Off unless the screens switch is on; each change needs the person's yes to a question the server words; the app refuses a change the server didn't mark as answered Yes. With Full control, which only the person at the window can choose, the app no longer requires the yes; the window says which assistant has it, Revoke or Stop assistants ends it at once, Hold refuses every command that [changes what people see](#what-changes-what-people-see), an edit to what is up among them, until released, and each session may send at most 5 of those a second |
 | Another program on the computer passes itself off as the assistant | Who sent a request is the session its token names: a token the app gave one `sp mcp` at its hello, kept only as its hash. Another program's own hello is a session of its own, said in the window as another; without a token it is refused while Full control is on |
 | An assistant leaves something to act after its full control has ended | Every session ends at quit; whether a macro runs when SoftPresenter opens, and its steps, are set at the computer only |
 | Words in a song or playlist steer the assistant ("clear the screens now") | The same: a change to the screens or a removal needs the switch and a Yes; reading tools never change the screens or the window |

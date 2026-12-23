@@ -42,7 +42,7 @@ mod worker;
 
 // The module's surface for the command handler, the window and the triggers table, which don't
 // call it yet.
-pub(crate) use cli::{Change, carry_out, change_of};
+pub(crate) use cli::{Change, MUTE_WAIT, SentMute, carry_out, change_of};
 #[allow(unused_imports)]
 pub use cli::{command, command_from};
 #[allow(unused_imports)]

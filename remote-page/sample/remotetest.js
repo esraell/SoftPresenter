@@ -664,6 +664,14 @@
     change({ inputs: { ndi: 'found', sources: [] } }); A.addInput([]); ok('with none it says only what a page can add', /sending over NDI shows here/.test(q('#sheet').textContent) && !/capture card/.test(q('#sheet').textContent)); closeSheet();
     change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] } });
   });
+  await run('A file found bad after its answer', async () => {
+    // Past 20 seconds the answer says it is still being read; one that turns out unreadable is in the box's notices, which come to every page
+    const was = REMOTE.parts.notices, bad = 'Sunday.mp4: this video couldn’t be read.', change = notices => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { notices } });
+    change([...(was || []), { id: 990001, kind: 'trouble', text: bad, time: Math.floor(Date.now() / 1000), seen: false }]);
+    ok('it is in the page’s notices, unseen, by its name and with why', await until(() => NOTES.some(n => n.text === bad && n.kind === 'trouble' && !n.seen)));
+    A.notesOpen(); ok('and the list shows it', await until(() => q('#notesPanel') && q('#notesPanel').textContent.includes(bad))); A.notesOpen();
+    change(was || []);
+  });
   await run('The main computer takes the room', async () => {
     const was = REMOTE.you, live = REMOTE.parts.live, led = on => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, room: { connected: on, following: true, main: 'Hall Mac' } } } });
     const here = location.pathname + location.search + location.hash, band = q('#rmAway'), said = 'The main computer is in control of this room.';

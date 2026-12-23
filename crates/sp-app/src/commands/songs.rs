@@ -135,6 +135,9 @@ impl Shelf for crate::App {
                 self.handle_song_loop();
             }
             Put::Song(song) => self.change_song(at, Arc::unwrap_or_clone(song)),
+            Put::Words(song) => {
+                self.put_song_as_edited(at, Arc::unwrap_or_clone(song));
+            }
         }
     }
 
@@ -163,6 +166,9 @@ pub(crate) enum Put {
     Loop,
     /// The song as changed from the command line (`App::change_song`).
     Song(Arc<Presentation>),
+    /// The song with other words, as Edit Words puts them: a slide of it on screen changes there
+    /// only with Live Edit on (`App::put_song_as_edited`).
+    Words(Arc<Presentation>),
 }
 
 /// A song or library row's plan: its change, and what it was found against.
@@ -930,13 +936,19 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
                     )
                 }
             };
+            let live_edit = shelf.state().is_some_and(|state| state.live_edit);
+            let screens = super::slides::screens_of_new_words(shelf.show(), at, &changed, live_edit);
+            let words = match screens {
+                Some(screens) => format!("{words} {}", screens.said()),
+                None => words,
+            };
             let after = Arc::new(changed);
             Built {
                 after: Some(after.clone()),
-                put: Some(Put::Song(after)),
+                put: Some(Put::Words(after)),
                 words,
                 text: reply,
-                data: json!({"slides": count}),
+                data: json!({"slides": count, "on_screen": screens.map(super::slides::Screens::word)}),
                 title: title.clone(),
             }
         }
@@ -1293,6 +1305,8 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                 .ok_or_else(|| refused("That song is gone.".to_owned()))?;
             // Read again from its file: the change is worked out from what was read.
             let built = if same_song(&now, found) { *built } else { build(shelf, at, &now, &edit).map_err(refused)? };
+            let on_screen = built.data["on_screen"].as_str() == Some("when_shown");
+            let kept = on_screen && matches!(edit, Edit::Words { .. } | Edit::File { .. });
             let looping = match edit {
                 Edit::Loop { on } => Some(on),
                 _ => None,
@@ -1311,6 +1325,9 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                         return Err(refused(format!("{}'s Loop to First Slide could not be changed.", built.title)));
                     }
                     Ok(crate::control::Reply::with(built.text, json!({ "loops": loops })))
+                }
+                None if kept => {
+                    Ok(crate::control::Reply::done(format!("{} {}", built.text, crate::object_cli::HELD_OFF_SCREENS)))
                 }
                 None => Ok(crate::control::Reply::done(built.text)),
             }
@@ -1549,9 +1566,13 @@ mod tests {
                 Put::Details(copyright) => Some(Presentation { copyright, ..(*song).clone() }),
                 Put::Loop => Some(Presentation { loops: !song.loops, ..(*song).clone() }),
                 Put::Song(changed) => Some(Arc::unwrap_or_clone(changed)),
+                Put::Words(changed) => {
+                    self.show.edit_presentation(at, changed, self.state.live_edit);
+                    None
+                }
             };
             if let Some(changed) = changed {
-                self.show.replace_presentation(at, Arc::new(changed));
+                crate::slide_cli::put_following(&mut self.show, at, changed);
             }
         }
 

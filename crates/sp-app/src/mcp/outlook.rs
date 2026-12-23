@@ -201,6 +201,63 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "slide.delete"
         | "screen.delete"
         | "remote.forget" => &[],
+        // An edit to what is up is named by its words, and what it changes is in its plan.
+        "video.loop" | "video.end" | "video.starts-at" | "video.ends-at" => &[Part::Media, Part::Announced],
+        "media.set"
+        | "media.input.set"
+        | "media.input.mute"
+        | "backdrop.clear"
+        | "stage.picture"
+        | "stage.frame"
+        | "stage.layout-move"
+        | "timer.set"
+        | "value.edit"
+        | "source.resume"
+        | "message.set"
+        | "prop.set"
+        | "prop.set-picture"
+        | "prop.link"
+        | "audio.track.move"
+        | "media-playlist.add"
+        | "media-playlist.on"
+        | "media-playlist.off"
+        | "media-playlist.seconds"
+        | "media-playlist.item-seconds"
+        | "voxlive.look-set"
+        | "voxlive.disconnect"
+        | "canva.presentation"
+        | "canva.divider"
+        | "mixer.follow-set"
+        | "mixer.follow-off"
+        | "mixer.follow-clear"
+        | "atem.keyer"
+        | "atem.dsk-sources"
+        | "atem.dsk-premultiplied"
+        | "room.detach"
+        | "settings.set"
+        | "playlist.item-show-with" => &[],
+        "theme.main" | "theme.box" | "theme.template" | "theme.link" => &[],
+        "song.rename"
+        | "song.theme"
+        | "song.transition"
+        | "song.info-set"
+        | "song.words"
+        | "song.loop"
+        | "song.reload"
+        | "song.arrangement.use"
+        | "song.arrangement.set"
+        | "song.arrangement.chorus-after"
+        | "catalog.use-newer"
+        | "timelychurch.use-newer" => &[],
+        "slide.text" | "slide.style" | "slide.frame" | "slide.add" | "slide.add-blank" | "slide.add-media"
+        | "slide.duplicate" | "slide.move" | "slide.group" | "slide.label" | "slide.notes" | "slide.enable"
+        | "slide.disable" | "slide.checked" | "slide.hotkey" | "slide.transition" | "slide.go-next"
+        | "slide.template" | "slide.media" | "slide.macro" | "slide.timer" | "slide.web-off" | "slide.link" => &[],
+        // The object is found inside what its words name in one run.
+        "object.add" | "object.add-media" | "object.set" | "object.duplicate" | "object.order" | "object.rename"
+        | "object.hide" | "object.lock" | "object.build" => &[Part::Songs],
+        // Which songs, which change or which question isn't in their words.
+        "song.reload-all" | "canva.sync" | "undo" | "redo" | "notices.answer" => ALL,
         _ => return None,
     })
 }
@@ -680,10 +737,13 @@ fn spelt_out(spec: Option<&'static Spec>, args: &[String], names: &[(String, Str
     shown.collect::<Vec<_>>().join(" ")
 }
 
-/// Whether Live lock asks about a row, whoever sends it: what `policy::held` counts, by access.
+/// Whether Live lock may ask about a row, whoever sends it: what `policy::counts` counts, or may.
+/// Not one only the computer's own user can send, unless it always counts.
 #[cfg(test)]
 pub(super) fn asked_about(spec: &Spec) -> bool {
+    use crate::commands::catalog::Seen;
     matches!(spec.access, Access::Live | Access::Remove | Access::Setup)
+        || !matches!(spec.seen, None | Some(Seen::Never))
 }
 
 #[cfg(test)]

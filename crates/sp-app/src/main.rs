@@ -4206,6 +4206,10 @@ struct App {
     /// `run_control` and `mcp_control` to hold it.
     audio_reply_due: Option<Uuid>,
     held_capture: Vec<control::CaptureReply>,
+    /// Replies to a mute sent to the sound desk, held until the desk says it took it
+    /// (`answer_mixer`), and the one a command just sent.
+    held_mixer: Vec<control::MixerReply>,
+    mixer_reply_due: Option<mixer::SentMute>,
     capture_reply_due: Option<(Uuid, String)>,
     /// A `room attach` started by the command just carried out, whose reply waits for it.
     room_attach_due: Option<room::link::Attaching>,
@@ -7133,6 +7137,20 @@ impl App {
         if tick.changed {
             self.remote.stir();
         }
+        for (strip, muted) in std::mem::take(&mut self.gear.not_taken) {
+            let strip: &[(&str, &str)] = &[("strip", &strip)];
+            let said = match muted {
+                true => crate::i18n::tf(
+                    "notices.mixer.not_unmuted",
+                    "The mixer didn't unmute {strip}: it is still muted.",
+                    strip,
+                ),
+                false => {
+                    crate::i18n::tf("notices.mixer.not_muted", "The mixer didn't mute {strip}: it is still on.", strip)
+                }
+            };
+            self.with_state(|state| state.notices.trouble(said));
+        }
         tick.again
     }
 
@@ -8651,6 +8669,7 @@ impl App {
         drop(acting);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
+        let muted = self.mixer_reply_due.take().filter(|_| wait_for_audio && reply.ok);
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
@@ -8660,7 +8679,7 @@ impl App {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
-        } else if audio.is_some() || capture.is_some() || test.is_some() || output_test.is_some() {
+        } else if audio.is_some() || capture.is_some() || muted.is_some() || test.is_some() || output_test.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -8670,6 +8689,8 @@ impl App {
                 self.send_audio_reply(track, reply, wait_for_audio, send);
             } else if let Some(capture) = capture {
                 self.hold_capture_reply(capture, reply, send);
+            } else if let Some(muted) = muted {
+                self.hold_mixer_reply(muted, reply, send);
             } else if let (Some(words), Some(feed)) = (test, self.live_feed.as_mut()) {
                 // Its reply waits for the network while the window goes on.
                 feed.hold_test(&words, send);
@@ -18327,6 +18348,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.answer_mixer(true);
         self.answer_untils(true);
         self.tick_rooms(true);
         // Every file handed to the library's writer is written before the app goes (a big import
@@ -19839,6 +19861,7 @@ impl App {
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
+        let mixer_replies_at = self.answer_mixer(false);
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
@@ -19905,6 +19928,7 @@ impl App {
             (untils_at, "until"),
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
+            (mixer_replies_at, "mixer replies"),
             (rooms_at, "room attaches"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
@@ -20851,6 +20875,8 @@ fn main() -> ExitCode {
         held_audio: Vec::new(),
         audio_reply_due: None,
         held_capture: Vec::new(),
+        held_mixer: Vec::new(),
+        mixer_reply_due: None,
         capture_reply_due: None,
         room_attach_due: None,
         held_room_attach: Vec::new(),

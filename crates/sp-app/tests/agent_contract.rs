@@ -5394,6 +5394,7 @@ fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
     assistants_let_in(&run);
     let Some(copy) = with_full_control(&run) else { return };
     copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river flows\n\n[Verse 2]\nThe river runs"]);
+    copy.ok(&["song", "new", "Lake", "--words", "The lake is still"]);
     copy.ok(&["go", "River", "1"]);
     let (token, _) = hello(&copy, "claude-code");
     let dry = |words: &[&str]| {
@@ -5424,7 +5425,9 @@ fn an_assistants_dry_run_says_what_the_call_would_meet_now() {
     let held = dry(&["next"]);
     assert_eq!((&held["code"], &held["data"]["dry_run"]), (&json!("held"), &json!("policy")), "{held}");
     assert_eq!(assistant(&copy, Some(&token), "run_command", &["next"])["code"], "held", "as the call is");
-    assert_eq!(dry(&style)["ok"], true, "an edit isn't held");
+    assert_eq!(dry(&style)["code"], "held", "an edit to the song that is up is held too");
+    let prepared = dry(&["slide", "style", "Lake", "1", "size=90"]);
+    assert_eq!(prepared["ok"], true, "an edit to a song that isn't up isn't held: {prepared}");
     copy.ok(&["agents", "hold", "off"]);
     copy.ok(&["agents", "live-lock", "on"]);
     let locked = dry(&["next"]);
@@ -6133,6 +6136,156 @@ fn media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named() {
     allow(&copy, &question);
     assert_eq!(confirmed(&copy, &token, &olive, &first)["ok"], true, "{}", run.context());
     assert_eq!(up(), "Olive.png");
+    copy.quit();
+}
+
+/// While Hold is on, an assistant with Full control changes nothing people see, and while Live lock
+/// is on it asks first: another input on a tile that is up, the slides of the song on screen in
+/// another order, its words or its theme, and Live Edit switched on. What isn't up is edited as ever.
+#[test]
+fn hold_and_live_lock_keep_what_is_up_from_an_assistants_edits() {
+    let name = "hold_and_live_lock_keep_what_is_up_from_an_assistants_edits";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let source = |name: &str| sp_model::capture_source("usb", name, &format!("pretend:{name}"));
+    let bin = json!({"entries": [], "ndi": [{"id": sp_model::Uuid::new_v4(), "position": 0,
+        "source": source("Good Camera")}]});
+    std::fs::write(run.data.join("media.json"), bin.to_string()).expect("the media bin");
+    let cameras = ("SOFTPRESENTER_PRETEND_CAPTURE", "Good Camera|Other Camera");
+    let Some(copy) = with_full_control_and(&run, &[cameras]) else { return };
+    copy.ok(&["song", "new", "River", "--words", "One\n\nTwo\n\nThree"]);
+    copy.ok(&["song", "new", "Lake", "--words", "Still\n\nDeep"]);
+    let began = Instant::now();
+    while !copy.ok(&["inputs"]).data().to_string().contains("Other Camera") {
+        assert!(began.elapsed() < Duration::from_secs(15), "the made-up cameras{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["media", "show", "Good Camera"]);
+    copy.ok(&["go", "River", "1"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let up = || {
+        let status = copy.ok(&["status"]);
+        (status.data()["live"].clone(), status.data()["media"].clone())
+    };
+    let before = up();
+    let seen: &[&[&str]] = &[
+        &["media", "input", "set", "Good Camera", "to", "Other Camera"],
+        &["slide", "move", "River", "1", "to", "3"],
+        &["slide", "duplicate", "River", "1"],
+        &["slide", "text", "River", "1", "Other words"],
+        &["song", "words", "River", "Other words"],
+        &["song", "theme", "River", "main"],
+        &["theme", "box", "1", "1", "1", "size=90"],
+        &["settings", "set", "live_edit=on"],
+        &["settings", "set", "continuous=on"],
+        &["undo"],
+    ];
+    copy.ok(&["agents", "hold", "on"]);
+    for words in seen {
+        let held = unhurried(&copy, &token, words);
+        assert_eq!((&held["ok"], &held["code"]), (&json!(false), &json!("held")), "{words:?}: {held}");
+        assert_eq!(up(), before, "{words:?}");
+    }
+    // The song that isn't up is prepared meanwhile, and Live Edit may be switched off.
+    for words in [
+        &["slide", "move", "Lake", "1", "to", "2"][..],
+        &["slide", "text", "Lake", "1", "Calm"],
+        &["settings", "set", "live_edit=off"],
+    ] {
+        let done = unhurried(&copy, &token, words);
+        assert_eq!(done["ok"], true, "{words:?}: {done}{}", run.context());
+    }
+    copy.ok(&["agents", "hold", "off"]);
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in seen.iter().filter(|words| words[0] != "undo") {
+        let (_, question) = waits_on_a_yes(&unhurried(&copy, &token, words));
+        assert!(!question.is_empty(), "{words:?}");
+        assert_eq!(up(), before, "{words:?}");
+    }
+    let done = unhurried(&copy, &token, &["slide", "text", "Lake", "2", "Quiet"]);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    let swap = seen[0];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, swap));
+    assert!(question.contains("Other Camera"), "{question}");
+    allow(&copy, &question);
+    let done = confirmed(&copy, &token, swap, &first);
+    assert_eq!(done["ok"], true, "{done}{}", run.context());
+    copy.ok(&["agents", "live-lock", "off"]);
+    // They count to the rate as every change to the screens does.
+    std::thread::sleep(Duration::from_millis(1100));
+    let limited = (0..60)
+        .map(|_| assistant(&copy, Some(&token), "run_command", &["settings", "set", "live_edit=on"]))
+        .find(|reply| reply["code"] == "rate_limited");
+    assert!(limited.is_some(), "never limited");
+    copy.quit();
+}
+
+/// `macro run` names each step that did nothing because what it acts on is gone, and doesn't say
+/// that the macro ran when none of its steps did anything.
+#[test]
+fn a_macros_reply_names_each_step_that_did_nothing() {
+    let Some(run) = Run::new("a_macros_reply_names_each_step_that_did_nothing") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["timer", "new", "Sermon", "countdown", "60"]);
+    copy.ok(&["song", "new", "River", "--words", "One"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    for step in ["show message Welcome", "show prop Logo", "start timer Sermon", "song River", "clear media"] {
+        let words: Vec<&str> = ["macro", "add", "Opening"].into_iter().chain(step.split(' ')).collect();
+        copy.ok(&words);
+    }
+    let whole = copy.ok(&["macro", "run", "Opening"]);
+    assert!(whole.text().starts_with("Ran the macro Opening."), "{}", whole.reply);
+    assert!(whole.data()["did_nothing"].is_null(), "{}", whole.reply);
+    copy.ok(&["message", "delete", "Welcome"]);
+    copy.ok(&["prop", "delete", "Logo"]);
+    copy.ok(&["timer", "delete", "Sermon"]);
+    let part = copy.ok(&["macro", "run", "Opening"]);
+    assert!(part.text().starts_with("Ran 2 of the 5 steps of the macro Opening."), "{}", part.reply);
+    let nothing = part.data()["did_nothing"].as_array().cloned().unwrap_or_default();
+    let steps: Vec<u64> = nothing.iter().filter_map(|step| step["step"].as_u64()).collect();
+    assert_eq!(steps, [1, 2, 3], "{}", part.reply);
+    assert!(part.text().contains("Step 1 did nothing: Show Message:"), "{}", part.reply);
+    copy.ok(&["macro", "new", "Lost"]);
+    copy.ok(&["message", "new", "Bye", "Goodbye"]);
+    copy.ok(&["macro", "add", "Lost", "show", "message", "Bye"]);
+    copy.ok(&["message", "delete", "Bye"]);
+    let lost = copy.ok(&["macro", "run", "Lost"]);
+    assert!(lost.text().starts_with("The macro Lost did nothing."), "{}", lost.reply);
+    copy.quit();
+}
+
+/// The slides of the song on screen moved, copied, added to or taken out, by anybody: the screens
+/// keep the slide that is up, wherever it now is, and only its own deletion takes it off.
+#[test]
+fn the_slide_on_screen_stays_when_its_songs_slides_move() {
+    let Some(run) = Run::new("the_slide_on_screen_stays_when_its_songs_slides_move") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "One\n\nTwo\n\nThree\n\nFour"]);
+    copy.ok(&["go", "River", "2"]);
+    let live = || copy.ok(&["status"]).data()["live"].clone();
+    for (words, slide) in [
+        (&["slide", "move", "River", "2", "to", "4"][..], 4),
+        (&["slide", "move", "River", "1", "to", "4"], 3),
+        (&["slide", "add", "River", "First", "--after", "0"], 3),
+        (&["slide", "duplicate", "River", "1"], 0),
+        (&["slide", "delete", "River", "1"], 0),
+    ] {
+        let was = live()["slide"].as_u64().expect("a slide up") as usize;
+        let done = copy.sp(words);
+        if !done.ok() {
+            // `--after 0` isn't a place a slide is added at: nothing changed.
+            assert_eq!(live()["slide"], was, "{words:?}: {}", done.reply);
+            continue;
+        }
+        let now = live()["slide"].as_u64().unwrap_or_default() as usize;
+        assert_eq!(words_of(&copy, "River", now), "Two", "{words:?}: {}", live());
+        assert!(slide == 0 || now == slide, "{words:?}: at {now}");
+    }
+    let now = live()["slide"].to_string();
+    copy.ok(&["slide", "delete", "River", &now]);
+    assert!(live().is_null(), "its own deletion takes it off: {}", live());
     copy.quit();
 }
 

@@ -38,11 +38,10 @@
 //!   calls is), and is answered with the token, in the reply's data, to that process alone.
 //! - `mcp_control` takes who sent a request from [`Grants::session`] alone; while Full control is
 //!   the choice it asks [`Grants::admit`] right before carrying a request out, with `live` from
-//!   `policy::held` (the catalog's `Live`, `Remove` and `Setup` rows: what changes what is on the
-//!   screens), and writes an [`AuditRecord`] for every request, refused or not. Hold refuses those
-//!   at every level; the rate is asked under Full control, where no yes paces it. Neither covers
-//!   an edit to what is showing (an `Edit` row, such as a slide's words), which reaches the
-//!   screens as it does from the computer.
+//!   `App::changes_whats_up` (the catalog's `Live`, `Remove` and `Setup` rows, and an edit or a
+//!   setting that may change what people see now: `Spec::seen`), and writes an [`AuditRecord`] for
+//!   every request, refused or not. Hold refuses those at every level; the rate is asked under
+//!   Full control, where no yes paces it.
 //! - [`never_for_agents`] is asked for every assistant tier, whatever else lets a request
 //!   through; quitting ends every session and grant, as none is saved (the choice is: `pane`).
 //! - Not decided by words, so for the handlers: no `ctl_*` handler calls the NDI or FFmpeg
@@ -641,7 +640,7 @@ fn no_grant() -> Refusal {
 // ---------------------------------------------------------------------------------------------
 // The rate of changes to the screens, and Hold
 
-/// At most [`LIVE_PER_SECOND`] commands that change what is on the screens (`policy::held`) in
+/// At most [`LIVE_PER_SECOND`] commands that change what is on the screens (`App::changes_whats_up`) in
 /// any one second, by one agent: the times of the last few let through. A stuck loop can't step
 /// or flash the screens faster than that.
 #[derive(Debug, Default)]
@@ -680,10 +679,10 @@ impl LiveRate {
     }
 }
 
-/// Hold: while on, every command from every agent that puts something on the screens, moves on,
-/// takes something off or deletes something, or sets up a screen (`policy::held`), is refused,
-/// at every level. Editing and reading go on, so an agent can prepare during a service; an edit
-/// to what is showing (a slide's words) still reaches the screens, as it does from the computer.
+/// Hold: while on, an agent changes nothing people see: every command from every agent that puts
+/// something on the screens, moves on, takes something off or deletes something, sets up a screen,
+/// or edits what is up (`App::changes_whats_up`), is refused, at every level. Reading goes on, and
+/// so does editing what isn't up, so an agent can prepare during a service.
 /// Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
 /// bar, and on a Stream Deck, are the design session's to draw); kept in memory, so off after a
 /// quit.
@@ -711,7 +710,7 @@ impl Hold {
         self.since.map(|_| {
             Refusal::new(
                 Code::Held,
-                "AI assistants are on hold: they can't put anything on the screens, move on, take anything off or delete anything until the operator releases Hold. Editing and reading go on.",
+                "AI assistants are on hold: they can't change anything people see, or delete anything, until the operator releases Hold. Reading goes on, and so does editing what isn't on the screens.",
             )
         })
     }

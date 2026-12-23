@@ -207,7 +207,13 @@ pub(crate) fn read(desk: &impl Desk, args: &[String]) -> Result<Planned, Refusal
         let made = found(typed)?;
         if desk.assistant() && made.on_startup { Err(kept(made)) } else { Ok(made) }
     };
-    let step = |typed: &str| desk.step(typed).map(|action| said(desk, action)).map_err(refuse);
+    let step = |typed: &str| {
+        let action = desk.step(typed).map_err(refuse)?;
+        if desk.assistant() {
+            may_send(&action, typed)?;
+        }
+        Ok::<Step, Refusal>(said(desk, action))
+    };
     let place = |made: &Macro, number: usize| step_place(&made.name, made.actions.len(), number).map_err(refuse);
     let of = |made: &Macro, change: Change| Planned { made: Some(Box::new(made.clone())), change };
     let sub = args.get(1).map(|word| word.to_lowercase()).unwrap_or_default();
@@ -293,6 +299,62 @@ fn kept(made: &Macro) -> Refusal {
             made.name
         ),
     ))
+}
+
+/// Whether an AI assistant may send what a step does as a command of its own; else its refusal. A
+/// macro gives nobody more than they have: a step an assistant couldn't send itself, it can't put
+/// in a macro and run. (One a person put there on purpose, an assistant may run.)
+fn may_send(step: &ShowAction, typed: &str) -> Result<(), Refusal> {
+    crate::mcp::policy::decide_full(&command_of(step)).map(|_| ()).map_err(|(code, why)| {
+        let text = format!(
+            "An AI assistant can't put the step \u{201c}{typed}\u{201d} in a macro: it may not send that itself. {why}"
+        );
+        Refusal(Reply::refused(code, text))
+    })
+}
+
+/// The command that does what a step does, for who may send it: its shape alone counts, so what it
+/// names is given by its id, or as one word.
+fn command_of(step: &ShowAction) -> Vec<String> {
+    use sp_model::{Announced, ClearWhat, TimerDo};
+    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let shown = |show: bool| if show { "show" } else { "hide" };
+    match step {
+        ShowAction::Clear { what } => words(&[
+            "clear",
+            match what {
+                ClearWhat::All => "all",
+                ClearWhat::Slide => "slide",
+                ClearWhat::Media => "media",
+                ClearWhat::Props => "props",
+                ClearWhat::Messages => "messages",
+                ClearWhat::Audio => "audio",
+                ClearWhat::Announcements => "announcements",
+            },
+        ]),
+        ShowAction::Message { id, show } => words(&["message", shown(*show), &format!("#{id}")]),
+        ShowAction::Prop { id, show } => words(&["prop", shown(*show), &format!("#{id}")]),
+        ShowAction::Timer { id, act } => {
+            let act = match act {
+                TimerDo::Start => "start",
+                TimerDo::Stop => "stop",
+                TimerDo::Reset => "reset",
+            };
+            words(&["timer", act, &format!("#{id}")])
+        }
+        ShowAction::Audience { on } => words(&["audience", if *on { "on" } else { "off" }]),
+        ShowAction::Song { .. } => words(&["go", "1"]),
+        ShowAction::Media { id } => words(&["media", "show", &format!("#{id}")]),
+        ShowAction::Announce { what: Announced::Song { .. } } => words(&["announce", "1"]),
+        ShowAction::Announce { what: Announced::Media { id } } => words(&["announce", "media", &format!("#{id}")]),
+        ShowAction::Announce { what: Announced::MediaPlaylist { id } } => {
+            words(&["announce", "media-playlist", &format!("#{id}")])
+        }
+        ShowAction::CanvaSync => words(&["canva", "sync"]),
+        ShowAction::Version { id: None, .. } => words(&["version", "off"]),
+        ShowAction::Version { id: Some(id), keep: false } => words(&["version", "use", &format!("#{id}")]),
+        ShowAction::Version { id: Some(id), keep: true } => words(&["version", "use", &format!("#{id}"), "--keep"]),
+    }
 }
 
 fn said(desk: &impl Desk, action: ShowAction) -> Step {
@@ -407,6 +469,7 @@ mod tests {
             match typed {
                 "clear slide" => Ok(ShowAction::Clear { what: ClearWhat::Slide }),
                 "clear all" => Ok(ShowAction::Clear { what: ClearWhat::All }),
+                "canva sync" => Ok(ShowAction::CanvaSync),
                 other => Err(format!("{other}? Say clear all.")),
             }
         }
@@ -498,5 +561,70 @@ mod tests {
             assert_eq!(reply.code.as_deref(), Some("refused_here"), "{words:?}: {}", reply.text);
         }
         assert!(read(&bench, &resolved(&["macro", "add", "Other", "clear", "all"]).words).is_ok());
+    }
+
+    /// An assistant puts no step in a macro that it may not send itself, alone or among others, in
+    /// a new place or another step's; a person may, and what they put there stays.
+    #[test]
+    fn an_assistant_adds_no_step_it_may_not_send_itself() {
+        let mut bench = Bench { assistant: true, ..a_bench() };
+        bench.state.macros[1].actions = vec![ShowAction::CanvaSync];
+        for words in [
+            &["macro", "add", "Other", "canva", "sync"][..],
+            &["macro", "add", "Other", "clear", "all", "then", "canva", "sync"],
+            &["macro", "step", "Other", "1", "canva", "sync"],
+        ] {
+            let Err(Refusal(reply)) = read(&bench, &resolved(words).words) else { panic!("{words:?}: planned") };
+            let sent = crate::mcp::policy::decide_full(&["canva".to_owned(), "sync".to_owned()]).expect_err("refused");
+            assert_eq!(reply.code.as_deref(), Some(sent.0.word()), "{words:?}: {}", reply.text);
+            assert!(reply.text.contains("canva sync"), "{}", reply.text);
+        }
+        bench.assistant = false;
+        assert!(read(&bench, &resolved(&["macro", "add", "Other", "canva", "sync"]).words).is_ok());
+    }
+
+    /// What each step does is a command the table has, so who may send it is asked of a row; and
+    /// who may change a macro's steps from a page may send each of them there too.
+    #[test]
+    fn each_steps_command_is_a_row_whoever_changes_macros_may_send() {
+        use crate::commands::policy::{Principal, decide};
+        use crate::remote::policy::{Role, Via};
+        use sp_model::{Announced, TimerDo};
+        let id = Uuid::new_v4();
+        let mut steps: Vec<ShowAction> = ClearWhat::ALL.into_iter().map(|what| ShowAction::Clear { what }).collect();
+        steps.extend([
+            ShowAction::Message { id, show: true },
+            ShowAction::Message { id, show: false },
+            ShowAction::Prop { id, show: true },
+            ShowAction::Prop { id, show: false },
+            ShowAction::Timer { id, act: TimerDo::Start },
+            ShowAction::Timer { id, act: TimerDo::Stop },
+            ShowAction::Timer { id, act: TimerDo::Reset },
+            ShowAction::Audience { on: true },
+            ShowAction::Audience { on: false },
+            ShowAction::Song { key: "River".to_owned() },
+            ShowAction::Media { id },
+            ShowAction::Announce { what: Announced::Song { key: "River".to_owned() } },
+            ShowAction::Announce { what: Announced::Media { id } },
+            ShowAction::Announce { what: Announced::MediaPlaylist { id } },
+            ShowAction::CanvaSync,
+            ShowAction::Version { id: None, keep: false },
+            ShowAction::Version { id: Some(id), keep: false },
+            ShowAction::Version { id: Some(id), keep: true },
+        ]);
+        let add = ["macro", "add", "Other", "clear", "all"].map(str::to_owned);
+        for step in &steps {
+            let words = command_of(step);
+            let row = crate::commands::resolve::resolve(&words).unwrap_or_else(|| panic!("{words:?} is no row's"));
+            assert!(crate::commands::structured::params_of(row.spec, &row.words).is_ok(), "{words:?}: {}", row.spec.id);
+            for role in [Role::Control, Role::Buttons, Role::Room] {
+                let who = Principal::Page { role, via: Via::Paired };
+                if decide(who, &add).is_ok() {
+                    assert!(decide(who, &words).is_ok(), "{role:?} may add {words:?}, not send it");
+                }
+            }
+            let assistant = may_send(step, "it").is_ok();
+            assert_eq!(assistant, !matches!(step, ShowAction::CanvaSync), "{words:?}");
+        }
     }
 }

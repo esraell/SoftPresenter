@@ -106,6 +106,7 @@
   "mcp.confirm.macro": "Ejecutar la macro {macro}: {steps}",
   "mcp.confirm.no_steps": "(no tiene pasos)",
   "mcp.confirm.also": "{what} Esa diapositiva también hace esto: {steps}",
+  "mcp.confirm.undo": "Deshacer {what}.",
   "mcp.confirm.more_letters": ["{words} y {n} letra más", "{words} y {n} letras más"],
   "mcp.confirm.announce_playlist": ["Reproducir la lista de medios {playlist} en la capa Anuncios: {n} elemento, {first}.", "Reproducir la lista de medios {playlist} en la capa Anuncios: {n} elementos, primero {first}."],
   "mcp.confirm.media_playlist": ["Reproducir la lista de medios {playlist} detrás de la letra: {n} elemento, {first}.", "Reproducir la lista de medios {playlist} detrás de la letra: {n} elementos, primero {first}."],
