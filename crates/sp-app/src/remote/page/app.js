@@ -8938,10 +8938,10 @@ const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
-// the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
+// the 5 seconds the app itself may wait for a video input's first picture or for a track, and than the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
 // is never carried out later by an app that knows `sent`. LATE is that time here, for a press that waited in this page (see step).
 // A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
-const NO_ANSWER = 4000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
+const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
 const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
 const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
 // Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.

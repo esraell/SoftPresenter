@@ -592,9 +592,9 @@
     const slow = await press(); await press(); const n0 = got.length; const at = REMOTE.stepAgainAt; REMOTE.stepAgainAt = at - 3100; answer(slow); await wait(20);
     ok('one that waited longer than the app takes a press for is dropped', at > now0 && got.length === n0 && !REMOTE.stepAgain);
 
-    const lost = await press(); await press(); await wait(3000); ok('three seconds without an answer: nothing is said yet', q('#rmAway').hidden);
-    await wait(1200); const band = q('#rmAway');
-    ok('after four the page says that it waits for the app, and goes grey', !band.hidden && /Waiting for SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && REMOTE.status === 'on');
+    const lost = await press(); await press(); await wait(5200); ok('five seconds without an answer, as long as a video input may take: nothing is said yet', q('#rmAway').hidden);
+    await wait(1100); const band = q('#rmAway');
+    ok('after six the page says that it waits for the app, and goes grey', !band.hidden && /Waiting for SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && REMOTE.status === 'on');
     const n1 = got.length, r1 = refusals; await press(); A.out(['audience']); await wait(20);
     ok('and takes no more presses: Next and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 2 && REMOTE.waiting.size === 1);
     { const at = got.length, off = k => got.slice(at).filter(m => m.args.join(' ') === 'clear ' + k && near(m.sent, Date.now() + HOUR)).length;

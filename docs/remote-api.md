@@ -548,8 +548,8 @@ is `ok: false` with `data` `{"late": true}`, and has a `now` beside it:
   number, a command is carried out whenever it comes.
 - It only ever refuses: nothing is let by because of it.
 - With no answer for longer than those 3 seconds, take no more presses until there is one, but
-  always send a Clear. The served page waits 4 seconds, then says that it waits for
-  SoftPresenter. The press may have been
+  always send a Clear. The served page waits 6 seconds (the app may take 5 to show a video
+  input or play a track), then says that it waits for SoftPresenter. The press may have been
   carried out with only its answer lost, so don't say that it wasn't.
 
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
