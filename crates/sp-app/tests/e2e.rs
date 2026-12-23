@@ -5639,9 +5639,60 @@ fn next_goes_on_in_the_song_once_what_its_words_were_cleared_over_is_off() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song or reading from outside the playlist whose words were cleared over an opened picture or
+/// media playlist is gone on with too, with that on still or off again; from its last slide it is on
+/// from the picture.
+#[test]
+fn next_goes_on_in_a_song_from_outside_the_playlist_cleared_over_an_opened_picture() {
+    let name = "next_goes_on_in_a_song_from_outside_the_playlist_cleared_over_an_opened_picture";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    copy.ok(&["song", "new", "Evening Star", "--words", "One\n\nTwo"]);
+    copy.ok(&["continuous", "on"]);
+    let song: &[&str] = &["go", "Evening Star", "1"];
+    // A psalm of three verses, from its second.
+    let reading: &[&str] = &["bible", "Psalm 134:2", "--show"];
+    for (item, media, after) in [("4", "Garden.png", "Quiet River"), ("6", "Loop one.png", "Last Light")] {
+        for (show, title, next) in [(song, "Evening Star", 2), (reading, "Psalms 134", 3)] {
+            for (by, off) in PicturesAmongSongs::WAYS.into_iter().zip([false, true, false]) {
+                let what = |then: &str| format!("{title} over {media} (off again: {off}), {by}: {then}");
+                let up = if off { Value::Null } else { media.into() };
+                let clear = || {
+                    copy.ok(&["clear", "slide"]);
+                    if off {
+                        copy.ok(&["clear", "media"]);
+                    }
+                };
+                let now = || (copy.live(), copy.status()["media"].clone());
+                copy.ok(&["view", "service"]);
+                copy.ok(&["clear", "all"]);
+                copy.ok(&["playlist", "go", "1"]);
+                copy.ok(&["playlist", "go", item, "1"]);
+                copy.ok(show);
+                clear();
+                phone.until("the item to go on from", |parts| {
+                    parts["live"]["live"].is_null() && parts["live"]["last_item"] == item.parse::<u64>().unwrap()
+                });
+                service.press(by, "next", item);
+                let live = copy.live().map(|(song, slide)| (song.starts_with(title), slide));
+                assert_eq!((live, now().1), (Some((true, next)), up.clone()), "{}", what("on in it"));
+                if off {
+                    continue;
+                }
+                clear();
+                service.press(by, "next", item);
+                assert_eq!(now(), (Some((after.to_owned(), 1)), up), "{}", what("from its last slide"));
+            }
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The words cleared are forgotten, and Next is on from the picture, once everything has been
 /// cleared or another put on in its place, and when the song is gone; so it is when they were cleared
-/// before the picture came on, or weren't the playlist's.
+/// before the picture came on.
 #[test]
 fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
     let name = "next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it";
@@ -5689,8 +5740,6 @@ fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
     copy.ok(&["clear", "slide"]);
     copy.ok(&["playlist", "go", "4", "1"]);
     goes_on_to("Quiet River", "Garden.png", "cleared before the picture came on");
-    garden(&["bible", "John 3:16-17", "--show"]);
-    goes_on_to("Quiet River", "Garden.png", "a reading from outside the playlist");
     garden(field);
     copy.ok(&["song", "delete", "Morning Field", "--yes"]);
     copy.ok(&["next"]);

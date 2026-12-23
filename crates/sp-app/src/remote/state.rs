@@ -729,8 +729,8 @@ impl crate::App {
         let last = self.item_up().map(|(at, _)| at);
         let opened = || {
             let (stops, _) = self.playlist_stops();
-            let from =
-                |item: &usize| self.item_is_up(*item, &stops) || (last.is_some() && self.words_cleared_over(*item));
+            let words = self.cursor_item(&stops) != crate::running::Here::Nothing;
+            let from = |item: &usize| self.item_is_up(*item, &stops) || (words && self.words_cleared_over(*item));
             self.item_next_acts_on(&stops).filter(from)
         };
         let opened = if self.show.live().is_none() { opened() } else { None };

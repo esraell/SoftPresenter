@@ -892,7 +892,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen already isn't started again: with words on screen, Next and Previous go on with them, and
   with no slide on, to the song or passage after it or before it (with Continuous off they stay).
   After Hide the Words over a picture, Next shows the song's next slide with its words.
-  Words of the playlist cleared while it is up, for an instrumental, are gone on with first, until
+  Words cleared while it is up, for an instrumental, are gone on with first, until
   their last slide (Previous: their first); then it is on from the later of the two in the playlist
   (Previous: the earlier). So it is once the video has ended or Clear Media took it off: it isn't
   started again, also when its row has been opened again, which only lines it up; Enter or a click

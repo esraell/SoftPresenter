@@ -236,10 +236,10 @@ pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
 /// brings hidden words back, as ever); at the last slide of a song or reading from outside the
 /// playlist, where Next starts the open item, it is on from that item.
 /// With no slide on, the item is where the show is: with Continuous on they go into the song or
-/// passage after or before it. Words of the playlist cleared over it (for an instrumental) are gone
-/// on with first, as long as they have a slide in that direction; after that Next goes on from
-/// whichever of the two is later in the playlist, and Previous from the earlier, so neither turns
-/// back.
+/// passage after or before it. Words cleared over it (for an instrumental) are gone on with first,
+/// as long as they have a slide in that direction. After those of a song or reading from outside
+/// the playlist it is on from the item; after those of the playlist, Next goes on from whichever of
+/// the two is later in it, and Previous from the earlier, so neither turns back.
 pub fn step_from_up(situation: &Situation, forward: bool) -> Do {
     let decided = step(situation, forward);
     let Do::Start { item, .. } = decided else { return decided };
@@ -262,7 +262,7 @@ pub fn step_from_up(situation: &Situation, forward: bool) -> Do {
     }
     let edge = if forward { situation.at_end } else { situation.at_start };
     let from = match situation.here {
-        Here::Item(_) if situation.words_cleared && !edge => {
+        Here::Item(_) | Here::Elsewhere if situation.words_cleared && !edge => {
             return step(&Situation { open: None, ..*situation }, forward);
         }
         Here::Item(song) if situation.words_cleared && forward => song.max(item),
@@ -723,10 +723,16 @@ mod tests {
             assert_eq!(step(here, end, false, true), Do::Stay(End::ContinuousOffMedia), "{here:?}");
             assert_eq!(step(here, start, false, false), Do::Stay(End::ContinuousOffMedia), "{here:?}");
         }
-        // The song is gone, or is from outside the playlist: on from the picture.
-        for here in [Here::Nothing, Here::Elsewhere] {
-            assert_eq!(step(here, mid, true, true), Do::Start { item: 5, last: false }, "{here:?}");
+        // The song is gone: on from the picture. One from outside the playlist is gone on with, and
+        // then it is on from the picture.
+        assert_eq!(step(Here::Nothing, mid, true, true), Do::Start { item: 5, last: false });
+        for continuous in [true, false] {
+            assert_eq!(step(Here::Elsewhere, mid, continuous, true), Do::Show(Command::Next));
+            assert_eq!(step(Here::Elsewhere, mid, continuous, false), Do::Show(Command::Previous));
         }
+        assert_eq!(step(Here::Elsewhere, end, true, true), Do::Start { item: 5, last: false });
+        assert_eq!(step(Here::Elsewhere, start, true, false), Do::Start { item: 3, last: true });
+        assert_eq!(step(Here::Elsewhere, end, false, true), Do::Stay(End::ContinuousOffMedia));
     }
 
     /// The words hidden over an open item that is on screen: Next and Previous go on in their song, as

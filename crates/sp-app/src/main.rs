@@ -7781,7 +7781,7 @@ impl App {
                 words_cleared: state.words_cleared_over.is_some(),
             };
             // What the words were cleared over may have come off since: Next is still in their song.
-            let over = matches!(here, running::Here::Item(_)) && open.is_some_and(|item| self.words_cleared_over(item));
+            let over = here != running::Here::Nothing && open.is_some_and(|item| self.words_cleared_over(item));
             let decided = if over || left {
                 running::step_from_up(&situation, forward)
             } else if refused || empty.is_some() {
