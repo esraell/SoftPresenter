@@ -17873,6 +17873,108 @@ fn the_apps_own_saves_are_not_taken_for_changes_outside() {
     copy.quit().assert_clean(&run);
 }
 
+/// The song or theme file in `folder` that says `words`, once the app has written it.
+fn written_with(run: &Run, folder: &str, words: &str) -> PathBuf {
+    let folder = run.data.join(folder);
+    let find = || {
+        let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut files = files.filter(|path| path.extension().is_some_and(|e| e == "sppres" || e == "sptheme"));
+        files.find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(words)))
+    };
+    wait_until(run, words, COMES_IN, || find().is_some());
+    find().expect("the file")
+}
+
+/// Puts words as long as `was` in its place, as another program would that writes the file so soon
+/// after the app that a disk with coarse dates (FAT keeps them to 2 s) gives it the same one.
+fn change_with_the_same_date(file: &Path, was: &str, now: &str) {
+    assert_eq!(was.len(), now.len());
+    let look = || {
+        let meta = std::fs::metadata(file).expect("the file");
+        (meta.modified().expect("its date"), meta.len())
+    };
+    let before = look();
+    let text = std::fs::read_to_string(file).expect("the file");
+    assert!(text.contains(was), "{text}");
+    std::fs::write(file, text.replace(was, now)).expect("changed outside");
+    println!("the disk gave it the same date by itself: {}", look() == before);
+    if look() != before {
+        let open = std::fs::File::options().write(true).open(file).expect("the file");
+        open.set_modified(before.0).expect("the same date");
+    }
+    assert_eq!(look(), before, "as long as before, with the same date");
+}
+
+/// Another program writes a song and a theme just after the app did, as long as they were and with
+/// the same date: both come in by themselves all the same.
+#[test]
+fn a_change_outside_with_the_same_date_and_length_shows_by_itself() {
+    let Some(run) = Run::new("a_change_outside_with_the_same_date_and_length_shows_by_itself") else { return };
+    let copy = run.start(&[LOOK_OFTEN]);
+    // Straight after the app's save: a file seen to be the same later can't get its date again.
+    let mut tries = 0..5;
+    loop {
+        let n = tries.next().expect("one of five in time");
+        let (title, other) = (format!("River {n}"), format!("Shore {n}"));
+        let began = Instant::now();
+        copy.ok(&["song", "new", &title, "--words", "The river flows"]);
+        change_with_the_same_date(&written_with(&run, "Songs", &title), &title, &other);
+        if began.elapsed() < Duration::from_secs(2) {
+            wait_until(&run, "the changed song", COMES_IN, || has_song(&copy, &other) && !has_song(&copy, &title));
+            break;
+        }
+    }
+    let has = |name: &str| copy.ok(&["themes"]).data.to_string().contains(&format!("\"{name}\""));
+    let mut tries = 0..5;
+    loop {
+        let n = tries.next().expect("one of five in time");
+        let (name, other) = (format!("Evening {n}"), format!("Morning {n}"));
+        let began = Instant::now();
+        copy.ok(&["theme", "duplicate", "Built-in", "as", &name]);
+        change_with_the_same_date(&written_with(&run, "Themes", &name), &name, &other);
+        if began.elapsed() < Duration::from_secs(2) {
+            wait_until(&run, "the changed theme", COMES_IN, || has(&other) && !has(&name));
+            break;
+        }
+    }
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// Changed so in both places before the app looked at the file: the app's next save isn't written
+/// over the change made outside. The song waits on Reload or Keep mine, with the file as it is.
+#[test]
+fn a_save_never_goes_over_a_change_outside_with_the_same_date_and_length() {
+    let Some(run) = Run::new("a_save_never_goes_over_a_change_outside_with_the_same_date_and_length") else { return };
+    let copy = run.start(&[LOOK_OFF]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["go", "River"]);
+    copy.ok(&["slide", "text", "River", "1", "Written in the app"]);
+    let file = written_with(&run, "Songs", "Written in the app");
+    // The app's own saves after its own are no change made outside.
+    for n in 0..3 {
+        copy.ok(&["slide", "text", "River", "1", &format!("Saved {n} by the app")]);
+        written_with(&run, "Songs", &format!("Saved {n} by the app"));
+    }
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    change_with_the_same_date(&file, "Saved 2 by the app", "Changed from there");
+    copy.sp(&["slide", "text", "River", "1", "Written over it"]);
+    let in_file = |words: &str| std::fs::read_to_string(&file).is_ok_and(|text| text.contains(words));
+    wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1 || in_file("Written over it"));
+    assert!(in_file("Changed from there"), "saved over the change made outside{}", run.context());
+    // It stays so until the question is answered: Keep mine writes the app's.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(in_file("Changed from there") && asked_about_files(&copy) == 1, "{}", run.context());
+    copy.ok(&["song", "keep", "River"]);
+    wait_until(&run, "the app's version", COMES_IN, || in_file("Written over it"));
+    assert_eq!(asked_about_files(&copy), 0);
+    // Reload reads such a change too, though nothing has told the app of it.
+    change_with_the_same_date(&file, "Written over it", "Changed there 2");
+    copy.ok(&["song", "reload", "River", "--now"]);
+    assert!(song_says(&copy, "River", "Changed there 2"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Two changes in a row, each shown; and Undo after one doesn't put the song as it was before it,
 /// in the app or its file.
 #[test]

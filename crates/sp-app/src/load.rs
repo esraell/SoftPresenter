@@ -906,10 +906,22 @@ pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
     read_song(path, false).map(|loaded| loaded.song).map_err(|why| why.words())
 }
 
+/// Why [`read_song_on_a_thread`] couldn't: whether the system didn't give the file, the reason, and
+/// the file's stamp where it was read but is no song.
+type NotReadOnAThread = (bool, String, Option<crate::outside::Stamp>);
+
 /// Reads a song file on a thread, for the look at the library's folders (`outside::look`). With
 /// why it couldn't be read: whether the system didn't give the file, and the reason, for the log.
-pub fn read_song_on_a_thread(path: &Path) -> Result<Presentation, (bool, String)> {
-    read_song(path, false).map(|loaded| loaded.song).map_err(|why| (matches!(why, NotRead::System(_)), why.words()))
+///
+/// With it comes the file's stamp from before the read, holding what was read.
+pub fn read_song_on_a_thread(path: &Path) -> Result<(Presentation, Option<crate::outside::Stamp>), NotReadOnAThread> {
+    let ((text, stamp), ()) =
+        read_text(path, |_| ()).map_err(|why| (matches!(why, NotRead::System(_)), why.words(), None))?;
+    let stamp = stamp.map(|stamp| stamp.holding(text.as_bytes()));
+    match song_of(path, &text, stamp, false) {
+        Ok(loaded) => Ok((loaded.song, stamp)),
+        Err(why) => Err((false, why.words(), stamp)),
+    }
 }
 
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
@@ -955,7 +967,8 @@ pub(crate) fn read_text<L>(
     let looked = look(&file);
     let mut text = String::with_capacity(meta.len() as usize);
     std::io::Read::read_to_string(&mut file, &mut text).map_err(system)?;
-    Ok(((text, crate::outside::stamp_of(&meta)), looked))
+    let stamp = crate::outside::stamp_of(&meta).map(|stamp| stamp.just_read(text.as_bytes()));
+    Ok(((text, stamp), looked))
 }
 
 /// The song a file's text holds.
@@ -1100,12 +1113,12 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
     let path = if !is_song_file(path) && edited.is_file() { edited.as_path() } else { path };
     // Another program's file is tidied as an import tidies it.
     let read = if is_song_file(path) {
-        read_song_file(path)
+        read_song(path, false).map(|loaded| (loaded.song, loaded.stamp)).map_err(|why| why.words())
     } else {
-        import_file(path).map(|song| sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song)
+        import_file(path).map(|song| (sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song, None))
     };
-    let song = match read {
-        Ok(song) => song,
+    let (song, stamp) = match read {
+        Ok(read) => read,
         Err(reason) => return problems.push(format!("{}: {reason}", path.display())),
     };
     if !is_song_file(path) && song.slide_count() == 0 {
@@ -1115,7 +1128,7 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
             &[("file", &path.display().to_string())],
         ));
     }
-    songs.push(Loaded { song, path: path.to_owned(), stamp: None, repaired_lyrics: false });
+    songs.push(Loaded { song, path: path.to_owned(), stamp, repaired_lyrics: false });
 }
 
 #[cfg(test)]
@@ -1992,7 +2005,7 @@ mod tests {
     /// one. Nothing touches the files between the reads and the second look.
     #[test]
     fn the_stamps_taken_with_the_reads_are_the_ones_a_second_look_takes() {
-        use crate::outside::{Stamps, stamp};
+        use crate::outside::{Stamps, same, stamp};
         let dir = TempDir::new("library-stamps");
         let paths = a_library_with_every_kind_of_file(&dir, 200);
         for readers in [1, 4] {
@@ -2003,7 +2016,7 @@ mod tests {
             for loaded in &songs {
                 let again = stamp(&song_file_for(&loaded.path));
                 assert!(again.is_some(), "{} has a stamp", loaded.path.display());
-                assert_eq!(loaded.stamp, again, "{}, {readers} readers", loaded.path.display());
+                assert!(same(loaded.stamp, again), "{}, {readers} readers", loaded.path.display());
                 taken.note_as(&loaded.path, loaded.stamp);
                 looked.note(&song_file_for(&loaded.path));
             }

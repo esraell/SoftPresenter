@@ -150,7 +150,7 @@ impl AsLeft<'_> {
     /// Whether the file is as the app has it (`guard`, from [`outside::Stamps::guard`]), so a job
     /// may move it: not changed outside the app since, nor kept from a save for that.
     pub fn unchanged(&self, path: &Path, guard: &Guard) -> bool {
-        !changed_outside(path, guard, self.0)
+        changed_outside(path, guard, self.0).is_ok_and(|changed| !changed)
     }
 }
 
@@ -582,17 +582,23 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
 
 /// Whether a file changed outside the app, by its guard: `left` is how this thread's saves left
 /// theirs.
-fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) -> bool {
+///
+/// With what the file held noted ([`Stamp::is_close`]), it is read and set beside that too: a change
+/// made just after the app's save may have left the file its date and size. An error if it can't be.
+fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) -> std::io::Result<bool> {
     let expected = match guard {
-        Guard::Any => return false,
+        Guard::Any => return Ok(false),
         Guard::Unchanged(then) => *then,
         Guard::AsLeft => match left.get(path) {
             Some(Left::As(then)) => *then,
-            Some(Left::Refused) => return true,
-            None => return false,
+            Some(Left::Refused) => return Ok(true),
+            None => return Ok(false),
         },
     };
-    outside::stamp(path) != expected
+    if !outside::same(outside::stamp(path), expected) {
+        return Ok(true);
+    }
+    expected.map_or(Ok(false), |then| Ok(!then.still_holds(path)?))
 }
 
 /// Writes one file, unless its guard says it changed outside the app.
@@ -605,9 +611,17 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         );
         return Done::NotRead { path, seq, kind };
     }
-    if changed_outside(&path, &guard, left) {
-        left.insert(path.clone(), Left::Refused);
-        return Done::ChangedOutside { path, seq };
+    match changed_outside(&path, &guard, left) {
+        Ok(false) => {}
+        Ok(true) => {
+            left.insert(path.clone(), Left::Refused);
+            return Done::ChangedOutside { path, seq };
+        }
+        // It can't be read just now, so not whether it changed: tried again, as any failed save.
+        Err(error) => {
+            crate::applog::problem("saving", &format!("could not look at {}: {error}", path.display()));
+            return Done::Failed { path, seq, kind, error, keep_old_in };
+        }
     }
     if let Some(slow) = slow {
         std::thread::sleep(slow);
@@ -626,10 +640,22 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         crate::whole_file::replace(&path, &temporary, &bytes)
     })();
     let stamp = outside::stamp(&path);
-    left.insert(path.clone(), Left::As(stamp));
     match written {
-        Ok(()) => Done::Written { path, seq, stamp },
+        Ok(()) => {
+            // A song or theme with what this thread wrote, so a change made straight after it is told
+            // apart. (The other files aren't watched.)
+            let watched = matches!(kind, Kind::Song | Kind::Theme);
+            let stamp = stamp.map(|stamp| if watched { stamp.holding(&bytes) } else { stamp });
+            left.insert(path.clone(), Left::As(stamp));
+            Done::Written { path, seq, stamp }
+        }
         Err(error) => {
+            // The file is as it was: as it was known to be, where that says more.
+            let known = match (&guard, left.get(&path)) {
+                (Guard::Unchanged(then), _) | (Guard::AsLeft, Some(Left::As(then))) => *then,
+                _ => None,
+            };
+            left.insert(path.clone(), Left::As(if outside::same(known, stamp) { known } else { stamp }));
             // `replace` took its half-written file away.
             crate::applog::problem("saving", &format!("could not write {}: {error}", path.display()));
             Done::Failed { path, seq, kind, error, keep_old_in }
@@ -1146,5 +1172,39 @@ mod tests {
         assert_eq!(files_in(&dir.0), ["kept", "other"]);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "again");
         assert!(writer.finished().iter().all(|done| matches!(done, Done::Written { .. })));
+    }
+
+    /// A change made outside straight after the app's save, as long and with the same date, is never
+    /// saved over, by a save handed over after it or while it was on its way; the app's own is.
+    #[test]
+    fn a_change_that_keeps_the_date_and_size_is_never_saved_over() {
+        let dir = TempDir::new("same-date");
+        let writer = Writer::start(|| {});
+        let left = |writer: &Writer| {
+            writer.drain();
+            writer.finished().into_iter().map(|done| match done {
+                Done::Written { stamp, .. } => Some(stamp),
+                Done::ChangedOutside { .. } => None,
+                other => panic!("{other:?}"),
+            })
+        };
+        let change = |path: &Path| {
+            let date = std::fs::metadata(path).unwrap().modified().unwrap();
+            let before = outside::stamp(path);
+            std::fs::write(path, "BB").unwrap();
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+            assert_eq!(outside::stamp(path), before, "the same date and size");
+        };
+        for (name, behind) in [("a.sppres", false), ("b.sppres", true)] {
+            let path = dir.0.join(name);
+            writer.write(save(&path, "A1", Guard::Any));
+            let stamp = left(&writer).next_back().unwrap().expect("written");
+            writer.write(save(&path, "A2", Guard::Unchanged(stamp)));
+            let stamp = left(&writer).next_back().unwrap().expect("the app's own is written over");
+            change(&path);
+            writer.write(save(&path, "A3", if behind { Guard::AsLeft } else { Guard::Unchanged(stamp) }));
+            assert_eq!(left(&writer).next_back().unwrap(), None, "{name}: left undone");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "BB");
+        }
     }
 }

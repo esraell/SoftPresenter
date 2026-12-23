@@ -10438,6 +10438,7 @@ impl App {
                 }
                 writer::Done::ChangedOutside { path, seq } => {
                     self.stamps.written(&path, seq, None);
+                    self.stamps.found_other(&path, outside::stamp(&path));
                     self.retries.done(&path);
                     applog::event("outside", &format!("did not save over {}: it changed outside", file_name(&path)));
                     let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
@@ -10713,7 +10714,7 @@ impl App {
             ));
         }
         let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&target));
-        let mut song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
+        let (mut song, found) = loaded.pop().map(|loaded| (loaded.song, loaded.stamp)).ok_or_else(|| {
             let why = problems.join(" ").replace(&target.display().to_string(), &file_name(&target));
             crate::i18n::tf(
                 "notices.reload.unreadable",
@@ -10740,7 +10741,7 @@ impl App {
         // Only now: while the file can't be read, the app has the only version, and goes on
         // trying to save it.
         self.retries.done(&target);
-        self.stamps.note(&target);
+        self.stamps.note_as(&target, found);
         let title = self.take_version(index, Arc::new(song), target);
         if own {
             self.unsaved.push(index);
@@ -10847,7 +10848,7 @@ impl App {
         self.finish_saves();
         self.retries.done(&file);
         let theme = self.themes.get(index).ok_or(crate::i18n::t("notices.theme_gone", "That theme is gone."))?;
-        let text = std::fs::read_to_string(&file).map_err(|e| {
+        let (text, found) = outside::read_text(&file).map_err(|e| {
             crate::i18n::tf(
                 "notices.theme.unreadable",
                 "The theme {name} could not be read: {error}",
@@ -10868,8 +10869,7 @@ impl App {
                 &[("name", &theme_store::shown_theme_name(theme))],
             ));
         }
-        let now = outside::stamp(&file);
-        Ok(self.take_theme(index, read, &file, now))
+        Ok(self.take_theme(index, read, &file, found))
     }
 
     /// Puts a theme as its file (`file`, now `found`) has it in place of the app's. Returns its
@@ -11112,14 +11112,13 @@ impl App {
         new_files.sort();
         for path in new_files {
             let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&path));
-            let Some(song) = loaded.pop().map(|loaded| loaded.song) else {
+            let Some((song, found)) = loaded.pop().map(|loaded| (loaded.song, loaded.stamp)) else {
                 let shown = path.display().to_string();
                 done.problems.extend(problems.into_iter().map(|problem| problem.replace(&shown, &file_name(&path))));
                 continue;
             };
             done.added.push(song.title.clone());
-            let now = outside::stamp(&path);
-            self.add_song_file(path, song, now);
+            self.add_song_file(path, song, found);
         }
         // Themes, with the Theme editor closed.
         if self.running.as_ref().is_some_and(|r| r.home_state.theme_edit.is_none()) {

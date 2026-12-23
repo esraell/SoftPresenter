@@ -60,7 +60,7 @@ struct Look {
 
 impl Look {
     fn stamp(&self) -> Option<crate::outside::Stamp> {
-        Some((SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
+        Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
     }
 
     /// The look of the file at `path`, asked of the file itself, its words not opened. `None` for
@@ -359,7 +359,8 @@ pub fn load(songs: &Path, place: Option<&Path>) -> Start {
 fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
     if let (Some(pack), Some(name), Some(look)) = (pack, file.name(), file.look)
         && let Some((text, _)) = pack.text(name, look)
-        && let Ok(song) = load::song_of(&file.path, text, look.stamp(), true)
+        && let Ok(song) =
+            load::song_of(&file.path, text, look.stamp().map(|stamp| stamp.just_read(text.as_bytes())), true)
     {
         return Ok(Read { song, text: None, packed: true });
     }
