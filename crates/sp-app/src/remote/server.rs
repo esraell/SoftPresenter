@@ -1870,40 +1870,50 @@ impl ExpectLimit {
 }
 
 /// Which version of the state a page has received, not only been sent: after each change of what
-/// is on screen it is sent a WebSocket ping with the version in it, which every browser and
-/// WebSocket library answers by itself, in its turn. A command that comes before the answer was
-/// sent before the page had the change, or as good as. So pages need send nothing for it, and an
-/// older one has it too.
+/// is on screen it is sent a WebSocket ping, which every browser and WebSocket library answers by
+/// itself, in its turn. A command that comes before the answer was sent before the page had the
+/// change, or as good as. So pages need send nothing for it, and an older one has it too.
+///
+/// The ping is always empty. Older Chrome (133, of early 2025, still does) writes a ping's bytes
+/// over the end of the message before it when the two reach it cut apart there, and the page
+/// can't read that message. So the version isn't in the ping: one ping at a time is on its way,
+/// and what was sent before it is noted here.
 #[derive(Default)]
 struct Seen {
     version: Option<u64>,
-    /// The version last asked about, and since when an answer has been waited for.
-    asked: u64,
+    /// The ping on its way, by the version sent before it.
+    asked: Option<u64>,
+    /// Since when an answer has been waited for.
     waiting: Option<Instant>,
     /// It has answered on this connection.
     answers: bool,
-    /// A change of what is on screen goes out: ask after it.
+    /// Ask what it has: a change of what is on screen went out, or a heartbeat is due. It stays
+    /// until the ping on its way is answered.
     ask: bool,
 }
 
 impl Seen {
-    /// The ping to send after `version`, if what went out calls for one.
+    /// The ping to send after `version`, if one is called for and none is on its way.
     fn ping(&mut self, version: Option<u64>) -> Option<Message> {
-        let version = version.filter(|_| std::mem::take(&mut self.ask))?;
-        self.asked = version;
+        let version = version.filter(|_| self.ask)?;
         self.waiting.get_or_insert_with(Instant::now);
-        Some(Message::Ping(Bytes::copy_from_slice(&version.to_be_bytes())))
+        if self.asked.is_some() {
+            return None;
+        }
+        self.ask = false;
+        self.asked = Some(version);
+        Some(Message::Ping(Bytes::new()))
     }
 
-    /// An answer: anything but a version asked about (the heartbeat's is empty) says nothing.
+    /// An answer. One with bytes in it answers no ping of ours.
     fn pong(&mut self, said: &[u8]) {
-        let Ok(version) = said.try_into().map(u64::from_be_bytes) else { return };
-        if version > self.asked || self.waiting.is_none() {
+        if !said.is_empty() {
             return;
         }
+        let Some(version) = self.asked.take() else { return };
         self.version = Some(version);
         self.answers = true;
-        self.waiting = (version < self.asked).then(Instant::now);
+        self.waiting = self.ask.then(Instant::now);
     }
 
     /// The version the page has now; `None` when it has never answered, and what it has is
@@ -2014,7 +2024,15 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         }
                     }
                     Message::Close(_) => break,
-                    Message::Pong(said) => state.seen.pong(&said),
+                    Message::Pong(said) => {
+                        state.seen.pong(&said);
+                        // What went out while that one was on its way.
+                        if let Some(ping) = state.seen.ping(state.version)
+                            && !say(&mut socket, ping).await
+                        {
+                            break;
+                        }
+                    }
                     Message::Ping(_) => {}
                 }
             }
@@ -2085,7 +2103,13 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
                 let beat = format!("{{\"type\":\"beat\",\"now\":{}}}", now_ms());
-                if !say(&mut socket, Message::Ping(Bytes::new())).await || !say(&mut socket, Message::text(beat)).await {
+                if !say(&mut socket, Message::text(beat)).await {
+                    break;
+                }
+                state.seen.ask = true;
+                if let Some(ping) = state.seen.ping(state.version)
+                    && !say(&mut socket, ping).await
+                {
                     break;
                 }
             }

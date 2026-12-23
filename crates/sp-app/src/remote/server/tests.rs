@@ -823,23 +823,59 @@ fn a_page_that_has_answered_is_behind_when_it_stops_and_one_that_never_did_is_no
     let mut seen = Seen { version: Some(3), ..Seen::default() };
     assert!(seen.ping(Some(4)).is_none(), "nothing on screen changed");
     seen.ask = true;
+    assert!(seen.ping(None).is_none(), "it has been sent nothing");
     assert!(seen.ping(Some(4)).is_some());
     seen.ask = true;
-    assert!(seen.ping(Some(5)).is_some());
+    assert!(seen.ping(Some(5)).is_none(), "one at a time");
     assert_eq!(seen.now(), Some(3));
-    seen.pong(b"");
     seen.pong(&9_u64.to_be_bytes());
-    assert_eq!(seen.now(), Some(3), "not answers to these");
+    assert_eq!(seen.now(), Some(3), "not an answer to an empty ping");
     // Only what it said on coming back is known of it, and it never answers.
     seen.waiting = Instant::now().checked_sub(SEEN_WITHIN);
     assert_eq!(seen.now(), None);
-    seen.pong(&4_u64.to_be_bytes());
-    assert_eq!(seen.now(), Some(4));
+    seen.pong(b"");
+    assert_eq!(seen.now(), Some(4), "not 5: that went out after the ping");
+    assert!(seen.waiting.is_some(), "5 is still to be asked about");
+    seen.pong(b"");
+    assert_eq!(seen.now(), Some(4), "nothing was asked");
+    assert!(seen.ping(Some(5)).is_some());
     // It has answered, and has been silent for as long as a page may be: it is behind.
     seen.waiting = Instant::now().checked_sub(SILENT_FOR);
     assert_eq!(seen.now(), Some(4));
-    seen.pong(&5_u64.to_be_bytes());
+    seen.pong(b"");
     assert_eq!((seen.now(), seen.waiting), (Some(5), None));
+}
+
+/// Older Chrome writes a ping's bytes over the end of the message before it ([`Seen`]).
+#[test]
+fn the_pings_a_page_is_sent_are_empty_and_the_last_change_is_asked_about() {
+    let test = start_test("pings");
+    let token = test.token();
+    let publish =
+        |slide: u32| test.shared.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+    publish(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        // Several changes before any answer, then the answers.
+        let mut last = 0;
+        for slide in 2..6 {
+            last = publish(slide);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let mut pings = 0;
+        while let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(400), page.next()).await {
+            if let tungstenite::Message::Ping(bytes) = message.expect("a message") {
+                assert!(bytes.is_empty(), "a ping with {bytes:?} in it");
+                pings += 1;
+            }
+        }
+        assert_eq!(pings, 2, "one while the changes went out, and one after them");
+        let next = r#"{"type":"command","id":1,"args":["next"]}"#;
+        page.send(tungstenite::Message::text(next)).await.expect("sent");
+        while tokio::time::timeout(Duration::from_millis(300), page.next()).await.is_ok() {}
+        assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last)]);
+    });
 }
 
 #[test]

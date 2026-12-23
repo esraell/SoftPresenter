@@ -671,7 +671,7 @@ nothing while nobody watches.
 
 ### Heartbeats
 
-Every 15 seconds the server sends a WebSocket ping and `{"type": "beat", "now": …}` (use `now`
+Every 15 seconds the server sends `{"type": "beat", "now": …}` and a WebSocket ping (use `now`
 to keep the clock offset fresh, and to notice a dead connection: no beat for 30 seconds, close
 and reconnect). The server closes a page it has heard nothing from (no message, no pong; a
 browser answers pings by itself) for 45 seconds.
@@ -997,10 +997,11 @@ A press from a page that is a moment behind never throws the show back. When Nex
 aimed at an item whose slide was on screen in the state the page has received, or has been since,
 and the show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
 presses go two steps, and so do two phones pressing at once. The app learns what a page has
-received from WebSocket pings with the state's version in them, sent after each `snapshot` and each
-change of `live`. Browsers and WebSocket libraries answer pings by themselves; a program that
-handles them itself must send the ping's bytes back in its pong. One that never answers has its
-aim taken as it stands. With something from outside the playlist on screen by then (a reading, a
+received from WebSocket pings, sent after a `snapshot`, a change of `live` and each heartbeat, one
+at a time: an answer says that what was sent before that ping has come. The pings are empty (older
+Chrome writes a ping's bytes over the message before it). Browsers and WebSocket libraries answer
+pings by themselves; a program that handles them itself must answer each with an empty pong. One
+that never answers has its aim taken as it stands. With something from outside the playlist on screen by then (a reading, a
 library's song), such a press is taken as the bare Next the page would have sent had it known.
 
 Which item is open is still the page's to keep right: once it has been told of the item now on
