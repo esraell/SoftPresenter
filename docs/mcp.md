@@ -390,6 +390,11 @@ on screen, the words changed), it asks again.
 playlists, and the items of the one in front) and `softpresenter://slide/live` (the words on the
 screens now).
 
+**At a SoftPresenter Room box** that follows a main computer, an assistant set up on the box
+counts as the room's admin, as `sp` there does ([cli.md](cli.md#rooms)): a change to the show
+(a slide, Clear, a message) puts the box's own show on its screens until the main's next change;
+making a song or a playlist leaves the main's picture there.
+
 ### Every command: run_command
 
 `list_commands`, `describe_command` and `run_command` reach the commands the assistants' list

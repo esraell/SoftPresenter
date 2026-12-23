@@ -238,13 +238,19 @@ works until the device is forgotten.
   new certificate, a new password and Forget All close it too.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
   for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send)),
-  **Control** (`sp remote pair --editing`, all a page signed in with the password may do), or
+  **Control** (`sp remote pair --editing`, all a page signed in with the password may do but what
+  is the admin's; at a SoftPresenter Room box, less
+  [what a room phone may not send](#what-room-may-send)), or
   **Read** (`sp remote pair --read`, reads and sends only the commands that read;
   [below](#the-read-role)).
 - A SoftPresenter Room box also opens an attach for a **main computer** (`sp remote pair
   --main`, [cli.md](cli.md#rooms)). That role is for another SoftPresenter only: its token opens
   `/api/room`, the room link, and nothing else (no page, no `/api/ws`, every command refused); any
-  other token there is upgraded, then closed with 4403.
+  other token there is upgraded, then closed with 4403. The main stays attached until it is
+  forgotten at the box. When the room's admin disconnects the box from it (`sp room main
+  disconnect`), its link is closed with 4423 and `/api/room` answers it `423` until the admin
+  turns following back on (`sp room main connect`); the main tries again every 15 seconds. A
+  main that lets go of the room (`sp room release` there) closes its own link with 4411.
 
 ### Pin the key first
 
@@ -482,6 +488,7 @@ code up, so the address the QR code opens spends nothing:
 | `200 {"ok": true}` and `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` (a form: `303` to `/` with the cookie) | The code is right, and nothing is on the audience screens. The phone is remembered as the **room phone**, in the Room role, and the code is spent: a new one is drawn in its place, so the address scanned works no more. The room phone before it is forgotten, and its pages close with [`4409`](#close-codes): the last phone to scan runs the room |
 | `200 {"ok": true}`, no cookie (a form: `303` to `/`) | The request carries a signed-in device's cookie already: nothing is spent and its cookie stays as it is (a Control page stays Control) |
 | `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
+| `409 {"ok": false, "text": "The main computer is in control of this room."}` | At a SoftPresenter Room box while its main computer is connected: first of all, so whatever was sent gets this answer, untried and uncounted, and no phone holds the room the moment the main's link drops |
 | `409 {"ok": false, "text": "Someone is running this room now. Its code comes back on the screen when they leave."}` | On a box that runs its screens only, while its room phone holds the room (a page of it is connected, or it was here less than 10 minutes ago). No code is drawn then, so whatever was sent gets this answer: it isn't tried and isn't counted |
 | `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. With no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
 | `429 {"ok": false, "text": "Too many wrong tries. Try again in 4 s.", "wait": 4}` and `Retry-After` | The address must wait (as for wrong passwords and pairing codes: the same guard); its code isn't even looked at |
@@ -528,7 +535,11 @@ Room isn't sent (each screen's output, the displays).
   (made, copied, renamed, moved), the objects of a slide, a prop, a template or a stage layout
   (`object add|set|duplicate|order|rename|hide|lock` and builds), media playlists, a song taken
   out of a library. A web page box (`slide web`, `object add … web`, `object set … url=`) is made
-  at the computer only, as for every page.
+  at the computer only, as for every page. The media bin too: pictures and videos sent from the
+  phone, the network's video inputs listed (`inputs`) and added, set, renamed and muted
+  (`media input …`), and items deleted (`media delete`; a file sent from a page goes with its
+  item, so the box's disk is freed). A camera or capture card on the box itself is neither listed
+  to a room phone nor added by one.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
   - **settings:** `settings set` (`settings reset` and the language are refused to every page;
@@ -537,9 +548,11 @@ Room isn't sent (each screen's output, the displays).
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
     VoxLive), `canva divider`; and the screens' setup, every `screen` command (adding, setting a
     display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,
-    deleting). Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
+    deleting), and `theme box`, `theme template` and `version add|remove|rename` on a theme an
+    audience screen draws with as its own (`screen SCREEN theme=…`), as that is the screen's
+    setup. Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
     room's code among it), are refused to every page;
-  - **deleting what is kept on the box:** `song delete`, `media delete`, `bible remove`, `theme
+  - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`,
     `object delete`, `theme template delete`, `stage layout delete` (`library tidy`, `songbook
     remove` and `catalog remove` are refused to every page);
@@ -557,8 +570,6 @@ Room isn't sent (each screen's output, the displays).
     `mute` on the media layer stay open;
   - **the show keys:** every `keys` command, reading them too: the keys are the operator's, kept
     with the settings, and became commands after room phones were given what they have;
-  - **the video inputs:** `inputs` and every `media input` command, made commands after room
-    phones were given what they have (`media show` of an input tile stays open);
   - **the other commands made after room phones were given what they have:** `song words`,
     `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
     options that do in one step what a room phone could in two (`song new … --theme|--template|
@@ -571,6 +582,39 @@ Room isn't sent (each screen's output, the displays).
     words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
+  - **the box's main computer:** `room main` and the admin's `room main disconnect|connect`.
+- **A program paired with the box** (`buttons`, or `control` with editing allowed), and a Stream
+  Deck's key, is not the admin either: what a room phone may not send and that sets the box up,
+  deletes, or connects is refused to it too, with "Only the room's admin can use …" (one with
+  editing allowed could otherwise switch the room's screen off while the main was away).
+- **While a main computer drives the box** (a SoftPresenter Room box attached to one, and its
+  link connected), the main is in control: every command of a room phone's but reading is
+  refused with "The main computer is in control of this room." (in the app's language),
+  the screens' looks (`version use`, `version off`), `identify`, `stage`, themes and the
+  operator's notices (`notices seen|clear|answer`) among them,
+  with `"main_in_control": true` in the reply's `data`; reading stays open (`status`'s `room`
+  part has `connected`), and its pictures and videos sent to the media bin are refused the same
+  way ([below](#pictures-and-videos-from-a-page)). The room phone's page leaves the room then without clearing
+  (`/api/logout`), and says the main computer keeps the screens. A page signed in with the password, `sp` at the box and an AI assistant set up there are the room's
+  admin and always act: a command of theirs that changes what the box's own show puts on the
+  screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
+  message, a prop, an announcement, the backdrop, the audience switch, a timer started, stopped
+  or reset, the video played, paused, started again or moved, the main theme or a look chosen),
+  puts the box's own show back on them until the main's next change (the main's link dropping and
+  coming back, or the main letting go and taking control again, isn't a change: the same state
+  sent again doesn't take the screens back, unless the box's own show was changed while the main
+  was gone);
+  preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
+  setup go on over it, and so does an admin's test pattern (`test bars|grid|white`). What the room phone left behind doesn't act under the main's picture, nor
+  once the admin brings the box's own show back: as the main connects, the audio stops,
+  `identify` goes off and the stage screens are switched on; behind its picture the slide's Go to
+  Next is cancelled with the actions it had queued, the video paused (FFmpeg taking it over
+  doesn't play it), the announcements gone, the box's own web pages on the audience side closed (its stage
+  layouts' stay open) and its own test pattern switched off. Once the main has gone, has let go of the room or was
+  disconnected by the admin, the room phone runs the room again. A program paired with the box
+  (`buttons`, or `control` with editing allowed) counts as the room phone here: it only watches
+  while the main is in control, its files included; once the main has gone, editing allowed
+  still lets it prepare.
 - **What it sees:** a room phone is sent the [snapshot](#snapshot) as any page is, less two
   parts: [`outputs`](#the-state-part-by-part) (each screen's output, its target and its health,
   for a program watching them) and [`integrations`](#the-state-part-by-part) (the services the
@@ -599,7 +643,7 @@ Room isn't sent (each screen's output, the displays).
    `POST /api/join`. Without a device, protected endpoints answer `401` (or `303` to `/login`
    for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout`,
-   `POST /api/join` and the WebSocket upgrade (unless its token came as `Authorization: Bearer`);
+   `POST /api/join`, `POST /api/media/upload` and the WebSocket upgrade (unless its token came as `Authorization: Bearer`);
    otherwise `403`. On `/api/v1/…`, a request with a page's cookie is refused (`403`) when its
    `Origin` is another's, or its `Sec-Fetch-Site` says anything but `same-origin` or `none`; one
    with a bearer token isn't asked. No answer carries an `Access-Control-*` header, so no other
@@ -645,6 +689,7 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /api/ws` | yes | The WebSocket (Origin checked, unless the token came as `Authorization: Bearer`) |
 | `GET /api/v1/state`, `/api/v1/state/{part}`, `/api/v1/now` | yes | The state, one part, the `now` part ([below](#the-state-over-http)) |
 | `GET /api/v1/events` | yes | The changes and the events as Server-Sent Events ([below](#server-sent-events)) |
+| `POST /api/media/upload` | yes (Control or Room) | A picture or video into the media bin ([below](#pictures-and-videos-from-a-page)) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
 | `GET /overlay/`, `/overlay/{words,song,next,message,bug,all}`, `/overlay/timer/{name}`, `/overlay/value/{name}` | yes (else `401` with the page to pair) | The overlay pages and their list ([below](#overlay-pages)) |
 | `GET /overlay/overlay.css`, `/overlay/overlay.js`, `/overlay/pair.js`, `/overlay/index.js`, `/overlay/fonts/…` | no | The overlay pages' files; these names only |
@@ -713,7 +758,7 @@ for `hello` still applies, and state updates begin after it.
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "takes": ["cmd", "dry_run"],
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
-               "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
+               "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
                "versions": {…}}}
 
@@ -1496,7 +1541,7 @@ again, while an aim at `last_item` goes on in the song before it. It is null whe
 the playlist in front, and before anything has been shown. `next_item` is the item of the playlist
 in front that Next at the computer acts on: the one open there, on screen or only lined up, or one a
 command put up since; null when there is none (a library listed there, or a header open). `build` is the click build step; `advance_at` when the slide goes on by itself (null
-if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
+if it doesn't, has already, or its Go to Next was cancelled under a main computer's picture at a Room box); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
 `number`), each with its title in `song`. `selected_song` is the song shown in the window, null
@@ -1581,7 +1626,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -1596,6 +1641,23 @@ another order, and a page's list can be a moment behind, so a number could name 
 by the time it arrives. An app without `by_id` (an older one) takes only the number or the name.
 An id of an item no longer in the bin is refused. The part is sent at once when the bin's order
 changes or an item leaves it.
+A video input in the bin (an NDI source, or a camera or capture card on the computer) has
+`"poster": null` and `"input": {"id", "name", "computer"}`: `id` is the input's id as the `inputs`
+part gives it, `name` its own name without the computer's, `computer` the computer it comes from
+(`""` for one on this computer). No picture of an input is sent.
+`sent` is `true` for a picture or video sent from a page ([below](#pictures-and-videos-from-a-page)),
+whose file is deleted with its item: a page says so before `media delete`.
+
+**`inputs`** — the video inputs on the network that a page may add to the bin:
+`{"ndi": "found|looking|getting_ready|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",
+"name": "Camera 1", "computer": "STREAM-PC"}]}`. Only NDI sources on the network are listed; a
+camera or capture card on the computer is added at the computer. `ndi` is `none` when NDI isn't
+installed, `getting_ready` while the app fetches NDI by itself, `failed` when its finder couldn't start, `looking` for the first seconds of a search
+(the list may still grow), `found` after. The computer looks for sources while a page has asked
+in the last 15 seconds (`["inputs"]`), and while a page is connected and the bin has an NDI input in it, so a page's list and
+its tiles stay current. Add one with `["media", "input", "add", "<id>"]` (or its full or short
+name): the reply's `data` is `{"id", "number", "name", "source"}` of the new bin item. Names
+only: a source's name never becomes a path, and no picture of it is sent.
 
 **`media`** — what plays on the media layer:
 
@@ -2023,7 +2085,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Connections | 64 at once; 16 from one address |
 | TLS handshake | 10 s |
 | Request headers | 10 s, 16 KB, 64 headers; HTTP/1.1 only |
-| A connection (not a WebSocket) | 2 minutes; one carrying an event stream, as long as its reader keeps taking what it is sent (25 s without taking anything, and it is let go) |
+| A connection (not a WebSocket) | 2 minutes; one carrying an event stream, as long as its reader keeps taking what it is sent (25 s without taking anything, and it is let go); one a picture or video is being sent on, 4 hours, and it closes when the file is in |
 | Sign-in and pairing body | 4 KB |
 | Pages (WebSockets and event streams) | 16 at once; 4 from one device |
 | Requests to `/api/v1/` | 10 a second per device (20 in a burst); past that `429` with `Retry-After: 1` |
@@ -2039,7 +2101,62 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Live preview | 10 a second at most, newest only |
 | Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
 | Room | one code at a time; it works once, only while nothing is on the audience screens; one room phone, the last to join |
+| Pictures and videos sent | One at a time from a device, two at once in all; any size, but refused when it would leave less than 2 GB free on the disk (or the free space can't be read); 30 s without a byte, then dropped; 4 hours in all |
 | Devices remembered | 50, pages, programs and the room phone together; one not seen for 180 days (the room phone: 12 hours) is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
+
+## Pictures and videos from a page
+
+`POST /api/media/upload` puts one picture or video in the media bin, as a file dropped on the
+window does. Any computer with Remote Control on takes them, a room's box as any other; only a
+page signed in with the password (Control) or the room's phone (Room) may send one. While a
+main computer is in control of a room's box, its phone and any program paired with it only watch, so their files are refused
+(`423`) before any of it is kept, and asked again once a file has come; once the main has gone
+or let go, they are taken as before.
+
+    POST /api/media/upload
+    Origin: https://<host>
+    Cookie: <the device's cookie>
+    Content-Type: application/octet-stream
+    X-SP-Name: Sunday%20sky.jpg
+    Content-Length: 2483011
+
+    <the file's bytes>
+
+The body is the file as it is (no form), and `X-SP-Name` its name, percent-encoded (the page's
+`encodeURIComponent`). Only the name's last part is kept, with hidden characters and leading
+dots taken out; it is never a path. The name must end in a picture's or a video's ending
+(`jpg jpeg png gif webp bmp heic heif avif tif tiff`, `mp4 m4v mov webm mkv`), and the file's
+first bytes must be that kind: a PNG named `.jpg`, or a video named as a picture, is refused.
+The file is written to a folder of the app's own in the data folder, then moved into
+`Media/Uploads` in the library under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same
+bytes already there are the file there), then added to the bin. Only files sent from pages are
+kept in `Media/Uploads`, so they are the bin's alone: `media delete` of one (from a page, the
+window or `sp`) deletes its file too, unless another bin item still shows it. A file not
+finished, refused or not added is taken away; what a stop leaves part way is taken away when
+Remote Control next starts. There is no largest file: one of any size is taken while 2 GB stay
+free on the disk, counting the files under way.
+
+`POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
+body asks everything but the sending: a page asks first, so a file that would be refused is
+refused before it is sent.
+
+Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
+
+| Status | When |
+|---|---|
+| `200` | Added (`data`: `{"id", "name"}` of the bin item), in the bin already, or (`?check`) it would be taken |
+| `401` | No device signed in, or it was forgotten while the file came |
+| `403` | Another Origin, or a device that may not (Buttons) |
+| `405` | Not a POST |
+| `408` | 30 seconds without a byte |
+| `409` | This device is sending a file already |
+| `411` | No size, or an empty file |
+| `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
+| `422` | The app couldn't add it (it is taken away) |
+| `423` | The room's phone, or a program paired with the box, while the box's main computer is in control (asked again in the app once the file has come): "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
+| `429` | Two files are coming from other devices |
+| `503` | No library folder on this computer |
+| `507` | Less than 2 GB would be left free (or the free space can't be read), or it couldn't be written |
 
 ## The security model
 
@@ -2074,7 +2191,8 @@ nothing).
 | A person's own overlay page reaching files outside its folder, or the operator's cookie | Served by the listener on this computer only, never over HTTPS; every word of the path is letters, figures, `-`, `_`, `.` and never begins with `.`; the file must lie inside the `overlays` folder once links are followed; a short list of kinds, 16 MB at most, no listing; its policy lets it load and connect to the listener alone |
 | Another program or account on this computer reading the overlay listener | Not kept out: it is off until switched on at the computer, and says only what the screens show |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
-| Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |
+| Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id. The one file a page writes is a picture or video it sends ([above](#pictures-and-videos-from-a-page)): only into the library's Media folder, under the last part of its name made safe and numbered when taken (never a path, never written over), its ending one of a short list and its first bytes that kind |
+| Filling the computer's disk, or a file that isn't what it says, sent from a page | Only Control and Room may send; one at a time per device and two in all, of any size, refused when less than 2 GB would stay free (files under way counted) or the free space can't be read; a file cut short, refused or not added is taken away, and what a stop left part way when Remote Control starts again; deleting a file's item from the bin deletes the file. A file whose first bytes match its ending can still be a damaged one: it is read by the same readers as a file dropped on the window |
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |
 | Sending the screens to anyone on the network | Pages can't turn on NDI output |
 | The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`, and its screens without their ids (`voxlive screens`: a screen's live display address may be made of its id); Canva's switch-off steps (which name home folder places) aren't sent |
@@ -2140,12 +2258,10 @@ today.
 kind tag (`song`, `slide`, `verse`) and what to send to open it, as the window's find box ranks
 them.
 
-**7. Uploads.** `POST /api/upload?kind=media|song|bundle|bible|audio` with the file as the body
-(Origin checked; size capped per kind; streamed to a private staging folder, never to a path
-from the request), answered with a job number; progress and the result come as notices
-(entries in the `notices` list, with the job's progress). Each file goes through the
-same importer, with the same limits, as a file dropped on the window (Bible files as the Bible
-importer reads untrusted files).
+**7. More uploads.** Pictures and videos are built ([above](#pictures-and-videos-from-a-page)).
+Still to come, the same way: songs, bundles, Bibles and sound, each through the same importer,
+with the same limits, as a file dropped on the window (Bible files as the Bible importer reads
+untrusted files).
 
 **8. Extend Undo.** Add history steps for renames, screens, settings, macro steps, and the Edit
 page's objects.

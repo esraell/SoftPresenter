@@ -3591,6 +3591,26 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   1080p23.976) and a Pi 4: over two and a half minutes the card's count of samples stayed
   within 6 ms of the computer's clock (4 to 19 parts per million apart), and moving the sound
   to the other output and back left it unplayed for 11 and 13 ms.
+- **A main computer in control of a room, and the room's admin above it.** A SoftPresenter
+  Room box attached to a main computer (`sp room attach`) follows it whenever both are on, and
+  stays attached until the main is forgotten at the box. While the main is connected, the room
+  phone, and any program paired with the box (even with editing allowed), only watches: whatever
+  it sends but reading, looks, themes, stage, identify and the notices among it, and pictures or
+  videos for the media bin, is refused with "The main computer is in control of this room."
+  Nothing the phone left behind acts under the main's picture, nor once an admin brings the box's
+  own show back: a slide's Go to Next is cancelled, the video is paused, announcements go, the audio
+  stops, Identify goes off, and the room's audience and stage screens are on, not left off at the
+  box. The room's admin
+  (`sp` at the box, an AI assistant set up there, or a page signed in with its password) always acts: what it puts on the
+  screens or takes off them (a slide, Clear, media, a message, a prop, a timer started, the
+  video played or paused, the main theme or a look chosen) shows the box's own show until the main's next
+  change, while preparing a song or a playlist leaves the main's picture where it is. The room
+  phone's Leave This Room leaves at once while the main is in control, without clearing, and says
+  the main computer keeps the screens. The admin can disconnect the box from the main (`sp room main disconnect`): the
+  main stays paired, is told why, and is followed again
+  only when the admin says so (`sp room main connect`). The main can let go of the room (`sp room
+  release`), so the room phone runs it, and takes control again only with `sp room take`, even
+  after a restart. See [cli.md](cli.md#rooms).
 - **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
   console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
   screens through the display hardware itself (the kernel's mode setting), so the box needs no
@@ -4199,8 +4219,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `/`.
 - **The same commands as `sp`**: the page sends `sp`'s commands, carried out on the app's main
   thread by the same handler, and gets the same replies. Not those that reach the computer's
-  own files and folders (importing, exporting, adding media or audio, a picture or song text
-  from a file, following a folder, a Bible from a file), the services' keys and sign-ins, the
+  own files and folders (importing, exporting, adding media or audio from the computer's
+  folders, a picture or song text from a file, following a folder, a Bible from a file), the services' keys and sign-ins, the
   menu bar, putting a web page on a slide, sending a screen over NDI, or Remote Control
   itself: those are refused in words, and are done at the computer; a sub-command added later
   stays closed to pages until it is listed. Any path in what a page is sent is cut to its file
@@ -4208,6 +4228,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Confirmations and Undo.** A page's confirmation answers the question for the same item
   and device. When the next Undo or Redo step is for the computer only, a page's command
   leaves it in place. [Remote Control API](remote-api.md#commands-that-ask-before-making-a-change)
+- **Pictures and videos from the phone.** Add Media on the page opens the phone's or computer's
+  own picker; each file chosen is sent to SoftPresenter, with a tile in the media strip saying
+  how much has gone, and lands in the media bin as a file dropped on the window does. It works on
+  any computer with Remote Control on, a room's box among them, from a page signed in with the
+  password or the room's phone (not a program paired for buttons). One file at a time from a
+  device, of any size as long as 2 GB stay free on the disk; a file whose first bytes aren't the
+  kind its name says is refused, and the refusal says why in the app's language before the file
+  is sent. Files go into the library's Media folder, in `Uploads`, under a name not taken; that
+  folder holds only files sent from pages, and deleting one's item from the media bin (from the
+  page, the room's phone, the window or `sp`) deletes the file too, so a box run from a phone
+  doesn't fill up. A file anywhere else stays where it is when its item is deleted.
+- **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
+  network, by name, and adds the one chosen to the media bin, as the window's list does. A
+  camera or capture card on the computer is added at the computer.
 - **In the window's language.** The page is sent the language the app speaks, with how it writes
   numbers and quotation marks, and is told at once when the operator changes it (Settings ›
   Language, the setup's first step, `sp settings set language=…`), in the same change

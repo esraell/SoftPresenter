@@ -690,10 +690,10 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media show ITEM`, `media next`, `media previous` | A picture or video behind the words; the next or previous one in the bin (it wraps around). `ITEM`, here, in the other media commands and in a macro's `media` and `announce media` steps, is its number in `sp media`, its name, or its id (what the remote page sends, since numbers change when the bin is put in another order) |
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
-| `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is). Several at once: `media delete 1,3 --yes`, `media delete 2-4 --yes`, `media delete "#3f2a" "#9c1d" --yes`; all are found first, and one not there deletes none |
+| `media delete ITEM --yes` | Takes an item out of the bin. The file stays where it is, except one sent from a Remote Control page (in the library's `Media/Uploads`), which is deleted with it unless another item shows it; the reply says which. Several at once: `media delete 1,3 --yes`, `media delete 2-4 --yes`, `media delete "#3f2a" "#9c1d" --yes`; all are found first, and one not there deletes none |
 | `media --ids` | The bin's names as `media` gives them, and `media`: each item's `number`, `id`, `name` and `kind` (`picture`, `video`, `input`) |
 | `inputs` | The video inputs the Add a video input window offers, numbered in its order: the NDI sources on the network first, then this computer's cameras and capture cards. Each says how it comes in (NDI and its computer, or USB, Card, Built in, Camera), the tiles already made for it, and its trouble where it has one (no signal, not sending, in use elsewhere…). Asking looks for them, on the network and on the computer, as the window does while it is open and for ten seconds after: a source found in the meantime is in the next `inputs`, and the reply says when it is still looking. It says too when NDI isn't installed. JSON: `inputs`, each with `number`, `name`, `source` (an NDI source's whole name, a device's name), `kind` (`ndi`, `usb`, `card`, `builtin`, `other`), `computer`, `tiles` and `trouble`; `looking`, `devices_looking`, and `ndi` (`installed`, `not_installed`, `getting_ready`, `failed`) |
-| `media input add INPUT` | A tile for a video input at the end of the bin (and of the media playlist shown, if it is arranged by hand), named after it, as a card clicked in Add a video input. INPUT by its number in `inputs`, its whole name (`"STREAM-PC (Camera 1)"`) or its own (`"Camera 1"`). An input with a tile already gets one more, as in the window, and the reply says so |
+| `media input add INPUT` | A tile for a video input at the end of the bin (and of the media playlist shown, if it is arranged by hand), named after it, as a card clicked in Add a video input. INPUT by its number in `inputs`, the id a page gets for it, its whole name (`"STREAM-PC (Camera 1)"`) or its own (`"Camera 1"`). An input with a tile already gets one more, as in the window, and the reply says so |
 | `media input set ITEM to INPUT` | Another input for an input tile; the screens follow if it is up. Its name follows only if it was still its old input's |
 | `media input rename ITEM [to NAME]` | An input tile's name; without `to NAME`, its input's own name again. A name with the word "to" in it is given in quotes |
 | `media input mute ITEM on\|off` | Whether an input tile's sound is heard when it is up, kept with the tile (`video mute` changes the one up now) |
@@ -2421,7 +2421,7 @@ in [remote-api.md](remote-api.md).
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote certificate new` | Make a New Certificate: a new certificate with a new key, so devices see a new fingerprint, and the browser's warning, again. With Remote Control on, it listens again with it. The reply gives the new fingerprint (`--json`: `fingerprint`) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
-| `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
+| `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`); at a SoftPresenter Room box, less what a room phone may not send (settings, the screens' setup, deleting what is kept) |
 | `remote pair --read` | The same, for a program that only reads: an overlay, a dashboard, a confidence screen (`role` `read`). It reads the state, the events and the pictures, over the WebSocket or plain HTTP with its token as `Authorization: Bearer`, and sends only the commands that read: `status`, the lists (the outputs among them, without where they send), `slides`, `slide … --json`, the values and `help`; anything else, and `expect`, is refused ("A device paired to read can't use …: it only reads."). Listed among the devices as `(only reads)` ([remote-api.md](remote-api.md#reading-the-show-from-a-program)) |
 | `remote pair --main` | At a SoftPresenter Room box: opens the attach for a main computer, the same code with the **key check**, the first 16 figures of the key's fingerprint in four groups (`3FA2-0B1C-9D4E-77AA`), both typed at the main in `sp room attach` ([Rooms](#rooms)). A box has one main computer: a new attach replaces the one before and closes its link. The main computer is listed among the devices as `(main computer)` (`role` `main`) and is forgotten as any device is. Its token opens `/api/room` only: no page, no command (`--json` adds `check`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
@@ -2477,7 +2477,8 @@ listening option.
 ## Rooms
 
 A main computer drives a SoftPresenter Room box's screens: attached once, it takes them over
-whenever both are on. Slides only for now: the words, shapes and theme colours, messages, props
+whenever both are on, until it lets go (`room release`) or the room's admin disconnects it at the
+box (`room main disconnect`). Slides only for now: the words, shapes and theme colours, messages, props
 without pictures and the copyright line. Pictures, video, NDI, web pages, stage screens and
 looks don't travel yet (the box's `status` lists them under `left_out`). None of these can be
 sent from a remote page.
@@ -2486,13 +2487,44 @@ sent from a remote page.
 |---|---|
 | `room`, `room list` | Each box attached: its name, its address, whether it is connected and, if not, why (`--json` `rooms`: `name`, `address`, `box_id`, `connected`, `stopped`, `epoch`, `sent_seq`, `state_hash` of the last state sent, and `box` with the `applied_seq`, `epoch` and `state_hash` the box last said it applied, the theme documents it lacked (`missing`), what it left out and the objects of kinds it doesn't know) |
 | `room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX` | Attaches a box with the code and key check `sp remote pair --main` gave at it (port 443 when left out, a Room box's). The key check is compared with the key the box shows before the code is sent, so a wrong check sends nothing ("The key check doesn't match …"). The box's address, name and whole key fingerprint are kept in `room/rooms.json` in the data folder, its token in the secure store; from then on this computer connects by itself whenever it runs, checks the key before writing anything, and sends what its screens show. The reply waits for the box's answer (`--json`: `address`, `box_id`, `fingerprint`) |
+| `room release NAME` | Lets go of a box, by its name, address or id, while staying attached: its link closes, telling the box, which keeps the picture it has; the room's phone may then run it, as when this computer has gone. No link is made to it again, even when this computer starts again, until `room take` (kept as `let_go` in `room/rooms.json`). `room` lists it as let go (`--json`: `name`, `address`, `let_go`) |
+| `room take NAME` | Takes control of a box let go of: its link is made again, and the box follows this computer's screens as soon as it connects (`--json`: `name`, `address`, `let_go`) |
 | `room detach NAME` | Lets a box go, by its name, address or id: if it is connected it is told to forget this computer, and its screens go back to its own show; if not, forget this computer at the box too (`--json`: `told_the_box`) |
+| `room main` | At the box: the main computer paired with it, and whether it follows it (`--json`: `main`, `main_off`, `connected`). A remote page signed in with the password may send it; a room phone, and a program paired with the box (even with editing allowed), may not |
+| `room main disconnect` | At the box, the room's admin: stops following the main computer, and the box's own show is back on its screens. The main stays paired: its link is closed and it is let in no more, saying "The room's admin disconnected this computer from the room" at the main (`room`, `--json` `admin_off`), until `room main connect`. Kept across restarts; a new main attached, or the main forgotten, ends it |
+| `room main connect` | At the box, the room's admin: lets the box follow its main computer again, as soon as the main connects (it tries every 15 seconds) |
 
 At the box, `status` gains `room` once a main computer has connected: `following`,
-`connected`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`. While the main is
-connected, the room phone only watches: what it sends that changes the show is refused. When the
-main quits, the box keeps its last picture; the first command that changes the show at the box
-(from the room phone, a page or `sp`) puts the box's own show back.
+`connected`, `let_go`, `main_off`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`.
+While the main is connected it is in control: whatever the room phone sends but reading is
+refused with "The main computer is in control of this room.", looks, themes, stage, identify and
+the operator's notices (`notices seen|clear|answer`) among it, and so are the pictures and videos
+it sends to the media bin. A program paired with the box counts as the room phone, even one paired
+with editing allowed: it only watches while the main is in control, may prepare once the main has
+gone, as a page signed in with the password may but for what stays with the room's admin (settings,
+a screen's setup and a theme a screen has as its own, its versions among it, deleting what is kept), and never sends `room …` (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
+without clearing, and the main keeps the screens). The room's admin, `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI assistants' own rules) or a page signed in with the password, always acts:
+a command that changes what the box's own show puts on the screens, or one that puts something
+on them or takes it off (`go`, `next`, `clear`, `media show`, `message show`, `prop show`,
+`announce`, `backdrop`, `audience`, `bible … --show`, `timer start|stop|reset`,
+`video play|pause|restart|seek`, `theme main`, `version use|off`, even the same slide again), puts the box's
+own show back on them, and the main's next change takes them again (its link dropping and coming
+back, or its Let go then Take control, isn't a change, unless the box's own show was changed while
+the main was gone). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
+the main's picture there; `identify`, stage screens, a screen's setup and an admin's `test bars|grid|white` go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
+changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
+While the box shows the main's picture, nothing of its own show goes on by itself or is heard.
+As the main's picture comes, the slide's Go to Next is cancelled (so its next slide's actions
+don't run, nor once an admin brings the box's own show back, until a slide is put up again), the
+media playlist stops going round, the video is paused, the announcements go, the box's own web
+pages on the audience side close (its stage layouts' stay open), its own test pattern goes off, and the slide's
+videos and the media layer's live source go quiet until the box's own show is back. Its screens
+go by the main's audience switch, not its own, which is switched on again as the main's picture
+comes, so one left off before the main came doesn't black out the room later. As the main
+connects, the audio playing stops, `identify` goes off and the stage screens are switched on; an
+admin may play sound, identify the screens or switch the stage screens off over the main's picture
+as ever. No room code is drawn while the main is connected, nor while the box shows its picture,
+and no phone joins while the main is connected ("The main computer is in control of this room.").
 
     $ sp remote pair --main           # at the box
     Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.
