@@ -3105,6 +3105,7 @@ fn add_surface(
         id: screen.id,
         name: screen.name.clone(),
         surface,
+        window: Arc::downgrade(window),
         format,
         w: size.width,
         h: size.height,

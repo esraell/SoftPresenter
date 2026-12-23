@@ -445,6 +445,8 @@ pub enum OutputMsg {
         /// asked when a window changes size (see `Output::resize`).
         adapter: wgpu::Adapter,
         surface: wgpu::Surface<'static>,
+        /// The window, asked how often the display it is on refreshes (see `next_picture`).
+        window: std::sync::Weak<winit::window::Window>,
         format: wgpu::TextureFormat,
         w: u32,
         h: u32,
@@ -3877,10 +3879,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.look = going.look;
                     output.frame = frame;
                 }
-                OutputMsg::AddSurface { id, name, adapter, surface, format, w, h } => {
+                OutputMsg::AddSurface { id, name, adapter, surface, window, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
-                    output.add_surface(id, name, surface, format, w, h);
+                    output.add_surface(id, name, surface, window, format, (w, h));
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 OutputMsg::PreviewTargets(targets) => {
@@ -4483,9 +4485,9 @@ impl Output {
         id: Uuid,
         name: String,
         surface: wgpu::Surface<'static>,
+        window: std::sync::Weak<winit::window::Window>,
         format: wgpu::TextureFormat,
-        w: u32,
-        h: u32,
+        (w, h): (u32, u32),
     ) {
         // (See `surface_setup::present_mode` for the one a Wayland window is given.)
         let offered = self.adapter.as_ref().map(|adapter| surface.get_capabilities(adapter).present_modes);
@@ -4518,10 +4520,12 @@ impl Output {
         let came = move || {
             let _ = tell.send(OutputMsg::NextPictureCame);
         };
-        // A surface that never waits for its display is paced by its window's thread, to a
-        // 60 Hz display's refresh: nothing here says what the window's own display refreshes at.
-        let pace = (config.present_mode == wgpu::PresentMode::Mailbox).then_some(next_picture::PACE);
-        let next = NextPicture::new(Arc::new(surface), slow, pace, came);
+        // A surface that never waits for its display is paced by its window's thread, to the
+        // refresh of the display the window is on, asked of the window as it goes: a Wayland
+        // desktop says which display that is only once the window is up.
+        let refresh = (config.present_mode == wgpu::PresentMode::Mailbox)
+            .then_some(move || window.upgrade()?.current_monitor()?.refresh_rate_millihertz());
+        let next = NextPicture::new(Arc::new(surface), slow, refresh, &name, came);
         let (blitter, close_mark) = self.window_tools(format);
         // A screen has one window: a new one takes the old one's place.
         self.targets.retain(|target| target.id != id);

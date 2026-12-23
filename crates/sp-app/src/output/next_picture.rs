@@ -49,8 +49,51 @@ pub(super) const FED_WAIT: Duration = Duration::from_millis(16);
 /// up is not passed over only because drawing took long.
 pub(super) const LEAST_WAIT: Duration = Duration::from_millis(2);
 
-/// The pace of a window whose pictures are paced here: a 60 Hz display's refresh.
-pub(super) const PACE: Duration = Duration::from_micros(16_667);
+/// How often a window is taken to refresh while the window system doesn't say (it says which
+/// display a Wayland window is on only once the window has been shown), in thousandths of a
+/// hertz.
+const UNKNOWN_REFRESH: u32 = 60_000;
+
+/// How often the window's display is asked again how often it refreshes: the window may have
+/// moved to another, or the display been set to another rate.
+const REFRESH_ASKED_EVERY: Duration = Duration::from_secs(1);
+
+/// The pace of a window whose surface gives its next picture at once however many it has been
+/// given (see [`NextPicture::new`]): one refresh of the display it is on, as that display is
+/// now. Kept on the window's own thread.
+struct Pace {
+    /// How often the window's display refreshes, in thousandths of a hertz: `None` while the
+    /// window system doesn't say.
+    refresh: Box<dyn Fn() -> Option<u32> + Send>,
+    /// What it said last, and when it was asked. Not kept while it doesn't say.
+    known: Option<(u32, Instant)>,
+    /// When the last picture was given.
+    last: Option<Instant>,
+}
+
+impl Pace {
+    fn new(refresh: impl Fn() -> Option<u32> + Send + 'static) -> Pace {
+        Pace { refresh: Box::new(refresh), known: None, last: None }
+    }
+
+    /// How long to wait, from `now`, before giving the window its next picture, which then
+    /// counts as given; and the refresh it is paced to, when that isn't what it was.
+    fn next(&mut self, now: Instant) -> (Duration, Option<u32>) {
+        let before = self.known.map(|(refresh, _)| refresh);
+        if self.known.is_none_or(|(_, asked)| now.saturating_duration_since(asked) >= REFRESH_ASKED_EVERY) {
+            // A display that says nothing usable (0, on one that isn't real) is one that
+            // doesn't say. From 20 Hz, so that a paced window is never passed over (`ASKED_WAIT`).
+            let said = (self.refresh)().filter(|refresh| (20_001..=1_000_000).contains(refresh));
+            // While it doesn't say (the window is shown on no display now), what it said last holds.
+            self.known = said.or(before).map(|refresh| (refresh, now));
+        }
+        let refresh = self.known.map(|(refresh, _)| refresh);
+        let pace = Duration::from_secs_f64(1000.0 / f64::from(refresh.unwrap_or(UNKNOWN_REFRESH)));
+        let (wait, given) = paced(self.last, pace, now);
+        self.last = Some(given);
+        (wait, refresh.filter(|_| refresh != before))
+    }
+}
 
 /// For a window whose pictures are paced here (see [`NextPicture::new`]): how long to wait now
 /// before giving the next, and the time it then counts as given, when the one before was given
@@ -112,27 +155,34 @@ impl NextPicture {
     /// thread when a picture the screens' thread stopped waiting for has come: it should only
     /// pass the word on and return.
     ///
-    /// With `pace`, a picture is given no sooner than that long after the one before. It is
-    /// for a surface that gives its next picture at once however many it has been given (a
+    /// With `refresh`, which says how often the display the window is on refreshes (in
+    /// thousandths of a hertz, `None` while that isn't known), a picture is given no sooner
+    /// than one such refresh after the one before. It is for a surface that gives its next picture at once however many it has been given (a
     /// Wayland window's, see `surface_setup::present_mode`): the wait for the next picture is
     /// what paces a fade to the display, and there the window's thread keeps it, here, where
     /// it holds nothing up but this window.
     pub(super) fn new(
         surface: Arc<wgpu::Surface<'static>>,
         slow: Option<Duration>,
-        pace: Option<Duration>,
+        refresh: Option<impl Fn() -> Option<u32> + Send + 'static>,
+        name: &str,
         came: impl Fn() + Send + 'static,
     ) -> NextPicture {
-        let last = Mutex::new(None);
+        let pace = refresh.map(|refresh| Mutex::new(Pace::new(refresh)));
+        let name = name.to_owned();
         let ask = move |surface: &wgpu::Surface<'static>| {
             if let Some(slow) = slow {
                 std::thread::sleep(slow);
             }
-            if let Some(pace) = pace {
-                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-                let (wait, given) = paced(*last, pace, Instant::now());
-                *last = Some(given);
-                drop(last);
+            if let Some(pace) = &pace {
+                let (wait, news) = pace.lock().unwrap_or_else(PoisonError::into_inner).next(Instant::now());
+                if let Some(refresh) = news {
+                    let hertz = f64::from(refresh) / 1000.0;
+                    crate::applog::event(
+                        "output",
+                        &format!("the window of \"{name}\": its pictures are paced to its display's {hertz:.2} Hz"),
+                    );
+                }
                 std::thread::sleep(wait);
             }
             super::next_screen_texture(surface)
@@ -312,6 +362,42 @@ mod tests {
         assert_eq!(paced(Some(now), pace, now + ms(4)), (pace - ms(4), now + pace));
         // One asked for a little late is given at once, and the next is still due on the beat.
         assert_eq!(paced(Some(now), pace, now + ms(20)), (Duration::ZERO, now + pace));
+    }
+
+    #[test]
+    fn a_paced_window_is_given_its_pictures_at_its_own_displays_pace() {
+        // The display the window is on: not known at first, then a 50 Hz one, then a 144 Hz one.
+        let display = Arc::new(Mutex::new(None));
+        let theirs = display.clone();
+        let mut pace = Pace::new(move || *theirs.lock().unwrap());
+        let mut now = Instant::now();
+        // Pictures asked for the moment the one before was given: how many in two seconds.
+        let mut in_two_seconds = || {
+            let (until, mut pictures, mut news) = (now + Duration::from_secs(2), 0, Vec::new());
+            while now < until {
+                let (wait, said) = pace.next(now);
+                now += wait;
+                pictures += 1;
+                news.extend(said);
+            }
+            (pictures, news)
+        };
+        let is = |(pictures, news): (i32, Vec<u32>), wanted: i32, said: &[u32]| {
+            assert!((pictures - wanted).abs() <= 2, "{pictures} pictures in two seconds, not {wanted}");
+            assert_eq!(news, said);
+        };
+        is(in_two_seconds(), 120, &[]);
+        *display.lock().unwrap() = Some(50_000);
+        is(in_two_seconds(), 100, &[50_000]);
+        // Shown on no display for now, or on one that says 0: as it was.
+        *display.lock().unwrap() = None;
+        is(in_two_seconds(), 100, &[]);
+        *display.lock().unwrap() = Some(0);
+        is(in_two_seconds(), 100, &[]);
+        // Moved to another: within a second, and said once.
+        *display.lock().unwrap() = Some(144_000);
+        in_two_seconds();
+        is(in_two_seconds(), 288, &[]);
     }
 
     #[test]

@@ -474,11 +474,12 @@ fn on_wayland() -> bool {
 /// waits there: a newer picture takes the place of one the desktop hasn't drawn yet, and
 /// nothing is torn (a Wayland desktop shows whole pictures only). What keeps a window from
 /// being drawn faster than its display is then the app's own: a screen's window is given its
-/// pictures a 60 Hz refresh apart (`output::next_picture`, `PACE`), and the operator's window
-/// is drawn at most that often by its own timer, as it always was. What that costs: a timer
+/// pictures one refresh of its own display apart (`output::next_picture`, `Pace`), and the operator's window
+/// is drawn at most 60 times a second by its own timer, as it always was. What that costs: a timer
 /// is not the display, so now and then a picture of a fade or a video is shown for two
 /// refreshes or not at all, on every Wayland desktop, also one where vsync would not have
-/// waited for ever. Only drivers that offer Mailbox are helped; of others nothing is known.
+/// waited for ever. Only a surface that offers Mailbox is helped: with OpenGL the graphics
+/// library offers Fifo alone, so there nothing changes.
 pub(crate) fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     present_mode_on(on_wayland(), offered)
 }
