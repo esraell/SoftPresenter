@@ -36,9 +36,9 @@ pub(crate) mod layout;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::host::{Host, LoopWaker};
@@ -176,8 +176,10 @@ pub(crate) struct StreamDecks {
     decks: Vec<Plugged>,
     /// Device files that couldn't be opened, said once each.
     refused: Vec<PathBuf>,
-    /// Decks to be used that another program has open: looked at again until it lets go.
+    /// Decks to be used that another program has open, and the same for the thread that looks for
+    /// decks: it tells when one is let go.
     held: Held,
+    waits: Arc<Mutex<Held>>,
     /// A deck nobody switched on or off is used: on a Room box, and a test copy's made-up one.
     taken: bool,
     next_id: u32,
@@ -216,7 +218,7 @@ fn load(path: &Path) -> Layout {
 }
 
 /// Whether the main thread is told what was found: when the decks plugged in changed, or when it
-/// asked (`again`: a deck it held stopped answering, or another program has one). A deck pulled out and put back between two
+/// asked (`again`: a deck it held stopped answering). A deck pulled out and put back between two
 /// looks is found the same as before, at the same device file, and only the asking has it opened
 /// again.
 fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again: bool) -> bool {
@@ -224,17 +226,22 @@ fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again:
 }
 
 /// Looks for decks until the app ends, telling the main thread when those plugged in change, or
-/// when it asked to be told again.
-fn watch(proxy: LoopWaker, again: Arc<AtomicBool>) {
+/// when it asked to be told again; and while decks wait for other programs (`waits`), when one of
+/// those lets go of its deck.
+fn watch(proxy: LoopWaker, again: Arc<AtomicBool>, waits: Arc<Mutex<Held>>) {
     let mut before = Vec::new();
     loop {
         let found = sp_streamdeck::find();
-        if tells(&before, &found, again.swap(false, Ordering::AcqRel)) {
+        let tell = tells(&before, &found, again.swap(false, Ordering::AcqRel));
+        let waiting = waits.lock().map(|waits| waits.clone()).unwrap_or_default();
+        if tell || !waiting.is_empty() {
             let held = held(&found);
-            if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone(), held))).is_err() {
-                return;
+            if tell || waiting.iter().any(|one| !held.contains(one)) {
+                if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone(), held))).is_err() {
+                    return;
+                }
+                before = found;
             }
-            before = found;
         }
         std::thread::sleep(LOOK_EVERY);
     }
@@ -397,6 +404,22 @@ impl StreamDecks {
             Some("brightness") => self.set_brightness(rest).map(|reply| (reply, true)),
             Some(word @ ("on" | "off")) => self.switch(word == "on", rest).map(|reply| (reply, true)),
             Some(_) => Err(USAGE.to_owned()),
+        }
+    }
+
+    /// The reply of `deck on` (the one with the deck's `serial` and `on` true) for a deck another
+    /// program has: it names that program.
+    fn says_who_has_it(&self, reply: &mut Reply) {
+        if reply.data["on"] == true
+            && let Some(serial) = reply.data["serial"].as_str().map(str::to_owned)
+            && let Some(found) = self.found.iter().find(|found| found.serial == serial)
+            && let Some(program) = self.holder(found)
+        {
+            reply.text = format!(
+                "{} ({serial}) is on, but {program} is using it: SoftPresenter takes it once {program} closes.",
+                model_name(found)
+            );
+            reply.put("used_by", serde_json::json!(program));
         }
     }
 
@@ -747,17 +770,7 @@ impl App {
         }
         // Switched on while another program has it: said now, as it stays dark.
         let mut reply = reply;
-        if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("on"))
-            && let Some(serial) = reply.data["serial"].as_str().map(str::to_owned)
-            && let Some(found) = self.streamdeck.found.iter().find(|found| found.serial == serial)
-            && let Some(program) = self.streamdeck.holder(found)
-        {
-            reply.text = format!(
-                "{} ({serial}) is on, but {program} is using it: SoftPresenter takes it once {program} closes.",
-                model_name(found)
-            );
-            reply.put("used_by", serde_json::json!(program));
-        }
+        self.streamdeck.says_who_has_it(&mut reply);
         // Shown on the keys now, not at the next refresh.
         self.streamdeck.brought_up_to_date = None;
         Ok(reply)
@@ -823,8 +836,9 @@ impl App {
         self.streamdeck.looking = Looking::Yes;
         self.streamdeck.taken = crate::screens_only::on();
         let again = Arc::clone(&self.streamdeck.look_again);
+        let waits = Arc::clone(&self.streamdeck.waits);
         let started =
-            std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy, again));
+            std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy, again, waits));
         if let Err(error) = started {
             applog::problem("streamdeck", &format!("Could not start looking for Stream Decks: {error}"));
         }
@@ -871,7 +885,7 @@ impl App {
     }
 
     /// Lets go of the decks taken away and opens those newly plugged in that are to be used, but
-    /// for those another program has (`held`): these are looked at again until it lets go.
+    /// for those another program has (`held`): these wait until it lets go.
     fn streamdeck_plugged(&mut self, found: &[sp_streamdeck::Found], held: Held) {
         let there = |path: &Path| found.iter().any(|one| one.path == path);
         self.streamdeck.decks.retain(|deck| {
@@ -902,7 +916,6 @@ impl App {
                     );
                 }
                 self.streamdeck.held.push(theirs.clone());
-                self.streamdeck.look_again.store(true, Ordering::Release);
                 continue;
             }
             let id = self.streamdeck.next_id;
@@ -950,6 +963,9 @@ impl App {
                     self.streamdeck.refused.push(one.path.clone());
                 }
             }
+        }
+        if let Ok(mut waits) = self.streamdeck.waits.lock() {
+            waits.clone_from(&self.streamdeck.held);
         }
         self.streamdeck.brought_up_to_date = None;
     }
@@ -1418,6 +1434,10 @@ mod tests {
             let listed = decks.command(None, &words("deck list"), &facts).expect("a list").0;
             assert!(listed.text.contains("(A1): companion is using it"), "{}", listed.text);
             assert_eq!(listed.data["decks"][0]["used_by"], "companion");
+            let mut said = decks.command(None, &words("deck on"), &facts).expect("on").0;
+            decks.says_who_has_it(&mut said);
+            assert!(said.text.contains("is on, but companion is using it"), "{}", said.text);
+            assert_eq!(said.data["used_by"], "companion");
             // Off: nothing waits for it.
             decks.command(None, &words("deck off"), &facts).expect("off");
             assert!(decks.held.is_empty() && decks.layout.on.is_empty() && !decks.view(&facts).decks[0].on);
