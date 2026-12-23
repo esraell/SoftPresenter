@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use sp_bible::Bible;
 
-use crate::bible::{BibleReader, HeldReference};
+use crate::bible::{BibleReader, HeldReference, ReadFrom};
 use crate::bible_language::Reading;
 use crate::i18n::{t, tf};
 
@@ -261,7 +261,7 @@ type Search<T> = fn(&str, &[(String, Arc<Bible>)], &Reading) -> T;
 struct Answer<T> {
     rows: T,
     /// Bibles read for the first time on the way, for the shelf to keep.
-    read: Vec<(String, Arc<Bible>)>,
+    read: Vec<(ReadFrom, Arc<Bible>)>,
 }
 
 struct Job<T> {
@@ -275,10 +275,10 @@ fn answer<T>(job: Job<T>) -> Answer<T> {
     let mut read = Vec::new();
     let mut bibles = Vec::new();
     for reader in job.bibles {
-        let (id, short, fresh) = (reader.id.clone(), reader.short.clone(), reader.loaded.is_none());
+        let (from, short, fresh) = (reader.read_from(), reader.short.clone(), reader.loaded.is_none());
         if let Ok(bible) = reader.read() {
             if fresh {
-                read.push((id, bible.clone()));
+                read.push((from, bible.clone()));
             }
             bibles.push((short, bible));
         }
@@ -343,7 +343,7 @@ impl<T: Send + 'static> Finder<T> {
 
     /// The Bibles read for the first time by the last answer, for the shelf to keep so they are
     /// not read again.
-    pub fn take_read(&mut self) -> Vec<(String, Arc<Bible>)> {
+    pub fn take_read(&mut self) -> Vec<(ReadFrom, Arc<Bible>)> {
         self.asker.have.as_mut().map(|answer| std::mem::take(&mut answer.read)).unwrap_or_default()
     }
 }

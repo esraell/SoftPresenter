@@ -34,8 +34,18 @@ pub struct Shelved {
     pub loose: bool,
     pub shipped: bool,
     kept: Kept,
+    /// What [`Shelf::puts`] was when it was put there, last.
+    put: u64,
     /// Read the first time it is asked for, so an unused Bible costs no memory.
     loaded: Option<Result<Arc<Bible>, String>>,
+}
+
+/// Which Bible one read elsewhere is, for [`Shelf::keep`]: its short name for files, and which
+/// putting of it on the shelf was read, as one installed again keeps the name.
+#[derive(Clone)]
+pub struct ReadFrom {
+    id: String,
+    put: u64,
 }
 
 /// A Bible to be read away from the window's thread: see [`Shelf::reader`].
@@ -46,9 +56,15 @@ pub struct BibleReader {
     pub loaded: Option<Arc<Bible>>,
     name: String,
     kept: Kept,
+    put: u64,
 }
 
 impl BibleReader {
+    /// What the shelf is told with the Bible this reads.
+    pub fn read_from(&self) -> ReadFrom {
+        ReadFrom { id: self.id.clone(), put: self.put }
+    }
+
     /// The Bible, read now if it has not been. Slow the first time: not for the window's thread.
     pub fn read(self) -> Result<Arc<Bible>, String> {
         if let Some(bible) = self.loaded {
@@ -124,6 +140,7 @@ impl Shelf {
             loose: info.loose,
             shipped,
             kept,
+            put: self.puts,
             loaded: None,
         });
     }
@@ -151,6 +168,7 @@ impl Shelf {
                 shelved.kept = Kept::File(path);
                 shelved.loaded = None;
                 self.puts += 1;
+                shelved.put = self.puts;
             }
             None => self.add_file(path, info),
         }
@@ -215,12 +233,14 @@ impl Shelf {
             loaded: shelved.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok().cloned()),
             name: shelved.name.clone(),
             kept: shelved.kept.clone(),
+            put: shelved.put,
         })
     }
 
-    /// Keeps a Bible that was read somewhere else, so it is not read again here.
-    pub fn keep(&mut self, id: &str, bible: Arc<Bible>) {
-        if let Some(shelved) = self.bibles.iter_mut().find(|shelved| shelved.id == id)
+    /// Keeps a Bible that was read somewhere else, so it is not read again here; not one whose
+    /// place another copy has been put in since.
+    pub fn keep(&mut self, from: &ReadFrom, bible: Arc<Bible>) {
+        if let Some(shelved) = self.bibles.iter_mut().find(|shelved| shelved.id == from.id && shelved.put == from.put)
             && shelved.loaded.is_none()
         {
             shelved.loaded = Some(Ok(bible));
@@ -2489,6 +2509,48 @@ mod tests {
         assert_eq!(shelf.bibles[shipped].name, "Test Bible, corrected");
         shelf.put_installed("kjv.spbible".into(), info("kjv", "Not the King James"));
         assert_eq!(shelf.bibles[0].name, "King James Version");
+    }
+
+    #[test]
+    fn a_bible_read_elsewhere_is_not_kept_in_place_of_one_installed_since() {
+        let made = |id: &str, words: &str| {
+            let info = sp_bible::Info {
+                id: id.to_owned(),
+                name: "Test Bible".to_owned(),
+                short: "TB".to_owned(),
+                language: "en".to_owned(),
+                terms: String::new(),
+                credit: String::new(),
+                source: String::new(),
+                numbering: Numbering::English,
+                loose: false,
+            };
+            (info.clone(), Arc::new(Bible::from_verse_lines(info, &format!("JOH 3:16 {words}"), str::to_owned)))
+        };
+        let kept = |shelf: &Shelf, at: usize| shelf.reader(at).and_then(|reader| reader.loaded);
+        let (info, old) = made("tb", "Old words.");
+        let (again, new) = made("tb", "New words.");
+        let mut shelf = Shelf::shipped();
+        shelf.put_installed("a.spbible".into(), info);
+        let at = shelf.position("tb").unwrap();
+        let from = shelf.reader(at).unwrap().read_from();
+
+        // The same one installed again while the first is still being read.
+        shelf.put_installed("b.spbible".into(), again);
+        shelf.keep(&from, old.clone());
+        assert!(kept(&shelf, at).is_none(), "the old one comes too late");
+
+        // Another Bible installed meanwhile doesn't matter.
+        let from = shelf.reader(at).unwrap().read_from();
+        shelf.put_installed("c.spbible".into(), made("other", "Other words.").0);
+        shelf.keep(&from, new.clone());
+        assert!(kept(&shelf, at).is_some_and(|bible| Arc::ptr_eq(&bible, &new)));
+
+        // Nor is it kept for one taken off the shelf and installed again.
+        shelf.bibles.remove(at);
+        shelf.put_installed("a.spbible".into(), made("tb", "Old words.").0);
+        shelf.keep(&from, new);
+        assert!(kept(&shelf, shelf.position("tb").unwrap()).is_none());
     }
 
     #[test]

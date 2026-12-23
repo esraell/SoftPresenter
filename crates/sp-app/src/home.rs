@@ -1257,8 +1257,8 @@ pub struct BiblePage {
     pub page_live_seen: Option<SlideRef>,
     pub search_centre: Option<BibleSearchCentre>,
     /// The Bibles in use as a thread of their own reads them when the app starts (see
-    /// `read_ahead`), each with its id, for the shelf to keep as it comes.
-    pub read_ahead: Option<std::sync::mpsc::Receiver<(String, std::sync::Arc<sp_bible::Bible>)>>,
+    /// `read_ahead`), each with which it is, for the shelf to keep as it comes.
+    pub read_ahead: Option<std::sync::mpsc::Receiver<(crate::bible::ReadFrom, std::sync::Arc<sp_bible::Bible>)>>,
     /// This computer had a Bible page saved when the app started (read or not): it has been set
     /// up, so the first-time setup's Skip on Bibles leaves it alone.
     pub set_up_before: bool,
@@ -1962,10 +1962,10 @@ impl BiblePage {
         let (send, coming) = std::sync::mpsc::channel();
         let reading = std::thread::Builder::new().name("bibles read ahead".to_owned()).spawn(move || {
             for reader in readers {
-                let id = reader.id.clone();
+                let from = reader.read_from();
                 // One that can't be read says why when it is asked for on the window's thread.
                 if let Ok(bible) = reader.read()
-                    && send.send((id, bible)).is_err()
+                    && send.send((from, bible)).is_err()
                 {
                     return;
                 }
@@ -1983,7 +1983,7 @@ impl BiblePage {
         let mut done = false;
         loop {
             match coming.try_recv() {
-                Ok((id, bible)) => self.shelf.keep(&id, bible),
+                Ok((from, bible)) => self.shelf.keep(&from, bible),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     done = true;
@@ -8283,8 +8283,8 @@ fn library_search(
     use crate::studio::FoundKind;
     let hidden = state.hidden_slots();
     // A Bible the search read for the first time stays read.
-    for (id, bible) in state.finder.take_read() {
-        state.bible.shelf.keep(&id, bible);
+    for (from, bible) in state.finder.take_read() {
+        state.bible.shelf.keep(&from, bible);
     }
     // Given the keyboard back after a drop: ↑, ↓ and Return are the show's and the list's, not
     // the results'; Escape still ends the search.
@@ -12039,8 +12039,8 @@ fn lookup_words<'a>(typed: &'a str, language: &str) -> Option<&'a str> {
 /// are found, on a thread of their own (only the newest words are answered). When the words go
 /// (cleared, or become a reference), so does the list they gave.
 fn bible_live_search(ctx: &egui::Context, state: &mut HomeState) {
-    for (id, bible) in state.page_finder.take_read() {
-        state.bible.shelf.keep(&id, bible);
+    for (from, bible) in state.page_finder.take_read() {
+        state.bible.shelf.keep(&from, bible);
     }
     let page = &state.bible;
     let language =
