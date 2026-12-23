@@ -5354,6 +5354,11 @@ fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_a
         assert_eq!(copy.status()["media"], Value::Null);
         copy.ok(&["playlist", "go", "4"]);
         assert_eq!(next_line().as_deref(), Some("Next: Here.png"));
+        // A page that hadn't heard the picture is off wouldn't put it on again.
+        {
+            let (socket, id) = &mut *socket.borrow_mut();
+            page.catch_up(socket, id);
+        }
         assert!(!press(by, "next", "4"));
         assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
     }
@@ -5419,12 +5424,7 @@ impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
             }
             _ => {
                 let (socket, id) = &mut *self.socket.borrow_mut();
-                // Twice, as in `AimingPage::catch_up`.
-                for _ in 0..2 {
-                    *id += 1;
-                    self.page.command(socket, *id, &["status"]);
-                }
-                self.page.receive_all(socket);
+                self.page.catch_up(socket, id);
                 *id += 1;
                 let said = self.page.command(socket, *id, &[word, "--aim", item]);
                 assert_eq!(said["ok"], true, "{word} --aim {item}: {said}");
@@ -11930,6 +11930,16 @@ mod remote {
             self.runtime.block_on(async {
                 while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(5), socket.next()).await {}
             });
+        }
+
+        /// Hears all that has happened, asking twice as `AimingPage::catch_up` does; `id` is the last
+        /// one used.
+        pub fn catch_up(&self, socket: &mut Socket, id: &mut u64) {
+            for _ in 0..2 {
+                *id += 1;
+                self.command(socket, *id, &["status"]);
+            }
+            self.receive_all(socket);
         }
 
         /// Every JSON message until none has come for a while, so that the server has had this
