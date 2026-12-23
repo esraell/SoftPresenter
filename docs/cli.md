@@ -2550,7 +2550,7 @@ a remote page (a remote page can answer the question in the notices).
 
 | Command | Does |
 |---|---|
-| `mirror`, `mirror status` | On or off; the name devices see; who is showing a screen; who is waiting for an answer (`--json`: `on`, `name`, `ask`, `running`, `port`, `video_port`, `announced`, `connected`, `asking` (id and name), `picture` (width, height, codec), `pictures` (how many have come), `problem`) |
+| `mirror`, `mirror status` | On or off; the name devices see; who is showing a screen; who is waiting for an answer (`--json`: `on`, `name`, `ask`, `running`, `port`, `video_port`, `announced`, `connected`, `asking` (id and name), `picture` (width, height, codec), `sound` (its codec, once it comes), `pictures` (how many have come), `problem`) |
 | `mirror on`, `mirror off` | Starts receiving (announced on the network; a quiet test copy listens on this computer only and announces nothing), or stops. Off until switched on, here, in Settings or by adding AirPlay as a video input; it stays on or off the next time the app opens. Off leaves the media bin's tile where it is. The last tile deleted switches it off, unless an AirPlay box is left on a slide, theme, prop or stage layout |
 | `mirror name NAME` | The name devices see |
 | `mirror ask on\|off` | Whether each device is asked about before it is let in (on unless changed) |

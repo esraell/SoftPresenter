@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::control::Reply;
 use crate::i18n::{t, tf};
+use crate::mirror_sound::DeviceSound;
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
 
@@ -57,6 +58,11 @@ const LINE_MOST: u64 = 64 * 1024;
 /// The first bytes of a message's header, and its length.
 const PICTURE_MARK: &[u8; 4] = b"SPM2";
 const HEADER_LEN: usize = 32;
+/// The most bytes in one piece of sound: a second of it.
+const SOUND_MOST: u32 = 44_100 * 8;
+/// The bit in the kind of a picture that comes in parts, and the kind of a part.
+const IN_PARTS: u32 = 1 << 31;
+const PART: u32 = 32;
 /// The smallest and largest side of a picture taken from the helper, and the most bytes.
 const SIDE_LEAST: u32 = 16;
 const SIDE_MOST: u32 = 4096;
@@ -247,6 +253,10 @@ pub enum Event {
     Connected { id: u64, name: String },
     /// The size of the pictures now coming.
     PictureSize { width: u32, height: u32, codec: String },
+    /// The sound now coming, by its codec's name.
+    Sound { codec: String },
+    /// The device's sound can't be played.
+    NoSound { id: u64, why: String },
     /// A device that was showing its screen has gone.
     Stopped { id: u64, name: String, why: String },
     /// A device was not let in: `busy`, `denied` or `timeout`.
@@ -288,6 +298,8 @@ pub fn parse_event(line: &str) -> Event {
             height,
             codec: text("codec", 16).unwrap_or_default(),
         }),
+        Some("sound") => text("codec", 32).map(|codec| Event::Sound { codec }),
+        Some("no_sound") => number("id").map(|id| Event::NoSound { id, why: text("why", 40).unwrap_or_default() }),
         Some("stopped") => {
             number("id").map(|id| Event::Stopped { id, name: name(), why: text("why", 200).unwrap_or_default() })
         }
@@ -308,12 +320,15 @@ pub enum Kind {
     Planes,
     /// One coded H.264 picture (Annex B).
     Coded,
+    /// Sound: 32-bit floats, left and right in turn. The width is the rate, the height the channels.
+    Sound,
+    /// The next bytes of the picture that comes in parts.
+    Part,
     /// Anything this copy doesn't read: passed over, by its length.
     Other(u32),
 }
 
-/// What the 32 bytes in front of a message say (`softpresenter-mirror`'s `decode::header`). (The
-/// last eight are when the device took the picture, in nanoseconds on its own clock.)
+/// What the 32 bytes in front of a message say (`softpresenter-mirror`'s `decode::header`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub kind: Kind,
@@ -321,8 +336,12 @@ pub struct Header {
     pub height: u32,
     /// Whose it is: the id the device was let in with.
     pub session: u32,
-    /// How many bytes follow.
+    /// How many bytes follow; of a picture `in_parts`, the whole picture's.
     pub len: usize,
+    /// The bytes of this picture come behind it in messages of their own ([`Kind::Part`]).
+    pub in_parts: bool,
+    /// When the device took it, in nanoseconds on its own clock; 0 when it did not say.
+    pub stamp: u64,
 }
 
 impl Header {
@@ -337,11 +356,18 @@ impl Header {
         if u64::from(len) > BYTES_MOST {
             return Err("a message too long to take");
         }
-        let header = |kind| Ok(Header { kind, width, height, session, len: len as usize });
-        let kind = match number(4) {
+        let stamp = u64::from(number(24)) | u64::from(number(28)) << 32;
+        let in_parts = number(4) & IN_PARTS != 0;
+        let header = |kind| Ok(Header { kind, width, height, session, len: len as usize, in_parts, stamp });
+        let kind = match number(4) & !IN_PARTS {
             1 => Kind::Rgba,
             2 => Kind::Planes,
             3 => Kind::Coded,
+            _ if in_parts => return Err("something in parts that is no picture"),
+            16 if (8_000..=192_000).contains(&width) && height == 2 && len <= SOUND_MOST && len % 8 == 0 => {
+                return header(Kind::Sound);
+            }
+            PART => return header(Kind::Part),
             other => return header(Kind::Other(other)),
         };
         if !(SIDE_LEAST..=SIDE_MOST).contains(&width) || !(SIDE_LEAST..=SIDE_MOST).contains(&height) {
@@ -350,7 +376,7 @@ impl Header {
         let whole = match kind {
             Kind::Rgba => Some(width as usize * height as usize * 4),
             Kind::Planes => Some(sp_video::Planes::bytes(width, height)),
-            Kind::Coded | Kind::Other(_) => None,
+            _ => None,
         };
         if whole.is_some_and(|whole| whole != len as usize) {
             return Err("a picture whose length is not its size's");
@@ -419,6 +445,8 @@ pub struct Shared {
     /// The computer's own decoder failed on coded pictures: the helper decodes from now on.
     undecoded: AtomicBool,
     screen: Mutex<Screen>,
+    /// The device's sound, and the clock its pictures and sound share.
+    pub sound: DeviceSound,
 }
 
 impl Shared {
@@ -652,48 +680,118 @@ fn read_events(errors: impl Read, to: &Sender<Event>, wake: &Waker) {
     }
 }
 
+/// Reads the helper's messages until it has gone, or sent what is no message.
 fn read_pictures(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
-    // The coded pictures' decoder, and whose turn they are of.
-    // (The helper's own pictures are all in one range; coded ones are as the device made them.)
-    let mut decoder: Option<(u64, sp_video::LiveDecoder)> = None;
-    let mut colours = COLOURS;
-    let mut bytes = Vec::new();
+    let mut taker = Taker::default();
+    // The picture that comes in parts, whether it is taken, and how much of it has come.
+    let mut open: Option<(Header, bool, usize)> = None;
+    let (mut bytes, mut sound) = (Vec::new(), Vec::new());
     loop {
         let mut header = [0_u8; HEADER_LEN];
         if pictures.read_exact(&mut header).is_err() {
             return;
         }
-        let Ok(Header { kind, width, height, session, len }) = Header::read(&header) else {
+        // (A part belongs to the picture that is open, and is no longer than what it lacks.)
+        let Some(header) = Header::read(&header).ok().filter(|part| {
+            let fits = open.is_some_and(|(of, _, came)| of.session == part.session && part.len <= of.len - came);
+            part.kind != Kind::Part || fits
+        }) else {
             shared.broken.store(true, Ordering::Release);
             wake();
             return;
         };
-        let taken = !matches!(kind, Kind::Other(_))
-            && match door.enter(session) {
+        let taken = match (header.kind, &open) {
+            (Kind::Other(_), _) => false,
+            (Kind::Part, Some((_, taken, _))) => *taken,
+            _ => match door.enter(header.session) {
                 Some(taken) => taken,
                 None => return,
-            };
-        if !taken {
-            if std::io::copy(&mut pictures.by_ref().take(len as u64), &mut std::io::sink()).is_err() {
-                return;
-            }
+            },
+        };
+        if header.in_parts {
+            // One still open lost its end: its session was over.
+            bytes.resize(if taken { header.len } else { 0 }, 0);
+            open = Some((header, taken, 0));
             continue;
         }
-        bytes.resize(len, 0);
-        if pictures.read_exact(&mut bytes).is_err() {
+        let read = match header.kind {
+            _ if !taken => {
+                std::io::copy(&mut pictures.by_ref().take(header.len as u64), &mut std::io::sink()).map(drop)
+            }
+            Kind::Sound => {
+                sound.resize(header.len, 0);
+                pictures.read_exact(&mut sound)
+            }
+            Kind::Part => {
+                let came = open.map_or(0, |(_, _, came)| came);
+                pictures.read_exact(&mut bytes[came..came + header.len])
+            }
+            _ => {
+                bytes.resize(header.len, 0);
+                pictures.read_exact(&mut bytes)
+            }
+        };
+        if read.is_err() {
             return;
         }
+        let whole = match (header.kind, &mut open) {
+            (Kind::Other(_), _) => None,
+            (Kind::Sound, _) => {
+                if taken {
+                    shared.sound.piece(header.session, header.width, header.stamp, &sound);
+                }
+                None
+            }
+            (Kind::Part, Some((of, taken, came))) => {
+                *came += header.len;
+                let whole = (*came == of.len).then_some((*of, *taken));
+                open.take_if(|_| whole.is_some());
+                // Its device may have gone since the first part.
+                whole.filter(|(of, taken)| *taken && door.enter(of.session) == Some(true)).map(|(of, _)| of)
+            }
+            _ => {
+                open = None;
+                taken.then_some(header)
+            }
+        };
+        if let Some(picture) = whole
+            && !taker.take(picture, &mut bytes, shared, wake)
+        {
+            return;
+        }
+    }
+}
+
+/// Hands a device's pictures on, each in its kind's way.
+struct Taker {
+    /// The coded pictures' decoder, and whose turn they are of.
+    decoder: Option<(u64, sp_video::LiveDecoder)>,
+    /// (The helper's own pictures are all in one range; coded ones are as the device made them.)
+    colours: sp_video::Colours,
+}
+
+impl Default for Taker {
+    fn default() -> Taker {
+        Taker { decoder: None, colours: COLOURS }
+    }
+}
+
+impl Taker {
+    /// Takes a whole picture; false when the computer's own decoder has failed on it.
+    fn take(&mut self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+        let Header { kind, width, height, session, stamp, .. } = picture;
+        let stamped = shared.sound.picture(session, stamp);
         match kind {
             Kind::Rgba => {
                 let turn = shared.screen().turn;
-                if let Some(picture) = sp_render::Picture::from_rgba(width, height, std::mem::take(&mut bytes)) {
+                if let Some(picture) = sp_render::Picture::from_rgba(width, height, std::mem::take(bytes)) {
                     shared.take(turn, picture, (width, height), false, wake);
                 }
             }
             Kind::Planes => {
                 let (turn, frames) = shared.turn_of_planes();
                 let (luma, chroma) = bytes.split_at(width as usize * height as usize);
-                frames.put_planes(width, height, COLOURS, None, |to_luma, to_chroma| {
+                frames.put_planes(width, height, COLOURS, stamped, |to_luma, to_chroma| {
                     to_luma.copy_from_slice(luma);
                     to_chroma.copy_from_slice(chroma);
                 });
@@ -703,26 +801,28 @@ fn read_pictures(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wak
             }
             Kind::Coded => {
                 let (turn, frames) = shared.turn_of_planes();
-                if decoder.as_ref().is_none_or(|(of, _)| *of != turn) {
-                    decoder = Some((turn, coded_decoder(turn, frames, shared, wake)));
-                    colours = COLOURS;
+                if self.decoder.as_ref().is_none_or(|(of, _)| *of != turn) {
+                    self.decoder = Some((turn, coded_decoder(turn, frames, shared, wake)));
+                    self.colours = COLOURS;
                 }
-                if let Some(said) = sp_video::h264_colours(&bytes) {
-                    colours = said;
+                if let Some(said) = sp_video::h264_colours(bytes) {
+                    self.colours = said;
                 }
-                let fed = decoder
+                let fed = self
+                    .decoder
                     .as_ref()
-                    .map(|(_, decoder)| decoder.feed(std::mem::take(&mut bytes), (width, height), colours));
+                    .map(|(_, decoder)| decoder.feed(std::mem::take(bytes), (width, height), self.colours, stamped));
                 if let Some(Err(why)) = fed {
                     crate::applog::problem("mirror", &format!("this computer's own decoder stopped: {why}"));
                     shared.undecoded.store(true, Ordering::Release);
                     shared.broken.store(true, Ordering::Release);
                     wake();
-                    return;
+                    return false;
                 }
             }
-            Kind::Other(_) => {}
+            Kind::Sound | Kind::Part | Kind::Other(_) => {}
         }
+        true
     }
 }
 
@@ -753,6 +853,8 @@ pub struct Mirror {
     /// The media bin had an AirPlay tile when last looked at.
     tile: bool,
     helper: Option<Helper>,
+    /// The sound output the device is heard through.
+    live: crate::audio::live::Live,
     /// How many times running it has failed in a row, and when to try again.
     failures: u32,
     retry_at: Option<Instant>,
@@ -764,6 +866,8 @@ pub struct Mirror {
     listening: Option<(u16, u16, bool)>,
     /// The size of the pictures now coming, and their codec.
     size: Option<(u32, u32, String)>,
+    /// The codec of the sound now coming.
+    sound: Option<String>,
     /// Why it isn't running though switched on.
     problem: Option<String>,
     /// What the renderer was last told: whether a box wants pictures, and whether nobody shows any.
@@ -845,12 +949,14 @@ impl Mirror {
             room: None,
             tile: false,
             helper: None,
+            live: crate::audio::live::Live::default(),
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
             connected: None,
             listening: None,
             size: None,
+            sound: None,
             problem: None,
             told: None,
             drawn: (0, None),
@@ -1007,6 +1113,7 @@ impl Mirror {
         self.connected = None;
         self.listening = None;
         self.size = None;
+        self.sound = None;
         self.shared.next_turn();
     }
 
@@ -1066,6 +1173,12 @@ impl Mirror {
         self.saved.ask
     }
 
+    /// Whether the device is heard: while its screen is `shown` to the audience, and it is there.
+    pub(crate) fn sync_sound(&mut self, shown: bool) {
+        let play = shown && self.connected.is_some();
+        self.shared.sound.sync(&mut self.live, play);
+    }
+
     /// Ends the screen shown now.
     pub(crate) fn end_screen(&mut self) {
         self.say(&serde_json::json!({ "stop": true }));
@@ -1106,6 +1219,7 @@ impl Mirror {
             "connected": self.connected(),
             "asking": asking,
             "picture": self.size.as_ref().map(|(width, height, codec)| serde_json::json!({ "width": width, "height": height, "codec": codec })),
+            "sound": self.sound,
             "pictures": self.shared.pictures.load(Ordering::Acquire),
             "problem": self.problem,
         });
@@ -1275,7 +1389,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     ui.label(
         RichText::new(t(
             "mirror.everything",
-            "Whatever is on the device\u{2019}s screen is shown, messages that arrive too. There is no sound yet, and films from streaming apps may show black.",
+            "Whatever is on the device\u{2019}s screen is shown, messages that arrive too. Its sound is heard while its screen is on the audience\u{2019}s screens. Films from streaming apps may show black.",
         ))
         .color(TEXT_DIM),
     );
@@ -1545,6 +1659,21 @@ impl crate::App {
                 crate::applog::event("mirror", &format!("pictures of {width} x {height} ({codec})"));
                 self.mirror.size = Some((width, height, codec));
             }
+            Event::Sound { codec } => {
+                crate::applog::event("mirror", &format!("its sound comes ({codec})"));
+                self.mirror.sound = Some(codec);
+            }
+            Event::NoSound { id, why } => {
+                crate::applog::problem("mirror", &format!("its sound can't be played ({why})"));
+                self.mirror.sound = None;
+                if let Some((_, name)) = self.mirror.connected.as_ref().filter(|(connected, _)| *connected == id) {
+                    notices.trouble(tf(
+                        "mirror.no_sound",
+                        "The sound of {name} can\u{2019}t be played here. Its picture still shows.",
+                        &[("name", name)],
+                    ));
+                }
+            }
             Event::Stopped { id, name, why } => {
                 self.mirror.asking.retain(|(asking, _)| *asking != id);
                 notices.settle(Waiting::Mirror(id));
@@ -1555,6 +1684,7 @@ impl crate::App {
                 if self.mirror.connected.as_ref().is_some_and(|(connected, _)| *connected == id) {
                     self.mirror.connected = None;
                     self.mirror.size = None;
+                    self.mirror.sound = None;
                     self.mirror.shared.next_turn();
                     notices.info(tf("mirror.stopped", "{name} stopped showing its screen.", &[("name", &name)]));
                 }
@@ -1835,6 +1965,14 @@ mod tests {
         assert_eq!(
             parse_event(r#"{"event":"problem","text":"FFmpeg stopped."}"#),
             Event::Problem("FFmpeg stopped.".to_owned())
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"sound","id":3,"codec":"AAC-ELD"}"#),
+            Event::Sound { codec: "AAC-ELD".to_owned() }
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"no_sound","id":3,"why":"format"}"#),
+            Event::NoSound { id: 3, why: "format".to_owned() }
         );
         // Not known, not JSON, not an object, lacking what it needs, numbers out of range.
         for line in [
@@ -2208,12 +2346,14 @@ mod tests {
             room: None,
             tile: false,
             helper: None,
+            live: crate::audio::live::Live::default(),
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
             connected: None,
             listening: None,
             size: None,
+            sound: None,
             problem: None,
             told: None,
             drawn: (0, None),

@@ -60,6 +60,7 @@
   "quickhelp.inspector.list": "Маркери чи нумерація перед кожним рядком.",
   "quickhelp.inspector.margin": "Відступ між краєм поля і його текстом з цього боку.",
   "quickhelp.inspector.ndi_quality": "Якість, у якій приймається джерело NDI.",
+  "quickhelp.inspector.mirror_sound": "Чи чути звук пристрою, поки цей блок на екранах для залу.",
   "quickhelp.inspector.ndi_sound": "Чи потрібен звук джерела.",
   "quickhelp.inspector.ndi_source": "Джерело NDI, яке показує ця рамка.",
   "quickhelp.inspector.opacity": "Наскільки рамка непрозора. При 100% крізь неї нічого не видно.",

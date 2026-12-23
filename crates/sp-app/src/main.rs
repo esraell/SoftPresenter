@@ -83,6 +83,7 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+mod mirror_sound;
 mod object_cli;
 mod one_step_cli;
 // The sound desk. The app holds it in `gear`; the window and the triggers table don't use it
@@ -6712,6 +6713,12 @@ impl App {
         let silent = self.quiet() || self.room_following();
         let live = ndi_in::audible_media(&self.show, on_screen, source, silent);
         self.ndi.sync_sound(live);
+        // The device showing its screen by AirPlay is heard while it is in a box on the slide the
+        // audience sees. (A box on a stage screen alone is not heard. A quiet run's speakers are
+        // silent anyway, `sp_video::sound`.)
+        let on_slide = self.show.live_slide().is_some_and(|(_, slide)| mirror_sound::heard_in(&slide.objects))
+            || self.live_layout_objects().is_some_and(|behind| mirror_sound::heard_in(&behind.objects));
+        self.mirror.sync_sound(on_slide && self.show.output_enabled() && !self.room_following());
     }
 
     fn mute_ndi_media(&mut self, id: Uuid, muted: bool) {

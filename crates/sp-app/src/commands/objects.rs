@@ -300,7 +300,9 @@ pub fn summary(object: &Object) -> String {
             quality.name(),
             if *sound { "on" } else { "off" }
         ),
-        ObjectKind::Mirror { scaling } => format!("AirPlay, fits {}", scaling.name()),
+        ObjectKind::Mirror { scaling, sound } => {
+            format!("AirPlay, fits {}, sound {}", scaling.name(), if *sound { "on" } else { "off" })
+        }
         ObjectKind::Screen { .. } => "screen picture".to_owned(),
     }];
     if let Some(corner) = object.kind.corner().filter(|corner| *corner > 0.0) {
@@ -368,7 +370,7 @@ Settings for object set and object add (key=value):
   media     fit=fit|fill|stretch
   web       url=ADDRESS (at the computer only)
   ndi       source=NAME   scaling=fit|fill|stretch   quality=full|light   sound=on|off
-  airplay   scaling=fit|fill|stretch
+  airplay   scaling=fit|fill|stretch   sound=on|off
   builds    (on slides and props only; sp object build sets them too)
             build_in=none|dissolve|fly|zoom   build_in_side=left|right|top|bottom
             build_in_seconds=0-10   build_in_delay=0-30   build_in_start=slide|click
@@ -985,7 +987,7 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                 *source = value.trim().to_owned();
                 said.push(format!("source {}", value.trim()));
             }
-            ("scaling", ObjectKind::Ndi { scaling, .. } | ObjectKind::Mirror { scaling }) => {
+            ("scaling", ObjectKind::Ndi { scaling, .. } | ObjectKind::Mirror { scaling, .. }) => {
                 *scaling = fit_named(&key, value)?;
                 said.push(format!("fits {}", scaling.name()));
             }
@@ -997,7 +999,7 @@ pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result
                 };
                 said.push(format!("{} quality", quality.name()));
             }
-            ("sound", ObjectKind::Ndi { sound, .. }) => {
+            ("sound", ObjectKind::Ndi { sound, .. } | ObjectKind::Mirror { sound, .. }) => {
                 *sound = on_off(&key, value)?;
                 said.push(format!("sound {}", if *sound { "on" } else { "off" }));
             }

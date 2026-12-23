@@ -365,6 +365,23 @@ struct Unit {
     bytes: Vec<u8>,
     size: (u32, u32),
     colours: Colours,
+    stamped: Option<Instant>,
+}
+
+/// When the pictures now in the decoder were stamped, by their numbers.
+#[derive(Default)]
+struct Stamps(std::collections::VecDeque<(i64, Option<Instant>)>);
+
+impl Stamps {
+    /// The stamp of the picture that came out as `number`; those before it never will.
+    fn of(&mut self, number: i64) -> Option<Instant> {
+        while let Some((at, stamped)) = self.0.pop_front_if(|(at, _)| *at <= number) {
+            if at == number {
+                return stamped;
+            }
+        }
+        None
+    }
 }
 
 /// A live source that comes as coded H.264 pictures, decoded on a thread of its own by the
@@ -415,9 +432,16 @@ impl LiveDecoder {
 
     /// Hands in one access unit (Annex B), waiting while the decoder is that far behind. A
     /// unit of another size than the last must start with its parameter sets and a key
-    /// picture. An error once the decoder has failed: it is over then.
-    pub fn feed(&self, bytes: Vec<u8>, size: (u32, u32), colours: Colours) -> Result<(), String> {
-        let sent = self.units.send(Unit { bytes, size, colours });
+    /// picture. `stamped` is when its sender stamped it, on this computer's clock. An error once
+    /// the decoder has failed: it is over then.
+    pub fn feed(
+        &self,
+        bytes: Vec<u8>,
+        size: (u32, u32),
+        colours: Colours,
+        stamped: Option<Instant>,
+    ) -> Result<(), String> {
+        let sent = self.units.send(Unit { bytes, size, colours, stamped });
         match self.failed.get() {
             Some(why) => Err(why.clone()),
             None if sent.is_err() => Err("the decoder's thread ended".to_owned()),
@@ -440,6 +464,7 @@ fn decode_live(
     let late = |what: &str| std::io::Error::new(std::io::ErrorKind::TimedOut, what.to_owned());
     let mut decoder: Option<Open> = None;
     let mut fed = 0_i64;
+    let mut stamps = Stamps::default();
     // When something last went in or came out, and whether the last picture was looked at.
     let mut last = Instant::now();
     let mut looked = true;
@@ -466,13 +491,21 @@ fn decode_live(
                 }
                 let Some((chip, _, colours)) = decoder.as_mut() else { continue };
                 *colours = unit.colours;
+                stamps.0.push_back((fed, unit.stamped));
                 let since = Instant::now();
                 while !chip.feed(&unit.bytes, fed)? {
                     if since.elapsed() > DECODER_WITHIN {
                         return Err(late("it took no more pictures"));
                     }
                     chip.wait(Duration::from_millis(4))?;
-                    gives |= take_pictures(chip.as_mut(), *colours, frames, &mut look, (&mut last, &mut looked))?;
+                    gives |= take_pictures(
+                        chip.as_mut(),
+                        *colours,
+                        frames,
+                        &mut stamps,
+                        &mut look,
+                        (&mut last, &mut looked),
+                    )?;
                 }
                 if gives || still {
                     last = Instant::now();
@@ -482,7 +515,7 @@ fn decode_live(
             }
         }
         let Some((chip, _, colours)) = decoder.as_mut() else { continue };
-        gives |= take_pictures(chip.as_mut(), *colours, frames, &mut look, (&mut last, &mut looked))?;
+        gives |= take_pictures(chip.as_mut(), *colours, frames, &mut stamps, &mut look, (&mut last, &mut looked))?;
         if !gives && last.elapsed() > DECODER_WITHIN {
             return Err(late("no picture came"));
         }
@@ -501,6 +534,7 @@ fn take_pictures(
     chip: &mut dyn crate::ChipDecoder,
     colours: Colours,
     frames: &LiveFrames,
+    stamps: &mut Stamps,
     look: &mut impl FnMut(&Planes<'_>) -> bool,
     (last, looked): (&mut Instant, &mut bool),
 ) -> std::io::Result<bool> {
@@ -520,7 +554,8 @@ fn take_pictures(
             let chroma = Chroma::Interleaved(chroma);
             look(&Planes { width, height, luma, chroma, colours, room: Some(picture.room.number()) })
         });
-        frames.put_decoded(picture, colours, None);
+        let stamped = stamps.of(picture.micros);
+        frames.put_decoded(picture, colours, stamped);
     }
     Ok(any)
 }
@@ -591,6 +626,17 @@ mod tests {
         }
     }
 
+    /// A picture keeps its own stamp, also after one the decoder gave nothing for.
+    #[test]
+    fn a_decoded_pictures_stamp_is_its_own() {
+        let now = Instant::now();
+        let at = |number: u64| Some(now + Duration::from_millis(number));
+        let mut stamps = Stamps::default();
+        stamps.0.extend((0..5).map(|number| (number, at(number as u64))));
+        assert_eq!((stamps.of(0), stamps.of(3), stamps.of(3)), (at(0), at(3), None));
+        assert_eq!((stamps.of(4), stamps.0.len()), (at(4), 0));
+    }
+
     /// The pictures of a decoder of the computer's own are shown from where they were decoded,
     /// each goes back to it, and none is written into.
     #[test]
@@ -641,13 +687,13 @@ mod tests {
             Ok(Box::new(Fake { out: Default::default(), back: Arc::clone(&backs), takes: true }))
         });
         for shade in 1..=5 {
-            decoder.feed(vec![shade], (32, 2), COLOURS).unwrap();
+            decoder.feed(vec![shade], (32, 2), COLOURS, None).unwrap();
         }
         until("the last picture was looked at", || seen.lock().unwrap().last() == Some(&5));
         assert_eq!(frames.counts().0, 5);
         assert_eq!(seen.lock().unwrap().as_slice(), [1, 5]);
         assert_eq!(opened.load(Ordering::Relaxed), 1);
-        decoder.feed(vec![6], (64, 2), COLOURS).unwrap();
+        decoder.feed(vec![6], (64, 2), COLOURS, None).unwrap();
         until("another size came", || frames.counts().0 == 6);
         assert_eq!(opened.load(Ordering::Relaxed), 2);
     }
@@ -662,7 +708,7 @@ mod tests {
         );
         until("it was given up", || {
             std::thread::sleep(Duration::from_millis(50));
-            decoder.feed(vec![1], (32, 2), COLOURS).is_err()
+            decoder.feed(vec![1], (32, 2), COLOURS, None).is_err()
         });
     }
 

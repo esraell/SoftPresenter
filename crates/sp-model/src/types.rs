@@ -137,6 +137,10 @@ pub enum ObjectKind {
         /// How the picture sits in the box.
         #[serde(default)]
         scaling: ImageFit,
+        /// Whether the device's sound is heard while the box is on the audience's screens. A box
+        /// from before there was any sound says nothing of it, and stays silent.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sound: bool,
     },
     /// On a stage layout: what one of the audience screens shows, live, scaled into the
     /// object's place. Drawn only on a stage screen (anywhere else it shows nothing, or a
@@ -201,6 +205,8 @@ enum ObjectKindIn {
     Mirror {
         #[serde(default)]
         scaling: ImageFit,
+        #[serde(default)]
+        sound: bool,
     },
     Screen {
         #[serde(default)]
@@ -241,7 +247,7 @@ impl From<ObjectKindIn> for ObjectKind {
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
                 ObjectKind::Ndi { source, scaling, quality, sound }
             }
-            ObjectKindIn::Mirror { scaling } => ObjectKind::Mirror { scaling },
+            ObjectKindIn::Mirror { scaling, sound } => ObjectKind::Mirror { scaling, sound },
             ObjectKindIn::Screen { screen, corner, label } => ObjectKind::Screen { screen, corner, label },
         }
     }
@@ -862,7 +868,7 @@ impl Object {
             name: "AirPlay".to_owned(),
             frame: Some(crate::WHOLE_SLIDE),
             fill: None,
-            kind: ObjectKind::Mirror { scaling: ImageFit::Fit },
+            kind: ObjectKind::Mirror { scaling: ImageFit::Fit, sound: true },
             ..Object::shape(Shape::Rectangle)
         }
     }

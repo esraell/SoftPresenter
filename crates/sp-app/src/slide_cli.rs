@@ -999,13 +999,14 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             data["quality"] = serde_json::to_value(quality).unwrap_or_default();
             data["sound"] = serde_json::json!(sound);
         }
-        ObjectKind::Mirror { scaling } => {
+        ObjectKind::Mirror { scaling, sound } => {
             text.push_str(&format!(
                 ": whoever shows their screen\n    at x={:.0} y={:.0} w={:.0} h={:.0} ({whose_place})",
                 place.x, place.y, place.w, place.h
             ));
             data["kind"] = serde_json::json!("mirror");
             data["scaling"] = serde_json::to_value(scaling).unwrap_or_default();
+            data["sound"] = serde_json::json!(sound);
         }
         _ => {
             text.push_str(&format!(

@@ -50,15 +50,29 @@ pub enum Kind {
     /// the rate and its height the channels. With no bytes: the sound that waits is to be
     /// forgotten.
     Sound = 16,
+    /// The next bytes of the picture sent in parts ([`IN_PARTS`]).
+    Part = 32,
 }
+
+/// With this bit in its kind, a picture's header has no bytes behind it: the length is the whole
+/// picture's, and its bytes come in messages of kind [`Kind::Part`]. Between two of them only
+/// sound may come, so none waits behind a picture that SoftPresenter is slow to take.
+pub const IN_PARTS: u32 = 1 << 31;
+/// The most bytes in one part; a picture no longer than this is sent whole. With its header, what
+/// a pipe holds.
+pub const PART: usize = 64 * 1024 - HEADER_LEN;
 
 /// The 32 bytes in front of a message: the magic, then the kind, the width, the height, the
 /// session and the length of what follows, each as four little-endian bytes, and the time the
 /// sender gave it in eight: nanoseconds on the sender's own clock, 0 when it gave none.
-pub fn header(kind: Kind, session: u32, (width, height): (u32, u32), len: u32, stamp: u64) -> [u8; HEADER_LEN] {
+pub fn header(kind: Kind, session: u32, size: (u32, u32), len: u32, stamp: u64) -> [u8; HEADER_LEN] {
+    header_of(kind as u32, session, size, len, stamp)
+}
+
+fn header_of(kind: u32, session: u32, (width, height): (u32, u32), len: u32, stamp: u64) -> [u8; HEADER_LEN] {
     let mut header = [0_u8; HEADER_LEN];
     header[..4].copy_from_slice(MAGIC);
-    for (at, number) in [(4, kind as u32), (8, width), (12, height), (16, session), (20, len)] {
+    for (at, number) in [(4, kind), (8, width), (12, height), (16, session), (20, len)] {
         header[at..at + 4].copy_from_slice(&number.to_le_bytes());
     }
     header[24..].copy_from_slice(&stamp.to_le_bytes());
@@ -158,8 +172,22 @@ struct Slot {
     queued: VecDeque<(u32, Vec<u8>, Instant)>,
     /// The bytes of the queued together, at most [`MOST_QUEUED`].
     queued_bytes: usize,
+    /// The session of the picture being written in parts, until that session is over.
+    in_parts: Option<u32>,
     /// Writing has failed: nothing waits for it any longer.
     closed: bool,
+}
+
+impl Slot {
+    /// The first sound that waits, past anything else.
+    fn sound(&mut self) -> Option<(Vec<u8>, Instant)> {
+        let at = self.queued.iter().position(|(_, message, _)| {
+            message.get(4..8).is_some_and(|kind| kind == (Kind::Sound as u32).to_le_bytes())
+        })?;
+        let (_, message, since) = self.queued.remove(at)?;
+        self.queued_bytes -= message.len();
+        Some((message, since))
+    }
 }
 
 /// What waits to be written out: the newest decoded picture, and the messages that must all
@@ -229,6 +257,7 @@ impl Pictures {
             slot.queued.retain(|(of, ..)| *of != session);
             slot.queued_bytes = slot.queued.iter().map(|(_, message, _)| message.len()).sum();
             slot.newest.take_if(|picture| picture.session == session);
+            slot.in_parts.take_if(|of| *of == session);
         }
     }
 
@@ -236,7 +265,7 @@ impl Pictures {
     /// (SoftPresenter has gone).
     pub fn write_to(&self, mut out: impl Write) {
         enum Next {
-            Message(Vec<u8>, Instant),
+            Message(u32, Vec<u8>, Instant),
             Picture(Picture),
         }
         loop {
@@ -244,9 +273,9 @@ impl Pictures {
                 let Ok(mut slot) = self.slot.lock() else { return };
                 loop {
                     // The queued first: they are small, and sound among them cannot wait.
-                    if let Some((_, message, since)) = slot.queued.pop_front() {
+                    if let Some((session, message, since)) = slot.queued.pop_front() {
                         slot.queued_bytes -= message.len();
-                        break Next::Message(message, since);
+                        break Next::Message(session, message, since);
                     }
                     if let Some(picture) = slot.newest.take() {
                         break Next::Picture(picture);
@@ -256,28 +285,67 @@ impl Pictures {
                 }
             };
             let written = match &next {
-                Next::Message(message, _) => out.write_all(message),
+                Next::Message(session, message, _) => match message.split_first_chunk::<HEADER_LEN>() {
+                    // (Only a picture still coded is ever so long.)
+                    Some((head, bytes)) if bytes.len() > PART => self.write_parts(&mut out, *session, *head, bytes),
+                    _ => out.write_all(message).and_then(|()| out.flush()),
+                },
                 Next::Picture(picture) => {
-                    let len = picture.bytes.len() as u32;
-                    let size = (picture.width, picture.height);
-                    out.write_all(&header(picture.kind, picture.session, size, len, picture.stamp))
-                        .and_then(|()| out.write_all(&picture.bytes))
+                    let Picture { kind, session, width, height, stamp, bytes } = picture;
+                    let head = header(*kind, *session, (*width, *height), bytes.len() as u32, *stamp);
+                    if bytes.len() > PART {
+                        self.write_parts(&mut out, *session, head, bytes)
+                    } else {
+                        out.write_all(&head).and_then(|()| out.write_all(bytes)).and_then(|()| out.flush())
+                    }
                 }
             };
-            let failed = written.and_then(|()| out.flush()).is_err();
             let Ok(mut slot) = self.slot.lock() else { return };
-            if failed {
+            if written.is_err() {
                 slot.closed = true;
                 slot.queued.clear();
                 return;
             }
             match next {
                 Next::Picture(picture) => slot.spare = Some(picture.bytes),
-                Next::Message(_, since) => {
-                    self.waited.fetch_max(since.elapsed().as_micros() as u64, Ordering::Relaxed);
-                }
+                Next::Message(_, _, since) => self.taken(since),
             }
         }
+    }
+
+    fn taken(&self, since: Instant) {
+        self.waited.fetch_max(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// Writes a long picture in parts ([`IN_PARTS`]), and between them the sound that waits.
+    /// Stops in the middle of one whose session is over.
+    fn write_parts(
+        &self,
+        out: &mut impl Write,
+        session: u32,
+        mut head: [u8; HEADER_LEN],
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let gone = || std::io::Error::other("the lock is gone");
+        head[7] |= (IN_PARTS >> 24) as u8;
+        self.slot.lock().map_err(|_| gone())?.in_parts = Some(session);
+        out.write_all(&head)?;
+        for part in bytes.chunks(PART) {
+            loop {
+                let mut slot = self.slot.lock().map_err(|_| gone())?;
+                if slot.in_parts.is_none() {
+                    return out.flush();
+                }
+                let Some((sound, since)) = slot.sound() else { break };
+                drop(slot);
+                out.write_all(&sound)?;
+                self.taken(since);
+            }
+            out.write_all(&header(Kind::Part, session, (0, 0), part.len() as u32, 0))?;
+            out.write_all(part)?;
+        }
+        self.slot.lock().map_err(|_| gone())?.in_parts = None;
+        out.flush()
     }
 }
 

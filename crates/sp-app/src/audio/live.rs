@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::deck::{Controls, Deck, Order};
 use super::resample::{Frame, Resampler, fold};
-use super::stream::{LIVE_KEEP, Shared};
+use super::stream::{AHEAD_KEEP, LIVE_KEEP, Shared};
 
 #[derive(Default)]
 pub struct Live {
@@ -78,6 +78,17 @@ impl Live {
     /// A writer for a new live track, the one before it fading out. The sound output is opened
     /// the first time on a thread of its own: `Ok(None)` while it opens (ask again).
     pub fn start(&mut self) -> Result<Option<Writer>, String> {
+        self.start_kept(false)
+    }
+
+    /// The same for sound that is put in step with its pictures on every computer, whatever it
+    /// takes (AirPlay's): timed by its stamps also where the card's delay isn't known, held until
+    /// its time when it comes early, and moved at once when it is far off.
+    pub fn start_in_step(&mut self) -> Result<Option<Writer>, String> {
+        self.start_kept(true)
+    }
+
+    fn start_kept(&mut self, in_step: bool) -> Result<Option<Writer>, String> {
         self.stop();
         if self.deck.is_none() {
             let opening = self.output.get_or_insert_with(Opening::start);
@@ -95,7 +106,14 @@ impl Live {
             }
         }
         let Some(deck) = self.deck.as_ref() else { return Ok(None) };
-        let stream = Arc::new(Shared::live(deck.rate));
+        let keep = if in_step { AHEAD_KEEP } else { LIVE_KEEP };
+        let stream = Arc::new(Shared::live(deck.rate, keep));
+        // A card's delay that isn't known counts as none, as it does for a video's sound: a
+        // picture handed to the screens then takes about as long to be seen.
+        let align = match (deck.heard_after, in_step) {
+            (heard, true) => Some(Align::moving(heard.unwrap_or_default())),
+            (heard, false) => heard.map(Align::new),
+        };
         deck.orders
             .try_send(Order::Play { stream: stream.clone(), fade: Duration::ZERO })
             .map_err(|e| e.to_string())?;
@@ -109,8 +127,13 @@ impl Live {
             last: None,
             packet: 0,
             traced: None,
-            align: deck.heard_after.map(Align::new),
+            keep,
+            align,
             trimmed: Vec::new(),
+            skip: 0,
+            skipped: Vec::new(),
+            end: [0.0; 2],
+            joined: Vec::new(),
         }))
     }
 
@@ -169,13 +192,45 @@ pub struct Writer {
     /// Where the card's own delay is known: the sound timed by its sender's stamps.
     align: Option<Align>,
     trimmed: Vec<Frame>,
+    /// The most kept waiting.
+    keep: Duration,
+    /// Frames still to be left out ([`Move::Skip`]), and the first of those left out, which the
+    /// ones after them are faded in over.
+    skip: usize,
+    skipped: Vec<Frame>,
+    /// The last frame put in the ring.
+    end: Frame,
+    joined: Vec<Frame>,
 }
+
+/// How long the edge of a piece left out, or of a silence put in, is faded: two milliseconds at
+/// 48 kHz, enough for no click.
+const EDGE: usize = 96;
 
 impl Writer {
     pub fn frame(&mut self, frame: &sp_ndi::Audio<'_>) {
         let now = Instant::now();
         let stamped = frame.timestamp().and_then(|stamp| sp_video::stamp_instant(stamp, now, SystemTime::now()));
-        self.push(frame.rate, frame.channels(), now, stamped);
+        self.push(frame.rate, frame.channels(), now, stamped, sp_video::shown_after(true));
+    }
+
+    /// Sound whose stamps are on this computer's clock already, one slice for each channel;
+    /// `picture` is how long after their stamps the pictures beside it are shown, `None` with
+    /// none.
+    pub fn stamped(&mut self, rate: u32, channels: [&[f32]; 2], stamped: Option<Instant>, picture: Option<Duration>) {
+        self.push(rate, channels.into_iter(), Instant::now(), stamped, picture);
+    }
+
+    /// What waits to be played is not: its sender paused, or went elsewhere in its music.
+    pub fn forget(&mut self) {
+        let ring = &self.stream.ring;
+        ring.set_cap(1);
+        ring.put_latest(&[[0.0; 2]]);
+        ring.set_cap((self.keep.as_secs_f64() * f64::from(self.stream.rate)).round() as usize);
+        (self.skip, self.end, self.resampler) = (0, [0.0; 2], None);
+        if let Some(align) = &mut self.align {
+            (align.off, align.trim) = (None, Trim::default());
+        }
     }
 
     fn push<'a>(
@@ -184,6 +239,7 @@ impl Writer {
         channels: impl Iterator<Item = &'a [f32]>,
         now: Instant,
         stamped: Option<Instant>,
+        picture: Option<Duration>,
     ) {
         // Bound work even if the sender supplies malformed rates or very long packets.
         if !(8_000..=384_000).contains(&rate) {
@@ -235,22 +291,72 @@ impl Writer {
         // Timed by its stamps, where the card's delay is known: lined up with the picture
         // through a small change of pace (see `Align`).
         let waiting = self.stream.ring.len();
+        let dry = self.stream.dry_runs.load(Ordering::Relaxed);
         let frames = match self.align.as_mut() {
             Some(align) => {
-                let picture = sp_video::shown_after(true);
-                let step = align.step(self.stream.rate, waiting, frames.len(), now, stamped, picture);
+                // (While a piece is left out the ring drains to where it should be: not measured.)
+                let step = if self.skip > 0 {
+                    1.0
+                } else {
+                    align.step(self.stream.rate, waiting, dry, frames.len(), now, stamped, picture)
+                };
                 self.trimmed.clear();
                 align.trim.push(frames, step, &mut self.trimmed);
-                &self.trimmed
+                let silence = match align.far_off(self.stream.rate, waiting, self.skip > 0) {
+                    Move::Stay => 0,
+                    Move::Skip(frames) => {
+                        self.skip = frames;
+                        self.skipped.clear();
+                        0
+                    }
+                    Move::Wait(frames) => frames,
+                };
+                self.joined.clear();
+                if silence > 0 {
+                    // The last frame faded to nothing, the silence, and the sound faded in.
+                    self.joined.extend((0..silence).map(|at| {
+                        let level = 1.0 - (at + 1).min(EDGE) as f32 / EDGE as f32;
+                        self.end.map(|sample| sample * level)
+                    }));
+                    self.joined.extend(self.trimmed.iter().enumerate().map(|(at, frame)| {
+                        let level = at.min(EDGE) as f32 / EDGE as f32;
+                        frame.map(|sample| sample * level)
+                    }));
+                    &self.joined
+                } else if self.skip > 0 {
+                    let left_out = self.skip.min(self.trimmed.len());
+                    self.skip -= left_out;
+                    let bridge = EDGE.saturating_sub(self.skipped.len()).min(left_out);
+                    self.skipped.extend_from_slice(&self.trimmed[..bridge]);
+                    self.joined.extend_from_slice(&self.trimmed[left_out..]);
+                    // Too little left of this block to fade over: the next has enough.
+                    if self.skip == 0 && self.joined.len() < EDGE {
+                        self.joined.clear();
+                        self.skip = 1;
+                    }
+                    if self.skip == 0 {
+                        for (at, (frame, before)) in self.joined.iter_mut().zip(&self.skipped).enumerate() {
+                            let level = at as f32 / EDGE as f32;
+                            *frame = [0, 1].map(|side| before[side] * (1.0 - level) + frame[side] * level);
+                        }
+                        align.off = None;
+                    }
+                    &self.joined
+                } else {
+                    &self.trimmed
+                }
             }
             None => frames,
         };
+        if let Some(end) = frames.last() {
+            self.end = *end;
+        }
         // The ring keeps `LIVE_KEEP` waiting, or two packets above the start level for a sender
         // whose packets are long: one is never cut short to make room for the next. Only what is
         // more than that goes, the oldest first, so the sound stays that close to the picture.
         if frames.len() > self.packet {
             self.packet = frames.len();
-            let keep = (LIVE_KEEP.as_secs_f64() * f64::from(self.stream.rate)).round() as usize;
+            let keep = (self.keep.as_secs_f64() * f64::from(self.stream.rate)).round() as usize;
             self.stream.ring.set_cap(keep.max(self.stream.start_level + 2 * self.packet));
         }
         let block = frames.len();
@@ -288,9 +394,22 @@ impl Writer {
 /// ring is never let fall below [`FLOOR`], which a late packet or the card taking a block at
 /// once needs: where the picture is shown sooner than that allows, the sound stays that much
 /// behind it.
+///
+/// Sound that must be in step on every computer ([`Live::start_in_step`]) is moved at once when it
+/// is more than [`FAR`] off its picture: at the pace alone that would take most of a minute. It is
+/// always the sound that moves, never the picture: a picture held back would show whoever holds
+/// the phone a lag.
 struct Align {
     /// The card's delay.
     heard_after: Duration,
+    /// Moved at once when far off; and the most sound kept waiting, in seconds.
+    moves: bool,
+    ceiling: f64,
+    /// The least kept waiting; and, of sound that is moved, the least that waited in the last
+    /// second or two and in this one, since when this one is, and how often it had run dry.
+    floor: f64,
+    low: (f64, f64, Option<Instant>),
+    dry: u64,
     /// How far the sound is from its picture, smoothed, in seconds (behind it when more than 0).
     off: Option<f64>,
     /// The last figures, for the trace: when the sound is heard after its stamp, when the
@@ -308,10 +427,92 @@ const MOST_TRIM: f64 = 0.003;
 /// The least sound kept waiting in the ring, in seconds, and the most.
 const FLOOR: f64 = 0.020;
 const CEILING: f64 = 0.150;
+/// The most kept waiting of sound held until its time.
+const HELD_CEILING: f64 = 2.8;
+/// The least kept waiting of sound that is moved, at its lowest in a second: its small packets and
+/// the card's blocks come and go at paces of their own, so the ring's level swings by a block. Each
+/// time it runs dry all the same (a busy computer, a poor network), that much more is kept, to a
+/// most: a few milliseconds later are not noticed, a gap is.
+const LOWEST: f64 = 0.010;
+const LOWEST_MORE: f64 = 0.010;
+const LOWEST_MOST: f64 = 0.080;
+/// How far off its picture sound is moved at once, in seconds; and the farthest it is held for
+/// (a stamp further ahead is no sound's of now).
+const FAR: f64 = 0.060;
+const HELD_MOST: f64 = 2.5;
+/// What is left waiting above the floor when some is left out, in seconds: the packets do not come
+/// evenly.
+const LIVE_MARGIN: f64 = 0.010;
+/// The least that is worth leaving out, in seconds.
+const LEAST_SKIP: f64 = 0.020;
+
+/// What is done at once with sound far off its picture, in frames.
+#[derive(Debug, PartialEq)]
+enum Move {
+    Stay,
+    /// Late: this much is left out.
+    Skip(usize),
+    /// Early: this much silence goes before it.
+    Wait(usize),
+}
 
 impl Align {
     fn new(heard_after: Duration) -> Align {
-        Align { heard_after, off: None, said: (0.0, 0.0, 0.0, 1.0), trim: Trim::default() }
+        let said = (0.0, 0.0, 0.0, 1.0);
+        Align {
+            heard_after,
+            moves: false,
+            ceiling: CEILING,
+            floor: FLOOR,
+            low: (f64::MAX, f64::MAX, None),
+            dry: 0,
+            off: None,
+            said,
+            trim: Trim::default(),
+        }
+    }
+
+    fn moving(heard_after: Duration) -> Align {
+        Align { moves: true, ceiling: HELD_CEILING, floor: LOWEST, ..Align::new(heard_after) }
+    }
+
+    /// The level the floor is held against, with `waits` seconds waiting now and `dry` the times
+    /// the ring has run dry.
+    fn level(&mut self, waits: f64, dry: u64, now: Instant) -> f64 {
+        if !self.moves {
+            return waits;
+        }
+        if dry > self.dry {
+            self.dry = dry;
+            self.floor = (self.floor + LOWEST_MORE).min(LOWEST_MOST);
+            // It fills up anew: what waited before that says nothing any more.
+            self.low = (waits, waits, Some(now));
+        }
+        let (before, this, since) = &mut self.low;
+        *this = this.min(waits);
+        if now.duration_since(*since.get_or_insert(now)) >= Duration::from_secs(1) {
+            (*before, *this, *since) = (*this, waits, Some(now));
+        }
+        before.min(*this)
+    }
+
+    /// Whether the sound is so far off its picture that it is moved at once, with `waiting` frames
+    /// in the ring. What waits there can't be taken back, so late sound can be brought forward by
+    /// no more than that, less the floor; `skipping` says that is being done.
+    fn far_off(&mut self, rate: u32, waiting: usize, skipping: bool) -> Move {
+        let (true, false, Some(off)) = (self.moves, skipping, self.off) else { return Move::Stay };
+        let frames = |seconds: f64| (seconds * f64::from(rate)) as usize;
+        if off > FAR {
+            let most = waiting as f64 / f64::from(rate.max(1)) - self.floor - LIVE_MARGIN;
+            let skip = off.min(most);
+            if skip >= LEAST_SKIP {
+                return Move::Skip(frames(skip));
+            }
+        } else if off < -FAR && off > -HELD_MOST {
+            self.off = None;
+            return Move::Wait(frames(-off));
+        }
+        Move::Stay
     }
 
     /// How many frames coming in make one going out (1 plays at the pace it comes), for a
@@ -322,6 +523,7 @@ impl Align {
         &mut self,
         rate: u32,
         waiting: usize,
+        dry: u64,
         block: usize,
         now: Instant,
         stamped: Option<Instant>,
@@ -329,11 +531,12 @@ impl Align {
     ) -> f64 {
         let seconds = |frames: usize| frames as f64 / f64::from(rate.max(1));
         let waits = seconds(waiting);
+        let low = self.level(waits, dry, now);
         // The ring is kept between its floor and ceiling whatever else.
-        let keep = if waits < FLOOR {
-            GAIN * (waits - FLOOR)
-        } else if waits > CEILING {
-            GAIN * (waits - CEILING)
+        let keep = if low < self.floor {
+            GAIN * (low - self.floor)
+        } else if waits > self.ceiling {
+            GAIN * (waits - self.ceiling)
         } else {
             0.0
         };
@@ -350,9 +553,9 @@ impl Align {
         let off = self.off.map_or(off_now, |off| off + weight * (off_now - off));
         self.off = Some(off);
         let mut trim = GAIN * off;
-        if waits < FLOOR {
+        if low < self.floor {
             trim = trim.min(keep);
-        } else if waits > CEILING {
+        } else if waits > self.ceiling {
             trim = trim.max(keep);
         }
         let step = 1.0 + trim.clamp(-MOST_TRIM, MOST_TRIM);
@@ -431,7 +634,7 @@ mod tests {
         let (mut live, mut deck) = rig(48_000);
         assert!(take(&mut deck, 512).iter().all(|frame| *frame == [0.0; 2]));
         let mut writer = live.start().unwrap().expect("open");
-        writer.push(48_000, std::iter::once(&[0.5; 2048][..]), Instant::now(), None);
+        writer.push(48_000, std::iter::once(&[0.5; 2048][..]), Instant::now(), None, None);
         let entering = take(&mut deck, 512);
         assert_eq!(entering[0], [0.0; 2]);
         assert!(entering[240][0] > 0.0 && entering[240][0] < 0.5);
@@ -447,7 +650,7 @@ mod tests {
 
         let mut writer = live.start().unwrap().expect("open");
         // 43 ms: more than a live track begins with.
-        writer.push(48_000, std::iter::once(&[-0.25; 2048][..]), Instant::now(), None);
+        writer.push(48_000, std::iter::once(&[-0.25; 2048][..]), Instant::now(), None, None);
         let resumed = take(&mut deck, 2048);
         assert_eq!(resumed[0], [0.0; 2]);
         assert_eq!(resumed[2047], [-0.25; 2]);
@@ -464,7 +667,7 @@ mod tests {
         let mut played = Vec::new();
         for step in 0..steps {
             for _ in 0..due(step) {
-                writer.push(48_000, std::iter::once(&[0.5; PACKET][..]), Instant::now(), None);
+                writer.push(48_000, std::iter::once(&[0.5; PACKET][..]), Instant::now(), None, None);
             }
             played.extend(take(deck, PACKET));
         }
@@ -506,10 +709,10 @@ mod tests {
         let (mut live, mut deck) = rig(48_000);
         let mut writer = live.start().unwrap().expect("open");
         let packet: Vec<f32> = (0..4800).map(|at| at as f32 / 4800.0).collect();
-        writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None);
+        writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None, None);
         assert_eq!(writer.stream.ring.len(), 4800);
         // The next one waits whole behind it: two such packets above the start level are kept.
-        writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None);
+        writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None, None);
         assert_eq!(writer.stream.ring.len(), 9600);
         let played = take(&mut deck, 9600);
         // After the fade in, sample for sample as sent, twice.
@@ -534,14 +737,14 @@ mod tests {
                 _ => &silent[..],
             })
             .collect();
-        writer.push(48_000, sixteen.iter().copied(), Instant::now(), None);
+        writer.push(48_000, sixteen.iter().copied(), Instant::now(), None, None);
         let played = take(&mut deck, 2048);
         assert_eq!(played[2047], [0.5, -0.25], "the first two, as they are");
         // Eight: 7.1, folded as before (the centre and surrounds at -3 dB into each side).
         let (mut live, mut deck) = rig(48_000);
         let mut writer = live.start().unwrap().expect("open");
         let eight: Vec<&[f32]> = (0..8).map(|at| if at < 2 { &left[..] } else { &silent[..] }).collect();
-        writer.push(48_000, eight.iter().copied(), Instant::now(), None);
+        writer.push(48_000, eight.iter().copied(), Instant::now(), None, None);
         let played = take(&mut deck, 2048);
         let folded = super::fold(&[0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(played[2047], folded);
@@ -579,18 +782,18 @@ mod tests {
         let stamped = now.checked_sub(ms(20));
         let mut align = Align::new(ms(40));
         // 60 ms waiting: heard 120 ms after its stamp, the picture shown 45 ms after its: late.
-        let step = align.step(48_000, 2880, 480, now, stamped, Some(ms(45)));
+        let step = align.step(48_000, 2880, 0, 480, now, stamped, Some(ms(45)));
         assert_eq!(step, 1.0 + MOST_TRIM, "played faster, as fast as it may");
         // Early: slower.
         let mut align = Align::new(ms(40));
-        assert!(align.step(48_000, 2880, 480, now, stamped, Some(ms(150))) < 1.0);
+        assert!(align.step(48_000, 2880, 0, 480, now, stamped, Some(ms(150))) < 1.0);
         // Late, but the ring at 10 ms, under its floor: slower all the same, to fill it.
         let mut align = Align::new(ms(40));
-        assert!(align.step(48_000, 480, 480, now, stamped, Some(ms(45))) < 1.0);
+        assert!(align.step(48_000, 480, 0, 480, now, stamped, Some(ms(45))) < 1.0);
         // No stamp: kept between floor and ceiling only.
         let mut align = Align::new(ms(40));
-        assert_eq!(align.step(48_000, 2880, 480, now, None, Some(ms(45))), 1.0);
-        assert!(align.step(48_000, 9600, 480, now, None, Some(ms(45))) > 1.0);
+        assert_eq!(align.step(48_000, 2880, 0, 480, now, None, Some(ms(45))), 1.0);
+        assert!(align.step(48_000, 9600, 0, 480, now, None, Some(ms(45))) > 1.0);
     }
 
     /// Sound stamped 20 ms before it comes, in 10 ms packets, into a card heard 40 ms after it
@@ -603,13 +806,19 @@ mod tests {
         if let Some(deck) = live.deck.as_mut() {
             deck.heard_after = Some(Duration::from_millis(40));
         }
-        sp_video::set_shown_after(true, Duration::from_millis(100));
+        let picture = Some(Duration::from_millis(100));
         let mut writer = live.start().unwrap().expect("open");
         let began = Instant::now();
         let (mut played, mut taken) = (Vec::new(), 0usize);
         for step in 0..12_000u64 {
             let now = began + Duration::from_millis(step * 10);
-            writer.push(48_000, std::iter::once(&[0.5; PACKET][..]), now, now.checked_sub(Duration::from_millis(20)));
+            writer.push(
+                48_000,
+                std::iter::once(&[0.5; PACKET][..]),
+                now,
+                now.checked_sub(Duration::from_millis(20)),
+                picture,
+            );
             // The card's 480.048 frames in each 10 ms.
             let due = ((step + 1) * 480_048 / 1000) as usize;
             let frames = take(&mut deck, due - taken);
@@ -626,6 +835,133 @@ mod tests {
         assert_eq!(gaps, 0, "{gaps} frames of the last ten seconds were not the sound");
     }
 
+    /// A device's sound, stamped on this computer's clock, in packets of 10 ms: `late(n)` is how
+    /// long after its stamp packet `n` comes, `shown` when its picture is shown after its own.
+    /// Gives what the card played and how far off the sound was at the end, in milliseconds.
+    fn beside(shown: u64, packets: u64, late: impl Fn(u64) -> i64, card: u64) -> (Vec<Frame>, f64) {
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start_in_step().unwrap().expect("open");
+        let began = Instant::now() + Duration::from_secs(10);
+        let tone = |at: u64| (std::f64::consts::TAU * 100.0 * at as f64 / 48_000.0).sin() as f32 * 0.5;
+        let (mut played, mut taken) = (Vec::new(), 0);
+        for n in 0..packets {
+            let now = began + Duration::from_millis(n * 10);
+            let samples: Vec<f32> = (0..480).map(|at| tone(n * 480 + at)).collect();
+            let stamped = match late(n) {
+                late @ 0.. => now - Duration::from_millis(late as u64),
+                early => now + Duration::from_millis(early.unsigned_abs()),
+            };
+            let picture = Some(Duration::from_millis(shown));
+            writer.push(48_000, [&samples[..], &samples[..]].into_iter(), now, Some(stamped), picture);
+            let due = ((n + 1) * 480 * (1_000_000 + card) / 1_000_000) as usize;
+            played.extend(take(&mut deck, due - taken));
+            taken = due;
+        }
+        assert_eq!(writer.stream.dry_runs.load(Ordering::Relaxed), 0);
+        let off = writer.align.as_ref().and_then(|align| align.off).expect("measured");
+        (played, off * 1000.0)
+    }
+
+    /// A step between two frames that the tone itself never makes: what a click is.
+    fn clicks(played: &[Frame]) -> usize {
+        played.windows(2).filter(|pair| (pair[0][0] - pair[1][0]).abs() > 0.02).count()
+    }
+
+    #[test]
+    fn sound_that_comes_early_is_held_until_its_picture_is_shown() {
+        // Two seconds before its time, as music comes, with its picture shown 80 ms after its own.
+        let (played, off) = beside(80, 600, |_| -2000, 0);
+        let first = played.iter().position(|frame| frame[0].abs() > 0.1).expect("heard") as f64 / 48.0;
+        assert!((2070.0..2130.0).contains(&first), "heard after {first} ms");
+        assert!(off.abs() < 30.0, "{off}");
+        assert_eq!(clicks(&played), 0);
+    }
+
+    #[test]
+    fn sound_far_behind_its_picture_is_brought_forward_at_once_without_a_click() {
+        // The sound waits 35 ms; from the third second its picture comes 200 ms sooner than before.
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start_in_step().unwrap().expect("open");
+        let began = Instant::now();
+        let tone = |at: u64| (std::f64::consts::TAU * 100.0 * at as f64 / 48_000.0).sin() as f32 * 0.5;
+        let mut played = Vec::new();
+        for n in 0..500 {
+            let now = began + Duration::from_millis(n * 10);
+            let samples: Vec<f32> = (0..480).map(|at| tone(n * 480 + at)).collect();
+            let picture = Some(Duration::from_millis(if n < 300 { 300 } else { 100 }));
+            writer.push(48_000, [&samples[..], &samples[..]].into_iter(), now, Some(now), picture);
+            played.extend(take(&mut deck, 480));
+            if n == 290 {
+                assert!(writer.align.as_ref().unwrap().off.unwrap().abs() < 0.05);
+            }
+        }
+        let off = writer.align.as_ref().unwrap().off.unwrap() * 1000.0;
+        assert!(off.abs() < 50.0, "{off} ms off two seconds after");
+        assert_eq!(writer.stream.dry_runs.load(Ordering::Relaxed), 0);
+        assert_eq!(clicks(&played), 0);
+    }
+
+    #[test]
+    fn ten_minutes_of_clocks_apart_leave_a_devices_sound_on_its_picture() {
+        // The card plays 200 parts in a million fast, then slow; the packets come unevenly.
+        for card in [200, 0] {
+            let (played, off) = beside(120, 60_000, |n| 20 + (n % 7) as i64, card);
+            assert!(off.abs() < 5.0, "{off} ms off with the card {card} fast");
+            assert_eq!(clicks(&played), 0);
+        }
+    }
+
+    #[test]
+    fn sound_that_runs_dry_is_kept_a_little_longer_until_it_does_not() {
+        // Its pictures are shown at once, so the least is kept waiting; the card takes blocks of
+        // 512 at its own pace, and every third second the sound comes 30 ms late.
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start_in_step().unwrap().expect("open");
+        let began = Instant::now();
+        let (mut taken, mut held, mut dry) = (0, 0, Vec::new());
+        for n in 0..6000_u64 {
+            let now = began + Duration::from_millis(n * 10);
+            while (taken + 512) * 1000 <= n * 10 * 48_000 {
+                take(&mut deck, 512);
+                taken += 512;
+            }
+            held += 1;
+            if n % 300 < 3 {
+                continue;
+            }
+            for back in (0..std::mem::take(&mut held)).rev() {
+                let stamped = now - Duration::from_millis(back * 10);
+                let sound = [&[0.5; 480][..], &[0.5; 480]];
+                writer.push(48_000, sound.into_iter(), now, Some(stamped), Some(Duration::ZERO));
+            }
+            if n % 1000 == 999 {
+                dry.push(writer.stream.dry_runs.load(Ordering::Relaxed));
+            }
+        }
+        assert!(dry[0] > 0, "the test makes it run dry: {dry:?}");
+        assert_eq!(dry[2], dry[5], "it goes on running dry: {dry:?}");
+        assert!(writer.stream.ring.len() < 48 * 80, "and it stays close: {}", writer.stream.ring.len());
+    }
+
+    #[test]
+    fn what_waits_is_forgotten_when_the_sender_says_so() {
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start_in_step().unwrap().expect("open");
+        let now = Instant::now();
+        for _ in 0..100 {
+            writer.push(48_000, [&[0.5; 480][..], &[0.5; 480]].into_iter(), now, None, None);
+        }
+        let waits = writer.stream.ring.len();
+        assert!((47_900..48_200).contains(&waits), "a second of it is kept: {waits}");
+        writer.forget();
+        assert!(take(&mut deck, 4800).iter().all(|frame| *frame == [0.0; 2]));
+        // And what comes after is heard.
+        for _ in 0..5 {
+            writer.push(48_000, [&[0.5; 480][..], &[0.5; 480]].into_iter(), now, None, None);
+        }
+        assert!(take(&mut deck, 1200).iter().any(|frame| frame[0] > 0.4));
+    }
+
     #[test]
     fn planar_ndi_stereo_and_mono_play_at_the_card_rate() {
         for (sender, card, stereo) in [(44_100, 48_000, true), (48_000, 44_100, false)] {
@@ -638,7 +974,7 @@ mod tests {
             let now = Instant::now();
             for (left, right) in left.chunks(367).zip(right.chunks(367)) {
                 let planes = [left, right];
-                writer.push(sender, planes.into_iter().take(if stereo { 2 } else { 1 }), now, None);
+                writer.push(sender, planes.into_iter().take(if stereo { 2 } else { 1 }), now, None, None);
             }
             let filter_lookahead = (32.0 * f64::from(sender) / f64::from(sender.min(card))).ceil() as usize;
             let expected = ((left.len() - filter_lookahead) * card as usize).div_ceil(sender as usize);
