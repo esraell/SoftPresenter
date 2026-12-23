@@ -9916,7 +9916,6 @@ impl App {
                     // the bin (its file with it, if a page sent it): such a file was never let in.
                     // The page that sent it is told why.
                     if self.added_by_hand.remove(&id) {
-                        self.upload_read(id, never_read.then_some(problem.as_str()));
                         if never_read {
                             if let Some(running) = self.running.as_mut() {
                                 running.home_state.notices.trouble(problem.clone());
@@ -9926,6 +9925,8 @@ impl App {
                                 let _ = self.play_media_playlist(playlist);
                             }
                         }
+                        // (Told once the tile and the file have gone, so both are gone when it looks.)
+                        self.upload_read(id, never_read.then_some(problem.as_str()));
                         continue;
                     }
                     // One the bin had when the app last closed is never taken out: its file may be
