@@ -544,16 +544,16 @@ impl crate::App {
     /// Quits as Quit does and starts this copy again once it has gone, with a newer version the
     /// operator said yes to put in on the way.
     fn restart_app(&mut self, el: &dyn crate::host::Host) {
+        let Some(app) = crate::move_app::running_app() else { return };
+        // Changes that can't be saved stop it, as they stop a quit, before anything is set going.
+        if !self.may_quit() {
+            return;
+        }
         if !crate::updates::restart_with_agreed() {
-            let Some(app) = crate::move_app::running_app() else { return };
             self.moved_to = Some(crate::move_app::Moved { app, eject: None, trash: None });
         }
         crate::applog::event("camera", "restarting, as the operator asked, so the camera can be used");
-        self.quit_asked(el);
-        if self.quitting.is_none() {
-            // Stopped: changes can't be saved, which it says.
-            self.moved_to = None;
-        }
+        self.quit(el);
     }
 
     /// `notices answer N camera:…`: a key of the notice about the camera, pressed at the computer.

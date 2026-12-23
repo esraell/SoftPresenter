@@ -18092,6 +18092,13 @@ impl App {
     /// notices say why; asked again within [`QUIT_ANYWAY`], the app goes. A quit the system makes
     /// (a log-out, the Dock's Quit) can't be stopped here.
     fn quit_asked(&mut self, el: &dyn Host) {
+        if self.may_quit() {
+            self.quit(el);
+        }
+    }
+
+    /// Whether a quit asked for goes on: not, said once, when changes can be saved nowhere.
+    pub(crate) fn may_quit(&mut self) -> bool {
         if self.quitting.is_none()
             && self.quit_stopped.is_none_or(|at| at.elapsed() >= QUIT_ANYWAY)
             && self.has_changes_not_saved()
@@ -18108,9 +18115,9 @@ impl App {
                 notices::open_list(&running.egui_ctx);
                 running.home_window.request_redraw();
             }
-            return;
+            return false;
         }
-        self.quit(el);
+        true
     }
 
     /// Whether anything the operator made isn't in its file yet: a song or theme changed, held or

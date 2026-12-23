@@ -288,7 +288,8 @@ impl<S: System> System for Guarded<S> {
     fn access(&self, try_one: bool) -> Access {
         match &self.pretend {
             Some(pretend) => pretend.access(try_one),
-            None if !self.guarded || !self.allowed.is_empty() => self.real.access(try_one),
+            // (A guarded copy opens only the cameras named, never one to see whether it may.)
+            None if !self.guarded || !self.allowed.is_empty() => self.real.access(try_one && !self.guarded),
             None => Access::Unknown,
         }
     }

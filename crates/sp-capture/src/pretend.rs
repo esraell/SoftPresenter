@@ -61,17 +61,22 @@ fn says(folder: Option<&PathBuf>, name: &str, what: &str) -> bool {
     folder.is_some_and(|folder| folder.join(format!("{name}.{what}")).exists())
 }
 
+/// The person's made-up answer, in the file `access`.
+fn answer(folder: Option<&PathBuf>) -> Access {
+    let said = folder.and_then(|folder| std::fs::read_to_string(folder.join("access")).ok());
+    match said.as_deref().map(str::trim) {
+        Some("not-asked") => Access::NotAsked,
+        Some("asking") => Access::Asking,
+        Some("refused") => Access::Refused,
+        Some("restricted") => Access::Restricted,
+        Some("allowed") => Access::Allowed,
+        _ => Access::Unknown,
+    }
+}
+
 impl System for Pretend {
     fn access(&self, _: bool) -> Access {
-        let said = self.folder.as_ref().and_then(|folder| std::fs::read_to_string(folder.join("access")).ok());
-        match said.as_deref().map(str::trim) {
-            Some("not-asked") => Access::NotAsked,
-            Some("asking") => Access::Asking,
-            Some("refused") => Access::Refused,
-            Some("restricted") => Access::Restricted,
-            Some("allowed") => Access::Allowed,
-            _ => Access::Unknown,
-        }
+        answer(self.folder.as_ref())
     }
 
     fn ask(&self) {
@@ -143,6 +148,10 @@ impl Source for Pattern {
         }
         if says(self.folder.as_ref(), &self.name, "in-use") {
             return Read::Failed(Problem::InUse);
+        }
+        // Taken back while it is open, as Windows does.
+        if let Some(problem) = answer(self.folder.as_ref()).problem() {
+            return Read::Failed(problem);
         }
         if says(self.folder.as_ref(), &self.name, "no-signal") {
             return Read::Nothing;

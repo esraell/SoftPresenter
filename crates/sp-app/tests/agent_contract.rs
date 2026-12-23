@@ -6160,7 +6160,7 @@ fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
             let entries = all["notices"].as_array().or(all.as_array()).cloned().unwrap_or_default();
             let about: Vec<Value> = entries
                 .into_iter()
-                .filter(|entry| entry["text"].as_str().is_some_and(|text| text.contains("camera")))
+                .filter(|entry| entry["text"].as_str().is_some_and(|text| text.to_lowercase().contains("camera")))
                 .collect();
             if about.len() == wanted {
                 return about;
@@ -6185,6 +6185,8 @@ fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
         assert_eq!((&shown["ok"], &shown["data"]["camera"]), (&json!(false), &json!("access_denied")), "{shown}");
         assert!(shown["text"].as_str().is_some_and(|text| text.contains("At the computer")), "{shown}");
     }
+    // Past the time a picture is waited for, which has a notice of its own where nothing else says why.
+    std::thread::sleep(Duration::from_millis(2500));
     let one = notices(1).remove(0);
     assert_eq!(one["actions"][0]["id"], "camera:settings", "{one}");
     let number = one["id"].to_string();
@@ -6207,6 +6209,11 @@ fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
     notices(0);
     let shown = unhurried(&copy, &token, &["media", "show", "Desk Camera"]);
     assert_eq!((&shown["ok"], &shown["data"]["camera"]), (&json!(true), &json!("showing")), "{shown}{}", run.context());
+    // Taken back while it shows: that one notice again, and none that it stopped sending.
+    answer("refused");
+    access("denied");
+    std::thread::sleep(Duration::from_millis(2500));
+    notices(1);
     copy.quit();
 }
 
