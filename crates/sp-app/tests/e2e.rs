@@ -10095,7 +10095,7 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
                 _ => copy.ok(&["bible", "Psalm 117:1", "--show"]),
             };
             if since != "on screen" {
-                copy.ok(&["clear"]);
+                copy.ok(&["clear", "all"]);
             }
             if since == "a picture" {
                 copy.ok(&["media", "show", "Blue"]);
@@ -10122,7 +10122,7 @@ fn a_song_deleted_beside_what_is_on_screen_leaves_what_comes_next() {
                 all.push(said(&copy));
             }
             after.push((all, copy.live()));
-            copy.ok(&["clear"]);
+            copy.ok(&["clear", "all"]);
             copy.ok(&["playlist", "delete", "Sunday"]);
             if !delete {
                 copy.ok(&["song", "delete", "Beta", "--yes"]);
@@ -10207,7 +10207,7 @@ fn a_song_made_copied_or_imported_leaves_the_playlist_open() {
         }
         copy.ok(&["next"]);
         copy.assert_live("Alpha", if on_screen { 2 } else { 1 });
-        copy.ok(&["clear"]);
+        copy.ok(&["clear", "all"]);
     }
     // All Presentations listed: what is made is opened, as it always was.
     copy.ok(&["library", "open", "all"]);
@@ -16431,6 +16431,40 @@ fn a_song_changed_added_or_deleted_outside_shows_by_itself() {
     wait_until(&run, "the renamed song", COMES_IN, || has_song(&copy, "Gamma again"));
     assert!(!has_song(&copy, "Gamma") && listed().contains("Gamma again"), "{}", listed());
     assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// A song's file renamed only in upper and lower case is the same song, in its playlist, with its id,
+/// also after a start; and so when it is renamed back.
+#[test]
+fn a_song_file_respelled_is_the_same_song_in_its_playlist() {
+    let Some(run) = Run::new("a_song_file_respelled_is_the_same_song_in_its_playlist") else { return };
+    let mut file = put_song(&run, "Amazing grace", "How sweet the sound");
+    let id = |file: &Path| sp_model::from_json(&std::fs::read_to_string(file).expect("its file")).expect("a song").id;
+    let was = id(&file);
+    let mut copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Amazing grace", "to", "Sunday"]);
+    for (name, other) in [("Amazing Grace.sppres", "Beta"), ("Amazing grace.sppres", "Gamma")] {
+        let new = file.with_file_name(name);
+        std::fs::rename(&file, &new).expect("renamed outside");
+        file = new;
+        another_comes_in(&run, &copy, other);
+        let songs = titles(&copy);
+        assert_eq!(songs.iter().filter(|title| *title == "Amazing grace").count(), 1, "{name}: {songs:?}");
+        assert_eq!(asked_about_files(&copy), 0, "{name}: {}", copy.ok(&["notices"]).text);
+        assert_eq!(id(&file), was, "{name}: given another id");
+        // Its file is followed under its new name.
+        copy.ok(&["slide", "text", "Amazing grace", "1", &format!("Saved in {name}")]);
+        wait_until(&run, "a save", COMES_IN, || {
+            std::fs::read_to_string(&file).is_ok_and(|text| text.contains(&format!("Saved in {name}")))
+        });
+        copy.quit().assert_clean(&run);
+        copy = run.start(&[LOOK_OFTEN]);
+        copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+        copy.assert_live("Amazing grace", 1);
+        copy.ok(&["clear", "all"]);
+    }
     copy.quit().assert_clean(&run);
 }
 

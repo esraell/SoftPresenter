@@ -11,6 +11,8 @@
 //!   looked at again when it changes.
 //! - A file is gone only when its folder could be listed in full: a folder that isn't there (a
 //!   disk or a synced folder away) says nothing of its files.
+//! - A song file whose name changed only in upper and lower case is gone under its old name, though
+//!   most disks of Macs and Windows still answer to that name: the folder's list has the new one.
 //! - A look that takes long (a slow network disk) makes the next one wait longer ([`next_in`]).
 //!   Nothing ever waits for this thread, at quit neither.
 //!
@@ -104,6 +106,9 @@ struct Settling {
     now: Option<Stamp>,
     since: Instant,
     tries: u8,
+    /// The folder's list has it under this name in other letters (see the top), so the file isn't
+    /// asked for by this one.
+    respelled: bool,
 }
 
 impl Look {
@@ -133,6 +138,7 @@ impl Look {
         // Known files not listed: gone from a folder listed in full, or kept somewhere else.
         let unlisted: Vec<PathBuf> = self.known.keys().filter(|path| !found.contains(*path)).cloned().collect();
         let looked = found.len() + unlisted.len();
+        let mut listed: Option<HashSet<String>> = None;
         for path in unlisted {
             let folder = path.parent().unwrap_or(Path::new(""));
             if away.iter().any(|away| away == folder) {
@@ -144,7 +150,13 @@ impl Look {
                 self.settling.remove(&path);
                 continue;
             }
-            self.set_beside(path, there, now);
+            let respelled = there.is_some()
+                && crate::load::is_song_file(&path)
+                && self.folders.iter().any(|listed| listed == folder)
+                && listed
+                    .get_or_insert_with(|| found.iter().map(|path| in_one_case(path)).collect())
+                    .contains(&in_one_case(&path));
+            self.set_beside(path, there.filter(|_| !respelled), respelled, now);
         }
         looked
     }
@@ -173,7 +185,7 @@ impl Look {
                 }
             };
             if there.is_some() {
-                self.set_beside(path.clone(), there, now);
+                self.set_beside(path.clone(), there, false, now);
                 found.insert(path);
             }
         }
@@ -181,7 +193,7 @@ impl Look {
     }
 
     /// Sets a file as it is beside how the app last saw it.
-    fn set_beside(&mut self, path: PathBuf, there: Option<Stamp>, now: Instant) {
+    fn set_beside(&mut self, path: PathBuf, there: Option<Stamp>, respelled: bool, now: Instant) {
         if self.known.get(&path).copied() == there {
             self.settling.remove(&path);
             if self.told.remove(&path).is_some() {
@@ -193,9 +205,9 @@ impl Look {
             return;
         }
         match self.settling.get(&path) {
-            Some(settling) if settling.now == there => {}
+            Some(settling) if settling.now == there && settling.respelled == respelled => {}
             _ => {
-                self.settling.insert(path, Settling { now: there, since: now, tries: 0 });
+                self.settling.insert(path, Settling { now: there, since: now, tries: 0, respelled });
             }
         }
     }
@@ -218,11 +230,11 @@ impl Look {
             })
             .collect();
         for path in due {
-            let Some(Settling { now: was, tries, .. }) = self.settling.remove(&path) else { continue };
+            let Some(Settling { now: was, tries, respelled, .. }) = self.settling.remove(&path) else { continue };
             // Asked of the file itself: a folder's listing may be behind (Windows).
-            let there = stamp(&path);
+            let there = if respelled { None } else { stamp(&path) };
             if there != was {
-                self.set_beside(path, there, now);
+                self.set_beside(path, there, false, now);
                 continue;
             }
             let what = match there {
@@ -232,7 +244,7 @@ impl Look {
                     Read::NotGiven(why) if tries >= TRIES => What::Unreadable(why),
                     Read::Is(_) | Read::NotGiven(_) => {
                         let tries = tries.saturating_add(1);
-                        self.settling.insert(path, Settling { now: there, since: now, tries });
+                        self.settling.insert(path, Settling { now: there, since: now, tries, respelled });
                         continue;
                     }
                 },
@@ -249,6 +261,11 @@ enum Read {
     Is(What),
     /// The system didn't give it.
     NotGiven(String),
+}
+
+/// A path as every spelling of it in upper and lower case has it.
+fn in_one_case(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 fn is_theme_file(path: &Path) -> bool {
@@ -434,6 +451,27 @@ mod tests {
         std::fs::rename(&aside, &beta).unwrap();
         assert_eq!(kinds(&turn(&mut look, &mut at)), [("beta".to_owned(), "back")]);
         assert!(turn(&mut look, &mut at).is_empty());
+    }
+
+    /// A name changed only in upper and lower case, on a disk that takes the two for one (Macs'
+    /// and Windows' usual ones) and on one that doesn't: the old name is gone, the new one is there.
+    #[test]
+    fn a_file_respelled_is_gone_under_its_old_name() {
+        let dir = Folder::new("respelled");
+        let old = dir.write("Amazing grace", "one");
+        let (mut look, mut at) = (dir.look(), Instant::now());
+        let new = dir.song("Amazing Grace");
+        std::fs::rename(&old, &new).unwrap();
+        println!("the disk answers to the old name: {}", old.exists());
+        let changes = turn(&mut look, &mut at);
+        assert_eq!(kinds(&changes), [("Amazing Grace".to_owned(), "song"), ("Amazing grace".to_owned(), "gone")]);
+        assert!(turn(&mut look, &mut at).is_empty(), "each once");
+        // Taken by the app, nothing more; and spelled as it was, the same the other way round.
+        look.seen((old.clone(), None));
+        look.seen((new.clone(), stamp(&new)));
+        assert!(turn(&mut look, &mut at).is_empty());
+        std::fs::rename(&new, &old).unwrap();
+        assert_eq!(turn(&mut look, &mut at).len(), 2);
     }
 
     #[test]
