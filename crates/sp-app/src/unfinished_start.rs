@@ -12,6 +12,7 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -103,13 +104,15 @@ fn words(unfinished: u32, software: bool, folder: &Path) -> String {
 }
 
 /// Says that the last start, or the last few, never finished: in the log, and, unless `quiet`, in
-/// a message window, waited for until it is closed or [`WAIT`] is over.
-pub fn say(unfinished: u32, software: bool, quiet: bool) {
+/// a message window, waited for until it is closed or [`WAIT`] is over. Whether the message is
+/// still open: nothing else of the start's may come up over its keys then.
+#[must_use]
+pub fn say(unfinished: u32, software: bool, quiet: bool) -> bool {
     crate::applog::event("start", &log_words(unfinished, software));
     if quiet {
-        return;
+        return false;
     }
-    let Some(folder) = crate::applog::folder() else { return };
+    let Some(folder) = crate::applog::folder() else { return false };
     learn_language();
     let (tell, told) = std::sync::mpsc::channel::<()>();
     let title = t("dialogs.unfinished_start.title", "SoftPresenter didn't finish starting").to_owned();
@@ -136,9 +139,17 @@ pub fn say(unfinished: u32, software: bool, quiet: bool) {
         }
         let _ = tell.send(());
     });
-    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = told.recv_timeout(WAIT) {
+    let open_still = left_open(&told, WAIT);
+    if open_still {
         crate::applog::event("start", "nobody answered the message about it; the start goes on");
     }
+    open_still
+}
+
+/// Waits for the message's thread to tell of an answer, for `wait` at most: whether the message is
+/// open still. One that never came up, its thread gone without a word, isn't.
+fn left_open(told: &Receiver<()>, wait: Duration) -> bool {
+    told.recv_timeout(wait) == Err(RecvTimeoutError::Timeout)
 }
 
 /// What a message window's answer comes to, looked for until it is there.
@@ -237,6 +248,17 @@ mod tests {
         );
         assert_eq!(count_words(1), "the last start ended before the window was up");
         assert_eq!(count_words(3), "the last 3 starts ended before the window was up");
+    }
+
+    #[test]
+    fn a_message_is_left_open_only_when_no_answer_came_in_time() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let soon = Duration::from_millis(20);
+        assert!(left_open(&told, soon), "nobody answered");
+        tell.send(()).unwrap();
+        assert!(!left_open(&told, soon), "answered");
+        drop(tell);
+        assert!(!left_open(&told, soon), "it couldn't be shown");
     }
 
     /// An answer that isn't there at the first look is waited for, with nothing to wake the look.

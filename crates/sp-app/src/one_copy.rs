@@ -42,9 +42,6 @@ const PAUSE: Duration = Duration::from_millis(200);
 /// conference room's PC took two minutes (22 December 2026). The start's own time is what counts: its log is no sign of life, as it gets a line every
 /// few seconds saying the window's thread is busy (`stall`) just when that thread hangs.
 const LONGEST_START: Duration = Duration::from_secs(10 * 60);
-/// A start that takes longer than this shows a small window saying it is starting.
-#[cfg(windows)]
-const SIGN_AFTER: Duration = Duration::from_secs(3);
 /// The file locked on a Mac and Linux.
 #[cfg(unix)]
 const LOCK_FILE: &str = "one-copy.lock";
@@ -150,27 +147,22 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
 /// saved, else the computer's (Windows' own display languages, asked at once; elsewhere none,
 /// which is English, as nothing here is shown elsewhere).
 pub(crate) fn learn_language() {
-    // Only looked at: the copy running has the folder, and a file it can't read is its to keep.
-    crate::i18n::set_choice(crate::i18n::Choice::from_code(&crate::service::peek_prefs().language));
-    // Testing aid: SOFTPRESENTER_LANGUAGE stands in for the computer's language, as for the app
-    // (`system_language`).
-    match std::env::var("SOFTPRESENTER_LANGUAGE") {
-        Ok(tags) => crate::i18n::set_computer(&tags.split(',').map(str::trim).collect::<Vec<_>>()),
-        Err(_) => crate::i18n::set_computer(&sp_winapi::ui_languages()),
-    }
+    let (choice, computer) = asked_language();
+    crate::i18n::set_choice(choice);
+    crate::i18n::set_computer(&computer);
 }
 
-/// On Windows, where the app's window is shown only once it has a picture, a small window saying
-/// that the app is starting, for a start that takes longer than [`SIGN_AFTER`]: nobody clicks again,
-/// or ends it, for want of a sign of life. It has a thread of its own, as the window's thread is
-/// busy starting. None in a quiet run.
-#[cfg(windows)]
-pub fn starting_sign(quiet: bool) -> Option<sp_winapi::Sign> {
-    if quiet {
-        return None;
-    }
-    learn_language();
-    sp_winapi::Sign::new(crate::i18n::t("dialogs.starting", "SoftPresenter is starting…"), SIGN_AFTER)
+/// The Language setting saved, and the computer's languages, its own first.
+pub(crate) fn asked_language() -> (crate::i18n::Choice, Vec<String>) {
+    // Only looked at: the copy running has the folder, and a file it can't read is its to keep.
+    let choice = crate::i18n::Choice::from_code(&crate::service::peek_prefs().language);
+    // Testing aid: SOFTPRESENTER_LANGUAGE stands in for the computer's language, as for the app
+    // (`system_language`).
+    let computer = match std::env::var("SOFTPRESENTER_LANGUAGE") {
+        Ok(tags) => tags.split(',').map(|tag| tag.trim().to_owned()).collect(),
+        Err(_) => sp_winapi::ui_languages(),
+    };
+    (choice, computer)
 }
 
 /// Shows the words in a message of the system's own (the app's file windows' way), and waits for

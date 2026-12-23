@@ -237,6 +237,16 @@ pub fn current() -> Language {
     }
 }
 
+/// The language a choice comes to with the computer's preferred languages (its own first), as
+/// [`current`] says it once both are set.
+#[cfg(any(windows, test))]
+pub fn language_of(choice: Choice, computer: &[String]) -> Language {
+    match choice {
+        Choice::Is(language) => language,
+        Choice::Computer => computer.first().and_then(|tag| Language::from_tag(tag)).unwrap_or(Language::English),
+    }
+}
+
 /// [`current`] for what follows the app's language beyond its own words (the Bible view's
 /// reading language). In a test it is the language the test runs in (`with_language`), else
 /// English: never the global setting, which one test changes while others run.
@@ -247,8 +257,8 @@ pub fn current_settled() -> Language {
     current()
 }
 
-/// Runs `body` with the app in `language` on this thread only (for tests and for measuring
-/// every language's wording).
+/// Runs `body` with the app in `language` on this thread only (for tests, for measuring every
+/// language's wording, and for the starting window, which is up before the app's language is set).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn with_language<R>(language: Language, body: impl FnOnce() -> R) -> R {
     let before = OVERRIDE.with(|cell| cell.replace(Some(language)));
