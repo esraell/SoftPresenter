@@ -17,6 +17,10 @@
 //! - **The commands** (`deck list|page|set|clear|brightness|on|off`) are
 //!   [`crate::App::deck_command`], from `sp`, a page (as its role allows) and Settings ›
 //!   Integrations › Stream Deck; a key of a deck may only turn its own deck's page.
+//! - **A deck plugged in is used at once on a Room box only** (`--screens-only`). On any other
+//!   computer it is left alone until someone switches it on (`deck on`, Settings), as another
+//!   program may run it. One another program has open is never opened over it: Settings and
+//!   `deck list` name the program, and the deck is taken once it closes.
 //! - **A deck switched off** (`deck off SERIAL`, kept in `deck.json`) is left alone: listed, and
 //!   never opened, painted or read, because another program (Companion) may own it. Switched off
 //!   while open, its painter ends at once and its file is closed; the thread waiting for its
@@ -65,10 +69,17 @@ const FROM: &str = "Stream Deck";
 
 const USAGE: &str = "deck list | deck page next|previous|NUMBER|NAME | deck set PAGE KEY LABEL… | deck clear [PAGE KEY] | deck brightness PERCENT | deck on|off [SERIAL]";
 
+/// The device files another program has open, each with that program's name.
+type Held = Vec<(PathBuf, String)>;
+
+fn held(found: &[sp_streamdeck::Found]) -> Held {
+    found.iter().filter_map(|one| Some((one.path.clone(), sp_streamdeck::held_by(&one.path)?))).collect()
+}
+
 /// What the decks' threads tell the main thread.
 pub(crate) enum Event {
-    /// The decks plugged in are now these.
-    Plugged(Vec<sp_streamdeck::Found>),
+    /// The decks plugged in are now these, and these of them another program has open.
+    Plugged(Vec<sp_streamdeck::Found>, Held),
     /// A key went down or came up; `read` is when its report was read.
     Key { deck: u32, key: usize, down: bool, read: Instant },
     /// A deck stopped answering (unplugged).
@@ -165,6 +176,10 @@ pub(crate) struct StreamDecks {
     decks: Vec<Plugged>,
     /// Device files that couldn't be opened, said once each.
     refused: Vec<PathBuf>,
+    /// Decks to be used that another program has open: looked at again until it lets go.
+    held: Held,
+    /// A deck nobody switched on or off is used: on a Room box, and a test copy's made-up one.
+    taken: bool,
     next_id: u32,
     /// Set to have the thread that looks for decks say what it finds at its next look, changed
     /// or not: a deck that stopped answering may be there still, or again.
@@ -201,7 +216,7 @@ fn load(path: &Path) -> Layout {
 }
 
 /// Whether the main thread is told what was found: when the decks plugged in changed, or when it
-/// asked (`again`: a deck it held stopped answering). A deck pulled out and put back between two
+/// asked (`again`: a deck it held stopped answering, or another program has one). A deck pulled out and put back between two
 /// looks is found the same as before, at the same device file, and only the asking has it opened
 /// again.
 fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again: bool) -> bool {
@@ -215,7 +230,8 @@ fn watch(proxy: LoopWaker, again: Arc<AtomicBool>) {
     loop {
         let found = sp_streamdeck::find();
         if tells(&before, &found, again.swap(false, Ordering::AcqRel)) {
-            if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone()))).is_err() {
+            let held = held(&found);
+            if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone(), held))).is_err() {
                 return;
             }
             before = found;
@@ -384,12 +400,17 @@ impl StreamDecks {
         }
     }
 
+    /// The other program that has a deck SoftPresenter is to use.
+    fn holder(&self, found: &sp_streamdeck::Found) -> Option<&str> {
+        self.held.iter().find(|(path, _)| *path == found.path).map(|(_, program)| program.as_str())
+    }
+
     /// `deck list`: the decks plugged in, and every page's keys.
     fn list(&self, facts: &Facts) -> Reply {
         let (columns, rows) = self.grid();
         let pages = self.pages(facts, columns, rows);
         let left_alone: Vec<&sp_streamdeck::Found> =
-            self.found.iter().filter(|found| self.layout.is_off(&found.serial)).collect();
+            self.found.iter().filter(|found| !self.layout.uses(&found.serial, self.taken)).collect();
         let mut lines: Vec<String> = self
             .decks
             .iter()
@@ -405,6 +426,10 @@ impl StreamDecks {
                 found.serial,
                 found.serial
             )
+        }));
+        lines.extend(self.found.iter().filter_map(|found| {
+            let program = self.holder(found)?;
+            Some(format!("{} ({}): {program} is using it", model_name(found), found.serial))
         }));
         if lines.is_empty() {
             lines.push("No Stream Deck is plugged in.".to_owned());
@@ -455,6 +480,12 @@ impl StreamDecks {
             .collect();
         decks.extend(left_alone.iter().map(|found| {
             serde_json::json!({ "name": found.name, "model": model_name(found), "serial": found.serial, "on": false })
+        }));
+        decks.extend(self.found.iter().filter_map(|found| {
+            let program = self.holder(found)?;
+            Some(serde_json::json!({
+                "name": found.name, "model": model_name(found), "serial": found.serial, "on": true, "used_by": program,
+            }))
         }));
         let data = serde_json::json!({
             "decks": decks,
@@ -599,13 +630,20 @@ impl StreamDecks {
         let plugged = self.found.iter().find(|found| found.serial.eq_ignore_ascii_case(&serial));
         // A deck's own spelling of its serial is the one kept. One not plugged in can be switched
         // back on (its entry taken away), and not off: a mistyped serial would be kept for ever.
+        let known = self.layout.is_off(&serial) || self.layout.on.iter().any(|on| on.eq_ignore_ascii_case(&serial));
         let (serial, name) = match plugged {
             Some(found) => (found.serial.clone(), model_name(found).to_owned()),
-            None if on && self.layout.is_off(&serial) => (serial, "Stream Deck".to_owned()),
+            None if on && known => (serial, "Stream Deck".to_owned()),
             None => return Err(format!("No Stream Deck with the serial number {serial} is plugged in.")),
         };
+        let plugged = plugged.map(|found| found.path.clone());
         self.layout.off.retain(|off| !off.eq_ignore_ascii_case(&serial));
+        self.layout.on.retain(|on| !on.eq_ignore_ascii_case(&serial));
         if on {
+            self.layout.on.push(serial.clone());
+            self.layout.on.sort();
+            // One that couldn't be opened is tried again.
+            self.refused.retain(|path| plugged.as_ref() != Some(path));
             return Ok(Reply::with(
                 format!("{name} ({serial}) is on: SoftPresenter shows its keys and runs them."),
                 serde_json::json!({ "serial": serial, "on": true }),
@@ -615,6 +653,7 @@ impl StreamDecks {
         self.layout.off.sort();
         // Its painter ends as its sender goes, and its file is closed with it.
         self.decks.retain(|deck| !deck.serial.eq_ignore_ascii_case(&serial));
+        self.held.retain(|(path, _)| plugged.as_ref() != Some(path));
         Ok(Reply::with(
             format!("{name} ({serial}) is off: SoftPresenter leaves it alone, for another program to use."),
             serde_json::json!({ "serial": serial, "on": false }),
@@ -634,11 +673,12 @@ impl StreamDecks {
                 DeckRow {
                     model: model_name(found).to_owned(),
                     serial: found.serial.clone(),
-                    on: !self.layout.is_off(&found.serial),
+                    on: self.layout.uses(&found.serial, self.taken),
                     page: open.map(|deck| {
                         (deck.page + 1, self.pages(facts, deck.model.columns, deck.model.rows).len().max(1))
                     }),
                     not_opened: open.is_none() && self.refused.contains(&found.path),
+                    used_by: self.holder(found).map(str::to_owned),
                 }
             })
             .collect();
@@ -700,7 +740,23 @@ impl App {
             self.save_streamdeck();
             // A deck switched on is opened now, not at the next look.
             let found = self.streamdeck.found.clone();
-            self.streamdeck_plugged(&found);
+            let waits = |one: &&sp_streamdeck::Found| !self.streamdeck.decks.iter().any(|deck| deck.path == one.path);
+            let shut: Vec<_> = found.iter().filter(waits).cloned().collect();
+            let held = held(&shut);
+            self.streamdeck_plugged(&found, held);
+        }
+        // Switched on while another program has it: said now, as it stays dark.
+        let mut reply = reply;
+        if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("on"))
+            && let Some(serial) = reply.data["serial"].as_str().map(str::to_owned)
+            && let Some(found) = self.streamdeck.found.iter().find(|found| found.serial == serial)
+            && let Some(program) = self.streamdeck.holder(found)
+        {
+            reply.text = format!(
+                "{} ({serial}) is on, but {program} is using it: SoftPresenter takes it once {program} closes.",
+                model_name(found)
+            );
+            reply.put("used_by", serde_json::json!(program));
         }
         // Shown on the keys now, not at the next refresh.
         self.streamdeck.brought_up_to_date = None;
@@ -749,7 +805,8 @@ impl App {
                 };
                 self.streamdeck.pretend = Some(folder);
                 self.streamdeck.looking = Looking::Yes;
-                self.streamdeck_plugged(&[found]);
+                self.streamdeck.taken = true;
+                self.streamdeck_plugged(&[found], Vec::new());
             }
             return;
         }
@@ -764,6 +821,7 @@ impl App {
             return;
         }
         self.streamdeck.looking = Looking::Yes;
+        self.streamdeck.taken = crate::screens_only::on();
         let again = Arc::clone(&self.streamdeck.look_again);
         let started =
             std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy, again));
@@ -796,7 +854,7 @@ impl App {
     /// Something a deck's thread told the main thread.
     pub(crate) fn streamdeck_event(&mut self, el: &dyn Host, event: Event) {
         match event {
-            Event::Plugged(found) => self.streamdeck_plugged(&found),
+            Event::Plugged(found, held) => self.streamdeck_plugged(&found, held),
             Event::Gone { deck } => {
                 let before = self.streamdeck.decks.len();
                 self.streamdeck.decks.retain(|plugged| plugged.id != deck);
@@ -812,8 +870,9 @@ impl App {
         }
     }
 
-    /// Lets go of the decks taken away and opens those newly plugged in.
-    fn streamdeck_plugged(&mut self, found: &[sp_streamdeck::Found]) {
+    /// Lets go of the decks taken away and opens those newly plugged in that are to be used, but
+    /// for those another program has (`held`): these are looked at again until it lets go.
+    fn streamdeck_plugged(&mut self, found: &[sp_streamdeck::Found], held: Held) {
         let there = |path: &Path| found.iter().any(|one| one.path == path);
         self.streamdeck.decks.retain(|deck| {
             let stays = there(&deck.path);
@@ -824,14 +883,26 @@ impl App {
         });
         self.streamdeck.refused.retain(|path| there(path));
         self.streamdeck.found = found.to_vec();
+        let before = std::mem::take(&mut self.streamdeck.held);
         let Some(proxy) = self.waker.clone() else { return };
         for one in found {
             let known = |path: &PathBuf| *path == one.path;
             if self.streamdeck.decks.iter().any(|deck| known(&deck.path)) || self.streamdeck.refused.iter().any(known) {
                 continue;
             }
-            // Switched off: left alone, for another program. Never opened.
-            if self.streamdeck.layout.is_off(&one.serial) {
+            // Switched off, or never switched on: left alone, for another program. Never opened.
+            if !self.streamdeck.layout.uses(&one.serial, self.streamdeck.taken) {
+                continue;
+            }
+            if let Some(theirs) = held.iter().find(|(path, _)| *path == one.path) {
+                if !before.contains(theirs) {
+                    applog::event(
+                        "streamdeck",
+                        &format!("{} ({}) is in use by {}: not opened", model_name(one), one.serial, theirs.1),
+                    );
+                }
+                self.streamdeck.held.push(theirs.clone());
+                self.streamdeck.look_again.store(true, Ordering::Release);
                 continue;
             }
             let id = self.streamdeck.next_id;
@@ -1073,7 +1144,8 @@ mod tests {
             serial: "A1".to_owned(),
         };
         let (to_painter, asked) = channel();
-        let mut decks = StreamDecks { found: vec![found.clone()], looking: Looking::Yes, ..StreamDecks::default() };
+        let mut decks =
+            StreamDecks { found: vec![found.clone()], looking: Looking::Yes, taken: true, ..StreamDecks::default() };
         decks.decks.push(Plugged::new(7, &found, model, to_painter, Arc::new(AtomicBool::new(false))));
         (decks, asked)
     }
@@ -1317,6 +1389,39 @@ mod tests {
             assert!(decks.command(None, &words("deck on"), &facts).is_err(), "which deck?");
             decks.command(None, &words("deck on A1"), &facts).expect("on, by its serial");
             assert!(decks.layout.off.is_empty());
+        });
+    }
+
+    /// Away from a Room box a deck is left alone until it is switched on, and the choice is kept;
+    /// one another program has open names that program.
+    #[test]
+    fn a_deck_nobody_switched_on_is_used_on_a_room_box_only() {
+        with_language(Language::English, || {
+            let (mut decks, _asked) = with_an_xl();
+            let facts = facts();
+            assert!(decks.view(&facts).decks[0].on, "a Room box");
+            decks.taken = false;
+            decks.decks.clear();
+            assert!(!decks.view(&facts).decks[0].on);
+            let listed = decks.command(None, &words("deck list"), &facts).expect("a list").0;
+            assert!(listed.text.contains("Stream Deck XL (A1): off, left alone"), "{}", listed.text);
+            let (said, save) = decks.command(None, &words("deck on"), &facts).expect("on");
+            assert!(save && said.text.contains("(A1) is on"), "{}", said.text);
+            assert!(decks.view(&facts).decks[0].on);
+            let text = serde_json::to_string(&decks.layout).expect("JSON");
+            let kept: Layout = serde_json::from_str(&text).expect("read");
+            assert!(kept.uses("a1", false) && !kept.uses("B2", false) && kept.uses("B2", true));
+            // Another program has it.
+            decks.held = vec![(decks.found[0].path.clone(), "companion".to_owned())];
+            let view = decks.view(&facts);
+            assert_eq!((view.decks[0].on, view.decks[0].used_by.as_deref()), (true, Some("companion")));
+            let listed = decks.command(None, &words("deck list"), &facts).expect("a list").0;
+            assert!(listed.text.contains("(A1): companion is using it"), "{}", listed.text);
+            assert_eq!(listed.data["decks"][0]["used_by"], "companion");
+            // Off: nothing waits for it.
+            decks.command(None, &words("deck off"), &facts).expect("off");
+            assert!(decks.held.is_empty() && decks.layout.on.is_empty() && !decks.view(&facts).decks[0].on);
+            assert!(!decks.layout.uses("A1", true), "off holds on a Room box too");
         });
     }
 

@@ -39,6 +39,10 @@ pub struct Layout {
     /// own one. Such a deck is never opened, painted or read (`deck off SERIAL`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
+    /// The decks someone switched on (`deck on SERIAL`). Away from a Room box a deck is left
+    /// alone until it is one of these ([`Layout::uses`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -61,6 +65,7 @@ impl Default for Layout {
             role: Role::Buttons,
             pages: Vec::new(),
             off: Vec::new(),
+            on: Vec::new(),
         }
     }
 }
@@ -75,9 +80,16 @@ pub struct Page {
 }
 
 impl Layout {
-    /// Whether the deck with this serial number is left alone.
+    /// Whether the deck with this serial number was switched off.
     pub fn is_off(&self, serial: &str) -> bool {
         self.off.iter().any(|off| off.eq_ignore_ascii_case(serial))
+    }
+
+    /// Whether SoftPresenter uses the deck with this serial number: as it was switched, else as
+    /// decks are here (`taken`: on a Room box, whose desk it is; on any other computer another
+    /// program may run it, so it is left alone until someone switches it on).
+    pub fn uses(&self, serial: &str, taken: bool) -> bool {
+        !self.is_off(serial) && (taken || self.on.iter().any(|on| on.eq_ignore_ascii_case(serial)))
     }
 }
 
@@ -467,6 +479,7 @@ mod tests {
                 ],
             }],
             off: vec!["CL12K1A00042".to_owned()],
+            on: vec!["CL12K1A00077".to_owned()],
         };
         assert!(layout.is_off("cl12k1a00042") && !layout.is_off("A1"));
         let text = serde_json::to_string_pretty(&layout).expect("JSON");

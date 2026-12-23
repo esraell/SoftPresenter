@@ -2297,20 +2297,21 @@ follow rule's rows. The ATEM's page sends nothing to the switcher but its connec
 
 ## A Stream Deck
 
-A Stream Deck plugged into the computer SoftPresenter runs on (Linux, for now) is lit and read
-by SoftPresenter itself. Its keys are built from the show (Previous, Next, Clear, the props and
+A Stream Deck plugged into the computer SoftPresenter runs on (Linux, for now) can be lit and read
+by SoftPresenter itself. On a SoftPresenter Room box it is used at once; on any other computer it is
+left alone until someone switches it on, as another program may run it. Its keys are built from the show (Previous, Next, Clear, the props and
 the macros) until one is set, and then they are the church's own. Settings › Integrations ›
 Stream Deck shows the decks and their keys, and sends these same commands.
 
 | Command | Does |
 |---|---|
-| `deck`, `deck list` | The decks plugged in, those left alone too, and every page's keys with what each does. JSON: `decks` (`model`, `serial`, `on`, and for a deck in use `keys`, `columns`, `rows`, `page`), `off` (the serials left alone), `automatic`, `brightness`, `pages` |
+| `deck`, `deck list` | The decks plugged in, those left alone too, and every page's keys with what each does. JSON: `decks` (`model`, `serial`, `on`, and for a deck in use `keys`, `columns`, `rows`, `page`; `used_by`, when another program has it open), `off` (the serials left alone), `automatic`, `brightness`, `pages` |
 | `deck page next\|previous\|NUMBER\|NAME` | Turns the decks' page |
 | `deck set PAGE KEY LABEL… [--color #RRGGBB] [--on prop NAME\|item N] [--do COMMAND… [--then COMMAND…]] [--when-on COMMAND…]` | A key: its words, its colour, what lights it, and what a press does (and does while it is lit). The first key set makes the pages the church's own; a page one past the last is a new page |
 | `deck set PAGE KEY LABEL… --picture FILE` | A key with a picture |
 | `deck clear PAGE KEY`, `deck clear` | Empties a key; with nothing after it, the pages are built from the show again |
 | `deck brightness PERCENT` | How bright the keys are, 0 to 100 |
-| `deck off [SERIAL]`, `deck on [SERIAL]` | Leaves a deck alone, so another program (Companion, the deck's own) can have it, or uses it again. Kept for the next start. The serial may be left out while one deck is plugged in |
+| `deck off [SERIAL]`, `deck on [SERIAL]` | Leaves a deck alone, so another program (Companion, the deck's own) can have it, or uses it. One another program has open is taken once that program closes, and the reply names it (a program of another user of the computer can't be seen). Kept for the next start. The serial may be left out while one deck is plugged in |
 
 A key's commands run as a paired device's do (the Buttons role, unless the deck's layout says
 otherwise). One refused, or one that fails, is written in the app's log with its

@@ -206,6 +206,8 @@ pub struct DeckRow {
     pub page: Option<(usize, usize)>,
     /// On, but it couldn't be opened (another program has it, or the system refused).
     pub not_opened: bool,
+    /// On, but this other program has it open.
+    pub used_by: Option<String>,
 }
 
 /// A key of a deck's page.
@@ -603,6 +605,7 @@ pub fn staged(word: &str) -> Option<View> {
             on: word != "streamdeck-off",
             page: (word != "streamdeck-off").then_some((1, 2)),
             not_opened: false,
+            used_by: None,
         }],
         automatic: true,
         brightness: 70,

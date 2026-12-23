@@ -820,7 +820,7 @@ fn deck_page(ui: &mut egui::Ui, view: &mut View) {
                 match looking {
                     Looking::Yes => t(
                         "integrations.deck.none",
-                        "No Stream Deck is plugged in. Plug one in, and it is listed here and lit within a moment.",
+                        "No Stream Deck is plugged in. Plug one in, and it is listed here for you to switch on.",
                     ),
                     Looking::NotOnThisSystem => t(
                         "integrations.deck.not_here",
@@ -844,6 +844,11 @@ fn deck_page(ui: &mut egui::Ui, view: &mut View) {
                     "showing page {page} of {pages}",
                     &[("page", &page.to_string()), ("pages", &pages.to_string())],
                 ),
+                (true, None) if deck.used_by.is_some() => tf(
+                    "integrations.deck.used_by",
+                    "{program} is using it. SoftPresenter takes it once {program} closes",
+                    &[("program", deck.used_by.as_deref().unwrap_or_default())],
+                ),
                 (true, None) if deck.not_opened => {
                     t("integrations.deck.not_opened", "couldn\u{2019}t be opened: another program may have it")
                         .to_owned()
@@ -862,7 +867,7 @@ fn deck_page(ui: &mut egui::Ui, view: &mut View) {
                 ui,
                 t(
                     "integrations.deck.switch.note",
-                    "Off, SoftPresenter leaves that deck alone, so Companion or the deck\u{2019}s own program can have it. The choice is kept.",
+                    "SoftPresenter uses a deck once you switch it on. Off, it leaves the deck alone, so Companion or the deck\u{2019}s own program can have it. The choice is kept.",
                 ),
             );
         }

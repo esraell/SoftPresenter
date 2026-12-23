@@ -4263,8 +4263,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   slide can never go on to plain http on this computer (only a test's stand-in opened there
   can). `sp remote` does the same from the command line.
 - **A Stream Deck plugged into the computer (Linux).** A Stream Deck XL plugged into the
-  computer's USB is found within two seconds and shows SoftPresenter's own keys, with no other
-  program and no network between; one taken away is let go, and looked for again. (The second
+  computer's USB is found within two seconds and, once switched on in Settings › Integrations ›
+  Stream Deck, shows SoftPresenter's own keys, with no other program and no network between (on a
+  SoftPresenter Room box it is used without being switched on; one another program has open is
+  left to it, and Settings names that program); one taken away is let go, and looked for again. (The second
   Stream Deck, the MK.2, the Neo and the keys of a Stream Deck + are in the table of models
   from their published numbers; only an XL has been tried.) The
   keys are built from the show: Previous, Next and Clear first on every page, then a key for

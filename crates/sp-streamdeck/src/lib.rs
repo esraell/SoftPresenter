@@ -229,6 +229,33 @@ fn find_under(sys: &Path, dev: &Path) -> Vec<Found> {
     found
 }
 
+/// The other program that has a device file open, by the name the system gives it (`node`,
+/// `companion`): two programs on one deck would each write over the other's keys. Looked for
+/// among the programs of this user (`/proc`), as the system shows nobody another user's open
+/// files: one of those isn't found. Reads every open file's name, so it is asked before a deck
+/// is opened, not all the time.
+pub fn held_by(path: &Path) -> Option<String> {
+    held_under(Path::new("/proc"), path, std::process::id())
+}
+
+fn held_under(proc: &Path, path: &Path, own: u32) -> Option<String> {
+    for entry in std::fs::read_dir(proc).ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        if pid == own {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(entry.path().join("fd")) else { continue };
+        if files.flatten().any(|file| std::fs::read_link(file.path()).is_ok_and(|to| to == path)) {
+            let name = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+            return Some(match name.trim() {
+                "" => format!("process {pid}"),
+                name => name.to_owned(),
+            });
+        }
+    }
+    None
+}
+
 /// A deck opened: its device file, and the model that says how to speak to it.
 #[derive(Debug)]
 pub struct Deck {
@@ -452,5 +479,25 @@ mod tests {
         assert_eq!(paths, [Path::new("/dev/hidraw0"), Path::new("/dev/hidraw3")]);
         assert_eq!(find_under(&folder.join("none"), Path::new("/dev")), []);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_other_program_with_a_deck_open_is_named() {
+        let proc = std::env::temp_dir().join(format!("sp-streamdeck-proc-{}", std::process::id()));
+        let deck = Path::new("/dev/hidraw0");
+        let program = |pid: &str, name: &str, open: &str| {
+            let files = proc.join(pid).join("fd");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(proc.join(pid).join("comm"), format!("{name}\n")).unwrap();
+            std::os::unix::fs::symlink(open, files.join("3")).unwrap();
+        };
+        program("12", "softpresenter", "/dev/hidraw0");
+        program("40", "keyboard", "/dev/hidraw1");
+        std::fs::create_dir_all(proc.join("sys")).unwrap();
+        assert_eq!(held_under(&proc, deck, 12), None, "its own copy open doesn't count");
+        program("77", "companion", "/dev/hidraw0");
+        assert_eq!(held_under(&proc, deck, 12).as_deref(), Some("companion"));
+        let _ = std::fs::remove_dir_all(&proc);
     }
 }
