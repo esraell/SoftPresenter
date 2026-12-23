@@ -16468,6 +16468,34 @@ fn a_song_file_respelled_is_the_same_song_in_its_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// A copy of a song's file (as a sync tool makes one of a conflict) comes in as a song with an id of
+/// its own, the same on each of two computers that find it.
+#[test]
+fn a_copy_of_a_song_file_gets_the_same_id_on_two_computers() {
+    let name = "a_copy_of_a_song_file_gets_the_same_id_on_two_computers";
+    let mut ids = Vec::new();
+    let mut original: Option<Vec<u8>> = None;
+    for _ in 0..2 {
+        let Some(run) = Run::new(name) else { return };
+        let file = put_song(&run, "River", "The river flows");
+        let bytes = original.get_or_insert_with(|| std::fs::read(&file).expect("its file"));
+        std::fs::write(&file, &bytes).expect("the same song on both");
+        let copy = run.start(&[LOOK_OFTEN]);
+        let conflicted = file.with_file_name("River (conflicted copy).sppres");
+        std::fs::write(&conflicted, &bytes).expect("a copy");
+        let id = |file: &Path| {
+            let text = std::fs::read_to_string(file).ok()?;
+            sp_model::from_json(&text).ok().map(|song| song.id)
+        };
+        let was = id(&file).expect("the song's id");
+        wait_until(&run, "the copy's own id", COMES_IN, || id(&conflicted).is_some_and(|id| id != was));
+        assert_eq!(id(&file), Some(was));
+        ids.push(id(&conflicted));
+        copy.quit().assert_clean(&run);
+    }
+    assert_eq!(ids[0], ids[1]);
+}
+
 /// The Songs folder away (a disk, a synced folder): everything stays, and nothing is asked, then or
 /// when it is back. So too when a sync takes the files one by one.
 #[test]
