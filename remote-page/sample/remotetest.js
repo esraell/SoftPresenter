@@ -521,6 +521,9 @@
     const fresh = parts => { emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, ...parts } }); render(); };
     fresh(cleared(3).parts); await until(() => !REMOTE.waiting.size); answer();
     ok('a page opened in mid-service with the screen clear goes on from the item last on screen, not from the first song', state.openItem === kid(3));
+    const lined = (last, next) => { const { live, ...rest } = cleared(last).parts; return { live: { ...live, next_item: next }, ...rest }; };
+    fresh(lined(7, 2)); await until(() => !REMOTE.waiting.size); answer();
+    ok('with another item lined up at the computer, from that one, as Next does there', state.openItem === kid(2) && !REMOTE.lined && await press() === `next --aim ${uid(2)}`); answer(); await stepped();
     fresh(cleared(null).parts); await until(() => !REMOTE.waiting.size); answer(); ok('and before anything has been shown, from the first song', state.openItem === kid(2)); upAt(2);
 
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);

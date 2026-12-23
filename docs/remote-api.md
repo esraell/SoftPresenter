@@ -734,7 +734,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "main_theme_built_in": true, "main_theme_label": "Incluido",
      "version": {"name": "Offering", "kept": false, "waiting": false},
      "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
-     "live_item": 3, "last_item": 3, "advance_at": 1795370004000,
+     "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
      "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
@@ -749,7 +749,9 @@ same for the slide last on screen: it stays once the screen is cleared, so a pag
 meanwhile knows where the show is. With no slide on screen and an opened picture, video or media
 playlist up, it is that item, which Next at the computer goes on from (also in a song whose words
 were cleared over it, even once it has come off by itself): aim there, not at the song. It is null when the slide was from no item of
-the playlist in front, and before anything has been shown. `build` is the click build step; `advance_at` when the slide goes on by itself (null
+the playlist in front, and before anything has been shown. `next_item` is the item of the playlist
+in front that Next at the computer acts on: the one open there, on screen or only lined up, or one a
+command put up since; null when there is none (a library listed there, or a header open). `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
@@ -1024,7 +1026,9 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   window, `sp`, or Next going on into the next song with Continuous on. So take it from every
   change, and from the snapshot on connecting, never the playlist's first song while something is
   on screen.
-- On connecting with nothing on screen, the playlist's first song opens. With something from
+- On connecting with nothing on screen, `next_item` opens, so Next does what it does at the
+  computer; without one `last_item`, and before anything has been shown the playlist's first song.
+  With something from
   outside the playlist on screen, nothing opens: Next is sent with no `--aim`, also once the screen
   is cleared.
 - With the screen clear, take `last_item` when it has changed since the last state you had and

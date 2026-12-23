@@ -5778,6 +5778,38 @@ fn a_page_is_told_the_opened_picture_next_goes_on_from() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page opened with the screen clear is told the item Next at the computer acts on (`next_item`):
+/// one only lined up there, not the item last on screen. Aimed at it, its Next does the same. With a
+/// library listed at the computer, or a header open, there is none.
+#[test]
+fn a_page_opened_with_the_screen_clear_is_told_the_item_lined_up_at_the_computer() {
+    let name = "a_page_opened_with_the_screen_clear_is_told_the_item_lined_up_at_the_computer";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    copy.ok(&["continuous", "on"]);
+    let lined_up = || {
+        copy.ok(&["playlist", "go", "8", "2"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", "1"]);
+    };
+    lined_up();
+    copy.ok(&["next"]);
+    copy.assert_live("Morning Field", 1);
+    lined_up();
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let live = &phone.parts["live"];
+    assert_eq!((&live["last_item"], &live["next_item"]), (&8.into(), &1.into()), "{live}");
+    assert_eq!(live["next"]["title"], "Morning Field", "{live}");
+    phone.send(&["next", "--aim", &phone.uid(1)]);
+    copy.assert_live("Morning Field", 1);
+    // A placeholder can't start.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "7"]);
+    phone.until("no item to start", |parts| parts["live"]["live"].is_null() && parts["live"]["next_item"].is_null());
+    copy.quit().assert_clean(&run);
+}
+
 /// A page is told whether a video set to go on at its end does (`goes_on`): not with its own item
 /// open, nor once Next went on from it, when it is only taken off.
 #[test]

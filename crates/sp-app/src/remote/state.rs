@@ -430,6 +430,7 @@ impl crate::App {
         });
         let next = self.page_next(live_item).json();
         let last_item = self.item_last_up().map(|at| at + 1);
+        let next_item = self.item_next_starts_from().map(|at| at + 1);
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),
@@ -437,6 +438,7 @@ impl crate::App {
             "thumb": thumb,
             "live_item": live_item,
             "last_item": last_item,
+            "next_item": next_item,
             "next": next,
             "advance_at": advance_at,
             "layers": {
@@ -733,6 +735,13 @@ impl crate::App {
         };
         let opened = if self.show.live().is_none() { opened() } else { None };
         opened.or(last)
+    }
+
+    /// The item of the playlist in front Next at the computer acts on, for a page that opens with
+    /// nothing on screen: never a header or a placeholder, which can't start.
+    fn item_next_starts_from(&self) -> Option<usize> {
+        let (stops, _) = self.playlist_stops();
+        self.item_next_acts_on(&stops).filter(|item| stops.get(*item).is_some_and(|stop| stop.startable()))
     }
 
     /// The item a page's Next or Previous is for: the one it was aimed at, or, when the page
