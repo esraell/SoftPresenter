@@ -494,6 +494,17 @@ fn frame_slide(show: &Show) -> Option<Arc<Slide>> {
     show.live_slide().map(|(_, slide)| Arc::new(slide.clone()))
 }
 
+/// The title of the song on screen and its slide's group, as the screens are told them.
+fn about(show: &Show) -> stage::About {
+    match show.live_presentation() {
+        Some((song, slide)) => {
+            let group = song.slide(slide).map(|(group, _)| group.name.clone());
+            stage::About { title: Some(song.title.clone()), group }
+        }
+        None => stage::About::default(),
+    }
+}
+
 /// How the screens go on to the slide on screen: its own transition, if it has one; then its
 /// song's; otherwise the one chosen for all (`usual`), which is also how a cleared slide layer
 /// goes (nothing is on screen then). VoxLive's captions have none of their own, so a screen
@@ -4078,6 +4089,9 @@ struct Running {
     next_line_from: Option<NextLineFrom>,
     /// What remote pages were last told Next will do (see `App::page_next`).
     page_next: Option<PageNextKept>,
+    /// What the screens' thread was last told to paint ahead, with nothing on screen, was worked
+    /// out from; `None` when it was told of nothing (see `App::sync_ahead`).
+    ahead_from: Option<AheadFrom>,
     frames: u32,
     /// The GPU instance, which outlives its surfaces and makes the surfaces of new screens,
     /// and which of its devices is in use.
@@ -4166,6 +4180,34 @@ struct PageNextKept {
     aim: Option<usize>,
     passage: Option<String>,
     next: running::PageNext,
+}
+
+/// Everything the slide painted ahead for an empty screen is worked out from (`App::sync_ahead`):
+/// what Next would do, and what decides how that slide looks.
+struct AheadFrom {
+    next: NextLineFrom,
+    /// The themes there are, the songs' and the Bible's: another copy is made at every change.
+    themes: Vec<Arc<Theme>>,
+    version: Option<versions::On>,
+    copyright: service::CopyrightShow,
+    licence: String,
+    end_mark: bool,
+    /// What a passage's slides are made with, when one is next.
+    passage: Option<String>,
+}
+
+impl AheadFrom {
+    /// Whether everything is still as it was.
+    fn holds(&self, app: &App, state: &HomeState) -> bool {
+        self.version == state.version_switch.on
+            && self.copyright == state.copyright_show
+            && self.end_mark == state.end_mark
+            && self.licence == state.ccli_licence
+            && self.themes.len() == app.themes_there().count()
+            && self.themes.iter().zip(app.themes_there()).all(|(was, now)| Arc::ptr_eq(was, now))
+            && self.next.holds(&app.show, state)
+            && self.passage.as_ref().is_none_or(|made_with| *made_with == state.bible.passages_made_with())
+    }
 }
 
 /// The plain values of [`NextLineFrom`].
@@ -5454,6 +5496,7 @@ impl App {
             canvas_look: None,
             next_line_from: None,
             page_next: None,
+            ahead_from: None,
             frames: 0,
             context,
             device_id,
@@ -9322,6 +9365,128 @@ impl App {
         (next, made_with)
     }
 
+    /// The themes slides are drawn with: the songs', the Bible's, and every one there is.
+    fn themes_there(&self) -> impl Iterator<Item = &Arc<Theme>> {
+        [&self.theme, &self.theme_for_bible].into_iter().chain(&self.theme_arcs)
+    }
+
+    /// With nothing on screen, tells the screens' thread which slide Next would put there, so it is
+    /// painted before the key is pressed (`OutputMsg::PaintAhead`): when anything it is worked out
+    /// from has changed since (another item opened, the slide or its theme edited), and that
+    /// there is none once a slide is up. Only where slides are painted on the processor: the
+    /// GPU paints a slide as it is shown, and has none painted ahead. Not in a box that follows a
+    /// main desk, whose own show isn't what goes on its screens.
+    fn sync_ahead(&mut self) {
+        if SLIDES_ON_PROCESSOR.get() != Some(&true) {
+            return;
+        }
+        let Some(running) = self.running.as_ref() else { return };
+        let Some(output) = running.output.as_ref() else { return };
+        if self.show.live().is_some() || output.following() {
+            if running.ahead_from.is_some() {
+                output.send(OutputMsg::PaintAhead(None));
+                if let Some(running) = self.running.as_mut() {
+                    running.ahead_from = None;
+                }
+            }
+            return;
+        }
+        if running.ahead_from.as_ref().is_some_and(|from| from.holds(self, &running.home_state)) {
+            return;
+        }
+        let (ahead, passage) = self.work_out_ahead();
+        let themes = self.themes_there().cloned().collect();
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &running.home_state;
+        running.ahead_from = Some(AheadFrom {
+            next: NextLineFrom::of(&self.show, state),
+            themes,
+            version: state.version_switch.on,
+            copyright: state.copyright_show,
+            licence: state.ccli_licence.clone(),
+            end_mark: state.end_mark,
+            passage,
+        });
+        if let Some(output) = running.output.as_ref() {
+            output.send(OutputMsg::PaintAhead(ahead.map(Box::new)));
+        }
+    }
+
+    /// The slide Next would put on the empty screen, as the screens will be sent it, from the one
+    /// decision the key makes (`next_decided`); with a slide picked, which Next leaves for
+    /// Enter, the picked one. None for a picture, a video or a media playlist, and none for VoxLive's
+    /// captions, a page that draws itself. With it, what a passage's slides are made with, when
+    /// one is next.
+    fn work_out_ahead(&mut self) -> (Option<output::Ahead>, Option<String>) {
+        let picked = self.running.as_ref().is_some_and(|running| running.home_state.pick(&self.show).is_some());
+        let decided = if picked {
+            self.enter_decides().map(|decided| (decided, Vec::new()))
+        } else {
+            self.next_decided(None).map(|(decided, stops, _)| (decided, stops))
+        };
+        let (command, item) = match decided {
+            Some((running::Do::Show(command), _)) => (command, None),
+            Some((running::Do::Start { item, last }, stops)) => match stops.get(item) {
+                Some(running::Stop::Song { at, .. }) => {
+                    let step = self.show.presentations().get(*at).and_then(|song| running::edge_step(song, last));
+                    let Some(step) = step else { return (None, None) };
+                    (Command::GoToStep { presentation: *at, step }, Some(item))
+                }
+                Some(running::Stop::Passage) => return self.passage_ahead(item),
+                _ => return (None, None),
+            },
+            _ => return (None, None),
+        };
+        let after = self.show.after(command);
+        let (Some(slide), Some(at)) = (frame_slide(&after), after.live()) else { return (None, None) };
+        if at.presentation == self.voxlive_slot {
+            return (None, None);
+        }
+        let item = item.or_else(|| {
+            let cursor = self.show.cursor().filter(|cursor| cursor.presentation == at.presentation);
+            match cursor.map(|_| self.cursor_item(&self.playlist_stops().0)) {
+                Some(running::Here::Item(item)) => Some(item),
+                _ => None,
+            }
+        });
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return (None, None) };
+        let last = |_| after.live_presentation().and_then(|(song, _)| end_mark::last_sung(song));
+        let ahead = output::Ahead {
+            slide,
+            theme: self.theme_of(at.presentation).clone(),
+            version: state.version_once_shown(versions::Showing { song: at.presentation, item }),
+            about: about(&after),
+            end_mark: self.end_mark_in(&after, state, last),
+            copyright: self.copyright_line_in(&after, state, last),
+        };
+        (Some(ahead), None)
+    }
+
+    /// [`Self::work_out_ahead`], for a Bible passage of the playlist in front: its first slide,
+    /// made as going into it makes it; none while a Bible it takes hasn't been read.
+    fn passage_ahead(&mut self, item: usize) -> (Option<output::Ahead>, Option<String>) {
+        let theme = self.theme_for_bible.clone();
+        let song = self.bible_slots[0];
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else { return (None, None) };
+        let Some(service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
+            return (None, None);
+        };
+        let made_with = Some(state.bible.passages_made_with());
+        let Some(passage) = state.bible.passage_if_read(&saved) else { return (None, made_with) };
+        let after =
+            Show::new(vec![Arc::new(passage)]).after(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let version = state.version_once_shown(versions::Showing { song, item: Some(item) });
+        let ahead = frame_slide(&after).map(|slide| output::Ahead {
+            slide,
+            theme,
+            version,
+            about: about(&after),
+            end_mark: None,
+            copyright: None,
+        });
+        (ahead, made_with)
+    }
+
     /// Works out again the line under the preview that says what Next will put on screen
     /// (`next_up`), when anything it is worked out from has changed since: not on every frame a
     /// video or a fade draws, as working it out goes through the playlist and the library.
@@ -10027,13 +10192,7 @@ impl App {
 
     /// The song on screen's title and its slide's group, for the stage screens.
     fn stage_about(&self) -> stage::About {
-        match self.show.live_presentation() {
-            Some((song, slide)) => {
-                let group = song.slide(slide).map(|(group, _)| group.name.clone());
-                stage::About { title: Some(song.title.clone()), group }
-            }
-            None => stage::About::default(),
-        }
+        about(&self.show)
     }
 
     /// Redraws the Program preview: what the audience sees, or what the stage sees. `fade` lets
@@ -14901,27 +15060,45 @@ impl App {
     /// when no mark is due (`end_mark::due`). What the screens are told with the slide
     /// (`Frame::end_mark`) and what the Program preview draws.
     fn end_mark_now(&self) -> Option<f32> {
-        let state = &self.running.as_ref()?.home_state;
+        self.end_mark_in(&self.show, &self.running.as_ref()?.home_state, |at| self.last_sung(at))
+    }
+
+    /// [`Self::end_mark_now`] in a show, with each presentation's last slide as sung (`last`).
+    fn end_mark_in(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        last: impl Fn(usize) -> Option<end_mark::Last>,
+    ) -> Option<f32> {
         // Off, as it is for most: nothing more is looked at.
         if !state.end_mark {
             return None;
         }
-        let at = self.show.live()?;
-        let (song, slide) = self.show.live_presentation()?;
-        let (app_made, hidden) = (self.app_made(at.presentation), self.show.words_hidden());
+        let at = show.live()?;
+        let (song, slide) = show.live_presentation()?;
+        let (app_made, hidden) = (self.app_made(at.presentation), show.words_hidden());
         if app_made || hidden || song.loops {
             return None;
         }
-        let last = self.last_sung(at.presentation);
-        let due = end_mark::due(true, app_made, hidden, song, last, slide, self.show.step());
-        let copyright = || self.copyright_line_now(state);
+        let due = end_mark::due(true, app_made, hidden, song, last(at.presentation), slide, show.step());
+        let copyright = || self.copyright_line_in(show, state, last);
         due.then(|| end_mark::floor(copyright().is_some()))
     }
 
     /// The copyright line of the song on screen, on the slides Settings says ([`copyright_line`]).
     fn copyright_line_now(&self, state: &HomeState) -> Option<String> {
+        self.copyright_line_in(&self.show, state, |at| self.last_sung(at))
+    }
+
+    /// [`Self::copyright_line_now`] in a show, with each presentation's last slide as sung (`last`).
+    fn copyright_line_in(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        last: impl FnOnce(usize) -> Option<end_mark::Last>,
+    ) -> Option<String> {
         let (when, licence) = (state.copyright_show, state.ccli_licence.trim());
-        copyright_line(&self.show, |at| self.app_made(at), when, licence, |at| self.last_sung(at))
+        copyright_line(show, |at| self.app_made(at), when, licence, last)
     }
 
     /// A presentation's last slide as sung (`end_mark::last_sung`), worked out once for the
@@ -20598,6 +20775,7 @@ impl App {
             log_late_placements(&running.home_state.displays);
         }
         self.sync_overlay();
+        self.sync_ahead();
         // What plays from a followed folder is kept going as its files come and go, before the
         // layers' own clocks move them on.
         let followed_at = self.tick_followed();

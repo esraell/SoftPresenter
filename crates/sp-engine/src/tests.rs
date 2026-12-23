@@ -827,6 +827,27 @@ fn preceding_is_the_slide_previous_would_show_and_none_at_the_start() {
 }
 
 #[test]
+fn the_show_after_a_step_is_what_the_step_makes_and_the_show_itself_stays() {
+    let state =
+        |s: &Show| (s.live(), s.position(), s.build_step(), s.words_hidden(), s.live_slide().map(|(_, on)| on.id));
+    let to = |step| Command::GoToStep { presentation: 0, step };
+    // Nothing shown yet, on a slide, its words hidden, and cleared: each step from there.
+    for so_far in [&[][..], &[to(1)], &[to(1), Command::HideWords], &[to(1), Command::ClearAll]] {
+        for step in [Command::Next, Command::Previous, Command::GoToStep { presentation: 1, step: 0 }] {
+            let mut s = show();
+            for command in so_far {
+                s.apply(*command);
+            }
+            let before = state(&s);
+            let after = state(&s.after(step));
+            assert_eq!(state(&s), before, "{so_far:?}, {step:?}: nothing is changed");
+            s.apply(step);
+            assert_eq!(after, state(&s), "{so_far:?}, {step:?}");
+        }
+    }
+}
+
+#[test]
 fn next_on_screen_says_what_next_puts_on_screen() {
     // Each time, what it says before Next is pressed is what Next then puts on screen (or
     // nothing, when Next puts no new slide on).

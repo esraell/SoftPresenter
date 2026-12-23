@@ -4161,6 +4161,14 @@ impl HomeState {
         }
     }
 
+    /// The theme version the screens would be in once a slide from `here` is up (`Switch::follow`),
+    /// with nothing switched.
+    pub fn version_once_shown(&self, here: crate::versions::Showing) -> Option<sp_model::Uuid> {
+        let mut switch = self.version_switch.clone();
+        switch.follow(here, &self.services, &self.versions);
+        switch.version()
+    }
+
     /// What the slide picked is, for the refusal's cue that says Enter puts it on screen.
     pub fn picked_word(&self, show: &Show) -> Option<&'static str> {
         self.pick(show)?;

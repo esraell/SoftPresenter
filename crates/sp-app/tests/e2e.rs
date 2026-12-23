@@ -12285,6 +12285,52 @@ fn a_slide_brought_up_from_an_empty_screen_was_painted_before_next_was_pressed()
     assert_clean_but_for_panics(&copy.quit(), &run, 0);
 }
 
+/// A slide whose picture can't even be built, painted ahead for an empty screen: the screens start
+/// again, and it is not painted ahead a second time. However many such are opened, the screens
+/// never stop drawing (a third panic with nothing on screen would stop them), and a picture
+/// that is on stays on: the next slide goes on, on every output.
+#[test]
+fn panics_painting_ahead_for_an_empty_screen_never_stop_the_screens() {
+    let name = "panics_painting_ahead_for_an_empty_screen_never_stop_the_screens";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [ON_THE_PROCESSOR, ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())];
+    let copy = copy_whose_screens_panic(&run, "ahead:4@1", &more);
+    let (nothing, first) = first_slide_goes_on(&run, &copy);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["continuous", "on"]);
+    let restarted = "the slide it was painting ahead is painted when it is shown";
+    let panics = || run.log().matches(restarted).count();
+    let until = |count: usize| {
+        let began = Instant::now();
+        while panics() < count {
+            assert!(began.elapsed() < Duration::from_secs(30), "{} of {count} panics{}", panics(), run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    copy.ok(&["clear", "all"]);
+    until(1);
+    let from = run.log().len();
+    let file = run.file("blue.png");
+    write_png(&file, [30, 90, 200]);
+    copy.ok(&["media", "add", &file.to_string_lossy()]);
+    copy.ok(&["media", "show", "blue"]);
+    let picture = sent_leaves(&run, from, &nothing, "the picture");
+    let from = run.log().len();
+    for (count, item) in [(2, 3), (3, 2), (4, 3)] {
+        open_a_row(&copy, &click, item);
+        until(count);
+    }
+    sent_comes_to(&run, from, &picture, "the picture, still on");
+    assert_eq!(panics(), 4);
+    copy.ok(&["clear", "all"]);
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    sent_comes_to(&run, from, &first, "the slide shown after");
+    assert!(!run.log().contains("are not started again"), "the screens stopped drawing{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 4);
+}
+
 /// A slide painted ahead is never shown for what it was: its words, then its theme, changed while
 /// nothing is on screen, Next shows it as it is now, on NDI and DeckLink too, which are sent
 /// nothing until then; and what was changed was painted ahead again.
