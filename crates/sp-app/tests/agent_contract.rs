@@ -6123,6 +6123,46 @@ fn media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named() {
     copy.quit();
 }
 
+/// What a job started at the computer said may name the computer's files: an assistant is told only
+/// that it is done, at every level that reads. And Canva Sync's reply names no integration to it.
+#[test]
+fn an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration() {
+    let name = "an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let kept = json!({"client_id": "OC-TESTID99", "client_secret": "made-up", "refresh_token": "made-up"});
+    std::fs::write(run.data.join("canva-test-sign-in.json"), kept.to_string()).expect("a made-up sign-in");
+    let folder = run.root.join("Private folder");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    std::fs::write(folder.join("River.txt"), "The river flows").expect("a song file");
+    let read = |copy: &Copy<'_>| {
+        let found = copy.ok(&["songs", "find", "--in", &folder.to_string_lossy()]);
+        let job = found.data()["job"].as_u64().unwrap_or(1).to_string();
+        assert!(copy.sp(&["job", &job]).reply.to_string().contains("Private folder"), "the computer is told");
+        let (token, _) = hello(copy, "claude-code");
+        let told = unhurried(copy, &token, &["job", &job]);
+        assert_eq!((&told["ok"], &told["data"]["done"]), (&json!(true), &json!(true)), "{told}");
+        assert_eq!(told["text"], format!("Job {job} is done."), "{told}");
+        assert!(!told.to_string().contains("Private folder") && told["data"]["sources"].is_null(), "{told}");
+        token
+    };
+    let copy = run.start();
+    read(&copy);
+    copy.quit();
+    let Some(copy) = with_full_control(&run) else { return };
+    let token = read(&copy);
+    // Read from the test copy's own file a moment after the start.
+    let began = std::time::Instant::now();
+    while !copy.ok(&["canva"]).text().contains("OC-TES") {
+        assert!(began.elapsed() < Duration::from_secs(15), "the made-up sign-in was read{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let canva = unhurried(&copy, &token, &["canva"]);
+    assert_eq!(canva["data"]["signed_in"], true, "{canva}");
+    assert!(!canva.to_string().contains("OC-"), "{canva}");
+    copy.quit();
+}
+
 /// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
 /// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
 /// playlists as they are.
