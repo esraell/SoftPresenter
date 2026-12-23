@@ -1316,7 +1316,7 @@ pub const CATALOG: &[Spec] = &[
     row("inputs", Media, &["inputs"], Read, Everyone)
         .room()
         .since(UNRELEASED)
-        .says("The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards.")
+        .says("The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay.")
         .ex(&["inputs"]),
     row("media.input.add", Media, &["media", "input", "add"], Prepare, NotButtons)
         .room()

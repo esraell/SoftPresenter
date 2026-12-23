@@ -3914,7 +3914,7 @@ fn live_slide_ndi_sources(slide: &Slide, layout: Option<&Slide>, capture_visible
         ndi_in::wanted_in(&layout.objects, &mut wanted);
     }
     if !capture_visible {
-        wanted.retain(|(source, _)| !ndi_in::is_capture(source));
+        wanted.retain(|(source, _)| !ndi_in::is_device(source));
     }
     wanted
 }
@@ -4063,7 +4063,7 @@ fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
         return None;
     }
     let unavailable = state.media_unavailable.get(&item.id).map(|why| why.refusal(&item.name));
-    unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
+    unavailable.or_else(|| state.ndi.media_reason(item).map(std::borrow::Cow::into_owned))
 }
 
 /// Whether the open item of the playlist in front is a picture or video that can't be shown now.
@@ -6755,15 +6755,15 @@ impl App {
         let mut shown = self.live_ndi_sources(true);
         let live = self.live_ndi_media();
         let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
-        let capture_visible = live.into_iter().chain(held).any(ndi_in::is_capture) && self.capture_media_visible();
-        let visible = |source: &&str| !ndi_in::is_capture(source) || capture_visible;
+        let capture_visible = live.into_iter().chain(held).any(ndi_in::is_device) && self.capture_media_visible();
+        let visible = |source: &&str| !ndi_in::is_device(source) || capture_visible;
         let live = live.filter(visible).map(str::to_owned);
         let held = held.filter(visible);
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
         // A page connected looks for the bin's NDI sources, as the window's open strip does, so
         // its tiles say rightly whether each one sends.
         let page_tiles = self.remote.page_count() > 0
-            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(|source| !ndi_in::is_capture(source));
+            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(ndi_in::needs_ndi);
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
         // The window that chooses a video input looks for sources, and shows each one's picture.
         let cards = running.home_state.choosing_input.is_some();
@@ -6778,7 +6778,7 @@ impl App {
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);
-            for (source, light) in editing.into_iter().filter(|(source, _)| !ndi_in::is_capture(source)) {
+            for (source, light) in editing.into_iter().filter(|(source, _)| !ndi_in::is_device(source)) {
                 ndi_in::want(&source, light, &mut shown);
             }
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
@@ -6796,7 +6796,7 @@ impl App {
             .ndi
             .inputs()
             .filter(|source| {
-                !ndi_in::is_capture(source)
+                !ndi_in::is_device(source)
                     || (capture_cards && running.home_state.visible_capture_cards.contains(source))
             })
             .cloned()
@@ -6831,6 +6831,7 @@ impl App {
         );
         let mut view = view;
         view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
+        view.airplay = self.mirror.input();
         view.getting_ready = view.not_installed() && running.home_state.ndi_download.getting_ready();
         if view.finder_failure != running.home_state.ndi.finder_failure
             && let Some(reason) = &view.finder_failure
@@ -6854,7 +6855,7 @@ impl App {
         }
         for source in &report.dropped {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
-            if ndi_in::is_capture(source) {
+            if !ndi_in::needs_ndi(source) {
                 if self.ndi_card_pictures.remove(source).is_some() {
                     running.thumbs.forget(video_inputs::card_key(source));
                 }
@@ -6942,7 +6943,7 @@ impl App {
         let seconds = since.filter(|_| open).map_or(0, |since| now.saturating_duration_since(since).as_secs());
         // A camera's or a capture card's way in, for the log: every ten seconds while it is on
         // the screens (the screens' thread says the whole way, to the windows).
-        if ndi_in::is_capture(&source)
+        if ndi_in::is_device(&source)
             && self.capture_delay_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(10))
         {
             let first = self.capture_delay_at.replace(now).is_none();
@@ -7018,7 +7019,7 @@ impl App {
                     })
                     .and_then(|source| self.ndi.thumbnail(source));
                 if picture.is_none()
-                    && item.ndi_source().is_some_and(ndi_in::is_capture)
+                    && item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source))
                     && self.ndi_media_thumbnails.remove(&item.id).is_some()
                 {
                     running.home_window.request_redraw();
@@ -7075,7 +7076,7 @@ impl App {
         let name = item.name.clone();
         if let Some(why) = view.media_reason(item) {
             applog::event("ndi", &format!("{name} wasn't shown once NDI was ready: {why}"));
-            running.home_state.notices.refuse(why.to_owned());
+            running.home_state.notices.refuse(why.into_owned());
             running.home_window.request_redraw();
             self.ndi_show_kept = None;
             return;
@@ -8955,7 +8956,7 @@ impl App {
             .collect();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
         let waiting_for =
-            ndi_media.as_deref().filter(|source| !ndi_in::is_capture(source) || self.capture_media_visible());
+            ndi_media.as_deref().filter(|source| !ndi_in::is_device(source) || self.capture_media_visible());
         let now = Instant::now();
         if let Some(running) = self.running.as_mut() {
             self.ndi_media_wait.select(waiting_for, now, &mut running.home_state.notices);
@@ -10601,6 +10602,17 @@ impl App {
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
             }
             MediaRequest::AddInput(source) => {
+                let airplay = ndi_in::is_airplay(&source);
+                let had = self.show.media().iter().find(|item| item.ndi_source() == Some(source.as_str()));
+                // One device shows its screen at a time: its tile is there, and is shown.
+                if airplay && let Some(id) = had.map(|item| item.id) {
+                    self.with_state(|state| {
+                        state.media_playlist_shown = None;
+                        state.media_hidden = false;
+                        state.media_scroll_to = Some(id);
+                    });
+                    return;
+                }
                 // Made already set: its input chosen, and named after it.
                 let item = media::NdiEntry {
                     id: Uuid::new_v4(),
@@ -10628,6 +10640,9 @@ impl App {
                 self.show.add_media(item);
                 self.save_media_list();
                 self.remote_bin_changed();
+                if airplay {
+                    self.airplay_for_tile(false);
+                }
             }
             MediaRequest::NdiMute(id, muted) => self.mute_ndi_media(id, muted),
             MediaRequest::Rename(id, name) => {
@@ -10652,6 +10667,10 @@ impl App {
                 // Its name follows the new input only if it was still the old input's.
                 let item = &self.show.media()[at];
                 let name = video_inputs::name_after_change(&item.name, item.ndi_source(), &source);
+                if ndi_in::is_airplay(&source) {
+                    let had = self.show.media().iter().filter_map(MediaItem::ndi_source).any(ndi_in::is_airplay);
+                    self.airplay_for_tile(had);
+                }
                 let changed = self.show.set_media_ndi_source(at, source, name);
                 self.ndi_media_thumbnails.remove(&id);
                 self.save_media_list();
@@ -15905,7 +15924,7 @@ impl App {
                             .map(|texture| (texture, false)),
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
-                        None if item.ndi_source().is_some_and(ndi_in::is_capture) => None,
+                        None if item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source)) => None,
                         None if item.ndi.is_some() => thumbs
                             .kept(item.id)
                             .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
@@ -20743,6 +20762,8 @@ fn main() -> ExitCode {
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
     let quiet_run = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+    let mirror = mirror::Mirror::open(quiet_run);
+    let airplay = mirror.shared();
     let mut app = App {
         options,
         waker: Some(waker.clone()),
@@ -20779,7 +20800,7 @@ fn main() -> ExitCode {
         outputs: None,
         outputs_feeding: None,
         screen_health: Vec::new(),
-        mirror: mirror::Mirror::open(quiet_run),
+        mirror,
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
         show_state,
@@ -20845,7 +20866,7 @@ fn main() -> ExitCode {
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
-        ndi: ndi_in::Inputs::default(),
+        ndi: ndi_in::Inputs::with_airplay(airplay),
         ndi_wanted: false,
         ndi_show_kept: None,
         ndi_network: ndi_network::Check::default(),
@@ -21004,13 +21025,13 @@ fn main() -> ExitCode {
 /// over the network on screen or in the media bin, or NDI sources being `looking` for. A camera
 /// or capture card of this computer needs no NDI: a media strip of those alone fetches nothing.
 fn ndi_wanted_by<'a>(sources: impl IntoIterator<Item = &'a str>, looking: bool) -> bool {
-    looking || sources.into_iter().any(|source| !ndi_in::is_capture(source))
+    looking || sources.into_iter().any(ndi_in::needs_ndi)
 }
 
 /// Whether a box selected in the editor has an NDI source being chosen or shown: an NDI box
 /// with none chosen yet, or one over the network (not a camera of this computer).
 fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
-    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
+    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || ndi_in::needs_ndi(source))
 }
 
 /// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another

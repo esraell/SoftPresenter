@@ -8182,10 +8182,16 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
         return;
     }
     if let Some(why) = state.ndi.media_reason(item) {
-        if let Some(source) = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
-            state.notices.refuse(crate::ndi_in::capture_open_notice(source, why));
-        } else {
-            state.notices.refuse(why);
+        // AirPlay switched off with its tile left: a click switches it on again.
+        let off = state.ndi.airplay.as_ref().is_some_and(|airplay| !airplay.on);
+        match item.ndi_source() {
+            Some(source) if crate::ndi_in::is_airplay(source) && off => {
+                state.mirror.request = Some(crate::mirror::Request::Switch(true));
+            }
+            Some(source) if crate::ndi_in::is_device(source) => {
+                state.notices.refuse(crate::ndi_in::capture_open_notice(source, &why));
+            }
+            _ => state.notices.refuse(why.into_owned()),
         }
         return;
     }
@@ -8408,7 +8414,7 @@ pub fn media_strip(
                                 state.ndi_media_tiles.push(item.id);
                             }
                             let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
-                            let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
+                            let capture = item.ndi_source().filter(|source| crate::ndi_in::is_device(source));
                             match (unavailable, texture) {
                                 (Some(why), _) => {
                                     ui.painter().text(
@@ -8448,6 +8454,12 @@ pub fn media_strip(
                                     ui.painter().rect_filled(image, RADIUS, Color32::from_gray(0x0c));
                                 }
                                 crate::video_inputs::paint_badge(ui.painter(), image, words, *lit);
+                            }
+                            // AirPlay with nobody showing a screen says how to.
+                            if let Some(airplay) = state.ndi.airplay.as_ref().filter(|airplay| {
+                                airplay.on && airplay.device.is_none() && item.ndi_source() == Some(&airplay.source)
+                            }) {
+                                crate::video_inputs::paint_how(ui, image, &airplay.how());
                             }
                             if let Some(source) = capture
                                 && texture.is_none()

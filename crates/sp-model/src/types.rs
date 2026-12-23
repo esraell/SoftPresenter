@@ -460,21 +460,23 @@ impl NdiQuality {
 }
 
 /// The name of an NDI source without its computer's: `Camera 1` of `STREAM-PC (Camera 1)`. A name
-/// not in that shape is its own. A capture input's ([`capture_source`]) is its device's name.
+/// not in that shape is its own. A capture input's ([`capture_source`]) is its device's name, and
+/// the AirPlay input's is "AirPlay".
 pub fn ndi_short_name(source: &str) -> &str {
-    if let Some(input) = capture_input(source) {
-        return input.name;
+    match input_kind(source) {
+        InputKind::Device(input) => input.name,
+        InputKind::AirPlay => "AirPlay",
+        InputKind::Network => ndi_parts(source).map_or(source, |(_, short)| short),
     }
-    ndi_parts(source).map_or(source, |(_, short)| short)
 }
 
 /// The computer of an NDI source's name: `STREAM-PC` of `STREAM-PC (Camera 1)`. A capture
-/// input has none: it is on this computer.
+/// input has none (it is on this computer), nor has AirPlay.
 pub fn ndi_computer(source: &str) -> Option<&str> {
-    if capture_input(source).is_some() {
-        return None;
+    match input_kind(source) {
+        InputKind::Device(_) | InputKind::AirPlay => None,
+        InputKind::Network => ndi_parts(source).map(|(computer, _)| computer),
     }
-    ndi_parts(source).map(|(computer, _)| computer)
 }
 
 /// What the source of a capture input (a camera or a capture card on this computer) starts
@@ -506,6 +508,31 @@ pub fn capture_source(how: &str, name: &str, id: &str) -> String {
 pub fn capture_input(source: &str) -> Option<CaptureInput<'_>> {
     let mut parts = source.strip_prefix(CAPTURE)?.splitn(3, '\u{1}');
     Some(CaptureInput { how: parts.next()?, name: parts.next()?, id: parts.next()? })
+}
+
+/// The source of the AirPlay input: the screen an iPhone, iPad or Mac shows through Screen
+/// Mirroring. One device shows its screen at a time, so there is one, whoever's it is. (No NDI
+/// source's name, as [`CAPTURE`] is none.)
+pub const AIRPLAY_SOURCE: &str = "\u{1}mirror";
+
+/// What a video input's source is. Matched whole wherever the kinds differ, so a kind added
+/// is asked about in every such place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind<'a> {
+    /// An NDI source on the network, by the name NDI gives it.
+    Network,
+    /// A camera or a capture card on this computer.
+    Device(CaptureInput<'a>),
+    /// An iPhone's, iPad's or Mac's screen ([`AIRPLAY_SOURCE`]).
+    AirPlay,
+}
+
+/// What a source is.
+pub fn input_kind(source: &str) -> InputKind<'_> {
+    if source == AIRPLAY_SOURCE {
+        return InputKind::AirPlay;
+    }
+    capture_input(source).map_or(InputKind::Network, InputKind::Device)
 }
 
 /// An NDI source's name as its computer's and its own: the source's is in the brackets that close

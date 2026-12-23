@@ -211,7 +211,7 @@ its number but not its name, say, or a transition with no direction.
 | `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
-| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons | Nothing |
+| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons | Nothing |
 | `media input add` | `media input add "Camera 1"` | A tile for a video input, at the end of the media bin, named after it. | Computer, Control | Adds something new |
 | `media input set` | `media input set "Camera 1" to "STREAM-PC (Camera 2)"` | Another input for an input tile; on the screens too, if it is up. | Computer, Control | Something kept |
 | `media input rename` | `media input rename "Camera 1" to Pulpit` | An input tile's name; left out, its input's own name again. | Computer, Control | Something kept |

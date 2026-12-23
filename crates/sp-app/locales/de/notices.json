@@ -577,5 +577,6 @@
   "notices.keychain.denied_many": "macOS hat SoftPresenter diese gespeicherten Anmeldungen nicht lesen lassen: {names}. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben. Es fragt für jede einmal.",
   "notices.keychain.try_again": "Erneut versuchen",
   "notices.keychain.not_on_output": "macOS würde die Frage auf einem Bildschirm für das Publikum anzeigen. Zuerst die Bildschirme leeren und dann auf „Erneut versuchen“ drücken.",
-  "notices.keychain.try_again.hint": "Die gespeicherte Anmeldung erneut lesen"
+  "notices.keychain.try_again.hint": "Die gespeicherte Anmeldung erneut lesen",
+  "notices.airplay.no_picture": "Das Gerät, das seinen Bildschirm zeigt, hat innerhalb von zwei Sekunden kein Bild geliefert. Deshalb machen die Bildschirme ohne es weiter. Es erscheint, sobald ein Bild ankommt."
 }

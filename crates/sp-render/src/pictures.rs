@@ -1247,7 +1247,7 @@ pub fn ndi_visibility<'a>(sources: impl IntoIterator<Item = &'a String>) -> Vec<
 /// this computer) go under, in the list of sources a screen watches beside its NDI sources. It
 /// is no NDI source's name (NDI names hold no such character), and its pictures are kept in a
 /// name space of their own (`mirror:` beside `ndi:`). One sender at a time, so one name.
-pub const MIRROR_SOURCE: &str = "\u{1}mirror";
+pub const MIRROR_SOURCE: &str = sp_model::AIRPLAY_SOURCE;
 
 /// A mirrored screen's newest picture, as the thread reading it hands it over: every Phone or
 /// iPad Screen box shows it from now on, through the same door as an NDI source's

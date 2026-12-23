@@ -4,6 +4,7 @@
 //! its own requests (`MediaRequest`) carried out by its own handler.
 
 use serde_json::json;
+use sp_model::{InputKind, input_kind};
 
 use crate::control::{Reply, find};
 use crate::home::MediaRequest;
@@ -12,16 +13,24 @@ use crate::ndi_in::{NdiView, Why};
 pub(crate) const USAGE: &str = "media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off";
 
 /// How an input comes in, as a word: `ndi`, or how its device is connected (`usb`, `card`,
-/// `builtin`, `other`).
+/// `builtin`, `other`), or `airplay`.
 fn kind_of(source: &str) -> &str {
-    sp_model::capture_input(source).map_or("ndi", |input| input.how)
+    match input_kind(source) {
+        InputKind::Network => "ndi",
+        InputKind::Device(input) => input.how,
+        InputKind::AirPlay => "airplay",
+    }
 }
 
 /// The input as a command names it, and `inputs` gives it as `source`: an NDI source's whole
 /// name ("STREAM-PC (Camera 1)"), a device's name ("USB Capture HDMI"). What a capture input is
 /// kept as inside is the app's, and never said.
 fn source_name(source: &str) -> &str {
-    sp_model::capture_input(source).map_or(source, |input| input.name)
+    match input_kind(source) {
+        InputKind::Network => source,
+        InputKind::Device(input) => input.name,
+        InputKind::AirPlay => sp_model::ndi_short_name(source),
+    }
 }
 
 fn why_word(why: Why) -> &'static str {
@@ -37,6 +46,13 @@ fn why_word(why: Why) -> &'static str {
 /// Why an input that is wanted gives no picture now, as a word and as the tile's badge says it:
 /// a device's trouble, or an NDI source that stopped sending.
 fn trouble(view: &NdiView, source: &str) -> Option<(&'static str, String)> {
+    if let Some(airplay) = view.airplay.as_ref().filter(|airplay| airplay.source == source) {
+        return match (airplay.on, &airplay.device) {
+            (false, _) => Some(("off", "AirPlay is off".to_owned())),
+            (true, None) => Some(("waiting", airplay.how())),
+            (true, Some(_)) => None,
+        };
+    }
     if let Some(why) = view.why(source) {
         return Some((why_word(why), crate::video_inputs::why_words(why).to_owned()));
     }
@@ -60,7 +76,7 @@ fn ndi_word(view: &NdiView) -> &'static str {
 /// The inputs offered: the network's sources, then, with `devices`, this computer's own cameras
 /// and capture cards.
 fn offered(view: &NdiView, devices: bool) -> impl Iterator<Item = &String> {
-    view.inputs().filter(move |source| devices || !crate::ndi_in::is_capture(source))
+    view.inputs().filter(move |source| devices || !crate::ndi_in::is_device(source))
 }
 
 /// What `inputs` says: each input the window that adds one offers, numbered in its order, with
@@ -86,8 +102,10 @@ pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem], devices: bo
         if !tiles.is_empty() {
             line.push_str(&format!(", in the media bin as {}", tiles.join(", ")));
         }
-        if let Some((_, says)) = &trouble {
-            line.push_str(&format!(": {}", says.to_lowercase()));
+        if let Some((word, says)) = &trouble {
+            // (AirPlay's says a name.)
+            let says = if *word == "waiting" { says.clone() } else { says.to_lowercase() };
+            line.push_str(&format!(": {says}"));
         }
         lines.push(line);
         rows.push(json!({
@@ -98,6 +116,7 @@ pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem], devices: bo
             "computer": sp_model::ndi_computer(source),
             "tiles": tiles,
             "trouble": trouble.as_ref().map(|(word, _)| *word),
+            "says": trouble.as_ref().filter(|_| crate::ndi_in::is_airplay(source)).map(|(_, says)| says),
         }));
     }
     let looking = !view.looked && !view.unavailable();
@@ -260,6 +279,16 @@ impl crate::App {
             // already in the strip makes a second tile, as a click on it does.
             Some("add") if !words.is_empty() => {
                 let source = self.input_typed(&words.join(" "))?;
+                // One device shows its screen at a time, so AirPlay has one tile.
+                if crate::ndi_in::is_airplay(&source)
+                    && let Some(at) =
+                        self.show.media().iter().position(|item| item.ndi_source() == Some(source.as_str()))
+                {
+                    let item = &self.show.media()[at];
+                    let data = json!({"item": item.name, "number": at + 1, "id": item.id.to_string(), "source": source_name(&source)});
+                    let words = format!("AirPlay is in the media bin already, as {} (number {}).", item.name, at + 1);
+                    return Ok(Reply::with(words, data));
+                }
                 let before: Vec<&str> = self
                     .show
                     .media()

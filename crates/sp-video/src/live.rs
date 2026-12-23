@@ -10,7 +10,7 @@
 //! has it back (which lends it out only once no display shows it).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::room::Room;
@@ -27,8 +27,23 @@ struct Picture {
     height: u32,
     colours: Colours,
     bytes: Room,
+    /// Where the colour plane starts: right after the brightness, but in a decoder's picture.
+    chroma_at: usize,
     came: Instant,
     stamped: Option<Instant>,
+}
+
+impl Picture {
+    /// The picture's two planes; `None` when its room is shorter than its size says.
+    fn planes(&self) -> Option<Planes<'_>> {
+        let (width, height) = (self.width, self.height);
+        let bright = width as usize * height as usize;
+        let luma = self.bytes.get(..bright)?;
+        let chroma = self.bytes.get(self.chroma_at..)?.get(..Planes::bytes(width, height) - bright)?;
+        // (The colour plane is NV12's, Cb and Cr side by side: the layout a display's plane takes.)
+        let chroma = Chroma::Interleaved(chroma);
+        Some(Planes { width, height, luma, chroma, colours: self.colours, room: self.bytes.lent() })
+    }
 }
 
 /// A sender's stamp (`stamp`, in 100 ns steps since 1970 on the sender's clock, as NDI's are)
@@ -201,19 +216,47 @@ impl LiveFrames {
         let mut room = self.room(len);
         let (luma, chroma) = room.split_at_mut(width as usize * height as usize);
         fill(luma, chroma);
-        let picture = Picture { width, height, colours, bytes: room, came: Instant::now(), stamped };
+        let chroma_at = width as usize * height as usize;
+        self.put(Picture { width, height, colours, bytes: room, chroma_at, came: Instant::now(), stamped });
+    }
+
+    /// Hands in a picture as the computer's own decoder gives it ([`crate::ChipPicture`], one
+    /// that isn't packed): shown from the memory it was decoded into.
+    pub fn put_decoded(&self, picture: crate::ChipPicture, colours: Colours, stamped: Option<Instant>) {
+        let crate::ChipPicture { room, width, height, chroma_at, .. } = picture;
+        let len = chroma_at + Planes::bytes(width, height) - width as usize * height as usize;
+        let bytes = Room::decoded(room, len);
+        self.put(Picture { width, height, colours, bytes, chroma_at, came: Instant::now(), stamped });
+    }
+
+    fn put(&self, picture: Picture) {
         let mut slot = self.slot();
         slot.pictures += 1;
         let lent_again = std::mem::take(&mut slot.lent_again);
-        if let Some(missed) = slot.frame.replace(picture) {
+        let missed = slot.frame.replace(picture);
+        let mut let_go = None;
+        if let Some(missed) = missed {
             slot.missed += u64::from(!lent_again);
-            // (A picture lent again goes back to being the one last lent: a display may show it.)
+            // (A picture lent again goes back to being the one last lent: a display may show it.
+            // A decoder's goes back to its decoder: it is never written into.)
             if lent_again {
                 slot.lent = Some(missed);
+            } else if missed.bytes.is_decoded() {
+                let_go = Some(missed);
             } else {
                 slot.spare = Some(missed.bytes);
             }
         }
+        drop(slot);
+        drop(let_go);
+    }
+
+    /// Looks at the newest picture, taken by the screens or not. The screens wait meanwhile:
+    /// only for a moment nothing moves.
+    pub fn look<R>(&self, look: impl FnOnce(&Planes<'_>) -> R) -> Option<R> {
+        let slot = self.slot();
+        let newest = slot.frame.as_ref().or(slot.lent.as_ref())?;
+        Some(look(&newest.planes()?))
     }
 
     /// Room for a picture of `len` bytes: a picture's never taken; else one a display lends (or
@@ -229,7 +272,9 @@ impl LiveFrames {
             Ok(None) => {
                 let mut slot = self.slot();
                 let lent_again = slot.lent_again;
-                let waiting = slot.frame.take_if(|waiting| !lent_again && waiting.bytes.len() == len);
+                let waiting = slot
+                    .frame
+                    .take_if(|waiting| !lent_again && !waiting.bytes.is_decoded() && waiting.bytes.len() == len);
                 if waiting.is_some() {
                     slot.missed += 1;
                 }
@@ -287,12 +332,7 @@ impl LiveFrames {
             }
             picture
         };
-        let (width, height) = (picture.width, picture.height);
-        let (luma, chroma) = picture.bytes.split_at_checked(width as usize * height as usize)?;
-        let colours = picture.colours;
-        // (The colour plane is NV12's, Cb and Cr side by side: the layout a display's plane takes.)
-        let chroma = Chroma::Interleaved(chroma);
-        let made = show(Lending::Planes(&Planes { width, height, luma, chroma, colours, room: picture.bytes.lent() }));
+        let made = show(Lending::Planes(&picture.planes()?));
         // (The one lent before is let go here, outside the screens' look at this one.)
         let before = self.slot().lent.replace(picture);
         drop(before);
@@ -312,10 +352,319 @@ impl LiveFrames {
     }
 }
 
+/// How many access units wait for the decoder: with these waiting, whoever hands one in waits.
+const UNITS_WAITING: usize = 8;
+/// How long the decoder may take nothing, or give nothing for its first units, before it is
+/// taken to have failed.
+const DECODER_WITHIN: Duration = Duration::from_secs(2);
+/// With no picture for this long the source is standing still.
+const SETTLED: Duration = Duration::from_millis(100);
+
+/// An access unit on its way to the decoder: its bytes, its picture's size, its colours.
+struct Unit {
+    bytes: Vec<u8>,
+    size: (u32, u32),
+    colours: Colours,
+}
+
+/// A live source that comes as coded H.264 pictures, decoded on a thread of its own by the
+/// computer's own decoder (a Raspberry Pi 4's, [`crate::decode_on_chip_with`]) straight into
+/// memory a display shows, into a [`LiveFrames`]. Dropped, the thread ends.
+pub struct LiveDecoder {
+    units: std::sync::mpsc::SyncSender<Unit>,
+    failed: Arc<OnceLock<String>>,
+}
+
+impl LiveDecoder {
+    /// Whether this computer has such a decoder, and it answers.
+    pub fn available() -> bool {
+        crate::chip::decoders(crate::chip::Own::H264).is_some()
+            && crate::chip::stopped(crate::chip::Own::H264).is_none()
+    }
+
+    /// Starts one that puts its pictures into `frames`. `look` is shown each picture before it
+    /// is put in, and says whether it took what it wants of it; a picture it didn't take is
+    /// shown to it once more when the source stands still. The bytes may be a display's
+    /// memory, which is slow to read.
+    pub fn start(frames: LiveFrames, look: impl FnMut(&Planes<'_>) -> bool + Send + 'static) -> LiveDecoder {
+        LiveDecoder::start_with(frames, look, || {
+            crate::chip::decoders(crate::chip::Own::H264)
+                .ok_or_else(|| std::io::Error::other("there is none"))
+                .and_then(|decoders| decoders.open())
+        })
+    }
+
+    fn start_with(
+        frames: LiveFrames,
+        look: impl FnMut(&Planes<'_>) -> bool + Send + 'static,
+        open: impl FnMut() -> std::io::Result<Box<dyn crate::ChipDecoder>> + Send + 'static,
+    ) -> LiveDecoder {
+        let (units, waiting) = std::sync::mpsc::sync_channel(UNITS_WAITING);
+        let failed = Arc::new(OnceLock::new());
+        let why = Arc::clone(&failed);
+        let started = std::thread::Builder::new().name("live decoder".to_owned()).spawn(move || {
+            if let Err(e) = decode_live(&waiting, &frames, look, open) {
+                let _ = why.set(e.to_string());
+            }
+        });
+        if let Err(e) = started {
+            let _ = failed.set(e.to_string());
+        }
+        LiveDecoder { units, failed }
+    }
+
+    /// Hands in one access unit (Annex B), waiting while the decoder is that far behind. A
+    /// unit of another size than the last must start with its parameter sets and a key
+    /// picture. An error once the decoder has failed: it is over then.
+    pub fn feed(&self, bytes: Vec<u8>, size: (u32, u32), colours: Colours) -> Result<(), String> {
+        let sent = self.units.send(Unit { bytes, size, colours });
+        match self.failed.get() {
+            Some(why) => Err(why.clone()),
+            None if sent.is_err() => Err("the decoder's thread ended".to_owned()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The decoder open now, the size it was opened for, and the colours of what goes in.
+type Open = (Box<dyn crate::ChipDecoder>, (u32, u32), Colours);
+
+fn decode_live(
+    waiting: &std::sync::mpsc::Receiver<Unit>,
+    frames: &LiveFrames,
+    mut look: impl FnMut(&Planes<'_>) -> bool,
+    mut open: impl FnMut() -> std::io::Result<Box<dyn crate::ChipDecoder>>,
+) -> std::io::Result<()> {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let late = |what: &str| std::io::Error::new(std::io::ErrorKind::TimedOut, what.to_owned());
+    let mut decoder: Option<Open> = None;
+    let mut fed = 0_i64;
+    // When something last went in or came out, and whether the last picture was looked at.
+    let mut last = Instant::now();
+    let mut looked = true;
+    // The decoder as it is now has given a picture.
+    let mut gives = false;
+    let mut still = true;
+    loop {
+        // It is asked for pictures often while they come; standing still, this sleeps until
+        // the next unit.
+        let unit = if still {
+            waiting.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            waiting.recv_timeout(Duration::from_millis(2))
+        };
+        match unit {
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(unit) => {
+                // Its buffers are of one size for good: another size takes another decoder.
+                if decoder.as_ref().is_none_or(|(_, size, _)| *size != unit.size) {
+                    drop(decoder.take());
+                    decoder = Some((open()?, unit.size, unit.colours));
+                    gives = false;
+                }
+                let Some((chip, _, colours)) = decoder.as_mut() else { continue };
+                *colours = unit.colours;
+                let since = Instant::now();
+                while !chip.feed(&unit.bytes, fed)? {
+                    if since.elapsed() > DECODER_WITHIN {
+                        return Err(late("it took no more pictures"));
+                    }
+                    chip.wait(Duration::from_millis(4))?;
+                    gives |= take_pictures(chip.as_mut(), *colours, frames, &mut look, (&mut last, &mut looked))?;
+                }
+                if gives || still {
+                    last = Instant::now();
+                }
+                fed += 1;
+                still = false;
+            }
+        }
+        let Some((chip, _, colours)) = decoder.as_mut() else { continue };
+        gives |= take_pictures(chip.as_mut(), *colours, frames, &mut look, (&mut last, &mut looked))?;
+        if !gives && last.elapsed() > DECODER_WITHIN {
+            return Err(late("no picture came"));
+        }
+        if gives && last.elapsed() > SETTLED {
+            if !looked {
+                frames.look(&mut look);
+                looked = true;
+            }
+            still = true;
+        }
+    }
+}
+
+/// Puts in every picture the decoder has ready; true if there was one.
+fn take_pictures(
+    chip: &mut dyn crate::ChipDecoder,
+    colours: Colours,
+    frames: &LiveFrames,
+    look: &mut impl FnMut(&Planes<'_>) -> bool,
+    (last, looked): (&mut Instant, &mut bool),
+) -> std::io::Result<bool> {
+    let mut any = false;
+    while let Some(picture) = chip.picture()? {
+        if picture.packed {
+            return Err(std::io::Error::other("its pictures are packed its own way"));
+        }
+        any = true;
+        *last = Instant::now();
+        let (width, height, at) = (picture.width, picture.height, picture.chroma_at);
+        let bright = width as usize * height as usize;
+        let bytes = picture.room.bytes();
+        let planes =
+            bytes.get(..bright).zip(bytes.get(at..).and_then(|rest| rest.get(..Planes::bytes(width, height) - bright)));
+        *looked = planes.is_some_and(|(luma, chroma)| {
+            let chroma = Chroma::Interleaved(chroma);
+            look(&Planes { width, height, luma, chroma, colours, room: Some(picture.room.number()) })
+        });
+        frames.put_decoded(picture, colours, None);
+    }
+    Ok(any)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Matrix;
+
+    /// A decoder's picture in ordinary memory: `size` pixels with padding before its colours.
+    struct Mine(Vec<u8>, Arc<AtomicU64>);
+
+    impl crate::LentRoom for Mine {
+        fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+        fn bytes_mut(&mut self) -> &mut [u8] {
+            panic!("a decoder's picture is never written into")
+        }
+        fn number(&self) -> usize {
+            usize::from(self.0[0])
+        }
+    }
+
+    impl Drop for Mine {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn decoded(shade: u8, back: &Arc<AtomicU64>) -> crate::ChipPicture {
+        let bytes = [vec![shade; 32 * 2], vec![0; 32], vec![shade + 1; 32]].concat();
+        let room = Box::new(Mine(bytes, Arc::clone(back)));
+        crate::ChipPicture { room, micros: 0, width: 32, height: 2, chroma_at: 96, packed: false }
+    }
+
+    /// Gives a picture for each unit, of the shade its first byte says, one unit late when told.
+    struct Fake {
+        out: std::collections::VecDeque<u8>,
+        back: Arc<AtomicU64>,
+        takes: bool,
+    }
+
+    impl crate::ChipDecoder for Fake {
+        fn feed(&mut self, unit: &[u8], _: i64) -> std::io::Result<bool> {
+            self.out.extend(self.takes.then(|| unit[0]));
+            Ok(true)
+        }
+        fn finish(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn wait(&mut self, _: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn picture(&mut self) -> std::io::Result<Option<crate::ChipPicture>> {
+            Ok(self.out.pop_front().map(|shade| decoded(shade, &self.back)))
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let since = Instant::now();
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The pictures of a decoder of the computer's own are shown from where they were decoded,
+    /// each goes back to it, and none is written into.
+    #[test]
+    fn a_decoders_pictures_go_through_and_back_to_it() {
+        let (frames, back) = (LiveFrames::new(), Arc::new(AtomicU64::new(0)));
+        frames.put_decoded(decoded(1, &back), COLOURS, None);
+        frames.put_decoded(decoded(2, &back), COLOURS, None);
+        assert_eq!(back.load(Ordering::Relaxed), 1, "one never taken goes back at once");
+        frames.next_with(|lending| {
+            let Lending::Planes(planes) = lending else { panic!("planes") };
+            assert_eq!((planes.luma, planes.room), (&[2_u8; 64][..], Some(2)));
+            let Chroma::Interleaved(chroma) = planes.chroma else { panic!("two planes") };
+            assert_eq!(chroma, [3_u8; 32], "its colours start after its padding");
+        });
+        // One that is written comes after: into a room of its own.
+        frames.put_planes(32, 2, COLOURS, None, |luma, _| luma.fill(9));
+        assert_eq!(lent_luma(&frames), Some(vec![9; 64]));
+        assert_eq!(back.load(Ordering::Relaxed), 2);
+        frames.put_decoded(decoded(4, &back), COLOURS, None);
+        assert_eq!(frames.look(|planes| planes.luma[0]), Some(4), "looked at, and still there to take");
+        assert_eq!(lent_luma(&frames), Some(vec![4; 64]));
+        assert_eq!(frames.look(|planes| planes.luma[0]), Some(4), "the screens have it, and it can be looked at");
+        drop(frames);
+        assert_eq!(back.load(Ordering::Relaxed), 3);
+    }
+
+    /// Each coded picture comes out in order; one of another size takes another decoder; and
+    /// when the source stands still, whoever looks has seen the last one.
+    #[test]
+    fn coded_pictures_are_decoded_and_the_last_is_looked_at_when_it_stands_still() {
+        let (frames, back, opened) = (LiveFrames::new(), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (saw, opens, backs) = (Arc::clone(&seen), Arc::clone(&opened), Arc::clone(&back));
+        let mut first = true;
+        // It takes the first, and of the others only what is shown to it again.
+        let mut last = 0;
+        let look = move |planes: &Planes<'_>| {
+            let shade = planes.luma[0];
+            let takes = std::mem::take(&mut first) || last == shade;
+            last = shade;
+            if takes {
+                saw.lock().unwrap().push(shade);
+            }
+            takes
+        };
+        let decoder = LiveDecoder::start_with(frames.clone(), look, move || {
+            opens.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(Fake { out: Default::default(), back: Arc::clone(&backs), takes: true }))
+        });
+        for shade in 1..=5 {
+            decoder.feed(vec![shade], (32, 2), COLOURS).unwrap();
+        }
+        until("the last picture was looked at", || seen.lock().unwrap().last() == Some(&5));
+        assert_eq!(frames.counts().0, 5);
+        assert_eq!(seen.lock().unwrap().as_slice(), [1, 5]);
+        assert_eq!(opened.load(Ordering::Relaxed), 1);
+        decoder.feed(vec![6], (64, 2), COLOURS).unwrap();
+        until("another size came", || frames.counts().0 == 6);
+        assert_eq!(opened.load(Ordering::Relaxed), 2);
+    }
+
+    /// A decoder that gives nothing is given up, and says so to whoever hands it more.
+    #[test]
+    fn a_decoder_that_gives_no_picture_is_said_to_have_failed() {
+        let decoder = LiveDecoder::start_with(
+            LiveFrames::new(),
+            |_| true,
+            || Ok(Box::new(Fake { out: Default::default(), back: Default::default(), takes: false })),
+        );
+        until("it was given up", || {
+            std::thread::sleep(Duration::from_millis(50));
+            decoder.feed(vec![1], (32, 2), COLOURS).is_err()
+        });
+    }
 
     const COLOURS: Colours = Colours { matrix: Matrix::Bt709, full_range: false };
 

@@ -8465,8 +8465,7 @@ impl Output {
         let frame = &self.frame;
         self.capture_pictures
             .retain(|source, _| frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source));
-        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_capture(source))
-        {
+        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_device(source)) {
             let Some(frame) = capture_frames::newest(source) else { continue };
             let drawn = self.capture_pictures.entry(source.clone()).or_default();
             if drawn.arrived == Some(frame.arrived) {
