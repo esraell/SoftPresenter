@@ -8293,7 +8293,7 @@ mod tests {
                 caller.set_read_timeout(Some(Duration::from_secs(5))).expect("reply timeout");
                 caller.set_write_timeout(Some(Duration::from_secs(5))).expect("request timeout");
                 std::thread::sleep(Duration::from_millis(wait));
-                let request = Request { v: PROTOCOL, args: names(&[words]), mcp: None };
+                let request = Request { v: PROTOCOL, args: names(&[words]), ..Request::default() };
                 let mut request = serde_json::to_string(&request).expect("a request");
                 request.push('\n');
                 caller.write_all(request.as_bytes()).expect("the request is taken");

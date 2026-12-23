@@ -432,13 +432,15 @@ impl RenderContext {
         let listed = ready_now(listed_in_order(&self.instance, Some(&surface)));
         self.adapters_listed = Some(std::time::Instant::now());
         self.note_listed(&listed);
-        for (adapter, draws) in listed {
-            let info = adapter.get_info();
-            if !draws || !runs_on_processor(&info.name, info.device_type) {
-                continue;
-            }
-            if let Some(id) = ready_now(self.new_device_on(adapter)) {
-                return Some((surface, id));
+        for request in [LimitRequest::Full, LimitRequest::Lowered] {
+            for (adapter, draws) in &listed {
+                let info = adapter.get_info();
+                if !draws || !runs_on_processor(&info.name, info.device_type) {
+                    continue;
+                }
+                if let Some(id) = ready_now(self.new_device_on(adapter, request)) {
+                    return Some((surface, id));
+                }
             }
         }
         None
