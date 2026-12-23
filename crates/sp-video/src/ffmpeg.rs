@@ -1185,6 +1185,16 @@ pub fn decode_sound(path: &Path, from: f64, rate: u32) -> Result<(Child, SoundRe
     Ok((child, SoundReader::new(out)))
 }
 
+/// Whether FFmpeg gives the first of a file's sound.
+#[cfg(target_os = "macos")]
+pub fn sound_decodes(path: &Path) -> bool {
+    let Ok((mut child, mut sound)) = decode_sound(path, 0.0, 48_000) else { return false };
+    let came = sound.read(&mut Vec::new()).is_ok_and(|some| some > 0);
+    let _ = child.kill();
+    let _ = child.wait();
+    came
+}
+
 /// What FFmpeg says a sound file is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundInfo {

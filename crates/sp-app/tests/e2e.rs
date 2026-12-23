@@ -4167,6 +4167,45 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
     copy.quit().assert_clean(&run);
 }
 
+/// On a Mac, a video whose sound the system can't play (it would play silently, with nothing said) is
+/// played with FFmpeg, sound and pictures both; one with a sound track it does play, or none, stays with
+/// the system's player.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_whose_sound_the_system_cannot_play_is_played_with_ffmpeg() {
+    let name = "a_video_whose_sound_the_system_cannot_play_is_played_with_ffmpeg";
+    let Some(run) = Run::new(name) else { return };
+    let source = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=d=4", "-map", "0:v"];
+    let coded = ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-strict", "-2"];
+    let kinds: [(&str, &[&str], bool); 6] = [
+        ("Mp2.mp4", &["-map", "1:a", "-c:a", "mp2"], true),
+        ("Vorbis.mov", &["-map", "1:a", "-c:a", "vorbis", "-ac", "2"], true),
+        ("Second.mov", &["-map", "1:a", "-map", "1:a", "-ac", "2", "-c:a:0", "vorbis", "-c:a:1", "aac"], true),
+        ("Both.mp4", &["-map", "1:a", "-map", "1:a", "-c:a:0", "mp2", "-c:a:1", "aac"], false),
+        ("Aac.mp4", &["-map", "1:a", "-c:a", "aac"], false),
+        ("Silent.mp4", &["-an"], false),
+    ];
+    for (file, sound, _) in kinds {
+        if !made_with_ffmpeg(name, &run.file(file), &[&source[..], sound, &coded].concat()) {
+            return;
+        }
+    }
+    let copy = run.start(&[]);
+    for (file, _, ffmpeg) in kinds {
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+        let _ = copy.sp(&["media", "show", file.split('.').next().expect("a name")]);
+        let player = if ffmpeg {
+            format!("can't play its sound on this computer: FFmpeg plays {file} instead")
+        } else {
+            format!("opened {file} with the system's player")
+        };
+        wait_for_log(&run, 0, &player, Duration::from_secs(10));
+        std::thread::sleep(Duration::from_secs(1));
+        copy.ok(&["clear", "media"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A video the system says it can play, and gives no picture of, goes to FFmpeg once it has played for
 /// as long as a first picture is waited for; shown again, FFmpeg plays it at once.
 #[cfg(target_os = "macos")]

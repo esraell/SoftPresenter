@@ -686,7 +686,7 @@ impl Engine {
 
     /// The system's player, opening a video, takes its place once the file has been read: made
     /// here, on the main thread, with what was asked of it meanwhile. If the system says it can't play
-    /// the file's pictures ([`mac::Loaded::cant_play`]), or the file hasn't been read within the limit
+    /// the file's pictures or sound ([`mac::Loaded::cant_play`]), or the file hasn't been read within the limit
     /// ([`set_open_limit`]), FFmpeg takes its place instead, and an answer that
     /// comes after is let go on the thread that read it. Says what to put in the log once the
     /// engine has changed (or the video is known not to play); `None` otherwise.
@@ -710,11 +710,11 @@ impl Engine {
             None => (opening.opening.answer(), None),
         };
         let (mut engine, note) = match answer {
-            Ok(Some(loaded)) if !loaded.cant_play() && loaded.has_sound() && waited.is_none() => {
+            Ok(Some(loaded)) if loaded.cant_play().is_none() && loaded.has_sound() && waited.is_none() => {
                 opening.held = Some((loaded, mac::OutputWait::begin(), Duration::from_millis(5)));
                 return None;
             }
-            Ok(Some(loaded)) if !loaded.cant_play() => {
+            Ok(Some(loaded)) if loaded.cant_play().is_none() => {
                 let took = loaded.took;
                 match mac::Player::finish(loaded, pace.clone()) {
                     Ok(mut player) => {
@@ -748,9 +748,9 @@ impl Engine {
                 let mut cant = false;
                 let why = match waited {
                     Err(()) => "reading its file ended with no answer".to_owned(),
-                    Ok(Some(_)) => {
+                    Ok(Some(loaded)) => {
                         cant = true;
-                        "can't play its pictures on this computer".to_owned()
+                        loaded.cant_play().unwrap_or("can't play it").to_owned()
                     }
                     Ok(None) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
                 };

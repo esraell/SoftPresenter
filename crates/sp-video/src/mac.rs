@@ -165,6 +165,75 @@ fn has_sound(asset: &AVAsset) -> bool {
     }
 }
 
+/// Whether the system would play the video without its sound though FFmpeg can play it: its sound
+/// tracks that are on are ones the system can't decode (Vorbis in a MOV), or it doesn't even list any
+/// (MP3 or Vorbis in an MP4), which only the file itself says ([`names_sound`]). One it can play is
+/// enough. FFmpeg is asked for the first of the sound, for such a file alone.
+fn loses_sound(asset: &AVAsset, path: &Path) -> bool {
+    // SAFETY: reads a static the framework defines.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else { return false };
+    #[allow(deprecated)]
+    // SAFETY: plain getters on live objects.
+    let listed: Vec<(bool, bool)> = unsafe {
+        asset.tracksWithMediaType(audio).iter().map(|track| (track.isEnabled(), track.isPlayable())).collect()
+    };
+    let lost = if listed.is_empty() {
+        names_sound(path)
+    } else {
+        // With none on, the system's player is left be: the file asks for silence.
+        listed.iter().any(|(on, _)| *on) && !listed.iter().any(|(on, plays)| *on && *plays)
+    };
+    lost && crate::ffmpeg::sound_decodes(path)
+}
+
+/// Whether an MP4 or MOV says that it has a sound track: the boxes of its contents are walked to each
+/// track's handler (`moov`, `trak`, `mdia`, `hdlr`), whose kind is `soun` for sound. Only the boxes'
+/// heads are read.
+fn names_sound(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    fn walk(file: &mut std::fs::File, mut at: u64, end: u64, inside: &[&[u8; 4]]) -> std::io::Result<bool> {
+        while at + 8 <= end {
+            file.seek(SeekFrom::Start(at))?;
+            let mut head = [0; 8];
+            file.read_exact(&mut head)?;
+            let (mut size, mut begins) = (u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]])), 8);
+            if size == 1 {
+                let mut long = [0; 8];
+                file.read_exact(&mut long)?;
+                (size, begins) = (u64::from_be_bytes(long), 16);
+            } else if size == 0 {
+                size = end - at;
+            }
+            if size < begins || size > end - at {
+                return Ok(false);
+            }
+            if head[4..] == inside[0][..] {
+                if inside.len() > 1 {
+                    if walk(file, at + begins, at + size, &inside[1..])? {
+                        return Ok(true);
+                    }
+                } else if size >= begins + 12 {
+                    // The version and flags, the component's type, then the kind.
+                    let mut handler = [0; 12];
+                    file.seek(SeekFrom::Start(at + begins))?;
+                    file.read_exact(&mut handler)?;
+                    if &handler[8..] == b"soun" {
+                        return Ok(true);
+                    }
+                }
+            }
+            at += size;
+        }
+        Ok(false)
+    }
+    let read = || {
+        let mut file = std::fs::File::open(path)?;
+        let end = file.metadata()?.len();
+        walk(&mut file, 0, end, &[b"moov", b"trak", b"mdia", b"hdlr"])
+    };
+    read().unwrap_or(false)
+}
+
 /// Whether the first video track's format says its pictures may have clear parts (see
 /// [`may_carry_alpha`]).
 fn track_may_carry_alpha(asset: &AVAsset) -> bool {
@@ -218,6 +287,8 @@ pub struct Loaded {
     has_sound: bool,
     /// Whether the system can play its pictures (see [`pictures_play`]).
     pictures: Option<bool>,
+    /// Whether it would play without its sound, which FFmpeg can play (see [`loses_sound`]).
+    loses_sound: bool,
     /// Its file's name, for the log.
     name: String,
     /// How long reading it took.
@@ -240,15 +311,20 @@ impl Loaded {
         // video that it can play it.
         let says_so = crate::testing_aid("SOFTPRESENTER_SYSTEM_SAYS_PLAYS").is_some();
         let pictures = pictures_play(&asset).map(|plays| plays || says_so);
+        let loses_sound = pictures == Some(true) && loses_sound(&asset, Path::new(text));
         // SAFETY: a plain getter on a live asset, whose header has been read just above.
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
-        Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, name, took: began.elapsed() }
+        Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, loses_sound, name, took: began.elapsed() }
     }
 
-    /// Whether the system says it can't play its pictures: FFmpeg plays the file then.
-    pub fn cant_play(&self) -> bool {
-        self.pictures == Some(false)
+    /// What the system can't play of it, for FFmpeg to play the file: its pictures, or its sound.
+    pub fn cant_play(&self) -> Option<&'static str> {
+        if self.pictures == Some(false) {
+            Some("can't play its pictures on this computer")
+        } else {
+            self.loses_sound.then_some("can't play its sound on this computer")
+        }
     }
 
     /// Whether the file has sound: then its player is made only once the sound's output is seen
