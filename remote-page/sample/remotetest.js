@@ -514,6 +514,11 @@
     A.openItem([kid(4)]); over(5, true); ok('one lined up here stays lined up when a picture goes up', state.openItem === kid(4) && REMOTE.lined);
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } }); upAt(2);
 
+    const fresh = parts => { emptyDoc(); remoteTake({ ...snap0, version: REMOTE.version + 1, parts: { ...P0, ...parts } }); render(); };
+    fresh(cleared(3).parts); await until(() => !REMOTE.waiting.size); answer();
+    ok('a page opened in mid-service with the screen clear goes on from the item last on screen, not from the first song', state.openItem === kid(3));
+    fresh(cleared(null).parts); await until(() => !REMOTE.waiting.size); answer(); ok('and before anything has been shown, from the first song', state.openItem === kid(2)); upAt(2);
+
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
   await run('A slide with no section name', async () => {

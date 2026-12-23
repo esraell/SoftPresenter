@@ -209,7 +209,8 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // video or media playlist that is up is that item too: Next goes on from it, in words cleared over it first, as the computer's
 // does. Once one is open here it stays so while it is up (not one on the Announcements layer: Next only puts that on again).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
-// 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
+// 'connected' (a snapshot): with nothing on screen and nothing open, the item the show was last on opens, or before anything
+// has been shown the first song. With something else on screen nothing
 // does: a page opened in mid-service must not start the service's first song after a Clear.
 // 'switched' (another playlist put in front): with nothing open, the first song opens. While something else is still on screen
 // Next goes on in that (REMOTE.away); once it is cleared, Next starts the first song. A plain `next` there would go on in the last
@@ -226,6 +227,7 @@ function remoteOpen(why) {
   REMOTE.last = last ? last.id : REMOTE.last || null;
   if (live && !REMOTE.lined) state.openItem = live.id;
   else if (!on && moved && !REMOTE.lined && why !== 'switched' && !goesOn(at(state.openItem))) state.openItem = last.id;
+  else if (!state.openItem && why === 'connected' && !on && last) state.openItem = last.id;
   else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }
