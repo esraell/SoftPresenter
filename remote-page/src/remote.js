@@ -8,7 +8,7 @@
 // doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
-const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
+const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
@@ -80,7 +80,7 @@ function remoteGone(ws, code) {
   // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
   if (code === 4409 || code === 4410) return remoteRoomOut(code === 4409 ? 'taken' : 'released');
   if (code === 4401) {      // signed out: the device was forgotten, or the password changed
-    if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
+    if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving || 'out');      // a room phone is told so on its card, not sent to the password; one leaving, as its leave said ('left' or 'kept')
     REMOTE.status = 'off'; return location.replace('/login'); }
   if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
   REMOTE.status = 'lost'; renderTop();
@@ -113,12 +113,15 @@ function remoteRoomOut(why) {
 }
 // Leave This Room: said at once, then the app forgets this phone (POST /api/logout), which closes this page with 4401 and lets the
 // room go (its code is on its screen again within a second). If the app can't be told, this phone still runs the room: the card
-// goes and the page says so.
-function remoteRoomLeave() {
-  REMOTE.leaving = true; state.roomState = 'left'; phRoomDraw();
+// goes and the page says so. With `kept`, the main computer has the room: its screens stay the main's, with no code drawn over
+// them while it holds the room, and the card says so.
+function remoteRoomLeave(kept) {
+  if (REMOTE.leaving) return;
+  const said = kept ? 'kept' : 'left';
+  REMOTE.leaving = said; state.roomState = said; phRoomDraw();
   fetch('/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => {
     if (!r.ok) throw new Error('not signed out');
-    remoteRoomOut('left'); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
+    remoteRoomOut(said); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
   }).catch(() => { if (REMOTE.out) return; REMOTE.leaving = false; state.roomState = ''; phRoomDraw(); refuse('This phone couldn’t leave the room. Try again.'); });
 }
 // What the app counts as on the audience screens as a phone joins the room (Remote::audience_screens_in_use): a slide, media,
@@ -199,6 +202,27 @@ function songObject(key, title, more) {
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
     slides: cached ? cached.slides : [], loaded: !!cached, ...more };
 }
+// The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
+// page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
+// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered.
+function remoteInputs() {
+  const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
+  NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
+  for (const x of found) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
+  for (const m of DOC.media) if (m.input && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
+  state.ndiEmpty = false; state.noCards = true;
+  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
+  if (state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);
+}
+// The window that chooses a video input asks the app to look (`inputs`), and again every few seconds while it is
+// open: the app looks for a while each time it is asked, and what it finds comes in parts.inputs, with an id for each.
+let remoteInputsT = 0;
+function remoteLookForInputs() {
+  clearTimeout(remoteInputsT);
+  remoteSend(['inputs'], true);
+  remoteInputsT = setTimeout(() => { if (state.sheet && state.sheet.key === 'inputPick') remoteLookForInputs(); }, 5000);
+}
 function remoteApply(all, changed = []) {
   if (all && DOC.voxlive) { DOC.voxlive.connected = false; DOC.voxlive.screens = []; }      // the sample's VoxLive is not the app's: no Translation tab until the app sends its own
   const P = REMOTE.parts, has = k => all || changed.includes(k);
@@ -206,9 +230,12 @@ function remoteApply(all, changed = []) {
   if (has('app') && P.app && typeof UI === 'object') UI.set(P.app.language, P.app.format);
   if (has('bin')) {
     REMOTE.mediaById = !!(P.bin || {}).by_id;
-    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill' }));
+    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
+      sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
+      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
+  if (has('inputs') || has('bin')) remoteInputs();
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
       at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, description: t.description, app: t }; });
@@ -562,7 +589,15 @@ remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
 remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
 remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
-remoteWrapA('addInput', () => refuse('Video inputs are added at the computer for now.'));
+// Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
+// chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
+// installed there.
+remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
+// A media tile's Delete… (16 December): the app takes the item out of the bin, and a file sent from a page with it; the
+// owner: "yes it should be able to remove and add media", the room's phone too. The app's reply says which.
+function remoteDeleteMedia(m) { remoteSend(['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name, '--yes']).then(r => { if (r.ok && r.text) toast(r.text); }); }
+remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
+remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
@@ -571,7 +606,37 @@ remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at
 // Nothing is imported from here yet, and no file chooser opens to say otherwise (the app's test, 14 December: Song Files… said a song came in)
 for (const name of ['importDo', 'importPres', 'npFiles']) remoteWrapA(name, (orig, [what]) => { closeSheet(); refuse(what === 'folder' ? 'Importing a folder of songs is done at the computer for now.' : REASON.edit); });
 remoteWrapA('freeSongbooks', () => refuse('Free songbooks are added at the computer for now.'));
-remoteWrapA('addMedia', () => refuse('Adding pictures and videos from here comes with the next step. Add them at the computer for now.'));
+// Pictures and videos from this device (16 December): Add Media opens its own picker (a phone's photos and files). Each file
+// chosen is asked about first (its name, size and first bytes, POST /api/media/upload?check), so a refusal is said in the app's
+// words before a large file is sent; then it is sent as it is, one file after another, with a tile in the strip saying how much
+// has gone, until the app's own tile comes in its place. The app checks everything again as the file comes.
+remoteWrapA('addMedia', () => pickFiles('image/*,video/*', remoteUpload));
+let uploadSeq = 0;
+function remoteUploadTiles() { return typeof REMOTE === 'object' && REMOTE.on ? REMOTE.uploads.map(u => html`<button class="clip" disabled title="${u.name}" aria-label="${u.name} ${u.pct}%"><div class="pic" style="background:#151515"><span class="vlen">${u.pct}%</span></div><div class="nm">${u.name}</div></button>`) : []; }
+async function remoteUpload(files) {
+  for (const f of files) {
+    let head;
+    try { head = new Uint8Array(await f.slice(0, 64).arrayBuffer()); } catch { refuse('SoftPresenter said no.'); continue; }
+    const asked = await remoteUploadPost('/api/media/upload?check', f, head, { 'X-SP-Size': String(f.size) });
+    if (!asked.ok) { refuse(asked.text || 'SoftPresenter said no.'); continue; }
+    const sent = await remoteUploadPost('/api/media/upload', f, f);
+    if (sent.ok) toast(sent.text); else refuse(sent.text || 'SoftPresenter said no.');
+  }
+}
+// One POST, as XMLHttpRequest sends it (it says how much of a file has gone); the app's JSON answer, or why there is none.
+function remoteUploadPost(path, f, body, more = {}) {
+  return new Promise(resolve => {
+    const whole = body === f, u = whole ? { id: ++uploadSeq, name: f.name, pct: 0 } : null;
+    const done = r => { if (u) { REMOTE.uploads.splice(REMOTE.uploads.indexOf(u), 1); render(); } resolve(r); };
+    const x = new XMLHttpRequest(); x.open('POST', path);
+    x.setRequestHeader('Content-Type', 'application/octet-stream'); x.setRequestHeader('X-SP-Name', encodeURIComponent(f.name));
+    for (const [k, v] of Object.entries(more)) x.setRequestHeader(k, v);
+    if (u) { REMOTE.uploads.push(u); render(); x.upload.onprogress = e => { const pct = Math.min(99, Math.floor(100 * e.loaded / Math.max(1, e.total || f.size))); if (pct !== u.pct) { u.pct = pct; render(); } }; }
+    x.onload = () => { let r = null; try { r = JSON.parse(x.responseText); } catch { r = null; } done(r && typeof r === 'object' ? r : { ok: false, text: 'SoftPresenter said no.' }); };
+    x.onerror = x.onabort = x.ontimeout = () => done({ ok: false, text: 'Not connected to SoftPresenter.' });
+    x.send(body);
+  });
+}
 remoteWrapA('sampleBackgrounds', () => refuse('The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.'));
 // A message shown once: the app keeps it as "Quick message"
 remoteWrapA('continuous', () => remoteSend(['continuous', DOC.settings.continuous ? 'off' : 'on']));

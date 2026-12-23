@@ -3487,7 +3487,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="media"] .center { background: none; box-shadow: none; border: 0; border-radius: 0; }
   body.ph2[data-ph="media"] .media { padding-left: 0; padding-right: 0; background: none; box-shadow: none; border: 0; border-radius: 0; }
   body.ph2[data-ph="media"] .media-h > :not([data-a="menu:mediaSrc"]),
-  body.ph2[data-ph="media"] .bin .sh-addtile, body.ph2[data-ph="media"] .bin .sh-clipmore { display: none !important; }
+  body.ph2[data-ph="media"] .bin .sh-clipmore { display: none !important; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { flex: 1 1 auto; width: 100%; }
   body.ph2[data-ph="media"] .bin.rows { width: 100%; }
   body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .program > .monitor, body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) #pgFoot > .readout { display: none; }
@@ -4079,8 +4079,9 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2 .phr-words { min-width: 0; overflow-wrap: anywhere; }
   body.ph2 #left .sh-src, body.ph2 #left .sh-src .rowbtn { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; } body.ph2 #left .sh-src .t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2 #left .plbtn { min-width: 0; max-width: 100%; }
-  /* on the real page: nothing that adds media, and the cards do not look as if they open */
-  body.ph2.ph-app .sh-addtile, body.ph2.ph-app [data-a="addMedia"], body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
+  /* on the real page: the sample backgrounds are added at the computer, and the cards do not look as if they open (the Add
+     Media and Add Video Input tiles show, since 16 December) */
+  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
   /* keys a finger can hit: the sign-in page, and the cards' Off/On pair */
   /* Screen's small readout beside the preview: two short lines that are not cut at the top, and the words wrap */
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout { overflow: visible; gap: 2px; }
