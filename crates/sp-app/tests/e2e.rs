@@ -5216,7 +5216,7 @@ impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
     }
 
     /// Presses `next` or `previous` one of the `WAYS`, a page's aimed at `item`: what the reply
-    /// said, but for the window's menu.
+    /// said, but for the window's menu. The page has first heard all that has happened.
     fn press(&self, by: &str, word: &str, item: &str) -> Option<String> {
         match by {
             "sp" => Some(self.copy.ok(&[word]).text),
@@ -5226,6 +5226,12 @@ impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
             }
             _ => {
                 let (socket, id) = &mut *self.socket.borrow_mut();
+                // Twice, as in `AimingPage::catch_up`.
+                for _ in 0..2 {
+                    *id += 1;
+                    self.page.command(socket, *id, &["status"]);
+                }
+                self.page.receive_all(socket);
                 *id += 1;
                 let said = self.page.command(socket, *id, &[word, "--aim", item]);
                 assert_eq!(said["ok"], true, "{word} --aim {item}: {said}");
@@ -5903,6 +5909,68 @@ fn next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture() {
             );
         }
     }
+    copy.quit().assert_clean(&run);
+}
+
+/// Next or Previous aimed at an opened picture, media playlist or video by a page that hasn't yet
+/// heard that it has come off doesn't put it on again: it goes on as the page still said it would, or
+/// in what has gone up since. A page that has heard puts it on.
+#[test]
+fn next_from_a_page_that_is_behind_never_puts_back_a_picture_that_has_just_left() {
+    let name = "next_from_a_page_that_is_behind_never_puts_back_a_picture_that_has_just_left";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut items = vec![(4, "Garden.png", "Quiet River"), (6, "Loop one.png", "Last Light")];
+    if let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 24) {
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["playlist", "media", "Walk-in.mkv"]);
+        copy.ok(&["song", "new", "Closing", "--words", "One\n\nTwo"]);
+        copy.ok(&["playlist", "add", "Closing"]);
+        items.push((9, "Walk-in.mkv", "Closing"));
+    }
+    copy.ok(&["continuous", "on"]);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    for (item, media, after) in items {
+        let on = |phone: &mut AimingPage| {
+            copy.ok(&["clear", "all"]);
+            // Its words cleared before the item went on: they aren't what Next goes on with.
+            copy.ok(&["playlist", "go", "1", "1"]);
+            copy.ok(&["clear", "slide"]);
+            copy.ok(&["playlist", "go", &item.to_string(), "1"]);
+            phone.catch_up();
+            service.assert_up(None, media, "on by itself");
+        };
+        let media_now = || copy.status()["media"].clone();
+        on(&mut phone);
+        copy.ok(&["clear", "media"]);
+        phone.press("next", item);
+        phone.catch_up();
+        assert_eq!((copy.live(), media_now()), (Some((after.to_owned(), 1)), Value::Null), "{media} off, unheard");
+        // A song has gone up since.
+        on(&mut phone);
+        copy.ok(&["clear", "media"]);
+        copy.ok(&["playlist", "go", "1", "1"]);
+        phone.press("next", item);
+        phone.catch_up();
+        let field = Some(("Morning Field".to_owned(), 2));
+        assert_eq!((copy.live(), media_now()), (field, Value::Null), "{media} off and a song on, unheard");
+        // Heard of, it is what Next puts on, as at the computer.
+        on(&mut phone);
+        copy.ok(&["clear", "media"]);
+        phone.catch_up();
+        phone.press("next", item);
+        phone.catch_up();
+        service.assert_up(None, media, "put on again once the page knew");
+    }
+    // Another picture put on in its place: on from that one.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    phone.catch_up();
+    copy.ok(&["playlist", "go", "6", "1"]);
+    phone.press("next", 4);
+    phone.catch_up();
+    service.assert_up(Some(("Last Light", 1)), "Loop one.png", "a media playlist in its place, unheard");
     copy.quit().assert_clean(&run);
 }
 

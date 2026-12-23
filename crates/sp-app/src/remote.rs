@@ -240,6 +240,10 @@ pub struct Remote {
     pub(crate) looks: state::Looks,
     /// The items that have been on screen lately, for a page a moment behind ([`items_up`]).
     items_up: items_up::ItemsUp,
+    /// The same of the pictures, videos and media playlists on the Media layer, by their own ids.
+    media_up: items_up::ItemsUp,
+    /// The item a page's Next is aimed at, when the page hadn't yet heard that it has come off.
+    pub(crate) just_left: Option<usize>,
     /// While a page's command is carried out: the version of the state that page had when it sent
     /// it, if known ([`server::Caller::seen`]).
     page_seen: Option<u64>,
@@ -334,6 +338,8 @@ impl Remote {
             clock: Clock::new(),
             looks: state::Looks::default(),
             items_up: items_up::ItemsUp::default(),
+            media_up: items_up::ItemsUp::default(),
+            just_left: None,
             page_seen: None,
             cert_news: None,
             cert_checked: None,

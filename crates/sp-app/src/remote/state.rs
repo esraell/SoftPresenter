@@ -748,8 +748,11 @@ impl crate::App {
     /// hadn't yet heard that the show has moved on from that one (`remote/items_up.rs`), the one
     /// on screen now, so a press never throws the show back. `None` with a slide from outside the
     /// playlist on screen by now (a reading, a library's song): a page that knows of it sends a
-    /// bare Next, and at that slide's end the aim would start the item it had left.
+    /// bare Next, and at that slide's end the aim would start the item it had left. So it is with a
+    /// picture, video or media playlist that has just come off: it isn't put on again. With nothing
+    /// else on screen the press goes on from it, as the page still said it would (`just_left`).
     pub(crate) fn aim_as_seen(&mut self, item: usize) -> Option<usize> {
+        self.remote.just_left = None;
         let Some(seen) = self.remote.page_seen else { return Some(item) };
         let Some(next_version) = self.remote.shared().and_then(|shared| shared.version()).map(|at| at + 1) else {
             return Some(item);
@@ -757,7 +760,25 @@ impl crate::App {
         let now = self.item_up();
         // It may have gone up since the state was last published: no page has seen it then.
         self.remote.items_up.note(next_version, now.map(|(_, uid)| uid));
+        let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+        self.remote.media_up.note(next_version, media);
         let now = now.map(|(at, _)| at);
+        let left = self
+            .media_item_id(item)
+            .is_some_and(|aimed| media != Some(aimed) && self.remote.media_up.since(seen, aimed));
+        if left && !self.item_is_up(item, &self.playlist_stops().0) {
+            crate::applog::event(
+                "remote",
+                "a page pressed Next or Previous before it had that a picture or video is off: not put on again",
+            );
+            if self.show.live().is_some() {
+                return now;
+            }
+            // Another put on in its place is where the show is now.
+            let up = self.item_last_up().filter(|at| self.item_is_up(*at, &self.playlist_stops().0));
+            self.remote.just_left = up.is_none().then_some(item);
+            return up.or(Some(item));
+        }
         let aimed = self.running.as_ref().and_then(|r| r.home_state.services.front().uids().get(item).copied());
         if now == Some(item)
             || (now.is_none() && self.show.live().is_none())
@@ -829,6 +850,8 @@ impl crate::App {
         if let Some(version) = shared.publish(parts) {
             let up = self.item_up().map(|(_, uid)| uid);
             self.remote.items_up.note(version, up);
+            let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+            self.remote.media_up.note(version, media);
         }
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);

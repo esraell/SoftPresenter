@@ -7657,7 +7657,8 @@ impl App {
     /// keeps its own open item and picks and must not move the window's. An item it starts goes
     /// on screen without becoming the window's open item.
     pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Result<Option<running::Said>, String> {
-        let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
+        let left = self.remote.just_left.take().is_some_and(|item| Some(item) == aim);
+        let Some(decided) = self.decide_step(forward, aim, left) else { return Ok(None) };
         match decided {
             running::Do::Show(command) => {
                 let at = |show: &Show| (show.live(), show.position(), show.build_step(), show.words_hidden());
@@ -7732,7 +7733,8 @@ impl App {
     /// What Next (`forward`) or Previous would do now, as `step_aimed` (with `aim`, for a remote
     /// page) carries it out; nothing is changed. The one place this is decided: the line under
     /// the preview and `sp status` say what Next would do from it too (`next_up`).
-    fn decide_step(&self, forward: bool, aim: Option<usize>) -> Option<running::Do> {
+    /// `left`: the item aimed at has just come off, unknown to the page, so it counts as up still.
+    fn decide_step(&self, forward: bool, aim: Option<usize>, left: bool) -> Option<running::Do> {
         let command = if forward { Command::Next } else { Command::Previous };
         let running = self.running.as_ref()?;
         let state = &running.home_state;
@@ -7780,7 +7782,7 @@ impl App {
             };
             // What the words were cleared over may have come off since: Next is still in their song.
             let over = matches!(here, running::Here::Item(_)) && open.is_some_and(|item| self.words_cleared_over(item));
-            let decided = if over {
+            let decided = if over || left {
                 running::step_from_up(&situation, forward)
             } else if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
@@ -7823,7 +7825,7 @@ impl App {
     /// the next item where the show's own Next would with Continuous on; with the playlist as the
     /// keys see it when an item is started. `None` when it would only be refused.
     fn next_decided(&self, aim: Option<usize>) -> Option<(running::Do, Vec<running::Stop>, Vec<String>)> {
-        let decided = match self.decide_step(true, aim)? {
+        let decided = match self.decide_step(true, aim, false)? {
             running::Do::Show(Command::Next) => match self.goes_on_into() {
                 Some((item, _)) => running::Do::Start { item, last: false },
                 None => running::Do::Show(Command::Next),
