@@ -5566,6 +5566,52 @@ fn next_goes_on_from_an_opened_picture_that_a_media_playlist_shows() {
     copy.quit().assert_clean(&run);
 }
 
+/// A reading from outside the playlist over an opened picture that is on already: at its last verse
+/// the item lined up comes, and that one is up, so Next goes on from it, to the song after it. With
+/// Continuous off the reading stays. From `sp`, the window's menu, and a page: its bare Next (nothing
+/// lined up on it) and one aimed at the picture.
+#[test]
+fn at_a_readings_last_verse_next_goes_on_from_an_opened_picture_that_is_on() {
+    let name = "at_a_readings_last_verse_next_goes_on_from_an_opened_picture_that_is_on";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let reading = ("John 3:1-36", 36);
+    let last_verse = |item: &str| {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", "1"]);
+        copy.ok(&["playlist", "go", item, "1"]);
+        copy.ok(&["bible", "John 3:36", "--show"]);
+        copy.assert_live(reading.0, reading.1);
+    };
+    for (item, media, after) in [("4", "Garden.png", "Quiet River"), ("6", "Loop one.png", "Last Light")] {
+        for by in ["sp", "the window", "a page", "a page, bare"] {
+            let what = |then: &str| format!("{media} open, {by}: {then}");
+            let press = |phone: &mut AimingPage| match by {
+                "a page, bare" => Some(phone.ask(&["next"])["text"].as_str().unwrap_or_default().to_owned()),
+                by => service.press(by, "next", item),
+            };
+            copy.ok(&["continuous", "on"]);
+            last_verse(item);
+            assert_eq!(service.line(), Some(format!("Next: {after}, slide 1")), "{}", what("the line"));
+            phone.until("the song after the picture", |parts| parts["live"]["next"]["title"] == after);
+            press(&mut phone);
+            service.assert_up(Some((after, 1)), media, &what("on from the picture"));
+
+            copy.ok(&["continuous", "off"]);
+            last_verse(item);
+            let end = serde_json::json!({"kind": "end", "of": "item"});
+            phone.until("the end", |parts| parts["live"]["next"] == end && parts["live"]["live"]["slide"] == 36);
+            let said = press(&mut phone);
+            service.assert_up(Some(reading), media, &what("Continuous off"));
+            assert!(said.as_ref().is_none_or(|said| said.starts_with("That is the last slide.")), "{said:?}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.
@@ -11460,6 +11506,22 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
 }
 
 impl AimingPage<'_> {
+    /// Sends a command and gives its reply, without waiting for what is on screen to change.
+    fn ask(&mut self, args: &[&str]) -> Value {
+        self.id += 1;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": self.id, "args": args}));
+        loop {
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                self.parts[part] = value.clone();
+            }
+            if message["type"] == "reply" && message["id"] == self.id {
+                assert_eq!(message["reply"]["ok"], true, "{args:?}: {message}");
+                return message["reply"].clone();
+            }
+        }
+    }
+
     /// Reads on until the page's parts satisfy `ready`.
     fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) {
         let began = Instant::now();

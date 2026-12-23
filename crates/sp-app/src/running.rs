@@ -233,7 +233,8 @@ pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
 /// What Next (`forward`) or Previous does with an open picture, video or media playlist that is on
 /// screen already: Next moves what the audience sees, and starting it again would move nothing. With
 /// a slide on, its words hidden or not, they go on with it, as if the item weren't open (and the step
-/// brings hidden words back, as ever).
+/// brings hidden words back, as ever); at the last slide of a song or reading from outside the
+/// playlist, where Next starts the open item, it is on from that item.
 /// With no slide on, the item is where the show is: with Continuous on they go into the song or
 /// passage after or before it. Words of the playlist cleared over it (for an instrumental) are gone
 /// on with first, as long as they have a slide in that direction; after that Next goes on from
@@ -245,8 +246,19 @@ pub fn step_from_up(situation: &Situation, forward: bool) -> Do {
     if Some(item) != situation.open {
         return decided;
     }
+    // On from an item with nothing left in it. The open one is up already, so it must not lead here
+    // either, or it would be started again.
+    let from_item = |at| Situation { open: None, here: Here::Item(at), at_end: true, at_start: true, ..*situation };
     if situation.showing {
-        return step(&Situation { open: None, ..*situation }, forward);
+        let on = step(&Situation { open: None, ..*situation }, forward);
+        // At the end of a slide's song or reading from outside the playlist the open item comes, and
+        // that is up: on from it, if there is anything to go on to.
+        if on == Do::Stay(End::Slide { last: true })
+            && let next @ Do::Start { .. } = step(&from_item(item), forward)
+        {
+            return next;
+        }
+        return on;
     }
     let edge = if forward { situation.at_end } else { situation.at_start };
     let from = match situation.here {
@@ -257,9 +269,7 @@ pub fn step_from_up(situation: &Situation, forward: bool) -> Do {
         Here::Item(song) if situation.words_cleared => song.min(item),
         _ => item,
     };
-    // The open item is up already, so it must not lead here either, or it would be started again.
-    let on = Situation { open: None, here: Here::Item(from), at_end: true, at_start: true, ..*situation };
-    match step(&on, forward) {
+    match step(&from_item(from), forward) {
         Do::Stay(End::ContinuousOff { .. }) => Do::Stay(End::ContinuousOffMedia),
         decided => decided,
     }
@@ -648,9 +658,14 @@ mod tests {
             assert_eq!(step(open, Here::Item(2), start, false, true, false), off(false));
             assert_eq!(step(open, Here::Item(7), end, true, true, true), Do::Stay(End::Playlist { last: true }));
             assert_eq!(step(open, Here::Item(2), start, true, true, false), Do::Stay(End::Playlist { last: false }));
-            // A reading from outside the playlist goes on, and stays at its end.
+            // A reading from outside the playlist goes on. At its end the open item comes, which is up:
+            // on from that, and with nothing to go on to (or Continuous off) the reading stays.
             assert_eq!(step(open, Here::Elsewhere, mid, true, true, true), next);
-            assert_eq!(step(open, Here::Elsewhere, end, true, true, true), Do::Stay(End::Slide { last: true }));
+            let stays = |last| Do::Stay(End::Slide { last });
+            let after = [(0, first(2)), (4, first(5)), (8, stays(true))].into_iter().find(|(item, _)| *item == open);
+            assert_eq!(step(open, Here::Elsewhere, end, true, true, true), after.expect("one of the three").1);
+            assert_eq!(step(open, Here::Elsewhere, end, false, true, true), stays(true), "Continuous off");
+            assert_eq!(step(open, Here::Elsewhere, start, true, true, false), stays(false), "Previous stays");
         }
         // No slide on, whatever was on last: on from the item itself.
         for here in [Here::Nothing, Here::Elsewhere, Here::Item(2), Here::Item(7)] {
