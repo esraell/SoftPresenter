@@ -396,6 +396,14 @@ impl Thumbs {
         }
     }
 
+    /// Has the thumbnails of a song's slides drawn again, for when its file's version takes its
+    /// place. Another song's, open meanwhile, are left alone.
+    pub fn song_changed(&mut self, slides: impl IntoIterator<Item = Uuid>) {
+        for slide in slides {
+            self.forget(slide);
+        }
+    }
+
     /// Has every thumbnail drawn again, for when a theme changes. Each is shown as it was until
     /// then: a box dragged in the Theme Editor comes here at every frame.
     pub fn forget_all(&mut self) {
@@ -843,6 +851,40 @@ mod tests {
             assert!(frame(&mut thumbs).is_some(), "never a gap");
         }
         assert!(!thumbs.stale_shown() && !thumbs.pictures_pending(), "the new one is there");
+    }
+
+    /// A song whose file changed outside has its own thumbnails drawn again, shown meanwhile; the
+    /// open song's stay as they are. Where there is no graphics card, this isn't tried.
+    #[test]
+    fn a_song_changed_outside_leaves_the_other_songs_thumbnails() {
+        let mut cx = sp_render::vello::util::RenderContext::new();
+        let Some(id) = pollster::block_on(cx.device(None)) else { return };
+        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
+        let songs = ["Morning light", "Evening light"].map(|words| crate::parse_song_text("Song", words));
+        let [open, other] = songs.each_ref().map(|song| &song.groups[0].slides[0]);
+        let theme = Theme::builtin();
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut frame = |thumbs: &mut Thumbs| {
+            std::thread::sleep(Duration::from_millis(5));
+            thumbs.begin_frame();
+            [open, other].map(|slide| thumbs.get(&gpu, &mut egui_renderer, slide, None, &theme).map(|(id, _)| id))
+        };
+        let mut before = [None; 2];
+        while before.contains(&None) && Instant::now() < until {
+            before = frame(&mut thumbs);
+        }
+        assert!(!before.contains(&None));
+        thumbs.song_changed([other.id]);
+        let mut now = frame(&mut thumbs);
+        while now[1] == before[1] && Instant::now() < until {
+            assert_eq!(now[0], before[0]);
+            now = frame(&mut thumbs);
+        }
+        assert_eq!(now[0], before[0], "the open song's is as it was");
+        assert!(now[1].is_some() && now[1] != before[1], "the changed one's is drawn again, without a gap");
     }
 
     /// A theme that changes at every frame, as a box dragged in the Theme Editor changes it: the

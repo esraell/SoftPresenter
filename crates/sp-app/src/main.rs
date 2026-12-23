@@ -10711,13 +10711,17 @@ impl App {
     fn take_version(&mut self, index: usize, song: Arc<sp_model::Presentation>, file: PathBuf) -> String {
         let key = song_ids::key_for(Some(&file), song.id, &song.title);
         let title = song.title.clone();
+        let had = self.show.presentations().get(index).cloned();
         let changes = self.show.replace_presentation_following(index, song);
         self.sources[index] = Some(file);
         self.history.forget(index);
         self.unsaved.retain(|at| *at != index);
         self.held_songs.retain(|at| *at != index);
         if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
+            let has = self.show.presentations().get(index);
+            running
+                .thumbs
+                .song_changed(had.iter().chain(has).flat_map(|song| song.slides()).map(|(_, slide)| slide.id));
             let state = &mut running.home_state;
             if let Some(have) = state.song_keys.get_mut(index) {
                 *have = key;
