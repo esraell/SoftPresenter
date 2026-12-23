@@ -3285,6 +3285,12 @@ impl HomeState {
         (from.as_deref() != Some(typed.as_str())).then_some(WordsLeft { song, typed, from })
     }
 
+    /// Whether words are typed in Edit Words, or left there, and not in their songs yet.
+    pub fn has_words_typed(&self) -> bool {
+        !self.words_left.is_empty()
+            || self.reflow.as_ref().is_some_and(|(_, typed)| self.reflow_from.as_ref() != Some(typed))
+    }
+
     /// Done in Edit Words: the words typed go in the song, or in a copy of it when its own were
     /// changed since (`App::handle_reflow`); with nothing typed, nothing does.
     pub(crate) fn finish_words(&mut self) {

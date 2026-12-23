@@ -169,7 +169,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Each try is made from what the app has then, so a change made meanwhile goes too. Quitting
   tries each once more, and one that still fails is kept in the library's "Not saved" folder,
   a song or theme named by its title and the time, any other by its own name and the time
-  (`timers 2026-11-28 10.15.02.json`), so the change isn't lost. A song deleted, or read again
+  (`timers 2026-11-28 10.15.02.json`), so the change isn't lost. With no room for that either (a
+  full disk), quitting is stopped once and the notices say so; quit again within five minutes, the
+  app goes without those changes. A log-out or the Dock's Quit isn't stopped. A song deleted, or read again
   from its file, is no longer tried.
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and

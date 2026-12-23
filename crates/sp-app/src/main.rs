@@ -3998,6 +3998,8 @@ struct App {
     /// The files whose failed save was written to "Not saved" while quitting (see
     /// `keep_failed_aside`), each once.
     kept_failed: Vec<PathBuf>,
+    /// When a quit was last stopped because changes could be saved nowhere (`quit_asked`).
+    quit_stopped: Option<Instant>,
     /// Songs and themes whose save failed, tried again after a wait (`writer::Retries`).
     retries: writer::Retries,
     /// The changes made to songs in the Service view, to undo and redo.
@@ -16311,7 +16313,7 @@ impl App {
         use menubar::Action as A;
         reports::stats::feature_of(&action);
         if action == A::Quit {
-            return self.quit(el);
+            return self.quit_asked(el);
         }
         if action == A::Import {
             return self.choose_files_to_import();
@@ -17124,6 +17126,47 @@ impl App {
         }
         sp_winapi::session_end_done();
         el.exit();
+    }
+
+    /// The operator quits (the menu, the window's close button). With changes not saved and no room
+    /// even for the copies a quit keeps in "Not saved" (a full disk), it is stopped, once, and the
+    /// notices say why; asked again within [`QUIT_ANYWAY`], the app goes. A quit the system makes
+    /// (a log-out, the Dock's Quit) can't be stopped here.
+    fn quit_asked(&mut self, el: &ActiveEventLoop) {
+        if self.quitting.is_none()
+            && self.quit_stopped.is_none_or(|at| at.elapsed() >= QUIT_ANYWAY)
+            && self.has_changes_not_saved()
+            && let Err(error) = room_in_not_saved()
+        {
+            self.quit_stopped = Some(Instant::now());
+            applog::problem("quit", &format!("not quitting: changes can't be saved, nor kept in Not saved ({error})"));
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.notices.trouble(crate::i18n::tf(
+                    "notices.quit.stopped",
+                    "SoftPresenter is still open: your last changes can't be saved ({error}). Make room on the disk, then quit again. If you quit again without that, those changes are lost.",
+                    &[("error", &error.to_string())],
+                ));
+                notices::open_list(&running.egui_ctx);
+                running.home_window.request_redraw();
+            }
+            return;
+        }
+        self.quit(el);
+    }
+
+    /// Whether anything the operator made isn't in its file yet: a song or theme changed, held or
+    /// being written, a list, words typed in Edit Words, or a save that failed.
+    fn has_changes_not_saved(&self) -> bool {
+        !self.unsaved.is_empty()
+            || !self.themes_unsaved.is_empty()
+            || !self.held_songs.is_empty()
+            || !self.held_themes.is_empty()
+            || !self.writer.is_idle()
+            || self.retries.any()
+            || self.running.as_ref().is_some_and(|running| {
+                let state = &running.home_state;
+                self.playlist_save.pending(&state.services) || state.libraries_changed || state.has_words_typed()
+            })
     }
 
     fn quit(&mut self, el: &ActiveEventLoop) {
@@ -18092,7 +18135,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(sp_winapi::WindowsAsk::Ending) => self.leave_for_session_end(el),
                 Some(sp_winapi::WindowsAsk::CloseApp) => self.save_for_close_app(),
                 Some(sp_winapi::WindowsAsk::MayEnd) => self.save_as_session_may_end(),
-                None => self.quit(el),
+                None => self.quit_asked(el),
             },
             WindowEvent::Resized(size) => {
                 if running.home_window.is_minimized() == Some(true)
@@ -18820,6 +18863,24 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
     write_beside(&folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes)
 }
 
+/// How long after a quit was stopped another goes ahead (`App::quit_asked`).
+const QUIT_ANYWAY: Duration = Duration::from_secs(5 * 60);
+
+/// Whether the library's "Not saved" folder can take the copies a quit keeps there: a file of a
+/// megabyte, more than any song's, is written and deleted again. The folder is made for the copies
+/// only: without it, the library's own folder is tried.
+fn room_in_not_saved() -> std::io::Result<()> {
+    let library = bible_store::data_dir().ok_or_else(|| std::io::Error::other("no library folder"))?;
+    let kept = library.join("Not saved");
+    let file = if kept.is_dir() { kept } else { library }.join(".room.part");
+    let tried = std::fs::File::create(&file).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, &vec![b' '; 1 << 20])?;
+        file.sync_all()
+    });
+    let _ = std::fs::remove_file(&file);
+    tried
+}
+
 /// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
 fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
@@ -19476,6 +19537,7 @@ fn main() -> ExitCode {
         kept_aside: (Vec::new(), Vec::new()),
         retries: writer::Retries::default(),
         kept_failed: Vec::new(),
+        quit_stopped: None,
         media_cycle: None,
         folder_notes: media::FolderNotes::default(),
         folders_checked: Instant::now(),

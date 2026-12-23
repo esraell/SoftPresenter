@@ -5194,6 +5194,10 @@ impl crate::App {
         let action = crate::menubar::chosen(&typed)
             .ok_or_else(|| format!("No menu item called \u{201c}{typed}\u{201d}. sp menu lists them."))?;
         self.menu_action(el, action);
+        // (`App::quit_asked`; the words are in the notices.)
+        if action == crate::menubar::Action::Quit && self.quitting.is_none() {
+            return Err("SoftPresenter is still open: changes can't be saved, nor kept in the Not saved folder (sp notices says why). Quit again to close without them.".to_owned());
+        }
         Ok(Reply::done(format!("Chose {} from the menu.", crate::menubar::id_of(action))))
     }
 

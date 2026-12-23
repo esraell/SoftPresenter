@@ -475,6 +475,11 @@ impl Retries {
         self.files.contains_key(path)
     }
 
+    /// Whether any save has failed and is to be tried again.
+    pub fn any(&self) -> bool {
+        !self.files.is_empty()
+    }
+
     /// The files whose next try is due at `now` (all of them, `at_once`, as a quit begins); each
     /// is counted as on its way until it is written or fails again.
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {

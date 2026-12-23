@@ -16297,6 +16297,75 @@ fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
     }
 }
 
+/// A change that can be saved nowhere, not even in "Not saved": the quit is stopped once and the
+/// notices say why. With room again, quitting saves it. Quit again without, the app goes.
+fn a_quit_with_no_room_is_stopped_once(name: &'static str, full: impl Fn(&Run, bool)) {
+    for room_again in [true, false] {
+        let Some(run) = Run::new(name) else { return };
+        let alpha = put_song(&run, "Alpha", "Alpha words");
+        let copy = run.start(&[]);
+        full(&run, true);
+        copy.ok(&["slide", "text", "Alpha", "1", "Only in the app"]);
+        copy.refused(&["menu", "Quit"], "SoftPresenter is still open");
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(song_says(&copy, "Alpha", "Only in the app"), "{}", run.context());
+        let notices = copy.ok(&["notices"]).text;
+        assert!(notices.contains("your last changes can't be saved"), "{notices}");
+        if room_again {
+            full(&run, false);
+        }
+        copy.sp(&["menu", "Quit"]);
+        let gone = copy.wait_for_quit(QUIT_WITHIN);
+        full(&run, false);
+        if !room_again {
+            // Its running note couldn't be deleted either, in a folder closed to it.
+            let _ = std::fs::remove_file(run.data.join("running"));
+        }
+        gone.assert_clean(&run);
+        // (On a full disk a small save can still fit once the app's trial file is gone.)
+        let text = std::fs::read_to_string(&alpha).expect("its file");
+        assert!(sp_model::from_json(&text).is_ok(), "its file isn't whole: {text}");
+        assert!(text.contains("Only in the app") || !room_again, "{}", run.context());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_quit_is_stopped_once_when_changes_can_be_saved_nowhere() {
+    use std::os::unix::fs::PermissionsExt;
+    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_when_changes_can_be_saved_nowhere", |run, full| {
+        let mode = if full { 0o555 } else { 0o755 };
+        for folder in [run.data.join("Songs"), run.data.clone()] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+        }
+    });
+}
+
+/// The same on a disk really full: run with `SOFTPRESENTER_E2E_FOLDER` on a small disk image.
+#[test]
+#[ignore = "fills the disk its folder is on: only with SOFTPRESENTER_E2E_FOLDER on a small image"]
+fn a_quit_is_stopped_once_on_a_full_disk() {
+    assert!(std::env::var_os("SOFTPRESENTER_E2E_FOLDER").is_some(), "only on a small image: see the reason above");
+    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_on_a_full_disk", |run, full| {
+        let filler = run.data.join("filler");
+        let _ = std::fs::remove_file(&filler);
+        if full {
+            let mut file = std::fs::File::create(&filler).expect("the filler");
+            // Until it stays full: the system gives some room back a moment after the disk filled.
+            let mut stayed_full = 0;
+            while stayed_full < 10 {
+                stayed_full += 1;
+                for size in [1 << 20, 1 << 12, 1 << 8] {
+                    while file.write_all(&vec![1; size]).and_then(|()| file.sync_all()).is_ok() {
+                        stayed_full = 0;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    });
+}
+
 /// Two songs with the same title, both changed in the app and in their files: a quit keeps the
 /// app's version of each in "Not saved", neither over the other.
 #[test]
