@@ -455,13 +455,13 @@ pub struct SignFace {
     pub edge: [u8; 3],
 }
 
+/// Has a window come up with its picture, all at once, instead of white and fading in.
+#[cfg(windows)]
+pub use windows::ComesUpAtOnce;
 /// A small window with a picture and a line of words while the program's own isn't up yet (see
 /// [`Sign::new`]).
 #[cfg(windows)]
 pub use windows::Sign;
-/// Shows a window with its picture, all at once, instead of white and fading in.
-#[cfg(windows)]
-pub use windows::show_at_once;
 
 /// Windows asked to keep the display on and the computer awake for as long as the value is held:
 /// a power request, which `powercfg /requests` lists under DISPLAY (and SYSTEM, when

@@ -4245,12 +4245,13 @@ impl App {
         if starting::is_up()
             && let Some(handle) = self.running.as_ref().and_then(|running| win32_handle(&running.home_window))
         {
-            sp_winapi::show_at_once(handle, starting::GROUND, || {
-                if let Some(running) = self.running.as_ref() {
-                    running.home_window.set_visible(true);
-                }
-                self.window_event(el, id, WindowEvent::RedrawRequested);
-            });
+            let comes_up = sp_winapi::ComesUpAtOnce::new(handle);
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.set_visible(true);
+            }
+            comes_up.ground(starting::GROUND);
+            self.window_event(el, id, WindowEvent::RedrawRequested);
+            drop(comes_up);
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }

@@ -326,25 +326,45 @@ fn show(face: impl FnOnce(u32) -> SignFace, gone: &Receiver<()>) -> bool {
     painting.is_some()
 }
 
-/// Shows this thread's own window `window` as `show` does it, all at once and with its picture.
-/// Windows would fade it in, and white for a moment, as it takes up what was drawn into a hidden
-/// window only once it has been shown: between a dark sign and a dark window, a flicker. Here it is
-/// kept out of sight (Windows still composes it) until three of the display's pictures have gone
-/// by; and what is under its picture, for the odd time that takes longer, is `ground` (red, green,
-/// blue), not white.
-pub fn show_at_once(window: isize, ground: [u8; 3], show: impl FnOnce()) {
-    let window = window as HWND;
-    attribute(window, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 1);
-    let hidden = attribute(window, DWMWA_CLOAK as u32, 1);
-    // In sight again however this ends, a panic in `show` included.
-    let _seen = Seen(window);
-    show();
-    fill(window, ground);
-    if hidden {
-        for _ in 0..3 {
-            // SAFETY: it takes nothing; it waits for the display's next picture, or fails at once.
-            unsafe { DwmFlush() };
+/// This thread's own window kept out of sight while it is shown, to come up all at once and with its
+/// picture when this is let go. Windows would fade it in, and white for a moment, as it takes up
+/// what was drawn into a hidden window only once it has been shown: between a dark sign and a dark
+/// window, a flicker. Windows still composes it meanwhile.
+pub struct ComesUpAtOnce {
+    window: HWND,
+    /// Whether Windows keeps it out of sight.
+    hidden: bool,
+}
+
+impl ComesUpAtOnce {
+    /// Before it is shown.
+    pub fn new(window: isize) -> ComesUpAtOnce {
+        let window = window as HWND;
+        attribute(window, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 1);
+        ComesUpAtOnce { window, hidden: attribute(window, DWMWA_CLOAK as u32, 1) }
+    }
+
+    /// Once it is shown, and before its picture is drawn: what is under the picture, for the odd
+    /// time Windows takes longer to take that up, is `ground` (red, green, blue), not white. Never
+    /// after the picture, which this could cover where OpenGL draws it.
+    pub fn ground(&self, ground: [u8; 3]) {
+        fill(self.window, ground);
+    }
+}
+
+impl Drop for ComesUpAtOnce {
+    /// In sight again, however this ends (a panic included), once three of the display's pictures
+    /// have gone by.
+    fn drop(&mut self) {
+        if self.hidden {
+            for _ in 0..3 {
+                // SAFETY: it takes nothing; it waits for the display's next picture, or fails at once.
+                unsafe { DwmFlush() };
+            }
         }
+        attribute(self.window, DWMWA_CLOAK as u32, 0);
+        // Minimising it and bringing it back move as every window's do.
+        attribute(self.window, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 0);
     }
 }
 
@@ -360,17 +380,6 @@ fn fill(window: HWND, with: [u8; 3]) {
         FillRect(context, &inside, brush);
         DeleteObject(brush);
         ReleaseDC(window, context);
-    }
-}
-
-/// Puts a window of [`show_at_once`]'s in sight when it is let go.
-struct Seen(HWND);
-
-impl Drop for Seen {
-    fn drop(&mut self) {
-        attribute(self.0, DWMWA_CLOAK as u32, 0);
-        // Minimising it and bringing it back move as every window's do.
-        attribute(self.0, DWMWA_TRANSITIONS_FORCEDISABLED as u32, 0);
     }
 }
 
