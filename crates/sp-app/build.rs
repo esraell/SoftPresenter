@@ -43,8 +43,10 @@ fn list_locales() {
 
 /// The program's manifest: version 6 of the common controls, and that the program is made for
 /// Windows 10 and 11 (one id names both), so that Windows answers it as it is, not as the
-/// Windows 8 it shows a program that names no system. Nothing else: the window library sets the
-/// program's DPI awareness itself, as it starts.
+/// Windows 8 it shows a program that names no system. And that the program draws at each display's
+/// own scale: the window library asks for that too (the same, per monitor, version 2 where there is
+/// one), but only once it starts, and the window that says SoftPresenter is starting
+/// (`starting.rs`) is up before that; Windows would stretch it.
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
@@ -57,6 +59,12 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
 </assembly>
 "#;
 
