@@ -62,6 +62,14 @@ pub enum ToApp {
     Pages,
 }
 
+impl ToApp {
+    /// A command nobody waits for the answer of any more: the page was told that SoftPresenter
+    /// didn't answer in time ([`server::ANSWER_WITHIN`]), and may have pressed again since.
+    fn given_up(&self) -> bool {
+        matches!(self, ToApp::Command { reply, .. } if reply.is_closed())
+    }
+}
+
 struct ThumbRequest {
     slide: Uuid,
     version: Option<Uuid>,
@@ -1451,6 +1459,10 @@ impl crate::App {
 
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
+        if asked.given_up() {
+            crate::applog::event("remote", "a page's command waited too long for the app: not carried out");
+            return;
+        }
         match asked {
             ToApp::Command { caller, mut args, expect, ask, reply } => {
                 let now = Instant::now();
@@ -1742,6 +1754,28 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page was told "did not answer in time" and may have pressed again: carried out after
+    /// that, one press would move the show twice.
+    #[test]
+    fn a_command_whose_page_was_told_it_was_not_answered_is_given_up() {
+        let caller = server::Caller {
+            client: 1,
+            device: "device".into(),
+            name: "A phone".into(),
+            ip: IpAddr::from([127, 0, 0, 1]),
+            role: Role::Control,
+            seen: None,
+        };
+        let (send, asked) = std::sync::mpsc::channel();
+        let bridge = Bridge::new(move |to_app| send.send(to_app).is_ok());
+        let press = || server::Backend::command(&bridge, caller.clone(), vec!["next".into()], None, None);
+        let answer = press();
+        assert!(!asked.recv().expect("asked").given_up(), "its page still waits");
+        drop(answer);
+        drop(press());
+        assert!(asked.recv().expect("asked").given_up(), "nobody waits for it");
+    }
 
     #[test]
     fn a_change_not_yet_sent_to_pages_counts_against_expect() {

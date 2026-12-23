@@ -115,6 +115,7 @@
   "remote.refused.busy": "El control remoto está ocupado con los comandos de otras páginas; inténtalo de nuevo en un momento.",
   "remote.refused.waiting": "Aún está ocupado con los comandos anteriores; inténtalo de nuevo.",
   "remote.refused.late": "SoftPresenter no respondió a tiempo.",
+  "remote.refused.too_late": "Eso llegó demasiado tarde y no ha cambiado nada.",
   "remote.refused.which": "¿Qué comando?",
   "remote.refused.command": "La página remota no puede usar el comando {command}.",
   "remote.refused.buttons": "Un dispositivo emparejado para llevar el culto no puede usar {command}; vuelve a emparejarlo permitiendo editar.",

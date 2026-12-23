@@ -523,7 +523,33 @@ app's main thread by the same handler as `sp` and the window's own buttons. `ok:
 app's own words for why (show it as the cue chip), such as "River Song has 6 slides; there is no
 slide 9.". Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
-seconds ("SoftPresenter did not answer in time." otherwise).
+seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
+that is not carried out any more.
+
+**Say when it was pressed.** A phone whose Wi-Fi goes silent keeps what is pressed meanwhile, and
+delivers all of it once the Wi-Fi is back, up to a minute later. So a command that changes
+something should carry `sent`, the time of the press on **the computer's** clock, in whole
+milliseconds since 1970:
+
+    {"type": "command", "id": 7, "args": ["next"], "sent": 1795584702287}
+
+One that reaches the computer more than 3 seconds after its `sent` is not carried out. Its reply
+is `ok: false` with `data` `{"late": true}`, and has a `now` beside it:
+
+    {"type": "reply", "id": 7, "now": 1795584719120, "reply": {"ok": false, "text": "That came too late, so nothing changed.", "data": {"late": true}}}
+
+- The two clocks needn't agree. Every `snapshot`, `change`, `beat` and late reply carries the
+  computer's `now`: keep the highest `now` minus your own clock of all that came on this
+  connection (one held up on its way gives a lower number), and add it to your own clock at the
+  press. Begin again on each new connection, and when a `now` is lower than the one before (the
+  computer's clock was set back).
+- Take the time at the press, not when you send, if your program keeps presses back.
+- Leave `sent` out of commands that only read. Without it, or with something that isn't a whole
+  number, a command is carried out whenever it comes.
+- It only ever refuses: nothing is let by because of it.
+- With no answer for longer than those 3 seconds, take no more presses until there is one. The
+  served page waits 4 seconds, then says that it waits for SoftPresenter. The press may have been
+  carried out with only its answer lost, so don't say that it wasn't.
 
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
 happened and who made the original change. For example:

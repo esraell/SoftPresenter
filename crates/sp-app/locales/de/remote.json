@@ -115,6 +115,7 @@
   "remote.refused.busy": "Die Fernsteuerung ist mit Befehlen anderer Seiten beschäftigt; versuche es gleich noch einmal.",
   "remote.refused.waiting": "Noch mit den vorigen Befehlen beschäftigt; versuche es noch einmal.",
   "remote.refused.late": "SoftPresenter hat nicht rechtzeitig geantwortet.",
+  "remote.refused.too_late": "Das kam zu spät an, darum hat sich nichts geändert.",
   "remote.refused.which": "Welcher Befehl?",
   "remote.refused.command": "Über die Fernsteuerung lässt sich der Befehl {command} nicht verwenden.",
   "remote.refused.buttons": "Ein Gerät, das zum Steuern des Gottesdienstes gekoppelt ist, kann {command} nicht verwenden; kopple es noch einmal und erlaube dabei das Bearbeiten.",

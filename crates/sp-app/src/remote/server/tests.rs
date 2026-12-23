@@ -25,6 +25,8 @@ struct Fake {
     versions_asked: Mutex<Vec<Option<Uuid>>>,
     /// The version each command's page had ([`Caller::seen`]).
     seen: Mutex<Vec<Option<u64>>>,
+    /// How long the app takes to answer a command.
+    answers_after: Mutex<Duration>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -43,7 +45,15 @@ impl Backend for FakeBackend {
         _ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        let _ = reply.send(answer_for(&args));
+        let (said, after) = (answer_for(&args), *self.0.answers_after.lock().unwrap());
+        if after.is_zero() {
+            let _ = reply.send(said);
+        } else {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                let _ = reply.send(said);
+            });
+        }
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
         }
@@ -837,6 +847,97 @@ fn a_command_says_which_state_its_page_had() {
         new.send(next(1)).await.expect("sent");
         read_all(&mut new).await;
         assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last), None]);
+    });
+}
+
+/// A phone whose Wi-Fi went silent delivers what was pressed meanwhile once it is back. Told when
+/// each was pressed, the server lets none of it reach the app that is older than [`LATE_AFTER`].
+#[test]
+fn a_command_pressed_too_long_ago_never_reaches_the_app() {
+    let test = start_test("late");
+    let token = test.token();
+    let command = |id: u32, args: &[&str], sent: serde_json::Value| {
+        serde_json::json!({"type": "command", "id": id, "args": args, "sent": sent}).to_string()
+    };
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let limit = u64::try_from(LATE_AFTER.as_millis()).expect("ms");
+        // Next, Clear and Next, held up on their way for ten seconds.
+        for (id, word) in [(1, "next"), (2, "clear"), (3, "next")] {
+            let at = now_ms();
+            page.send(tungstenite::Message::text(command(id, &[word], (at - 10_000).into()))).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!((&reply["type"], &reply["id"]), (&"reply".into(), &id.into()));
+            assert_eq!((&reply["reply"]["ok"], &reply["reply"]["data"]["late"]), (&false.into(), &true.into()), "{reply}");
+            assert_eq!(reply["reply"]["text"], "That came too late, so nothing changed.");
+            assert!((at..=now_ms()).contains(&reply["now"].as_u64().expect("the clock now")), "{reply}");
+        }
+        assert_eq!(*test.fake.commands.lock().unwrap(), Vec::<Vec<String>>::new());
+        // In time, though the network is slow; from ahead of this clock; and not said, or said in
+        // a way that isn't a time, as programs that know nothing of it send.
+        for (id, sent) in [
+            (4, now_ms().into()),
+            (5, (now_ms() - limit / 2).into()),
+            (6, (now_ms() + 3_600_000).into()),
+            (7, serde_json::Value::Null),
+            (8, "yesterday".into()),
+            (9, (-5).into()),
+            (10, 12.5.into()),
+            (11, u64::MAX.into()),
+        ] {
+            page.send(tungstenite::Message::text(command(id, &["next"], sent))).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!((&reply["id"], &reply["reply"]["ok"]), (&id.into(), &true.into()), "{reply}");
+        }
+        assert_eq!(test.fake.commands.lock().unwrap().len(), 8);
+        // A time that is right lets nothing by that is refused without it.
+        page.send(tungstenite::Message::text(command(12, &["remote", "off"], now_ms().into()))).await.expect("sent");
+        let closed = next_json(&mut page).await;
+        assert_eq!((&closed["reply"]["ok"], &closed["reply"]["data"]["late"]), (&false.into(), &serde_json::Value::Null));
+        // One too old that is refused anyway is told why it is, not that it came late.
+        page.send(tungstenite::Message::text(command(13, &["remote", "off"], 1.into()))).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["reply"]["text"], closed["reply"]["text"]);
+        assert_eq!(test.fake.commands.lock().unwrap().len(), 8);
+    });
+}
+
+/// The age is taken as a command is read, not once the app has got to it: a press in time that
+/// waits in a busy app for longer than the limit is carried out, and answered.
+#[test]
+fn a_press_in_time_is_not_too_late_because_the_app_is_busy() {
+    let test = start_test("busy");
+    let token = test.token();
+    *test.fake.answers_after.lock().unwrap() = LATE_AFTER + Duration::from_secs(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let next = serde_json::json!({"type": "command", "id": 1, "args": ["next"], "sent": now_ms()});
+        page.send(tungstenite::Message::text(next.to_string())).await.expect("sent");
+        let began = Instant::now();
+        let reply = next_json(&mut page).await;
+        assert!(began.elapsed() > LATE_AFTER, "it waited: {reply}");
+        assert_eq!(reply["reply"]["ok"], true, "{reply}");
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().len(), 1);
+}
+
+/// The computer's clock set forward by an hour makes a page's next press look an hour old. The
+/// refusal says what the clock says now, so the press after it is right.
+#[test]
+fn a_clock_set_forward_costs_a_page_one_press() {
+    let test = start_test("clock");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let next = |id: u32, sent: u64| {
+            let command = serde_json::json!({"type": "command", "id": id, "args": ["next"], "sent": sent});
+            tungstenite::Message::text(command.to_string())
+        };
+        // What the page knows of the clock, from before it was set.
+        page.send(next(1, now_ms() - 3_600_000)).await.expect("sent");
+        let late = next_json(&mut page).await;
+        assert_eq!(late["reply"]["data"]["late"], true, "{late}");
+        page.send(next(2, late["now"].as_u64().expect("the clock now"))).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["reply"]["ok"], true);
     });
 }
 

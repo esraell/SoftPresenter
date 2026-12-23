@@ -90,6 +90,11 @@ pub const ALL_COMMANDS_A_SECOND: f64 = 40.0;
 pub const CONNECTS_A_MINUTE: f64 = 12.0;
 /// How long a command may take before the page is told the app didn't answer (as `sp`).
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+/// A command that says when it was pressed (`sent`, on this computer's clock) is refused when it
+/// comes later than this. A phone whose Wi-Fi went silent keeps what is pressed meanwhile and
+/// delivers it all when the Wi-Fi is back, up to a minute later: carried out then, it would move
+/// what the audience sees when nobody expects it, or put words up again after a Clear.
+pub const LATE_AFTER: Duration = Duration::from_secs(3);
 /// The live preview is sent at most this often.
 pub const PREVIEW_EVERY: Duration = Duration::from_millis(100);
 /// How long after a read of the live preview that gave nothing it is tried again, and the
@@ -1828,6 +1833,23 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
     )
 }
 
+/// How late a command comes, if that is too late to carry it out ([`LATE_AFTER`]). One that
+/// doesn't say when it was pressed, or not in a way that can be read, is never too late; nor is
+/// one from ahead of this computer's clock (it was set back meanwhile).
+fn too_late(message: &serde_json::Value, now: u64) -> Option<Duration> {
+    let sent = message.get("sent")?.as_u64()?;
+    Some(Duration::from_millis(now.saturating_sub(sent))).filter(|late| *late > LATE_AFTER)
+}
+
+/// The answer to a command that came too late. It says what this computer's clock says now: when
+/// that was set forward since the page last heard it, a press comes out as too late that isn't,
+/// and with this the page's next one is right.
+fn late_message(id: &serde_json::Value, text: &str, now: u64) -> String {
+    let mut reply = Reply::failed(text);
+    reply.data = serde_json::json!({"late": true});
+    serde_json::json!({"type": "reply", "id": id, "now": now, "reply": reply}).to_string()
+}
+
 fn snapshot_message(hub: &Hub, caller: &Caller) -> String {
     let you = serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word()});
     format!(
@@ -2247,6 +2269,15 @@ async fn take_message(
             }
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
                 return Some(reply_message(&id, &Reply::failed(refusal)));
+            }
+            // Its age is taken here, as it is read, never once the app gets to it: a busy app
+            // is no reason to refuse a press that came in time.
+            let now = now_ms();
+            if let Some(late) = too_late(&message, now) {
+                shared.backend.log(&format!("a command came {} ms after it was pressed: not carried out", late.as_millis()));
+                let words =
+                    shared.said(|| t("remote.refused.too_late", "That came too late, so nothing changed."));
+                return Some(late_message(&id, words, now));
             }
             let expect = match message.get("expect") {
                 None => None,

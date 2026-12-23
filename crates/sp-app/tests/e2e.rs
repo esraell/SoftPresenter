@@ -11905,6 +11905,33 @@ impl AimingPage<'_> {
     }
 }
 
+/// A Next, a Clear and a Next pressed on a phone whose Wi-Fi was silent, delivered together ten
+/// seconds later, leave the screens as they are; a Next pressed now moves them.
+#[test]
+fn presses_a_phone_delivers_late_leave_the_screens_as_they_are() {
+    let Some(run) = Run::new("presses_a_phone_delivers_late_leave_the_screens_as_they_are") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    let (page, mut phone, _, _) = page_for_confirmation_test(&copy);
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock").as_millis();
+    let before = copy.status()["live"].clone();
+    for (id, word) in [(1, "next"), (2, "clear"), (3, "next")] {
+        let sent = u64::try_from(now()).expect("ms") - 10_000;
+        page.send(&mut phone, serde_json::json!({"type": "command", "id": id, "args": [word], "sent": sent}));
+    }
+    for id in 1..=3 {
+        let reply = page.receive_type(&mut phone, "reply");
+        assert_eq!((&reply["id"], &reply["reply"]["data"]["late"]), (&id.into(), &true.into()), "{reply}");
+    }
+    assert_eq!(copy.status()["live"], before, "nothing moved{}", run.context());
+    let sent = u64::try_from(now()).expect("ms");
+    page.send(&mut phone, serde_json::json!({"type": "command", "id": 4, "args": ["next"], "sent": sent}));
+    let reply = page.receive_type(&mut phone, "reply");
+    assert_eq!(reply["reply"]["ok"], true, "{reply}");
+    assert_eq!(copy.status()["live"]["slide"], 2, "{}", run.context());
+}
+
 /// Continuous carries a page's Next through a whole playlist, and Previous back through it. The page
 /// used to stay aimed at the first song, so at the end of the second one Next began the first again.
 #[test]
