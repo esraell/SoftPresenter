@@ -2854,13 +2854,13 @@ Corner mark: no picture. | {"local":{"address":null,"on":false,"port":4317,"stre
     ),
     (
         &["room", "detach"],
-        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME"##,
+        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room release NAME | room take NAME | room detach NAME | room main [disconnect|connect]"##,
     ),
     (&["room", "detach", "Hall"], r##"failed | No room attached is Hall."##),
     (&["room", "detach", "Main", "Hall"], r##"failed | No room attached is Main Hall."##),
     (
         &["room", "zzz"],
-        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME"##,
+        r##"usage | room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room release NAME | room take NAME | room detach NAME | room main [disconnect|connect]"##,
     ),
     (
         &["update", "agree"],

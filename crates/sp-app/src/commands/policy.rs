@@ -58,6 +58,8 @@ pub enum Why {
     Buttons(String),
     /// A room phone can't use this command.
     Room(String),
+    /// A room phone may use this command at a Room box alone, and this computer is none.
+    RoomAtABox(String),
     /// A program paired to read can't use this command.
     Read(String),
     /// A main desk sends no commands.
@@ -139,6 +141,11 @@ impl Refusal {
             Why::Room(name) => tf(
                 "remote.refused.room",
                 "A phone joined to the room can't use {command}; sign in with the password for that.",
+                &[("command", &named(name))],
+            ),
+            Why::RoomAtABox(name) => tf(
+                "remote.refused.room_at_a_box",
+                "A phone joined to the room can use {command} at a room's own box only. Here, do it at the computer, or from a page signed in with the password.",
                 &[("command", &named(name))],
             ),
             Why::Read(name) => tf(

@@ -97,7 +97,7 @@ its number but not its name, say, or a transition with no direction.
 | `song arrangements` | `song arrangements "Amazing Grace"` | A song's arrangements. | Computer, Control, Buttons, Room | Nothing |
 | `song arrangement` | `song arrangement "Amazing Grace" use Short` | The arrangement a song is sung in, or none. | Computer, Control, Room | Something kept; undo takes it back |
 | `song arrangement` | `song arrangement "Amazing Grace" set Short V1 C V2 C` | Make or change an arrangement: its groups, in order. | Computer, Control, Room | Something kept; undo takes it back |
-| `song arrangement` | `song arrangement "Amazing Grace" delete Short` | Delete an arrangement. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
+| `song arrangement` | `song arrangement "Amazing Grace" delete Short` | Delete an arrangement. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `song arrangement` | `song arrangement "Amazing Grace" chorus-after` | Sing the chorus after each verse. | Computer, Control, Room | Something kept; undo takes it back |
 | `catalog` | `catalog` | The catalog's languages downloaded: songs, sizes, when fetched and checked. | Computer, Control, Buttons, Room | Nothing |
 | `catalog search` | `catalog search grace` | Songs of the catalog with those words in their title or first lines. | Computer, Control, Buttons, Room | Nothing |
@@ -125,7 +125,7 @@ its number but not its name, say, or a transition with no direction.
 | `slide add` | `slide add "Amazing Grace" "New words"` | A new slide, at the end unless after another. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide add` | `slide add "Amazing Grace" after 2 --blank` | A new empty slide, laid out like the one before it. | Computer, Control | Something kept; undo takes it back |
 | `slide add` | `slide add Announcements --media "Welcome.png"` | A new slide that shows a picture or video from the media bin. | Computer, Control | Something kept; undo takes it back |
-| `slide delete` | `slide delete "Amazing Grace" 2` | Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
+| `slide delete` | `slide delete "Amazing Grace" 2` | Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `slide duplicate` | `slide duplicate "Amazing Grace" 2` | Make a copy of slides: one, or several, the copies after the last of them. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide move` | `slide move "Amazing Grace" 2 to 1` | Move slides to another place: one, or several together in their order. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide group` | `slide group "Amazing Grace" 2 Chorus` | A slide starts a group of that name, or renames its group. | Computer, Control, Room | Something kept; undo takes it back |
@@ -171,7 +171,7 @@ its number but not its name, say, or a transition with no direction.
 | `playlist add` | `playlist add "Amazing Grace"` | Add a song to a playlist: at its end, or at a place. | Computer, Control, Room, Assistants | Adds something new |
 | `playlist new` | `playlist new Sunday` | A new playlist. | Computer, Control, Room, Assistants | Adds something new |
 | `playlist rename` | `playlist rename Sunday to Easter` | Rename a playlist. | Computer, Control, Room | Something kept |
-| `playlist delete` | `playlist delete Sunday` | Delete a playlist. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
+| `playlist delete` | `playlist delete Sunday` | Delete a playlist. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `playlist remove` | `playlist remove 2` | Take items out of a playlist: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control, Room, Assistants | Deletes, or takes out of a list; undo takes it back |
 | `playlist move` | `playlist move 2 to 1` | Move items of a playlist to another place: one, or several together in their order. | Computer, Control, Room | Something kept |
 | `playlist move` | `playlist move Sunday up` | Move a playlist up or down the list of playlists. | Computer, Control, Room | Something kept |
@@ -238,7 +238,7 @@ its number but not its name, say, or a transition with no direction.
 | `audio add` | `audio add prelude.mp3` | Add tracks to the audio player. | Computer | Adds something new |
 | `audio playlists` | `audio playlists` | The audio playlists. | Computer, Control, Buttons, Room, Read | Nothing |
 | `audio playlist new` | `audio playlist new Walk-in` | A new audio playlist. | Computer, Control, Room | Adds something new |
-| `audio playlist delete` | `audio playlist delete Walk-in` | Delete an audio playlist. | Computer, Control, Room | Deletes, or takes out of a list; undo takes it back |
+| `audio playlist delete` | `audio playlist delete Walk-in` | Delete an audio playlist. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `audio playlist use` | `audio playlist use Walk-in` | The audio playlist the Audio tab shows, where Add puts tracks. | Computer, Control | Adds something new |
 | `audio playlist rename` | `audio playlist rename Walk-in to "Walk-in music"` | Rename an audio playlist. | Computer, Control | Something kept |
 | `audio track move` | `audio track move Prelude to 1` | Move a track of the audio playlist shown to another place. | Computer, Control | Something kept |
@@ -253,8 +253,8 @@ its number but not its name, say, or a transition with no direction.
 | `media-playlist seconds` | `media-playlist seconds Loop 10` | How long a media playlist shows each picture. | Computer, Control, Room | Something kept |
 | `media-playlist item-seconds` | `media-playlist item-seconds 2 in Loop 5` | A picture's or video's own time in a media playlist. | Computer, Control, Room | Something kept |
 | `media-playlist follow` | `media-playlist follow Loop announcements` | A media playlist follows a folder: what is put in it plays. | Computer | A setting |
-| `media-playlist follow` | `media-playlist follow Loop off` | A media playlist stops following its folder. | Computer, Control, Room | A setting |
-| `media-playlist delete` | `media-playlist delete Loop --yes` | Delete a media playlist. | Computer, Control, Room | Deletes, or takes out of a list; nothing takes it back |
+| `media-playlist follow` | `media-playlist follow Loop off` | A media playlist stops following its folder. | Computer, Control | A setting |
+| `media-playlist delete` | `media-playlist delete Loop --yes` | Delete a media playlist. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
 
 ## Themes
 
@@ -277,7 +277,7 @@ its number but not its name, say, or a transition with no direction.
 | `version list` | `version list` | The theme versions, the themes that have each, and the one on. | Computer, Control, Buttons, Room, Read | Nothing |
 | `version add` | `version add Offering to Classic` | Give a theme a version, starting from copies of its templates. | Computer, Control, Room | Adds something new |
 | `version rename` | `version rename Offering Giving` | Rename a theme version. | Computer, Control, Room | Something kept |
-| `version remove` | `version remove Offering from Classic` | Take a version off a theme. | Computer, Control, Room | Deletes, or takes out of a list |
+| `version remove` | `version remove Offering from Classic` | Take a version off a theme. | Computer, Control | Deletes, or takes out of a list |
 | `version use` | `version use Offering` | Show every screen in that version, until the next item (with --keep, until switched back). | Computer, Control, Buttons, Room | What is on screen or playing |
 | `version off` | `version off` | Back to the usual look. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `version keep` | `version keep on` | The version on stays after the next item, or not. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -553,14 +553,14 @@ its number but not its name, say, or a transition with no direction.
 | `bible text` | `bible text "John 3:16"` | A passage's verses in the page's translations, leaving the page as it is. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `bible search` | `bible search "living water"` | Verses with those words, in the first translation. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `bible rows` | `bible rows` | The translations the Bible page shows, first to last. | Computer, Control, Room | Nothing |
-| `bible rows` | `bible rows ASV WEB` | The translations the Bible page shows. | Computer, Control, Room | A setting |
+| `bible rows` | `bible rows ASV WEB` | The translations the Bible page shows. | Computer, Control | A setting |
 | `bible options` | `bible options` | The Bible page's options. | Computer, Control, Room | Nothing |
-| `bible options` | `bible options verses=on reference=passage` | The Bible page's options: verse numbers, breaks, translation names, the reference. | Computer, Control, Room | A setting |
+| `bible options` | `bible options verses=on reference=passage` | The Bible page's options: verse numbers, breaks, translation names, the reference. | Computer, Control | A setting |
 | `bible history` | `bible history` | The passages looked up. | Computer, Control, Buttons, Room | Nothing |
 | `bible view` | `bible view` | Whether the Bible page shows the chapter as a page or the slides. | Computer, Control, Room | Nothing |
-| `bible view` | `bible view page` | Show the chapter as a page to read, or the passage's slides. | Computer, Control, Room | A setting |
+| `bible view` | `bible view page` | Show the chapter as a page to read, or the passage's slides. | Computer, Control | A setting |
 | `bible books` | `bible books` | Whether the Bible page offers the books as a keypad or as lists. | Computer, Control, Room | Nothing |
-| `bible books` | `bible books lists` | Offer the books as a keypad, or as lists. | Computer, Control, Room | A setting |
+| `bible books` | `bible books lists` | Offer the books as a keypad, or as lists. | Computer, Control | A setting |
 | `bible language` | `bible language` | The language the operator reads the Bible page in. | Computer, Control | Nothing |
 | `bible language` | `bible language en` | The language the operator reads the Bible page in (never the slides). | Computer, Control | A setting |
 | `bibles` | `bibles` | The Bibles installed, and those offered to download. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |

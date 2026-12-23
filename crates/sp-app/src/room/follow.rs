@@ -10,10 +10,10 @@
 //!   entering, the box's own announcement and backdrop are taken off.
 //! - **The main gone.** The box keeps the main's last picture, and the gate stays shut: a timer
 //!   tick or a stray refresh from the box's own empty show can't clear it. The gate opens again at
-//!   the first command that changes the show from the room phone, a page signed in with the
-//!   password, or `sp` at the box, while the main isn't connected, and every layer of the box's
-//!   own show is sent again (owner, 16 Dec: "when main shuts down, room should be able to take
-//!   over").
+//!   the first command that shows or clears something from the room phone, a page signed in with
+//!   the password, or `sp` at the box, while the main isn't connected (opening a playlist, or
+//!   preparing, leaves the picture), and every layer of the box's own show is sent again (owner,
+//!   16 Dec: "when main shuts down, room should be able to take over").
 //! - **While the main is connected** it is in control (owner, 16 Dec: "main should be in control
 //!   while its on"). Who asked decides the rest ([`Asker`]):
 //!   - a room phone, and any program paired with the box (for buttons, or with editing allowed),
@@ -48,10 +48,9 @@
 //!   As the main connects (the first state on a new link shuts the gate, `App::room_main_came`),
 //!   the audio playing stops, Identify Screens goes off and the stage screens' switch goes on. A
 //!   link back with the gate still shut (a blip, or a let go no phone took up) changes none of
-//!   them, then or at a later state: with the main gone, any command opens the gate, so nothing
-//!   of a phone's is left. An admin's commands then act as ever: sound played, the screens
-//!   identified or the stage screens switched off over the main's picture, and what is put up
-//!   goes on by itself.
+//!   them, then or at a later state, unless one of them was used while the main was gone. An
+//!   admin's commands then act as ever: sound played, the screens identified or the stage screens
+//!   switched off over the main's picture, and what is put up goes on by itself.
 //! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
 //!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
 //!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
@@ -69,9 +68,9 @@ use serde_json::json;
 use sp_model::{Slide, Uuid};
 
 use super::wire::{Applied, DocKind, Docs, LeftOut, RoomMsg, RoomState, SkippedObjects, doc_hash};
-use crate::commands::catalog::Area;
+use crate::commands::catalog::{Area, AtABox, Param};
 use crate::commands::codes::Code;
-use crate::commands::resolve::resolve;
+use crate::commands::resolve::{Parsed, resolve};
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 use crate::output::{Frame, OutputMsg, Overlay};
@@ -146,6 +145,10 @@ pub struct Follower {
     /// in with the main gone while the main said hello (`left` with the main connected). Gone
     /// with a newer state, a new link or a closed one, and an admin's take.
     held: Option<(RoomState, String, SkippedObjects)>,
+    /// Something was switched beside the main's last picture while the main was gone (the stage
+    /// screens, Identify, the audio): its next state is taken though it was applied already, and
+    /// what it finds switched is put back for it.
+    beside: bool,
 }
 
 impl Follower {
@@ -158,7 +161,9 @@ impl Follower {
     /// below the one applied in the same epoch (a new epoch, a main started again, is taken
     /// whatever its sequence). Whether it was applied.
     pub fn take_state(&mut self, state: RoomState, text: &str, skipped: SkippedObjects) -> bool {
-        if self.applied.as_ref().is_some_and(|applied| applied.epoch == state.epoch && state.seq <= applied.seq) {
+        if !self.beside
+            && self.applied.as_ref().is_some_and(|applied| applied.epoch == state.epoch && state.seq <= applied.seq)
+        {
             // The first state on a link back is one already applied (a blip; the main sent it
             // again): the main hasn't come to anything new, and its coming is let go (`came`).
             self.came = false;
@@ -194,6 +199,22 @@ impl Follower {
     /// Whether the main said hello on a new link since this was last asked (`came`).
     pub fn take_came(&mut self) -> bool {
         std::mem::take(&mut self.came)
+    }
+
+    /// Something was switched beside the main's last picture, by a command let in with the main
+    /// gone (`beside`). The main may have come back as it ran, its state refused as one applied
+    /// already: it is taken after all.
+    pub fn switched_beside(&mut self) {
+        self.beside = true;
+        if let Some((state, text, skipped)) = self.held.take() {
+            self.came = true;
+            self.take_state(state, &text, skipped);
+        }
+    }
+
+    /// Whether something was switched beside the main's picture since this was last asked.
+    pub fn take_beside(&mut self) -> bool {
+        std::mem::take(&mut self.beside)
     }
 
     /// The main let go of this room: its link closes next.
@@ -323,38 +344,6 @@ fn words_of(slide: &Slide) -> String {
     slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
 }
 
-/// Whether a command changes the show at a box: one that, at a box that follows a main desk,
-/// opens the gate (once the main isn't connected, or from an admin), and is refused a room phone
-/// while the main is connected. Reading, Remote Control, the room link, settings, the operator's
-/// notices, the app's own menu, the sound desk, the video switcher, live values and where they
-/// come from and go, a Stream Deck's keys and the show keys don't: none of them is seen on the
-/// box's screens by itself, and most are sent by programs, unasked (a total sent each minute must
-/// not put the box's own show over the main's last picture). A look (`version use`, `version
-/// off`) does.
-pub fn opens_the_gate(args: &[String]) -> bool {
-    if crate::control::only_reads(args) || resolve(args).is_some_and(|parsed| parsed.spec.area == Area::Values) {
-        return false;
-    }
-    let word = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
-    !matches!(
-        word.as_str(),
-        "room"
-            | "remote"
-            | "settings"
-            | "menu"
-            | "notices"
-            | "reports"
-            | "update"
-            | "front"
-            | "mirror"
-            | "mcp"
-            | "mixer"
-            | "atem"
-            | "deck"
-            | "keys"
-    )
-}
-
 /// The parts of `status` that say what the box's own show puts on its screens behind the gate
 /// (`OutputHandle::send` drops them while it follows): the slide, media, backdrop, message,
 /// props, announcement, stage message, and whether the audience screens are on. Identify, the
@@ -372,33 +361,20 @@ const OWN_SHOW: &[&str] = &[
     "stage_message",
 ];
 
-/// A command meant for what the room sees, by its shape: a slide put on screen or stepped
-/// through, a layer cleared, media, a message, a prop, an announcement or the backdrop shown or
-/// taken off, the audience screens switched, a timer started, stopped or reset, the video played,
-/// paused, started again or moved, the main theme or a look chosen. An admin's takes the screens even when
-/// the box's own show had that already (the same slide sent again after the main took the screens
-/// back) or had nothing there to clear. (While the box follows, its screens show the main's
-/// timers, as the main sent them, and the main's slides in the main's themes and look, and slice
-/// 1 sends no video: the box's own timer, video, main theme or look is seen only once its own show
-/// is back.)
+/// A command meant for what the room sees, by its row ([`AtABox::Shows`]): it takes the screens
+/// even when the box's own show had that already (the same slide sent again after the main took the
+/// screens back) or had nothing there to clear. (While the box follows, its screens show the main's
+/// timers, as the main sent them, and the main's slides in the main's themes and look, and no video
+/// is sent: the box's own timer, video, main theme or look is seen only once its own show is back.)
 /// Making or changing a timer or a theme is preparing, and leaves the main's picture; so does
-/// lining something up (`pick`).
-fn shows(args: &[String]) -> bool {
-    let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
-    match (word(0).as_str(), word(1).as_str()) {
-        ("go" | "next" | "previous" | "prev" | "back" | "first" | "last" | "clear" | "audience" | "announce", _) => {
-            true
-        }
-        ("show-picked" | "group" | "hotkey", _) | ("words" | "voxlive", "show") | ("words", "hide") => true,
-        ("playlist", "go")
-        | ("media", "show" | "next" | "previous" | "prev" | "back")
-        | ("media-playlist", "play" | "stop") => true,
-        ("message", "show" | "hide") | ("prop", "show" | "hide") | ("backdrop", "set" | "clear") => true,
-        ("timer", "start" | "stop" | "reset") | ("video", "play" | "pause" | "restart" | "seek") => true,
-        ("theme", "main") | ("version", "use" | "off") => true,
-        ("bible", _) => args.iter().any(|word| word == "--show"),
-        _ => false,
-    }
+/// lining something up (`pick`) or opening a playlist.
+fn shows(parsed: &Parsed) -> bool {
+    let only_with_show = parsed
+        .spec
+        .params
+        .iter()
+        .any(|param| matches!(param, Param::Optional(Param::Flag { word }) if *word == "--show"));
+    parsed.spec.at_a_box == AtABox::Shows && (!only_with_show || parsed.words.iter().any(|word| word == "--show"))
 }
 
 /// Who sent a command to a box, for the room link's rules (owner, 16 Dec: "commands typed to the
@@ -440,8 +416,8 @@ impl Asker {
 
 /// The room link as a command was let in at a box (`App::room_admitted`), what it is carried out
 /// by afterwards (`App::room_gate_after_command`): whether the box followed a main, whether the
-/// main was connected, and, for an admin's command that may change the show while the main
-/// drives the box, what the box's own show put on its screens before ([`OWN_SHOW`]).
+/// main was connected, and, for a command that doesn't only read at a box a main has sent a
+/// picture to, what the box's own show put on its screens before ([`OWN_SHOW`]).
 pub struct Admitted {
     pub following: bool,
     pub main_connected: bool,
@@ -450,7 +426,7 @@ pub struct Admitted {
 
 /// Whether a command is refused at a box because its main computer is in control: anything but
 /// reading, from anyone but an admin, while the main is connected (owner, 16 Dec: the phone only
-/// watches). That is more than what opens the gate: the operator's notices (`notices seen`,
+/// watches). That is more than what takes the screens: the operator's notices (`notices seen`,
 /// `clear`, `answer`) change nothing on the screens, but they are the box's, and a phone that
 /// only watches leaves them.
 pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: bool) -> bool {
@@ -474,9 +450,10 @@ pub fn or_refused<T>(lock: &std::sync::Mutex<T>, ask: impl FnOnce(&T) -> bool) -
 }
 
 /// Whether a command carried out at a box that follows a main puts the box's own show back on its
-/// screens: one that changes the show, once the main isn't connected; and while it is, an
-/// admin's that changed what the box's own show puts on the screens (`own_show_changed`), or one
-/// meant for what the room sees ([`shows`]). (A phone's, then, was refused.)
+/// screens: one meant for what the room sees ([`shows`]), or one that changed what the box's own
+/// show puts there (`own_show_changed`); from anyone once the main isn't connected, and from an
+/// admin while it is (a phone's, then, was refused). Preparing, or only opening a playlist, leaves
+/// the main's last picture. Neither does a live value: programs send those by themselves.
 pub fn takes_the_screens(
     asker: Asker,
     args: &[String],
@@ -484,10 +461,23 @@ pub fn takes_the_screens(
     main_connected: bool,
     own_show_changed: bool,
 ) -> bool {
-    if !following || !opens_the_gate(args) {
+    following && (asker == Asker::Admin || !main_connected) && changes_the_own_show(args, own_show_changed)
+}
+
+/// Whether a command is meant for what the room sees, or changed it.
+fn changes_the_own_show(args: &[String], own_show_changed: bool) -> bool {
+    if crate::control::only_reads(args) {
         return false;
     }
-    !main_connected || (asker == Asker::Admin && (own_show_changed || shows(args)))
+    let parsed = resolve(args);
+    let value = parsed.as_ref().is_some_and(|parsed| parsed.spec.area == Area::Values);
+    parsed.as_ref().is_some_and(shows) || (own_show_changed && !value)
+}
+
+/// The same, or a switch beside the picture ([`AtABox::Beside`]).
+fn changes_beside_or_on(args: &[String], own_show_changed: bool) -> bool {
+    changes_the_own_show(args, own_show_changed)
+        || resolve(args).is_some_and(|parsed| parsed.spec.at_a_box == AtABox::Beside)
 }
 
 /// What a room phone is told while the main desk drives the room.
@@ -557,13 +547,15 @@ impl crate::App {
         }
         // The first state followed on a new link, shutting the gate: the main has come to the box's
         // own show. One that comes with the gate shut already (the link back after a blip, or
-        // after a let go no phone took up, its state the same or newer) finds nothing of a phone's
-        // to reset: with the main gone, any phone's change opens the gate. Its coming is let go
+        // after a let go no phone took up, its state the same or newer) finds nothing to reset, unless
+        // something was switched beside the picture while the main was gone (`Follower::beside`).
+        // Its coming is let go
         // here either way, so it is never acted on at a later state (16 Dec: one whose state was
         // refused as already applied waited for the main's next slide, and undid the admin's
         // switches).
-        let came = shared.follow.lock().map_or(true, |mut follow| follow.take_came());
-        let switched = came && shut && self.room_main_came();
+        let (came, beside) =
+            shared.follow.lock().map_or((true, true), |mut follow| (follow.take_came(), follow.take_beside()));
+        let switched = came && (shut || beside) && self.room_main_came();
         if shut && !self.show.output_enabled() {
             // The box's own audience switch, left off before the main came (by a phone, while
             // it could), goes back on: the main's frame says whether the room sees its picture,
@@ -671,22 +663,17 @@ impl crate::App {
     }
 
     /// Whether a command changes the look of a theme an audience screen draws its slides with as
-    /// its own (`screen set … theme=`; `theme box`, `theme template`, and its versions: `version
-    /// add`, `remove`, `rename`): that is the screen's setup, which stays with the admin at a Room
-    /// box (`policy::refusal_at_a_room_box`), since it moves or hides the words on the room's screen, the
-    /// main's among them.
+    /// its own (`screen set … theme=`): one of the rows marked so (`Spec::restyles`). That is the
+    /// screen's setup, which stays with the admin at a Room box (`policy::refusal_at_a_room_box`),
+    /// since it moves or hides the words on the room's screen, the main's among them.
     pub(crate) fn edits_a_screens_own_theme(&self, args: &[String]) -> bool {
-        let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-        let changed = match word(0).as_str() {
-            "theme" if matches!(word(1).as_str(), "box" | "template") => {
-                let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                args.get(2)
-                    .and_then(|typed| crate::control::find("theme", &names, typed).ok())
-                    .map(|at| self.themes[at].id)
-                    .into_iter()
-                    .collect()
-            }
-            "version" => self.themes_a_version_command_changes(args),
+        let Some(parsed) = resolve(args).filter(|parsed| parsed.spec.restyles) else { return false };
+        // The theme named first (`theme box THEME …`), or after `template` (`object set template
+        // THEME …`; an object of a slide, a prop or a stage layout is no theme's).
+        let changed = match (parsed.spec.words[0], parsed.rest()) {
+            ("version", _) => self.themes_a_version_command_changes(args),
+            ("object", [of, theme, ..]) if of.eq_ignore_ascii_case("template") => self.theme_ids_named(theme),
+            ("theme", [theme, ..]) => self.theme_ids_named(theme),
             _ => return false,
         };
         self.running.as_ref().is_some_and(|running| {
@@ -694,6 +681,11 @@ impl crate::App {
                 screen.kind == crate::screens::Kind::Audience && screen.theme.is_some_and(|id| changed.contains(&id))
             })
         })
+    }
+
+    fn theme_ids_named(&self, typed: &str) -> Vec<Uuid> {
+        let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        crate::control::find("theme", &names, typed).ok().map(|at| self.themes[at].id).into_iter().collect()
     }
 
     /// Whether this box follows a main computer now: the gate is shut, and its screens show the
@@ -720,8 +712,13 @@ impl crate::App {
     pub(crate) fn room_admitted(&self, args: &[String], asker: Asker) -> Admitted {
         let following = self.room_following();
         let main_connected = self.remote_main_connected.unwrap_or_else(|| self.room_main_in_control());
-        let own_before = (asker == Asker::Admin && following && opens_the_gate(args) && main_connected)
-            .then(|| self.room_own_show());
+        let followed = || {
+            self.remote.shared().is_some_and(|shared| shared.follow.lock().is_ok_and(|follow| follow.applied.is_some()))
+        };
+        let own_before = (!(asker == Asker::Phone && main_connected)
+            && !crate::control::only_reads(args)
+            && (following || followed()))
+        .then(|| self.room_own_show());
         Admitted { following, main_connected, own_before }
     }
 
@@ -744,6 +741,18 @@ impl crate::App {
         let following = following && self.room_following();
         let own_changed = own_before.is_some_and(|before| before != self.room_own_show());
         if !takes_the_screens(asker, args, following, main_connected, own_changed) {
+            // Switched beside the main's last picture with the main gone (the stage screens,
+            // Identify, the audio): the picture stays, and as the main comes back, even with the
+            // state it had, what it finds switched is put back for it (`room_main_came`).
+            if following
+                && !main_connected
+                && resolve(args).is_some_and(|parsed| parsed.spec.at_a_box == AtABox::Beside)
+                && let Some(shared) = self.remote.shared()
+                && let Ok(mut follow) = shared.follow.lock()
+            {
+                follow.switched_beside();
+                return;
+            }
             // The gate open already (an admin's take, with the main connected then, set what the
             // main sent aside), and the box's own show changed with the main gone: what the main
             // sent is applied no more, so its state sent again as it comes back takes the
@@ -751,7 +760,7 @@ impl crate::App {
             // the admin's take stands.
             if !following
                 && !main_connected
-                && opens_the_gate(args)
+                && changes_beside_or_on(args, own_changed)
                 && !self.room_following()
                 && let Some(shared) = self.remote.shared()
                 && let Ok(mut follow) = shared.follow.lock()
@@ -977,30 +986,141 @@ mod tests {
         line.split(' ').map(str::to_owned).collect()
     }
 
-    /// What a room phone may no longer do while the main computer is connected, and what takes
-    /// the box back from the main's last picture once it has gone: a command that changes the
-    /// show. Reading, and the box's own settings, do neither.
+    /// With the main gone, only what shows or clears something takes the box back from the main's
+    /// last picture; opening or preparing leaves it, and so does what programs send by themselves.
     #[test]
-    fn only_a_command_that_changes_the_show_opens_the_gate() {
-        for line in ["next", "go Amazing 2", "message show --text Welcome", "clear all", "prop show Logo"] {
-            assert!(opens_the_gate(&words(line)), "{line}");
+    fn with_the_main_gone_only_showing_or_clearing_takes_the_screens() {
+        let takes = |line: &str, changed| takes_the_screens(Asker::Phone, &words(line), true, false, changed);
+        for line in
+            ["next", "go Amazing 2", "message show --text Welcome", "clear all", "prop show Logo", "macro run Start"]
+        {
+            assert!(takes(line, false), "{line}");
         }
         for line in [
-            "status",
-            "songs",
-            "room",
-            "room attach 1.2.3.4:443",
+            "playlist open Evening",
+            "library open Songs",
+            "select Amazing",
+            "song new Hymn --words Hi",
+            "timer new Kids countdown 5:00",
+            "media delete Old --yes",
+            "agents stop",
+            "stage off",
+            "identify on",
+            "audio play 1",
             "remote pair --main",
-            "settings",
-            "version",
-            "value set fundraiser.raised 15200",
-            "output pause osc-1",
             "mixer mute 1",
             "atem cut",
             "deck page 2",
+            "notices seen",
         ] {
-            assert!(!opens_the_gate(&words(line)), "{line}");
+            assert!(!takes(line, false), "{line}: nothing shown");
         }
+        // Unless it changed what the box's own show puts there: words edited on the slide it has up.
+        assert!(takes("slide text Amazing 1 Hello", true));
+        // Reading never does, nor a value a program sends each minute.
+        for line in
+            ["status", "songs", "room", "settings", "version", "version list", "value set fundraiser.raised 15200"]
+        {
+            assert!(!takes(line, true), "{line}");
+        }
+    }
+
+    /// Every row is looked at: what each of those that change what is shown or playing does at a
+    /// Room box under its main's picture. A new row of that kind fails here until it is decided.
+    #[test]
+    fn every_live_row_says_what_it_does_at_a_room_box() {
+        use crate::commands::catalog::{Access, CATALOG};
+        let undecided: Vec<&str> = CATALOG
+            .iter()
+            .filter(|spec| spec.access == Access::Live && spec.at_a_box == AtABox::Nothing && spec.area != Area::Values)
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(
+            undecided, LIVE_AND_NOTHING_AT_A_BOX,
+            "each: does it show or clear something the room sees (`.shows()`), or act beside the main's picture (`.beside()`)?"
+        );
+        // Meant for the room though it changes something kept: the backdrop and the main theme.
+        let kept: Vec<&str> = CATALOG
+            .iter()
+            .filter(|spec| spec.at_a_box != AtABox::Nothing && spec.access != Access::Live)
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(kept, ["backdrop.set", "backdrop.clear", "theme.main"]);
+    }
+
+    /// Rows that change only what the operator's window shows, line something up, set how
+    /// something plays, or run other equipment: none changes what the room sees by itself.
+    const LIVE_AND_NOTHING_AT_A_BOX: &[&str] = &[
+        "pick.slide",
+        "pick.step",
+        "continuous",
+        "video.mute",
+        "video.level-set",
+        "select",
+        "view",
+        "audio.stop",
+        "audio.volume",
+        "audio.mute",
+        "audio.shuffle",
+        "audio.through",
+        "audio.crossfade",
+        "audio.loop",
+        "voxlive.refresh",
+        "canva.stop",
+        "mixer.mute",
+        "mixer.unmute",
+        "mixer.toggle",
+        "mixer.level",
+        "mixer.pan",
+        "mixer.softkey",
+        "mixer.scene",
+        "atem.cut",
+        "atem.auto",
+        "atem.program",
+        "atem.preview",
+        "atem.dsk",
+        "atem.dsk-tie",
+        "atem.usk",
+        "atem.macro-run",
+        "atem.macro-stop",
+        "atem.stream",
+        "atem.record",
+        "atem.audio-set",
+        "deck.page",
+        "library.open",
+        "playlist.open",
+        "version.keep",
+        "view.words",
+        "notices.seen",
+        "notices.clear",
+        "mirror.stop",
+    ];
+
+    /// The rows that change how a theme looks, all of them.
+    #[test]
+    fn the_rows_that_restyle_a_theme_are_all_marked() {
+        use crate::commands::catalog::{Access, CATALOG};
+        for spec in CATALOG.iter().filter(|spec| spec.access != Access::Read) {
+            let id = spec.id;
+            let changes = id == "theme.box"
+                || id == "theme.link"
+                || id.starts_with("theme.template")
+                || id.starts_with("object.")
+                || matches!(id, "version.add" | "version.rename" | "version.remove");
+            assert_eq!(spec.restyles, changes, "{id}");
+        }
+    }
+
+    /// Something switched beside the main's last picture while it was gone: the main's state is
+    /// taken as it comes back, though it is the one applied already.
+    #[test]
+    fn a_switch_beside_the_picture_has_the_mains_same_state_taken_again() {
+        let mut follow = Follower::default();
+        assert!(!follow.take_beside());
+        follow.switched_beside();
+        assert!(follow.beside);
+        assert!(follow.take_beside(), "said once");
+        assert!(!follow.take_beside());
     }
 
     /// The main is in control while its link is connected, and not once it has gone.
@@ -1022,15 +1142,15 @@ mod tests {
         assert!(follow.main.is_none());
     }
 
-    /// A look (a theme's version) changes the show: a room phone may not switch it while the main
-    /// drives the room (MORNING item 3); listing the looks only reads.
+    /// A look (a theme's version) changes the show, by every word the command takes for it.
     #[test]
-    fn a_look_changes_the_show_and_listing_them_does_not() {
-        for line in ["version use Evening", "version off", "version add Evening to Built-in"] {
-            assert!(opens_the_gate(&words(line)), "{line}");
+    fn a_look_changes_the_show_and_listing_or_making_one_does_not() {
+        let takes = |line: &str| takes_the_screens(Asker::Phone, &words(line), true, false, false);
+        for line in ["version use Evening", "version off", "version usual"] {
+            assert!(takes(line), "{line}");
         }
-        for line in ["version", "version list"] {
-            assert!(!opens_the_gate(&words(line)), "{line}");
+        for line in ["version", "version list", "version add Evening to Built-in"] {
+            assert!(!takes(line), "{line}");
         }
     }
 
@@ -1135,20 +1255,19 @@ mod tests {
         for line in ["status", "version list", "songs", "room main", "remote status", "notices", "menu"] {
             assert!(!refused_while_main_drives(Asker::Phone, &words(line), true), "{line} only reads");
         }
-        // The operator's notices open no gate, but they are the box's: a phone that only watches
+        // The operator's notices change nothing on the screens, but they are the box's: a phone that only watches
         // leaves them (the reviewer's item 1).
         for line in ["notices seen", "notices clear", "notices answer 3 later"] {
             let args = words(line);
-            assert!(!opens_the_gate(&args), "{line}");
             assert!(refused_while_main_drives(Asker::Phone, &args, true), "{line}: a phone, the main connected");
             assert!(!refused_while_main_drives(Asker::Admin, &args, true), "{line}: the admin");
             assert!(!refused_while_main_drives(Asker::Phone, &args, false), "{line}: the main gone");
         }
     }
 
-    /// What puts the box's own show back over the main's picture: a change once the main has
-    /// gone (anyone's, as before); while it is connected, an admin's that changed what the box's
-    /// own show puts on the screens, or a clear (rule 3). An admin preparing (a song made, a
+    /// What puts the box's own show back over the main's picture: a command that changed what the
+    /// box's own show puts on the screens, or one meant for the room (a clear among them); anyone's
+    /// once the main has gone, an admin's while it is connected (rule 3). An admin preparing (a song made, a
     /// playlist added to, a picture added) or using the screens themselves (identify, the stage
     /// screens, a screen's setup) changes nothing its own show puts there, and leaves the
     /// main's picture where it is. Not following, nothing does.
@@ -1158,8 +1277,8 @@ mod tests {
             let args = words(line);
             assert!(takes_the_screens(Asker::Admin, &args, true, true, true), "{line}: the admin's change shown");
             assert!(!takes_the_screens(Asker::Phone, &args, true, true, true), "{line}: a phone's was refused");
-            assert!(takes_the_screens(Asker::Phone, &args, true, false, false), "{line}: a phone, the main gone");
-            assert!(takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: the admin, the main gone");
+            assert!(takes_the_screens(Asker::Phone, &args, true, false, true), "{line}: a phone, the main gone");
+            assert!(takes_the_screens(Asker::Admin, &args, true, false, true), "{line}: the admin, the main gone");
             assert!(!takes_the_screens(Asker::Admin, &args, false, true, true), "{line}: not following");
         }
         // Meant for the room by its shape: taken even when the box's own show had it already (the
@@ -1217,10 +1336,10 @@ mod tests {
         ] {
             let args = words(line);
             assert!(!takes_the_screens(Asker::Admin, &args, true, true, false), "{line}: nothing of its own shown");
-            assert!(takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: the main gone");
+            assert!(!takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: nor with the main gone");
         }
         for line in ["status", "room main disconnect", "remote pair --main", "settings"] {
-            assert!(!takes_the_screens(Asker::Admin, &words(line), true, true, true), "{line}");
+            assert!(!takes_the_screens(Asker::Admin, &words(line), true, true, false), "{line}");
             assert!(!takes_the_screens(Asker::Phone, &words(line), true, false, false), "{line}");
         }
     }

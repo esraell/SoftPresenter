@@ -71,6 +71,29 @@ pub struct Spec {
     /// the song's undo history). Every other planned row that names a song reads one whose
     /// file changed outside the app again (`commands::songs::read_again_named`).
     pub song_as_is: bool,
+    /// What it does to a Room box's screens while they show its main computer's picture
+    /// (`room::follow`).
+    pub at_a_box: AtABox,
+    /// It changes how a theme looks, the theme named by its words: at a Room box that is the
+    /// setup of a screen that draws with that theme as its own (`App::edits_a_screens_own_theme`).
+    pub restyles: bool,
+}
+
+/// What a command does to a Room box's screens while they show its main computer's picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AtABox {
+    /// Nothing by itself: it reads, prepares, opens or sets something. What changes the box's own
+    /// show as well (a slide on screen edited) is seen by comparing it before and after.
+    #[default]
+    Nothing,
+    /// Meant for what the room sees: something shown, stepped through, taken off, started or
+    /// stopped there. The box's own show takes the screens, even when it had that already. A row
+    /// with an optional `--show` only when it is given.
+    Shows,
+    /// Reaches the box's screens or speakers over the main's picture, and leaves it: Identify, the
+    /// stage screens, a test pattern, the audio. Used while the main is gone, it is put back as
+    /// the main returns.
+    Beside,
 }
 
 /// What a row opens beside its `reach`, each closed unless the row says so.
@@ -81,6 +104,9 @@ pub struct Opens {
     /// but changes no setting, deletes nothing kept but the media bin's items, and has none of the sound desk, the live
     /// values or a Stream Deck.
     pub room: bool,
+    /// A room phone may send it to a Room box, never to an ordinary computer room phones have
+    /// joined (`App::refused_at_a_room_box`): the media there is the church's own.
+    pub room_at_a_box: bool,
     /// A program paired to read may send it: it only reads, asks nothing of the internet, starts
     /// no job and reads none of the computer's folders.
     pub read: bool,
@@ -445,9 +471,11 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         since: SINCE,
         logs: None,
         logged: false,
-        opens: Opens { room: false, read: false, password: false, by_number: false },
+        opens: Opens { room: false, room_at_a_box: false, read: false, password: false, by_number: false },
         run: None,
         song_as_is: false,
+        at_a_box: AtABox::Nothing,
+        restyles: false,
     }
 }
 
@@ -488,6 +516,26 @@ impl Spec {
     /// Written to the log though it only reads (see [`Spec::logged`]).
     const fn logged(self) -> Self {
         Spec { logged: true, ..self }
+    }
+
+    /// Meant for what the room sees (see [`AtABox::Shows`]).
+    const fn shows(self) -> Self {
+        Spec { at_a_box: AtABox::Shows, ..self }
+    }
+
+    /// Beside a main computer's picture at a Room box (see [`AtABox::Beside`]).
+    const fn beside(self) -> Self {
+        Spec { at_a_box: AtABox::Beside, ..self }
+    }
+
+    /// Changes how a theme looks (see [`Spec::restyles`]).
+    const fn restyles(self) -> Self {
+        Spec { restyles: true, ..self }
+    }
+
+    /// Open to room phones at a Room box alone (see [`Opens::room_at_a_box`]).
+    const fn room_at_a_box(self) -> Self {
+        Spec { opens: Opens { room: true, room_at_a_box: true, ..self.opens }, ..self }
     }
 
     /// Open to room phones (see [`Opens::room`]).
@@ -973,11 +1021,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Every slide of a song with its objects and looks, in one go.")
         .ex(&["slides \"Amazing Grace\" --full"]),
     // Running the show.
-    row("next", Show, &["next"], Live, Everyone).runs(&SHOW).room().says("The next slide on screen.").ex(&["next"]),
-    row("previous", Show, &["previous"], Live, Everyone).runs(&SHOW).room().says("The slide before on screen.").ex(&["previous"]),
-    row("first", Show, &["first"], Live, Everyone).runs(&SHOW).room().says("The open item's first slide on screen.").ex(&["first"]),
-    row("last", Show, &["last"], Live, Everyone).runs(&SHOW).room().says("The open item's last slide on screen.").ex(&["last"]),
-    row("next.aim", Show, &["next"], Live, Everyone)
+    row("next", Show, &["next"], Live, Everyone).shows().runs(&SHOW).room().says("The next slide on screen.").ex(&["next"]),
+    row("previous", Show, &["previous"], Live, Everyone).shows().runs(&SHOW).room().says("The slide before on screen.").ex(&["previous"]),
+    row("first", Show, &["first"], Live, Everyone).shows().runs(&SHOW).room().says("The open item's first slide on screen.").ex(&["first"]),
+    row("last", Show, &["last"], Live, Everyone).shows().runs(&SHOW).room().says("The open item's last slide on screen.").ex(&["last"]),
+    row("next.aim", Show, &["next"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[
@@ -986,7 +1034,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("Next, as if that item of the playlist in front were the open one.")
         .ex(&["next --aim 2", "next --aim 2 --rev 0123456789abcdef"]),
-    row("previous.aim", Show, &["previous"], Live, Everyone)
+    row("previous.aim", Show, &["previous"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[
@@ -995,7 +1043,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("Previous, as if that item of the playlist in front were the open one.")
         .ex(&["previous --aim 2"]),
-    row("go.aim", Show, &["go"], Live, Everyone)
+    row("go.aim", Show, &["go"], Live, Everyone).shows()
         .room()
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
@@ -1005,12 +1053,12 @@ pub const CATALOG: &[Spec] = &[
         .says("A slide of that item of the playlist in front on screen, leaving the window's open item alone.")
         .ex(&["go --aim 2", "go --aim 2 3"]),
     // The window's Hide the Words and Show Again keys, carried out as the keys are.
-    row("words.hide", Show, &["words", "hide"], Live, Everyone)
+    row("words.hide", Show, &["words", "hide"], Live, Everyone).shows()
         .runs(&SHOW)
         .since(UNRELEASED)
         .says("The words off the slide on screen; its background and media stay.")
         .ex(&["words hide"]),
-    row("words.show", Show, &["words", "show"], Live, Everyone)
+    row("words.show", Show, &["words", "show"], Live, Everyone).shows()
         .since(UNRELEASED)
         .says("The hidden words back on, or else the slide the last clear took off.")
         .ex(&["words show"]),
@@ -1030,11 +1078,11 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Move the pick to the next slide in the order sung, or the one before.")
         .ex(&["pick next", "pick previous"]),
-    row("show-picked", Show, &["show-picked"], Live, Everyone)
+    row("show-picked", Show, &["show-picked"], Live, Everyone).shows()
         .since(UNRELEASED)
         .says("What Enter puts on screen: the slide picked, else the open item from its first slide.")
         .ex(&["show-picked"]),
-    row("group", Show, &["group"], Live, Everyone)
+    row("group", Show, &["group"], Live, Everyone).shows()
         .room()
         .params(&[
             Param::Name { key: "name", of: Kind::Group },
@@ -1042,13 +1090,13 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("A group's first slide on screen.")
         .ex(&["group C", "group Chorus in \"Amazing Grace\""]),
-    row("hotkey", Show, &["hotkey"], Live, Everyone)
+    row("hotkey", Show, &["hotkey"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[Param::Words { key: "key", most: 1 }])
         .says("The slide with that hot key on screen.")
         .ex(&["hotkey A"]),
-    row("playlist.go", Show, &["playlist", "go"], Live, Everyone)
+    row("playlist.go", Show, &["playlist", "go"], Live, Everyone).shows()
         .room()
         .params(&[ITEM, OPT_SLIDE, IN_PLAYLIST])
         .says("Open a playlist's item as a click does, and a slide of it on screen.")
@@ -1066,22 +1114,22 @@ pub const CATALOG: &[Spec] = &[
         .params(&[VIDEO_LAYER])
         .says("The video playing: where it is, how long it is, its sound.")
         .ex(&["video status", "video status --layer announcements"]),
-    row("video.play", Media, &["video", "play"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("video.play", Media, &["video", "play"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video.")
         .ex(&["video play", "video play --layer announcements"]),
-    row("video.pause", Media, &["video", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("video.pause", Media, &["video", "pause"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Pause the video.")
         .ex(&["video pause", "video pause --layer announcements"]),
-    row("video.restart", Media, &["video", "restart"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("video.restart", Media, &["video", "restart"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .params(&[VIDEO_LAYER])
         .says("Play the video from its start.")
         .ex(&["video restart", "video restart --layer media"]),
-    row("video.seek", Media, &["video", "seek"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("video.seek", Media, &["video", "seek"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .params(&[SECONDS, VIDEO_LAYER])
         .says("Go to a time in the video.")
@@ -1123,11 +1171,11 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Every video's level, on either layer, from 0 to 100.")
         .ex(&["video level 80"]),
-    row("media.next", Media, &["media", "next"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("media.next", Media, &["media", "next"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .says("The next picture or video behind the words.")
         .ex(&["media next"]),
-    row("media.previous", Media, &["media", "previous"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("media.previous", Media, &["media", "previous"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .says("The picture or video before behind the words.")
         .ex(&["media previous"]),
@@ -1136,13 +1184,13 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA, Param::Settings { keys: MEDIA_SET_KEYS }])
         .says("How a picture or video fills the screen, and whether it loops.")
         .ex(&["media set 2 scaling=fill loop=on"]),
-    row("stage.message", Stage, &["stage", "message"], Live, Everyone)
+    row("stage.message", Stage, &["stage", "message"], Live, Everyone).beside()
         .runs(&STAGE_ROWS)
         .room()
         .params(&[TEXT])
         .says("Words for the stage screens only.")
         .ex(&["stage message \"Two minutes\""]),
-    row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone)
+    row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone).beside()
         .runs(&STAGE_ROWS)
         .room()
         .says("Take the stage screens' words off.")
@@ -1153,7 +1201,7 @@ pub const CATALOG: &[Spec] = &[
         .logged()
         .says("The stage layouts.")
         .ex(&["stage layouts"]),
-    row("stage.layout", Stage, &["stage", "layout"], Live, Everyone)
+    row("stage.layout", Stage, &["stage", "layout"], Live, Everyone).beside()
         .runs(&STAGE_ROWS)
         .room()
         .params(&[SCREEN, LAYOUT])
@@ -1214,7 +1262,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Move a stage layout up or down the list, or to a place in it.")
         .ex(&["stage layout move Band up", "stage layout move Band 1"]),
-    row("test", Screens, &["test"], Live, Everyone)
+    row("test", Screens, &["test"], Live, Everyone).beside()
         .runs(&SCREEN_ROWS)
         .room()
         .params(&[Param::Choice {
@@ -1223,7 +1271,7 @@ pub const CATALOG: &[Spec] = &[
         }])
         .says("A test pattern on the audience screens, or none.")
         .ex(&["test bars", "test off"]),
-    row("go", Show, &["go"], Live, Everyone)
+    row("go", Show, &["go"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[SONG, OPT_SLIDE])
@@ -1235,7 +1283,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[SONG])
         .says("Show a song's slides in the window without putting anything on screen.")
         .ex(&["select \"Amazing Grace\""]),
-    row("clear", Show, &["clear"], Live, Everyone)
+    row("clear", Show, &["clear"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[Param::Optional(&Param::Choice {
@@ -1255,19 +1303,19 @@ pub const CATALOG: &[Spec] = &[
         })])
         .says("Take everything off the screens, or one layer.")
         .ex(&["clear", "clear all", "clear slide"]),
-    row("audience", Show, &["audience"], Live, Everyone)
+    row("audience", Show, &["audience"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[ON_OFF])
         .says("Switch the audience screens on or off.")
         .ex(&["audience on"]),
-    row("stage", Show, &["stage"], Live, Everyone)
+    row("stage", Show, &["stage"], Live, Everyone).beside()
         .runs(&SHOW)
         .room()
         .params(&[ON_OFF])
         .says("Switch the stage screens on or off.")
         .ex(&["stage on"]),
-    row("identify", Screens, &["identify"], Live, Everyone)
+    row("identify", Screens, &["identify"], Live, Everyone).beside()
         .runs(&SCREEN_ROWS)
         .room()
         .params(&[ON_OFF])
@@ -1280,7 +1328,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Which view the operator's window shows.")
         .ex(&["view service", "view themes"]),
     // Layers and controls.
-    row("media.show", Media, &["media", "show"], Live, Everyone)
+    row("media.show", Media, &["media", "show"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA])
         .finishes(Camera)
@@ -1295,7 +1343,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Add the sample backgrounds to the media bin.")
         .ex(&["media samples"]),
     row("media.delete", Media, &["media", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
-        .room()
+        .room_at_a_box()
         .params(&[MEDIA, YES])
         .undo(Irreversible)
         .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
@@ -1346,7 +1394,7 @@ pub const CATALOG: &[Spec] = &[
         .touches(REDRAW)
         .says("The picture the screens show where they would be black.")
         .ex(&["backdrop"]),
-    row("backdrop.set", Media, &["backdrop", "set"], Configure, Computer)
+    row("backdrop.set", Media, &["backdrop", "set"], Configure, Computer).shows()
         .params(&[
             Param::File { key: "picture", exists: true },
             Param::Optional(&Param::Choice { key: "fit", values: &["--fit", "--fill"] }),
@@ -1354,7 +1402,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("The backdrop: a picture file or a media bin item.")
         .ex(&["backdrop set sunrise.jpg --fill"]),
-    row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin).runs(&MEDIA_ROWS)
+    row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin).shows().runs(&MEDIA_ROWS)
         .says("Take the backdrop off.")
         .ex(&["backdrop clear"]),
     // Alone, the media playlists' names, which the help doesn't show apart.
@@ -1366,52 +1414,52 @@ pub const CATALOG: &[Spec] = &[
         .params(&[IDS])
         .says("The media playlists; with --ids, each one's id.")
         .ex(&["media-playlist", "media-playlist --ids"]),
-    row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone)
+    row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA_PLAYLIST])
         .says("Play a media playlist behind the words.")
         .ex(&["media-playlist play Loop"]),
-    row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
         .says("Stop the media playlist playing.")
         .ex(&["media-playlist stop"]),
-    row("message.show", Messages, &["message", "show"], Live, Everyone)
+    row("message.show", Messages, &["message", "show"], Live, Everyone).shows()
         .runs(&MESSAGE_ROWS)
         .room()
         .params(&[MESSAGE])
         .says("Show a message.")
         .ex(&["message show Welcome"]),
-    row("message.hide", Messages, &["message", "hide"], Live, Everyone)
+    row("message.hide", Messages, &["message", "hide"], Live, Everyone).shows()
         .runs(&MESSAGE_ROWS)
         .room()
         .params(&[Param::Optional(&MESSAGE)])
         .says("Take the message that is up off, or that message only.")
         .ex(&["message hide", "message hide Welcome"]),
-    row("prop.show", Props, &["prop", "show"], Live, Everyone)
+    row("prop.show", Props, &["prop", "show"], Live, Everyone).shows()
         .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .says("Show a prop.")
         .ex(&["prop show Logo"]),
-    row("prop.hide", Props, &["prop", "hide"], Live, Everyone)
+    row("prop.hide", Props, &["prop", "hide"], Live, Everyone).shows()
         .runs(&PROP_ROWS)
         .room()
         .params(&[PROP])
         .says("Take a prop off.")
         .ex(&["prop hide Logo"]),
-    row("timer.start", Timers, &["timer", "start"], Live, Everyone)
+    row("timer.start", Timers, &["timer", "start"], Live, Everyone).shows()
         .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
         .says("Start a timer.")
         .ex(&["timer start Countdown"]),
-    row("timer.stop", Timers, &["timer", "stop"], Live, Everyone)
+    row("timer.stop", Timers, &["timer", "stop"], Live, Everyone).shows()
         .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
         .says("Stop a timer.")
         .ex(&["timer stop Countdown"]),
-    row("timer.reset", Timers, &["timer", "reset"], Live, Everyone)
+    row("timer.reset", Timers, &["timer", "reset"], Live, Everyone).shows()
         .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER])
@@ -1712,7 +1760,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete a message.")
         .ex(&["message delete Welcome"]),
     // Keeps the words, as the message Quick message.
-    row("message.show-text", Messages, &["message", "show"], Live, NotButtons)
+    row("message.show-text", Messages, &["message", "show"], Live, NotButtons).shows()
         .runs(&MESSAGE_ROWS)
         .room()
         .params(&[Param::Flag { word: "--text" }, TEXT])
@@ -1830,44 +1878,44 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MACRO, ON_OFF])
         .says("Run a macro when SoftPresenter opens, or not.")
         .ex(&["macro startup Start on"]),
-    row("macro.run", Macros, &["macro", "run"], Live, Everyone)
+    row("macro.run", Macros, &["macro", "run"], Live, Everyone).shows()
         .room()
         .params(&[MACRO])
         .says("Run a macro.")
         .ex(&["macro run Start"]),
-    row("announce", Show, &["announce"], Live, Everyone)
+    row("announce", Show, &["announce"], Live, Everyone).shows()
         .room()
         .params(&[SONG])
         .says("Play a song on the Announcements layer.")
         .ex(&["announce Notices"]),
-    row("announce.media", Show, &["announce", "media"], Live, Everyone)
+    row("announce.media", Show, &["announce", "media"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA])
         .says("Play a picture or video on the Announcements layer.")
         .ex(&["announce media 2"]),
-    row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone)
+    row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA_PLAYLIST])
         .says("Play a media playlist on the Announcements layer.")
         .ex(&["announce media-playlist Loop"]),
-    row("announce.stop", Show, &["announce", "stop"], Live, Everyone)
+    row("announce.stop", Show, &["announce", "stop"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .says("Stop what plays on the Announcements layer.")
         .ex(&["announce stop"]),
-    row("audio.play", Media, &["audio", "play"], Live, Everyone)
+    row("audio.play", Media, &["audio", "play"], Live, Everyone).beside()
         .room()
         .params(&[Param::Name { key: "track", of: Kind::Track }])
         .finishes(Track)
         .says("Play a track.")
         .ex(&["audio play Prelude"]),
     // Bare, the play/pause button.
-    row("audio.pause", Media, &["audio", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("audio.pause", Media, &["audio", "pause"], Live, Everyone).beside().runs(&MEDIA_ROWS)
         .room()
         .says("Pause the track, or play it on, as the play/pause button does.")
         .ex(&["audio pause"]),
     // `on` and `off` say which, and one already so changes nothing.
-    row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).beside().runs(&MEDIA_ROWS)
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Pause the track (on), or play it on (off).")
@@ -1883,12 +1931,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[ON_OFF])
         .says("Mute the audio player, or not.")
         .ex(&["audio mute on"]),
-    row("audio.next", Media, &["audio", "next"], Live, Everyone)
+    row("audio.next", Media, &["audio", "next"], Live, Everyone).beside()
         .room()
         .finishes(Track)
         .says("The next track.")
         .ex(&["audio next"]),
-    row("audio.previous", Media, &["audio", "previous"], Live, Everyone)
+    row("audio.previous", Media, &["audio", "previous"], Live, Everyone).beside()
         .room()
         .finishes(Track)
         .says("The track before.")
@@ -1914,7 +1962,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[ON_OFF])
         .says("After the last track, the first again, or not.")
         .ex(&["audio loop on"]),
-    row("audio.seek", Media, &["audio", "seek"], Live, Everyone).runs(&MEDIA_ROWS)
+    row("audio.seek", Media, &["audio", "seek"], Live, Everyone).beside().runs(&MEDIA_ROWS)
         .room()
         .params(&[Param::Words { key: "time", most: 1 }])
         .says("Go to a time in the track, or 15 seconds on or back.")
@@ -2037,7 +2085,7 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Connection)
         .says("Connect VoxLive with an API key read from the standard input.")
         .ex(&["voxlive connect"]),
-    row("voxlive.show", Show, &["voxlive", "show"], Live, Everyone)
+    row("voxlive.show", Show, &["voxlive", "show"], Live, Everyone).shows()
         .room()
         .params(&[VOXLIVE_SCREEN])
         .says("A VoxLive screen's captions on screen, in place of a verse.")
@@ -2555,7 +2603,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Use a deck, or leave it alone for another program, kept.")
         .ex(&["deck on", "deck off A1B2C3"]),
     // The Bible.
-    row("bible", Bible, &["bible"], Live, Everyone)
+    row("bible", Bible, &["bible"], Live, Everyone).shows()
         .room()
         .params(&[REFERENCE, Param::Optional(&Param::Flag { word: "--show" })])
         .says("Look a passage up on the Bible page, and put its first verse on screen with --show.")
@@ -3136,7 +3184,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[THEME])
         .says("A theme's templates.")
         .ex(&["theme templates Classic"]),
-    row("theme.main", Themes, &["theme", "main"], Configure, NotButtons)
+    row("theme.main", Themes, &["theme", "main"], Configure, NotButtons).shows()
         .runs(&THEME_ROWS)
         .params(&[THEME])
         .says("The main theme.")
@@ -3159,13 +3207,13 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Delete a theme.")
         .ex(&["theme delete Easter --yes"]),
-    row("theme.box", Themes, &["theme", "box"], Edit, NotButtons)
+    row("theme.box", Themes, &["theme", "box"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, OBJECT, STYLE_AND_FRAME])
         .says("A template box's look and place.")
         .ex(&["theme box Classic Lyrics 1 size=80 x=0"]),
-    row("theme.template", Themes, &["theme", "template"], Edit, NotButtons)
+    row("theme.template", Themes, &["theme", "template"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Settings { keys: TEMPLATE_FOR_KEYS }])
@@ -3173,7 +3221,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["theme template Classic Lyrics for=songs"]),
     // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
     // version's.
-    row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons)
+    row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[
@@ -3185,7 +3233,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
         .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]),
-    row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+    row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[
@@ -3197,28 +3245,28 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("A copy of a template, after it.")
         .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]),
-    row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+    row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
         .since(UNRELEASED)
         .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
         .ex(&["theme template duplicate Classic Lyrics to Offering"]),
-    row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons)
+    row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version })])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Delete a template at once, as the Theme Editor does; undo puts it back.")
         .ex(&["theme template delete Classic \"Lyrics copy\"", "theme template delete Classic Lyrics in Offering"]),
-    row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons)
+    row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version }), NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a template.")
         .ex(&["theme template rename Classic Lyrics to Words"]),
-    row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons)
+    row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[
@@ -3233,7 +3281,7 @@ pub const CATALOG: &[Spec] = &[
     // What live values change on one of a template's own objects (its shapes, pictures and
     // text, not the boxes for a slide's words), in `slide link`'s words, saved as `theme box`'s
     // changes are. Not a room phone's, for the reason `prop.link` isn't.
-    row("theme.link", Values, &["theme", "link"], Edit, NotButtons)
+    row("theme.link", Values, &["theme", "link"], Edit, NotButtons).restyles()
         .runs(&VALUE_ROWS)
         .params(&[THEME, TEMPLATE, OBJECT, Param::Words { key: "link", most: usize::MAX }])
         .since(UNRELEASED)
@@ -3250,7 +3298,7 @@ pub const CATALOG: &[Spec] = &[
         .touches(REDRAW)
         .says("The theme versions, the themes that have each, and the one on.")
         .ex(&["version list"]),
-    row("version.add", Themes, &["version", "add"], Prepare, NotButtons)
+    row("version.add", Themes, &["version", "add"], Prepare, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[
@@ -3260,24 +3308,24 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("Give a theme a version, starting from copies of its templates.")
         .ex(&["version add Offering to Classic"]),
-    row("version.rename", Themes, &["version", "rename"], Edit, NotButtons)
+    row("version.rename", Themes, &["version", "rename"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[VERSION, TITLE])
         .says("Rename a theme version.")
         .ex(&["version rename Offering Giving"]),
-    row("version.remove", Themes, &["version", "remove"], Remove, NotButtons)
+    row("version.remove", Themes, &["version", "remove"], Remove, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .params(&[VERSION, Param::Name { key: "from", of: Kind::Theme }])
         .says("Take a version off a theme.")
         .ex(&["version remove Offering from Classic"]),
-    row("version.use", Themes, &["version", "use"], Live, Everyone)
+    row("version.use", Themes, &["version", "use"], Live, Everyone).shows()
         .runs(&THEME_ROWS)
         .room()
         .params(&[VERSION, Param::Optional(&Param::Flag { word: "--keep" })])
         .says("Show every screen in that version, until the next item (with --keep, until switched back).")
         .ex(&["version use Offering", "version use Offering --keep"]),
-    row("version.off", Themes, &["version", "off"], Live, Everyone)
+    row("version.off", Themes, &["version", "off"], Live, Everyone).shows()
         .runs(&THEME_ROWS)
         .room()
         .says("Back to the usual look.")
@@ -3607,7 +3655,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("The settings object set and object add take.")
         .ex(&["object keys"]),
-    row("object.add", Slides, &["object", "add"], Edit, NotButtons)
+    row("object.add", Slides, &["object", "add"], Edit, NotButtons).restyles()
         .room()
         .params(&[
             TARGET,
@@ -3625,7 +3673,7 @@ pub const CATALOG: &[Spec] = &[
             "object add template Evening Lyrics linked Clock",
             "object add stage Band ndi \"STREAM-PC (Camera 1)\"",
         ]),
-    row("object.add-media", Slides, &["object", "add"], Edit, NotButtons)
+    row("object.add-media", Slides, &["object", "add"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, Param::Flag { word: "media" }, MEDIA, Param::Optional(&ANY_SETTINGS)])
         .undo(Undoable)
@@ -3633,7 +3681,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A picture of the media bin, copied into the app's pictures.")
         .ex(&["object add prop Welcome media \"Welcome.png\""]),
     // A web page runs its own scripts on the screens: put up at the computer only.
-    row("object.add-web", Slides, &["object", "add"], Edit, Computer)
+    row("object.add-web", Slides, &["object", "add"], Edit, Computer).restyles()
         .params(&[
             TARGET,
             Param::Flag { word: "web" },
@@ -3645,7 +3693,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("A live web page box.")
         .ex(&["object add prop Welcome web example.org"]),
-    row("object.set", Slides, &["object", "set"], Edit, NotButtons)
+    row("object.set", Slides, &["object", "set"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT, ANY_SETTINGS])
         .undo(Undoable)
@@ -3657,21 +3705,21 @@ pub const CATALOG: &[Spec] = &[
             "object set slide \"Amazing Grace\" 2 main size=90 build_in=dissolve",
             "object set stage Band Clock opacity=80 box_shadow=on",
         ]),
-    row("object.set-url", Slides, &["object", "set"], Edit, Computer)
+    row("object.set-url", Slides, &["object", "set"], Edit, Computer).restyles()
         .params(&[TARGET, OBJECT, Param::Settings { keys: &[Key { key: "url", value: ANY_WORD }] }])
         .undo(Undoable)
         .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("A web page box's address.")
         .ex(&["object set prop Welcome \"Web page\" url=example.org"]),
-    row("object.delete", Slides, &["object", "delete"], Remove, NotButtons)
+    row("object.delete", Slides, &["object", "delete"], Remove, NotButtons).restyles()
         .params(&[TARGET, OBJECT])
         .undo(Undoable)
         .runs(&OBJECT_ROWS)
         .since(UNRELEASED)
         .says("Delete an object.")
         .ex(&["object delete prop Welcome Bar"]),
-    row("object.duplicate", Slides, &["object", "duplicate"], Edit, NotButtons)
+    row("object.duplicate", Slides, &["object", "duplicate"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT])
         .undo(Undoable)
@@ -3679,7 +3727,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Make a copy of an object beside it.")
         .ex(&["object duplicate template Evening Lyrics Logo"]),
-    row("object.order", Slides, &["object", "order"], Edit, NotButtons)
+    row("object.order", Slides, &["object", "order"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT, Param::Words { key: "place", most: 1 }])
         .undo(Undoable)
@@ -3687,7 +3735,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Move an object up or down the stack, or to a place in it.")
         .ex(&["object order prop Welcome Bar front", "object order slide \"Amazing Grace\" 2 \"#3f2a\" 1"]),
-    row("object.rename", Slides, &["object", "rename"], Edit, NotButtons)
+    row("object.rename", Slides, &["object", "rename"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT, TITLE])
         .undo(Undoable)
@@ -3695,7 +3743,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Rename an object.")
         .ex(&["object rename stage Band 3 \"Big clock\""]),
-    row("object.hide", Slides, &["object", "hide"], Edit, NotButtons)
+    row("object.hide", Slides, &["object", "hide"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
@@ -3703,7 +3751,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Hide an object, or show it again.")
         .ex(&["object hide prop Welcome Bar", "object hide prop Welcome Bar off"]),
-    row("object.lock", Slides, &["object", "lock"], Edit, NotButtons)
+    row("object.lock", Slides, &["object", "lock"], Edit, NotButtons).restyles()
         .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
@@ -3720,7 +3768,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("How each object of a slide or a prop comes on and goes off, and the order clicks set them going.")
         .ex(&["object builds slide \"Amazing Grace\" 2", "object builds prop Welcome"]),
-    row("object.build", Slides, &["object", "build"], Edit, NotButtons)
+    row("object.build", Slides, &["object", "build"], Edit, NotButtons).restyles()
         .room()
         .params(&[
             TARGET,

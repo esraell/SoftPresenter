@@ -690,7 +690,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media show ITEM`, `media next`, `media previous` | A picture or video behind the words; the next or previous one in the bin (it wraps around). `ITEM`, here, in the other media commands and in a macro's `media` and `announce media` steps, is its number in `sp media`, its name, or its id (what the remote page sends, since numbers change when the bin is put in another order) |
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
-| `media delete ITEM --yes` | Takes an item out of the bin. The file stays where it is, except one sent from a Remote Control page (in the library's `Media/Uploads`), which is deleted with it unless another item shows it; the reply says which. Several at once: `media delete 1,3 --yes`, `media delete 2-4 --yes`, `media delete "#3f2a" "#9c1d" --yes`; all are found first, and one not there deletes none |
+| `media delete ITEM --yes` | Takes an item out of the bin. The file stays where it is, except one sent from a Remote Control page (in the library's `Media/Uploads`), which is deleted with it unless another item shows it; the reply says which. Where it is still used is said first, and `--dry-run` says it too. A file sent from a page that nothing uses any more (left by an earlier version) is named in the log when SoftPresenter starts: `sp media add FILE` puts it in the bin, and deleting it there deletes the file. Several at once: `media delete 1,3 --yes`, `media delete 2-4 --yes`, `media delete "#3f2a" "#9c1d" --yes`; all are found first, and one not there deletes none |
 | `media --ids` | The bin's names as `media` gives them, and `media`: each item's `number`, `id`, `name` and `kind` (`picture`, `video`, `input`) |
 | `inputs` | The video inputs the Add a video input window offers, numbered in its order: the NDI sources on the network first, then this computer's cameras and capture cards. Each says how it comes in (NDI and its computer, or USB, Card, Built in, Camera), the tiles already made for it, and its trouble where it has one (no signal, not sending, in use elsewhere…). Asking looks for them, on the network and on the computer, as the window does while it is open and for ten seconds after: a source found in the meantime is in the next `inputs`, and the reply says when it is still looking. It says too when NDI isn't installed. JSON: `inputs`, each with `number`, `name`, `source` (an NDI source's whole name, a device's name), `kind` (`ndi`, `usb`, `card`, `builtin`, `other`), `computer`, `tiles` and `trouble`; `looking`, `devices_looking`, and `ndi` (`installed`, `not_installed`, `getting_ready`, `failed`) |
 | `media input add INPUT` | A tile for a video input at the end of the bin (and of the media playlist shown, if it is arranged by hand), named after it, as a card clicked in Add a video input. INPUT by its number in `inputs`, the id a page gets for it, its whole name (`"STREAM-PC (Camera 1)"`) or its own (`"Camera 1"`). An input with a tile already gets one more, as in the window, and the reply says so |
@@ -2512,7 +2512,9 @@ own show back on them, and the main's next change takes them again (its link dro
 back, or its Let go then Take control, isn't a change, unless the box's own show was changed while
 the main was gone). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
 the main's picture there; `identify`, stage screens, a screen's setup and an admin's `test bars|grid|white` go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
-changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
+shows or clears something at the box (from the room phone, a page or `sp`) puts the box's own show
+back. Opening a playlist or preparing leaves the main's picture; so do `stage`, `identify`, `test`
+and playing audio, which act beside it and are put back when the main returns.
 While the box shows the main's picture, nothing of its own show goes on by itself or is heard.
 As the main's picture comes, the slide's Go to Next is cancelled (so its next slide's actions
 don't run, nor once an admin brings the box's own show back, until a slide is put up again), the
@@ -2528,7 +2530,7 @@ control of this room."). Once it lets go or quits, the code is drawn at once, in
 last picture, and any phone may join; the picture stays until that phone shows something. When the
 link is lost without a word (the network, or the computer gone), the code comes after 10 minutes,
 so a hiccup doesn't put one on the screens. A phone remembered already, and the admin, don't wait:
-their first command that changes the show takes the screens.
+their first command that shows or clears something takes the screens.
 
     $ sp remote pair --main           # at the box
     Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.
