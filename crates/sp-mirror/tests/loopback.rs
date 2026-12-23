@@ -944,6 +944,69 @@ fn measure_the_delay_of_a_1080p_stream() {
     );
 }
 
+/// Not part of the usual run: how far behind the pictures fall, sent at their pace whatever
+/// becomes of them, as a phone sends (one that finds the connection full waits). `SOFTPRESENTER_MIRROR_CLIP`
+/// and `_FPS` as above; `SOFTPRESENTER_MIRROR_PICTURES` is `nv12` or `rgba` (without it, `nv12`),
+/// `SOFTPRESENTER_MIRROR_SEND_SECONDS` how long (10 without).
+#[test]
+#[ignore = "a measurement, with a stream that is not kept in the repository"]
+fn measure_how_far_behind_it_falls() {
+    let ffmpeg = need_ffmpeg!();
+    let Some(path) = std::env::var_os("SOFTPRESENTER_MIRROR_CLIP").map(PathBuf::from) else {
+        println!("skipped: SOFTPRESENTER_MIRROR_CLIP is not set");
+        return;
+    };
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|said| said.parse().ok()).unwrap_or(or);
+    let (fps, seconds) = (number("SOFTPRESENTER_MIRROR_CLIP_FPS", 30), number("SOFTPRESENTER_MIRROR_SEND_SECONDS", 10));
+    let kind = std::env::var("SOFTPRESENTER_MIRROR_PICTURES").unwrap_or_else(|_| "nv12".to_owned());
+    let hevc = path.extension().is_some_and(|extension| extension == "hevc");
+    let clip = clip(&std::fs::read(&path).unwrap(), hevc, 1920, 1080);
+    let helper = Helper::start_for(false, Some(ffmpeg), &kind);
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(7);
+    sender.setup_session(&ekey, "A measuring sender");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    helper.expect("connected");
+    let port = sender.setup_streams(9);
+    let mut video = VideoOut::connect(port, &key, 9);
+    video.settings(&clip);
+    let count = fps * seconds;
+    let sending = std::thread::spawn(move || {
+        let (began, mut sent, mut held) = (Instant::now(), Vec::new(), Duration::ZERO);
+        for n in 0..count {
+            std::thread::sleep(
+                (began + Duration::from_micros(n * 1_000_000 / fps)).saturating_duration_since(Instant::now()),
+            );
+            sent.push(Instant::now());
+            video.picture(&clip.pictures[n as usize % clip.pictures.len()]);
+            held = held.max(sent[n as usize].elapsed());
+        }
+        (sent, held, video)
+    });
+    let mut shown = Vec::new();
+    while let Ok(picture) = helper.pictures.recv_timeout(Duration::from_secs(if shown.is_empty() { 10 } else { 2 })) {
+        shown.push((picture.stamp, picture.at));
+    }
+    let (sent, held, _video) = sending.join().unwrap();
+    let times: std::collections::HashMap<u64, Instant> =
+        sent.iter().enumerate().map(|(n, at)| (stamp(n as u64).1, *at)).collect();
+    let mut late: Vec<f64> = shown
+        .iter()
+        .filter_map(|(stamp, at)| Some(at.duration_since(*times.get(stamp)?).as_secs_f64() * 1e3))
+        .collect();
+    let last = late.last().copied().unwrap_or_default();
+    late.sort_by(f64::total_cmp);
+    println!(
+        "    {kind} at {fps} a second for {seconds} s: {} sent, {} shown; behind by {:.0} ms (median), {:.0} (95th), {:.0} (worst), {last:.0} (the last); the sender was held up for {:.0} ms at most",
+        sent.len(),
+        late.len(),
+        late[late.len() / 2],
+        late[late.len() * 95 / 100],
+        late[late.len() - 1],
+        held.as_secs_f64() * 1e3,
+    );
+}
+
 /// Not part of the usual run: a sender for a receiver that is already running, to try the whole
 /// way through SoftPresenter itself (a quiet test copy with `sp mirror on`; `sp mirror` says
 /// its port). It asks, waits to be allowed, then sends the test pattern over and over.

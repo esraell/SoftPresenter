@@ -187,10 +187,9 @@ fn helper_arguments(ffmpeg: &Path, quiet: bool, port: Option<u16>) -> Vec<std::f
 /// How the helper is asked for its pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Form {
-    /// As RGBA, for a window.
+    /// As a video's two planes: for a display's planes as they are (a Room box), and for a
+    /// window less than half the bytes to pass on, only those shown being turned into RGBA.
     #[default]
-    Rgba,
-    /// As a video's two planes, for a display's planes (a Room box).
     Planes,
     /// Still coded, where the computer's own decoder puts them straight into what the
     /// display shows (a Raspberry Pi 4).
@@ -200,7 +199,6 @@ enum Form {
 impl Form {
     fn word(self) -> &'static str {
         match self {
-            Form::Rgba => "rgba",
             Form::Planes => "nv12",
             Form::Coded => "h264",
         }
@@ -208,9 +206,7 @@ impl Form {
 
     /// What suits this computer now: `coded` when its decoder has not failed on them.
     fn now(coded: bool) -> Form {
-        if !crate::ndi_in::planes_route() {
-            Form::Rgba
-        } else if coded && sp_video::LiveDecoder::available() {
+        if coded && crate::ndi_in::planes_route() && sp_video::LiveDecoder::available() {
             Form::Coded
         } else {
             Form::Planes
@@ -395,7 +391,8 @@ pub struct Shared {
     /// Something shows the pictures (a box of a slide on screen or being edited, or the media
     /// bin's tile): each is shown as it comes.
     wanted: AtomicBool,
-    /// A box does, which the renderer paints: it needs every picture whole.
+    /// A box does, or the media layer in a window: the renderer paints those, and needs every
+    /// picture whole.
     boxes: AtomicBool,
     /// How many pictures have come.
     pictures: AtomicU64,
@@ -1426,6 +1423,21 @@ impl crate::App {
             })
     }
 
+    /// Has the pictures come whole while a box shows them, or the media layer in a window (a
+    /// display's planes take them as they are): otherwise only the tile's small one is made.
+    /// The one here now is shown whole at once, as a still screen sends no other.
+    pub(crate) fn airplay_whole(&mut self) {
+        let layer = !crate::ndi_in::planes_route() && self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay);
+        let whole = layer || self.live_mirror_wanted() || self.editing_mirror();
+        if !self.mirror.shared.boxes.swap(whole, Ordering::AcqRel)
+            && whole
+            && self.mirror.connected.is_some()
+            && let Some(picture) = self.mirror.shared.whole()
+        {
+            sp_render::show_mirror(picture);
+        }
+    }
+
     /// Keeps AirPlay in line with the media bin and this computer: the last tile gone, it is
     /// switched off, unless a box is left for it; the tile is on the screens only while a
     /// device shows its screen; and the helper goes by the room's name, with its pictures as
@@ -1609,9 +1621,7 @@ impl crate::App {
         // Whether a box or the media bin's tile wants the pictures, and whether anybody is
         // sending any.
         let (live, editing) = (self.live_mirror_wanted(), self.editing_mirror());
-        let boxes = live || editing;
-        let wanted = boxes || self.ndi.receives(sp_model::AIRPLAY_SOURCE);
-        let a_box_came = !self.mirror.shared.boxes.swap(boxes, Ordering::AcqRel) && boxes;
+        let wanted = live || editing || self.ndi.receives(sp_model::AIRPLAY_SOURCE);
         let connected = self.mirror.connected.is_some();
         let telling = (wanted, !connected);
         if self.mirror.told != Some(telling) {
@@ -1627,13 +1637,7 @@ impl crate::App {
                 sp_render::show_mirror(picture);
             }
         }
-        // (Nor does it send the whole of one that only a tile showed.)
-        if a_box_came
-            && connected
-            && let Some(picture) = self.mirror.shared.whole()
-        {
-            sp_render::show_mirror(picture);
-        }
+        self.airplay_whole();
         if wanted && connected {
             sp_render::keep_mirror();
         }

@@ -22901,13 +22901,13 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     assert_eq!(copy.ok(&["mirror"]).data["on"], false);
     let offered = copy.ok(&["inputs"]).data["inputs"].as_array().cloned().unwrap_or_default();
     assert_eq!(offered.iter().filter(|input| input["kind"] == "airplay").count(), 1, "{offered:?}");
-    let before = copy.ok(&["media"]).data["media"].as_array().map_or(0, Vec::len);
+    let before = copy.ok(&["media"]).data.as_array().map_or(0, Vec::len);
     copy.ok(&["media", "input", "add", "AirPlay"]);
     wait_for_mirror(&copy, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
     // One tile, however often it is added.
     let again = copy.ok(&["media", "input", "add", "AirPlay"]);
     assert!(again.text.contains("already"), "{}", again.text);
-    assert_eq!(copy.ok(&["media"]).data["media"].as_array().map_or(0, Vec::len), before + 1);
+    assert_eq!(copy.ok(&["media"]).data.as_array().map_or(0, Vec::len), before + 1);
     // Nobody shows a screen: it says how to, and the screens are left alone.
     copy.refused(&["media", "show", "AirPlay"], "Screen Mirroring");
     assert!(copy.status()["media"].is_null());
@@ -22955,7 +22955,7 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     copy.wait_for("it coming off", Duration::from_secs(10), |status| status["media"].is_null());
     copy.refused(&["media", "show", "AirPlay"], "switched off");
     copy.ok(&["mirror", "on"]);
-    assert_eq!(copy.ok(&["media"]).data["media"].as_array().map_or(0, Vec::len), before + 1);
+    assert_eq!(copy.ok(&["media"]).data.as_array().map_or(0, Vec::len), before + 1);
     // Its tile deleted, nothing is left that shows it: switched off.
     copy.ok(&["media", "delete", "AirPlay", "--yes"]);
     wait_for_mirror(&copy, "it switched off", |mirror| mirror["on"] == false);

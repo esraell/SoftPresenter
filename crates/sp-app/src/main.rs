@@ -8954,6 +8954,7 @@ impl App {
             .map(|(file, player)| (file.clone(), player.frames()))
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
+        self.airplay_whole();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
         let waiting_for =
             ndi_media.as_deref().filter(|source| !ndi_in::is_device(source) || self.capture_media_visible());
