@@ -60,7 +60,7 @@ En Windows, SoftPresenter muestra enseguida que se está abriendo, y los arranqu
 - **Los informes dicen la versión exacta.** Los informes anónimos e Informar de un problema indican la versión que muestra Ajustes › Acerca de y el commit del código con el que se hizo.
 - **Los informes anónimos dicen cuándo SoftPresenter se detuvo sin salir.** Después de un bloqueo que terminó con Forzar salida, un cierre inesperado o un corte de luz, el siguiente arranque ahora envía lo que se había anotado hasta más o menos el último minuto. También dice si SoftPresenter se había cerrado de forma inesperada, estaba bloqueado o todavía se estaba abriendo; a menudo no puede saber cuál de las tres cosas pasó. Antes eso se perdía, y en Windows también se perdía el informe de una sesión de menos de un minuto, más o menos. Nada de esto ocurre mientras los informes están desactivados. PRIVACY.md enumera los pequeños archivos que se guardan en tu ordenador para ello.
 - **Un cierre inesperado se comunica aunque no vuelvas a abrir SoftPresenter.** Con los informes anónimos activados, una pequeña parte de SoftPresenter sin ventana espera a su lado y envía el informe del cierre en unos segundos.
-- **Problema conocido en Linux.** Con Wayland, SoftPresenter puede dejar de responder cuando otra ventana cubre por completo una de sus pantallas. Hasta ahora solo lo hemos visto en un entorno de pruebas. No está corregido en esta versión.
+- **Una ventana tapada en Linux.** En algunos escritorios de Linux con Wayland, SoftPresenter podía dejar de responder mientras otra ventana tapaba la suya o una de sus pantallas. Ahora sigue funcionando. Con gráficos OpenGL todavía puede pasar.
 
 ## 0.9.0-dev.39 — 18 December 2026 (development build)
 

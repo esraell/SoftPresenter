@@ -60,7 +60,7 @@ Unter Windows zeigt SoftPresenter sofort, dass es startet, und langsame Starts m
 - **Berichte nennen den genauen Build.** Anonyme Berichte und „Problem melden“ nennen die Version, die unter Einstellungen › Info steht, und den Commit, aus dem sie gebaut wurde.
 - **Anonyme Berichte sagen, wenn SoftPresenter endete, ohne beendet zu werden.** Nach einem Hänger, der mit „Sofort beenden“ endete, einem Absturz oder einem Stromausfall sendet der nächste Start jetzt, was bis etwa zur letzten Minute notiert war. Er sagt auch, ob SoftPresenter abgestürzt war, hing oder noch startete; oft lässt sich nicht sagen, was davon. Bisher ging das verloren, unter Windows auch der Bericht, wenn SoftPresenter weniger als etwa eine Minute gelaufen war. Nichts davon geschieht, solange die Berichte aus sind. PRIVACY.md führt die kleinen Dateien auf, die dafür auf deinem Computer liegen.
 - **Ein Absturz wird gemeldet, auch wenn SoftPresenter nicht wieder geöffnet wird.** Sind anonyme Berichte an, wartet ein kleiner Teil von SoftPresenter ohne Fenster daneben und sendet einen Absturz innerhalb von Sekunden.
-- **Bekanntes Problem unter Linux.** Mit Wayland kann SoftPresenter aufhören zu reagieren, wenn ein anderes Fenster einen seiner Bildschirme ganz verdeckt. Bisher haben wir das nur in einem Testaufbau gesehen. In dieser Version ist es nicht behoben.
+- **Ein verdecktes Fenster unter Linux.** Auf manchen Linux-Desktops mit Wayland konnte SoftPresenter aufhören zu reagieren, solange ein anderes Fenster seines oder einen seiner Bildschirme verdeckte. Jetzt läuft es weiter. Mit OpenGL-Grafik kann es noch vorkommen.
 
 ## 0.9.0-dev.39 — 18 December 2026 (development build)
 

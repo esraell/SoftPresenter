@@ -63,7 +63,7 @@ On Windows, SoftPresenter shows at once that it is starting, and slow starts wit
 - **Reports name the exact build.** Anonymous reports and Report a Problem say the version Settings › About shows, and the commit it was made from.
 - **Anonymous reports say when SoftPresenter stopped without quitting.** After a freeze ended with Force Quit, a crash or a power cut, the next start now sends what had been noted up to about the last minute. It also says whether SoftPresenter had crashed, was frozen or was still starting; often it can't tell which. Before, that was lost, and so on Windows was the report of a run of less than about a minute. None of this happens while reports are off. PRIVACY.md lists the small files kept on your computer for it.
 - **A crash is reported even if SoftPresenter isn't opened again.** With anonymous reports on, a small part of SoftPresenter with no window waits beside it and sends a crash within seconds.
-- **Known problem on Linux.** With Wayland, SoftPresenter can stop answering when another window completely covers one of its screens. We've seen this only in a test setup so far. It isn't fixed in this version.
+- **A covered window on Linux.** On some Linux desktops with Wayland, SoftPresenter could stop answering while its window or one of its screens was covered by another window. It now goes on. With OpenGL graphics it can still happen.
 
 ## 1.0.0 — 22 December 2026
 
