@@ -611,10 +611,10 @@ fn a_stereo_linked_pair_is_one_channel() {
 
     // `mixer unmute 8` and `mixer unmute 7 8` each send one step, to ch7.
     let reply = command(&mut mixer, &words("mixer unmute 8")).expect("unmute");
-    assert_eq!(reply.text, "Unmuted ch7+8.");
+    assert_eq!(reply.text, "Sent the unmute for ch7+8; the mixer hasn't confirmed it.");
     assert!(soon(|| fake.changes() == vec![set(0x00, 0x06, false)]));
     let reply = command(&mut mixer, &words("mixer mute 7 8 10")).expect("mute");
-    assert_eq!(reply.text, "Muted ch7+8, ch9+10.");
+    assert_eq!(reply.text, "Sent the mute for ch7+8, ch9+10; the mixer hasn't confirmed it.");
     assert!(soon(|| fake.changes().len() == 3));
     assert_eq!(fake.changes()[1..], [set(0x00, 0x06, true), set(0x00, 0x08, true)]);
     assert!(until(&mut mixer, &mut seen, |mixer| shown_muted(mixer, 8) == serde_json::json!(true)
@@ -808,7 +808,7 @@ fn the_commands() {
     let reply = command(&mut mixer, &words("mixer mute pastor mic")).expect_err("a name with a space is one word only");
     assert!(reply.contains("No such channel: pastor"), "{reply}");
     let reply = command(&mut mixer, &words("mixer mute ch1")).expect("mute");
-    assert_eq!(reply.text, "Muted ch1 (Pastor Mic).");
+    assert_eq!(reply.text, "Sent the mute for ch1 (Pastor Mic); the mixer hasn't confirmed it.");
     command(&mut mixer, &words("mixer unmute ch2")).expect("unmute");
     assert!(command(&mut mixer, &words("mixer scene 3")).is_err(), "a scene needs --yes, and its switch");
     assert!(command(&mut mixer, &words("mixer scene 3 --yes")).expect_err("switched off").contains("allow scenes on"));
@@ -873,10 +873,10 @@ fn a_paired_devices_commands_and_the_part_it_is_sent() {
 
     // A number alone is the input; several go in one command, each once.
     let reply = command(&mut mixer, &words("mixer unmute 1 2 ch2")).expect("unmute");
-    assert_eq!(reply.text, "Unmuted ch1, ch2 (Guest).");
+    assert_eq!(reply.text, "Sent the unmute for ch1, ch2 (Guest); the mixer hasn't confirmed it.");
     assert_eq!(reply.data["strips"], serde_json::json!(["ch1", "ch2"]));
     let reply = command(&mut mixer, &words("mixer mute 3 4 5 6 7 Guest")).expect("six in one command");
-    assert_eq!(reply.text, "Muted ch3, ch4, ch5, ch6, ch7, ch2 (Guest).");
+    assert_eq!(reply.text, "Sent the mute for ch3, ch4, ch5, ch6, ch7, ch2 (Guest); the mixer hasn't confirmed it.");
     assert!(soon(|| fake.changes().len() == 8));
     let mut expected = vec![set(0x00, 0x00, false), set(0x00, 0x01, false)];
     expected.extend([2, 3, 4, 5, 6, 1].map(|lsb| set(0x00, lsb, true)));

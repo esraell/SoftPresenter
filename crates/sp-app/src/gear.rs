@@ -346,18 +346,18 @@ mod tests {
         let done = answered(&mut gear, "mixer toggle 1");
         assert_eq!(done.text, "Unmuted ch1.");
         assert!(gear.not_taken.is_empty());
-        // Hears it, and doesn't take it.
+        // Hears it, and doesn't take it (ch4 is on, ch1 to ch3 are muted as it starts).
         desk.desk().deaf = true;
-        let not = answered(&mut gear, "mixer mute 3");
-        assert_eq!(not.text, "Sent the mute for ch3; the mixer hasn't confirmed it.");
+        let not = answered(&mut gear, "mixer mute 4");
+        assert_eq!(not.text, "Sent the mute for ch4; the mixer hasn't confirmed it.");
         assert_eq!((&not.data["sent"], &not.data["confirmed"]), (&json!(true), &json!(false)));
         assert!(until(&mut gear, |gear| !gear.not_taken.is_empty()), "said in the notices");
-        assert_eq!(gear.not_taken, vec![("ch3".to_owned(), false)]);
+        assert_eq!(gear.not_taken, vec![("ch4".to_owned(), false)]);
         // Never answers for it.
         desk.desk().deaf = false;
-        desk.desk().never_answers = vec![(0x00, 3)];
-        let silent = answered(&mut gear, "mixer mute 4");
-        assert_eq!(silent.text, "Sent the mute for ch4; the mixer hasn't confirmed it.");
+        desk.desk().never_answers = vec![(0x00, 4)];
+        let silent = answered(&mut gear, "mixer mute 5");
+        assert_eq!(silent.text, "Sent the mute for ch5; the mixer hasn't confirmed it.");
     }
 
     /// Ticks for a while, for what must not happen.
