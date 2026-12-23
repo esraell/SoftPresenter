@@ -30,6 +30,12 @@ pub fn resolve(file: &str) -> Option<PathBuf> {
     }
 }
 
+/// Whether an object shows this file: a video placed on a slide is named by its whole path, and
+/// stays where it is.
+pub fn shows_file(object: &sp_model::Object, path: &Path) -> bool {
+    matches!(&object.kind, sp_model::ObjectKind::Image { file, .. } if resolve(file).as_deref() == Some(path))
+}
+
 /// Reads the picture a picture object names, for the renderer, as large as the screens need.
 pub fn load(file: &str) -> Option<sp_render::Picture> {
     resolve(file).and_then(|path| crate::media::load_picture(&path).ok())
@@ -116,9 +122,12 @@ pub fn import_from_bin(item: &sp_model::MediaItem) -> Result<Imported, String> {
     import_into(&item.path, Some(&item.name), folder)
 }
 
-/// The name of a bin picture already kept in the library, either by path or by contents.
+/// The name of a bin picture already kept in the library, either by path or by contents. Never
+/// one sent from a page (`media::UPLOADS`): its file goes with its item in the bin, so a slide
+/// that named it would lose its picture. It is copied into the Images folder as any other.
 fn kept_picture(path: &Path, images: &Path) -> Option<String> {
     let media = images.parent()?.join("Media");
+    let sent = crate::media::is_sent(path, &media.join(crate::media::UPLOADS));
     let relative = |dir| {
         let file = path.strip_prefix(dir).ok()?;
         file.components()
@@ -133,7 +142,7 @@ fn kept_picture(path: &Path, images: &Path) -> Option<String> {
     };
     let in_media = |file| format!("{}{file}", crate::pack::MEDIA_PREFIX);
     relative(images)
-        .or_else(|| relative(media.as_path()).map(in_media))
+        .or_else(|| relative(media.as_path()).filter(|_| !sent).map(in_media))
         .or_else(|| matching(images))
         .or_else(|| matching(media.as_path()).map(in_media))
 }
@@ -228,6 +237,25 @@ mod tests {
             assert_ne!(file, "Sunday Morning.png");
             assert!(dir.join("Images").join(file).is_file());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A picture sent from a page goes with its item in the bin, so one put on a slide from there
+    /// is a copy of the slide's own; any other picture in the library's Media folder is named
+    /// where it is.
+    #[test]
+    fn a_picture_sent_from_a_page_is_copied_for_a_slide() {
+        let dir = std::env::temp_dir().join(format!("sp-image-sent-{}", sp_model::Uuid::new_v4()));
+        let sent = dir.join("Media").join(crate::media::UPLOADS).join("Sky.png");
+        let kept = dir.join("Media").join("Sea.png");
+        std::fs::create_dir_all(sent.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&sent).unwrap();
+        image::RgbImage::from_pixel(16, 9, image::Rgb([30, 20, 10])).save(&kept).unwrap();
+        let placed = |path: &Path| import_into(path, Some("Sky"), || Some(dir.join("Images"))).unwrap().file;
+        let file = placed(&sent);
+        assert!(!file.contains('/') && dir.join("Images").join(&file).is_file(), "{file}");
+        assert_eq!(placed(&sent), file, "the same picture again is the copy there");
+        assert_eq!(placed(&kept), "Media/Sea.png");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

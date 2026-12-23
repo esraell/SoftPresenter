@@ -15659,6 +15659,29 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     let deleted = copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Sent.png from the media bin, and its file from this computer.");
     assert!(!kept.exists(), "the file sent is deleted with its item");
+    // One put on a slide first is a copy of the slide's own there, so the slide keeps it.
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    copy.ok(&["object", "add", "slide", "Sample song", "1", "media", "Sent.png"]);
+    copy.ok(&["media", "delete", "Sent.png", "--yes"]);
+    assert!(!kept.exists(), "the file sent is deleted with its item");
+    let copies = std::fs::read_dir(run.data.join("Images")).expect("the slide's pictures").flatten();
+    let copies = copies.filter(|entry| std::fs::read(entry.path()).is_ok_and(|kept| kept == bytes)).count();
+    assert_eq!(copies, 1, "the slide has its own copy");
+    // A video is named where it is, so one placed on a slide keeps its file.
+    let name = "remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files";
+    if let Some(clip) = mp4_for_the_system(&run, name, "Clip.mp4") {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", "Clip.mp4");
+        let bytes = std::fs::read(clip).expect("the video");
+        let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(added.status, 200, "{}", added.body);
+        copy.ok(&["object", "add", "slide", "Sample song", "1", "media", "Clip.mp4"]);
+        let deleted = copy.ok(&["media", "delete", "Clip.mp4", "--yes"]);
+        assert_eq!(deleted.text, "Deleted Clip.mp4 from the media bin (the file stays where it is).");
+        let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
+        assert!(kept.is_file(), "a slide still shows it");
+    }
     // A file of the computer's own stays where it is.
     let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");

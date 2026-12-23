@@ -1249,11 +1249,23 @@ fn delete_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
         .map_err(|problem| if several { format!("{problem} Nothing was deleted.") } else { problem })?;
     let items: Vec<(Uuid, String)> = places.iter().map(|at| (seen.bin[*at].id, seen.bin[*at].name.clone())).collect();
     let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
-    let plan_words = tf(
-        "control.plan.media.delete",
-        "Delete from the media bin: {items}. The files stay where they are.",
-        &[("items", &names.join(", "))],
-    );
+    // One sent from a page goes with its file (`media::UPLOADS`).
+    let uploads = crate::media::uploads_folder();
+    let sent =
+        places.iter().any(|at| uploads.as_deref().is_some_and(|dir| crate::media::is_sent(&seen.bin[*at].path, dir)));
+    let plan_words = if sent {
+        tf(
+            "control.plan.media.delete_sent",
+            "Delete from the media bin: {items}. Files sent from a page are deleted too; any others stay where they are.",
+            &[("items", &names.join(", "))],
+        )
+    } else {
+        tf(
+            "control.plan.media.delete",
+            "Delete from the media bin: {items}. The files stay where they are.",
+            &[("items", &names.join(", "))],
+        )
+    };
     let data = json!({
         "does": "delete",
         "items": places.iter().map(|at| item_json(seen.bin, *at)).collect::<Vec<_>>(),
@@ -1617,9 +1629,28 @@ impl crate::App {
                     };
                     return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
                 }
+                // One sent from a page goes with its file (`media::UPLOADS`); any other file stays.
+                let files: Vec<PathBuf> = places
+                    .iter()
+                    .filter_map(|at| self.show.media().get(*at))
+                    .map(|item| item.path.clone())
+                    .filter(|path| crate::media::uploads_folder().is_some_and(|dir| crate::media::is_sent(path, &dir)))
+                    .filter(|path| std::fs::symlink_metadata(path).is_ok())
+                    .collect();
                 self.with_state(|state| state.media_request = Some(MediaRequest::Delete(places.clone())));
                 self.handle_media_request();
+                let gone = files.iter().filter(|path| std::fs::symlink_metadata(path).is_err()).count();
                 let mut reply = Reply::done(match names.as_slice() {
+                    [one] if gone > 0 => tf(
+                        "remote.media.deleted_file",
+                        "Deleted {name} from the media bin, and its file from this computer.",
+                        &[("name", one)],
+                    ),
+                    many if gone > 0 => format!(
+                        "Deleted {} items from the media bin: {}; and the files of those sent from a page, from this computer (any others stay where they are).",
+                        many.len(),
+                        many.join(", ")
+                    ),
                     [one] => format!("Deleted {one} from the media bin (the file stays where it is)."),
                     many => format!(
                         "Deleted {} items from the media bin: {} (the files stay where they are).",

@@ -213,13 +213,28 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
             });
             target =
                 (!items.is_empty()).then(|| items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>().join(","));
+            // Those sent from a page go with their files, as the window's question says.
+            let uploads = crate::media::uploads_folder();
+            let sent =
+                items.iter().any(|item| uploads.as_deref().is_some_and(|dir| crate::media::is_sent(&item.path, dir)));
+            let note = match (items.len() > 1, sent) {
+                (_, false) => t("dialogs.delete_media.note", "The file stays where it is on your Mac."),
+                (false, true) => t(
+                    "dialogs.delete_media.sent_note",
+                    "It was sent from the phone remote, so its file is deleted too.",
+                ),
+                (true, true) => t(
+                    "dialogs.delete_media.many.sent_note",
+                    "Files sent from the phone remote are deleted too; the others stay where they are on your Mac.",
+                ),
+            };
             let name = match items.as_slice() {
                 [] => names_as.quoted(typed.as_str()),
                 many => many.iter().map(|item| names_as.quoted(&item.name)).collect::<Vec<_>>().join(", "),
             };
             (
                 tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
-                cant_undo(t("dialogs.delete_media.note", "The file stays where it is on your Mac.")),
+                cant_undo(note),
                 delete(),
             )
         }

@@ -9959,6 +9959,24 @@ impl App {
     /// Takes the item at `index` out of the media bin, with its pictures, and moves what names
     /// bin items by their place (the media playlist playing, the items picked out) along with
     /// it. True when that took media off the screens.
+    /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage layout
+    /// shows this file as an object of its own.
+    fn placed_somewhere(&self, path: &std::path::Path) -> bool {
+        let on = |slide: &Slide| slide.objects.iter().any(|object| images::shows_file(object, path));
+        // Themes, layouts and props are few: looked for in all they keep, a theme's versions too.
+        // Compared as they are written, with the path as it is in JSON.
+        let written = serde_json::to_string(&path.to_string_lossy()).unwrap_or_default();
+        let kept = |json: serde_json::Result<String>| json.map_or(true, |json| json.contains(&written));
+        self.show.presentations().iter().any(|song| song.slides().any(|(_, slide)| on(slide)))
+            || kept(serde_json::to_string(&self.themes))
+            || self.running.as_ref().is_some_and(|running| {
+                let state = &running.home_state;
+                state.editing.as_ref().is_some_and(|draft| on(&draft.slide))
+                    || state.props.iter().any(|prop| on(&prop.slide))
+                    || kept(serde_json::to_string(&state.stage_layouts))
+            })
+    }
+
     fn remove_bin_item(&mut self, index: usize) -> bool {
         let Some(id) = self.show.media().get(index).map(|item| item.id) else { return false };
         let changed = self.show.remove_media(index).media;
@@ -10727,9 +10745,11 @@ impl App {
                 self.save_media_list();
                 // A picture or video sent from a page is the bin's own (`media::UPLOADS`): its file
                 // goes with it, so a box run from a phone doesn't fill up. Not while another item
-                // still shows it, and never through a link. A file anywhere else stays.
+                // still shows it, nor while a slide does (a video placed on one is named where it
+                // is), and never through a link. A file anywhere else stays.
                 for path in sent {
                     if self.show.media().iter().any(|item| item.path == path)
+                        || self.placed_somewhere(&path)
                         || !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
                     {
                         continue;
