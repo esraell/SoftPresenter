@@ -76,6 +76,8 @@ pub struct Spec {
     pub at_a_box: AtABox,
     /// It changes how a theme looks, the theme named by its words: at a Room box that is the
     /// setup of a screen that draws with that theme as its own (`App::edits_a_screens_own_theme`).
+    /// It says who may, not whether the picture changes now: making, naming or ordering a theme's
+    /// templates or versions is marked here and is [`Seen::Never`] for Hold, and both are right.
     pub restyles: bool,
     /// Whether it can change what people see now, for an `Edit`, a `Prepare` or a `Configure` row:
     /// asked of an assistant's command by Hold, Live lock and the rate (`mcp::policy::counts`). A
@@ -96,8 +98,11 @@ pub enum AtABox {
     /// with an optional `--show` only when it is given.
     Shows,
     /// Reaches the box's screens or speakers over the main's picture, and leaves it: Identify, the
-    /// stage screens, a test pattern, the audio. Used while the main is gone, it is put back as
-    /// the main returns.
+    /// stage screens' switch and layouts, a test pattern, the audio. Used while the main is gone,
+    /// all but a stage layout is put back as the main returns: the layout stays, as the main sends
+    /// none (the owner, 17 Dec 2026). So do a layout's own edits (`stage frame`, `stage picture`,
+    /// `stage layout move`), which are kept work, not switches, and have no mark here though they
+    /// count for [`Spec::seen`].
     Beside,
 }
 
@@ -1227,13 +1232,13 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA, Param::Settings { keys: MEDIA_SET_KEYS }])
         .says("How a picture or video fills the screen, and whether it loops.")
         .ex(&["media set 2 scaling=fill loop=on"]).seen(Seen::Always),
-    row("stage.message", Stage, &["stage", "message"], Live, Everyone).beside()
+    row("stage.message", Stage, &["stage", "message"], Live, Everyone).shows()
         .runs(&STAGE_ROWS)
         .room()
         .params(&[TEXT])
         .says("Words for the stage screens only.")
         .ex(&["stage message \"Two minutes\""]),
-    row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone).beside()
+    row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone).shows()
         .runs(&STAGE_ROWS)
         .room()
         .says("Take the stage screens' words off.")

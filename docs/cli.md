@@ -2514,8 +2514,9 @@ back, or its Let go then Take control, isn't a change, unless the box's own show
 the main was gone). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
 the main's picture there; `identify`, stage screens, a screen's setup and an admin's `test bars|grid|white` go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
 shows or clears something at the box (from the room phone, a page or `sp`) puts the box's own show
-back. Opening a playlist or preparing leaves the main's picture; so do `stage`, `identify`, `test`
-and playing audio, which act beside it and are put back when the main returns.
+back. Opening a playlist or preparing leaves the main's picture; so do `stage
+on|off`, `identify`, `test` and playing audio, which act beside it and are put back when the main
+returns. A stage layout chosen meanwhile stays: the main sends none.
 While the box shows the main's picture, nothing of its own show goes on by itself or is heard.
 As the main's picture comes, the slide's Go to Next is cancelled (so its next slide's actions
 don't run, nor once an admin brings the box's own show back, until a slide is put up again), the

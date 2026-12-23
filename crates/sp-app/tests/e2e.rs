@@ -22560,8 +22560,28 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         room["connected"] == false && room["let_go"] == true && room["following"] == true
     });
     assert_eq!(main.ok(&["room"]).data["rooms"][0]["let_go"], true);
-    // Identify acts beside the main's last picture: it stays, and the main coming back puts
-    // Identify off, though its picture is the one it left.
+    // Identify and a stage layout act beside the main's last picture: it stays. The main coming
+    // back puts Identify off, though its picture is the one it left; the layout the phone chose
+    // stays, as the main sends none.
+    let layout_of_the_stage = || {
+        let layouts = boxed.ok(&["stage", "layouts"]).data;
+        let all = layouts.as_array().cloned().unwrap_or_default();
+        let shown = |layout: &&Value| {
+            layout["screens"].as_array().is_some_and(|screens| screens.iter().any(|s| s == "Room Stage"))
+        };
+        all.iter().find(shown).map(|layout| layout["name"].as_str().unwrap_or_default().to_owned())
+    };
+    let layouts = boxed.ok(&["stage", "layouts"]).data;
+    let was = layout_of_the_stage();
+    let other = layouts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|layout| layout["name"].as_str())
+        .find(|name| Some(*name) != was.as_deref())
+        .expect("another layout")
+        .to_owned();
+    assert_eq!(page.command(&mut phone, 47, &["stage", "layout", "Room Stage", &other])["ok"], true);
     assert_eq!(page.command(&mut phone, 46, &["identify", "on"])["ok"], true);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(boxed.status()["identify"], true, "{}", run.context());
@@ -22570,6 +22590,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back, Identify off", Duration::from_secs(45), || {
         followed(&boxed, "Morning has broken") && boxed.status()["identify"] == false
     });
+    assert_eq!(layout_of_the_stage().as_deref(), Some(other.as_str()), "the layout the phone chose");
     main.ok(&["room", "release", &address]);
     wait_until(&run, "the main let go again", Duration::from_secs(20), || {
         let room = at_box(&boxed);
