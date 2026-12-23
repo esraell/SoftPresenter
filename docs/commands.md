@@ -208,14 +208,14 @@ its number but not its name, say, or a transition with no direction.
 | `media show` | `media show 2` | A picture or video of the media bin behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media add` | `media add sunrise.jpg` | Add pictures and videos to the media bin. | Computer | Adds something new |
 | `media samples` | `media samples` | Add the sample backgrounds to the media bin. | Computer | Adds something new |
-| `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |
+| `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
-| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons | Nothing |
-| `media input add` | `media input add "Camera 1"` | A tile for a video input, at the end of the media bin, named after it. | Computer, Control | Adds something new |
-| `media input set` | `media input set "Camera 1" to "STREAM-PC (Camera 2)"` | Another input for an input tile; on the screens too, if it is up. | Computer, Control | Something kept |
-| `media input rename` | `media input rename "Camera 1" to Pulpit` | An input tile's name; left out, its input's own name again. | Computer, Control | Something kept |
-| `media input mute` | `media input mute Pulpit on` | Whether an input tile's sound is heard when it is up. | Computer, Control | Something kept |
+| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons, Room | Nothing |
+| `media input add` | `media input add "Camera 1"` | A tile for a video input, at the end of the media bin, named after it. | Computer, Control, Room | Adds something new |
+| `media input set` | `media input set "Camera 1" to "STREAM-PC (Camera 2)"` | Another input for an input tile; on the screens too, if it is up. | Computer, Control, Room | Something kept |
+| `media input rename` | `media input rename "Camera 1" to Pulpit` | An input tile's name; left out, its input's own name again. | Computer, Control, Room | Something kept |
+| `media input mute` | `media input mute Pulpit on` | Whether an input tile's sound is heard when it is up. | Computer, Control, Room | Something kept |
 | `backdrop` | `backdrop` | The picture the screens show where they would be black. | Computer | Nothing |
 | `backdrop set` | `backdrop set sunrise.jpg --fill` | The backdrop: a picture file or a media bin item. | Computer | A setting |
 | `backdrop clear` | `backdrop clear` | Take the backdrop off. | Computer | A setting |
@@ -623,4 +623,9 @@ its number but not its name, say, or a transition with no direction.
 | `remote overlays custom example` | `remote overlays custom example` | Write a small example page among your own overlay pages to start from, never over a file. | Computer | A setting |
 | `room` | `room` | Each room attached: connected or not, and what it last applied. | Computer | Nothing |
 | `room attach` | `room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA` | Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on. | Computer | A setting |
+| `room release` | `room release Hall` | Let go of a room: it keeps its picture, and its phone may run it, until this computer takes control again. | Computer | A setting |
+| `room take` | `room take Hall` | Take control of a room let go: it follows this computer's screens again. | Computer | A setting |
 | `room detach` | `room detach Hall` | Let a room go; the box forgets this computer if it is connected. | Computer | A setting |
+| `room main` | `room main` | At a Room box: the main computer paired with it, and whether it follows it. | Computer, Admin | Nothing |
+| `room main disconnect` | `room main disconnect` | At a Room box: stop following the main computer and show the box's own screens; it stays paired. | Computer, Admin | A setting |
+| `room main connect` | `room main connect` | At a Room box: let it follow its main computer again. | Computer, Admin | A setting |

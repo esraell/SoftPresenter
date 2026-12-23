@@ -142,7 +142,7 @@
     await wait(120);
   });
   await run('Every control here sends, or says why not; none changes the page’s copy', async () => {
-    const skip = /^(menu|tab|monitor|openItem|notesOpen|view|keysSheet|nav|src|sheetClose|macroOpen|mode|msgTo|messageOpen|mediaHide|goLiveSlide)\b/;      // these only move this page's own view
+    const skip = /^(menu|tab|monitor|openItem|notesOpen|view|keysSheet|nav|src|sheetClose|macroOpen|mode|msgTo|messageOpen|mediaHide|goLiveSlide|addMedia)\b/;      // these only move this page's own view (addMedia opens this device’s own file picker)
     const els = all('#layers [data-a], #pgFoot [data-a], #tabbody [data-a], #foot [data-a], #media [data-a]').filter(e => !skip.test(e.dataset.a) && !e.disabled);
     let bad = [];
     for (const e of els) { const a = e.dataset.a, before = JSON.stringify(DOC), s0 = REMOTE.sent.length, r0 = refusals;
@@ -623,6 +623,34 @@
     REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && hellos.length === 3); FixtureSocket.prototype.send = sendF;
     ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
     await until(() => !REMOTE.waiting.size);
+  });
+  await run('Pictures, videos and video inputs from this device', async () => {
+    const X = window.XMLHttpRequest, pick = window.pickFiles, wasBin = REMOTE.parts.bin, wasInputs = REMOTE.parts.inputs, posts = [];
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    let answers = [], hold = null;
+    window.XMLHttpRequest = class { constructor() { this.upload = {}; this.headers = {}; } open(m, path) { this.path = path; } setRequestHeader(k, v) { this.headers[k] = v; }
+      send(body) { posts.push({ path: this.path, headers: this.headers, body }); const done = () => { this.responseText = JSON.stringify(answers.shift()); this.onload(); };
+        if (this.path.endsWith('?check')) setTimeout(done, 5); else { this.upload.onprogress({ loaded: 50, total: 100 }); hold = done; } } };
+    window.pickFiles = (accept, done) => done([new File([new Uint8Array(200)], 'Sunday sky.png'), new File([new Uint8Array(9)], 'Notes.pdf')]);
+    try {
+      answers = [{ ok: true, text: '' }, { ok: true, text: 'Added Sunday sky.png to the media bin.' }, { ok: false, text: 'Notes.pdf is not a picture.' }];
+      const r0 = refusals; A.addMedia([]);
+      ok('a file is asked about first, by its name, its size and its first bytes alone', await until(() => posts.length === 2) && posts[0].path === '/api/media/upload?check' && posts[0].headers['X-SP-Name'] === 'Sunday%20sky.png' && posts[0].headers['X-SP-Size'] === '200' && posts[0].body.length === 64);
+      ok('then sent whole, with a tile that says how much has gone', posts[1].path === '/api/media/upload' && posts[1].body.size === 200 && all('.bin .clip').some(e => e.disabled && /50%/.test(e.textContent) && /Sunday sky/.test(e.textContent)));
+      hold(); ok('one the app refuses is said, and never sent', await until(() => posts.length === 3 && refusals === r0 + 1) && posts[2].path.endsWith('?check') && !REMOTE.uploads.length && !all('.bin .clip').some(e => /50%/.test(e.textContent)));
+    } finally { window.XMLHttpRequest = X; window.pickFiles = pick; }
+    const items = ((wasBin || {}).items || []), sky = { id: 'sentsky', number: 90, name: 'Sky.png', kind: 'picture', poster: null, loop: true, fit: 'fill', sent: true }, cam = { id: 'camtile', number: 91, name: 'Camera 1', kind: 'input', poster: null, input: { id: 'in01', name: 'Camera 1', computer: 'STREAM-PC' } };
+    change({ bin: { ...wasBin, by_id: true, items: [...items, sky, cam] }, inputs: { ndi: 'found', sources: [{ id: 'in02', source: 'STREAM-PC (Camera 2)', name: 'Camera 2', computer: 'STREAM-PC' }] } });
+    ok('an input’s tile the app doesn’t find now says it isn’t sending', !!q('.clip[data-a="media:camtile"].ndi-off'));
+    const del = id => M.media([id]).find(x => x && x.t === 'Delete…').f();
+    del('sentsky'); ok('deleting one sent from a page says its file goes too', /file sent to this computer is deleted too/.test(q('#sheet').textContent)); let i = REMOTE.sent.length;
+    click([...q('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Delete')); ok('and asks the app by its id, changing nothing here', sentSince(i).includes('media delete sentsky --yes') && DOC.media.some(m => m.id === 'sentsky'));
+    del(items[0].id); ok('any other file stays', /file stays where it is/.test(q('#sheet').textContent)); closeSheet();
+    i = REMOTE.sent.length; A.addInput([]); await wait(20);
+    ok('Add Video Input asks the app to look, and shows what is on the network, never a camera of the app’s computer', sentSince(i).includes('inputs') && all('#sheet .ndi-card').length === 1 && /Camera 2/.test(q('#sheet .ndi-card').textContent) && !/capture card/.test(q('#sheet').textContent));
+    click('inputPick:in02'); ok('and a click adds it by the app’s id for it', sentSince(i).includes('media input add in02') && !state.sheet);
+    change({ inputs: { ndi: 'found', sources: [] } }); A.addInput([]); ok('with none it says only what a page can add', /sending over NDI shows here/.test(q('#sheet').textContent) && !/capture card/.test(q('#sheet').textContent)); closeSheet();
+    change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] } });
   });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
   pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read
