@@ -226,7 +226,12 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     let (_, next) = library.start_only();
     // Between the reading and the writing.
     library.save(9, "in the evening");
+    let deleted = std::fs::read(library.file(8)).unwrap();
+    std::fs::remove_file(library.file(8)).unwrap();
     next.unwrap().write(later()).unwrap();
+    assert!(!library.copy_has("Field 0008") && !library.copy_has("Field 0009"));
+    assert_eq!(library.start(), SONGS - 2);
+    std::fs::write(library.file(8), deleted).unwrap();
     assert_eq!(library.start(), SONGS - 1);
     library.assert_all_packed();
     // Between the listing and the reading.
@@ -312,4 +317,93 @@ fn the_copy_is_kept_on_this_computer_and_a_test_copys_in_its_own_folder() {
         let vars = [("HOME", "home"), ("LOCALAPPDATA", "local"), ("SOFTPRESENTER_DATA", "own")];
         assert_eq!(at(windows, &vars), in_folder("own"));
     }
+}
+
+/// The app quit or was killed while it wrote the copy: the copy there is still the one before, and
+/// what was half-written is never read and goes at the next writing.
+#[test]
+fn a_copy_half_written_when_the_app_ended_is_never_read() {
+    let library = Library::new("killed");
+    let good = std::fs::read(library.place()).unwrap();
+    let partial = library.place().with_extension("part");
+    for half in [0, 30, good.len() / 2, good.len() - 1] {
+        std::fs::write(&partial, &good[..half]).unwrap();
+        library.assert_all_packed();
+    }
+    library.save(20, "in the evening");
+    assert_eq!(library.start(), SONGS - 1);
+    assert!(!partial.exists());
+    library.assert_all_packed();
+    // And with no copy yet: every file is opened.
+    std::fs::remove_file(library.place()).unwrap();
+    std::fs::write(&partial, &good).unwrap();
+    assert_eq!(library.start(), 0);
+    library.assert_all_packed();
+}
+
+/// Where the time goes for the Songs folder SP_SONGS names and the copy SP_COPY names: listing,
+/// and for each file opening, asking its look, reading, closing and taking its song apart, by one
+/// thread (the sums) and by several (the whole).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn where_the_time_of_reading_a_library_goes() {
+    let songs = PathBuf::from(std::env::var_os("SP_SONGS").expect("SP_SONGS"));
+    let ms = |took: Duration| took.as_secs_f64() * 1000.0;
+    let began = Instant::now();
+    let files = listing(&songs).unwrap();
+    println!("listing {} files: {:.1} ms", files.len(), ms(began.elapsed()));
+    if let Some(copy) = std::env::var_os("SP_COPY") {
+        let began = Instant::now();
+        let copy = std::fs::read(copy).unwrap();
+        println!("reading the copy of {} bytes: {:.1} ms", copy.len(), ms(began.elapsed()));
+    }
+    // One half by one thread, the other by several: a file read once is at hand the second time.
+    let (one, several) = files.split_at(files.len() / 2);
+    let mut parts = [Duration::ZERO; 5];
+    for file in one {
+        let mut last = Instant::now();
+        let mut part = |nth: usize| {
+            parts[nth] += last.elapsed();
+            last = Instant::now();
+        };
+        let mut open = File::open(&file.path).unwrap();
+        part(0);
+        let _ = Look::of_open(&open, file.look);
+        part(1);
+        let mut text = String::new();
+        io::Read::read_to_string(&mut open, &mut text).unwrap();
+        part(2);
+        drop(open);
+        part(3);
+        let _ = load::song_of(&file.path, &text, None, true);
+        part(4);
+    }
+    let said: Vec<String> = ["opening", "its look", "reading", "closing", "taking apart"]
+        .iter()
+        .zip(parts)
+        .map(|(what, took)| format!("{what} {:.1} ms", ms(took)))
+        .collect();
+    println!("{} files by one thread: {}", one.len(), said.join(", "));
+    let began = Instant::now();
+    load::read_files(several, |file| &file.path, |file| read_one(file, None));
+    println!("{} files by several threads: {:.1} ms", several.len(), ms(began.elapsed()));
+}
+
+/// Has Windows let go of what it holds in memory of the files in the folder SP_SONGS names and of
+/// the copy SP_COPY names, as far as an ordinary user can: opening a file unbuffered drops its
+/// pages when nothing else has it open.
+#[cfg(windows)]
+#[test]
+#[ignore = "a measurement's preparation, run by hand"]
+fn have_windows_forget_the_files() {
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    let songs = std::env::var_os("SP_SONGS").expect("SP_SONGS");
+    let copy = std::env::var_os("SP_COPY").map(PathBuf::from);
+    let files = std::fs::read_dir(songs).unwrap().map(|entry| entry.unwrap().path()).chain(copy);
+    let forget = |path: PathBuf| {
+        let mut options = File::options();
+        std::os::windows::fs::OpenOptionsExt::custom_flags(options.read(true), FILE_FLAG_NO_BUFFERING);
+        options.open(path).is_ok()
+    };
+    println!("{} files let go", files.filter(|path| forget(path.clone())).count());
 }
