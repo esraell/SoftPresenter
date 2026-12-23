@@ -7651,11 +7651,21 @@ impl App {
         let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
         match decided {
             running::Do::Show(command) => {
-                let before = self.show.live();
+                let at = |show: &Show| (show.live(), show.position(), show.build_step(), show.words_hidden());
+                let before = at(&self.show);
                 self.apply(vec![command]);
                 // A page's step within a song or passage leads too, as its tap on a slide does.
                 if aim.is_some() {
-                    self.moved_slide_leads(before);
+                    self.moved_slide_leads(before.0);
+                }
+                // The Bible page and the editors step the show, which stays at the first and last
+                // slide: a command's reply says that is an end, as it does in the playlist.
+                if before.0.is_some()
+                    && at(&self.show) == before
+                    && matches!(command, Command::Next | Command::Previous)
+                {
+                    let end = running::End::Slide { last: forward };
+                    return Ok(Some(running::Said { words: end.words(), at_end: true }));
                 }
             }
             running::Do::Start { item, last } => {

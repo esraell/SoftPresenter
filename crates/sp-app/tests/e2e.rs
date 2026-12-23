@@ -5612,6 +5612,47 @@ fn at_a_readings_last_verse_next_goes_on_from_an_opened_picture_that_is_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A reading stepped through from a page, to its last verse and past it, with the Service view or the
+/// Bible page open at the computer. At its end a page with a song lined up starts that song, and one
+/// with nothing lined up does what the computer's Next does: it starts the item open there in the
+/// Service view, and stays with the Bible page open. Staying is always said to be an end (`at_end`),
+/// so a page never waits for what that press does; so it is before the first verse.
+#[test]
+fn a_page_steps_through_a_reading_to_its_end_and_is_told_so() {
+    let Some(run) = Run::new("a_page_steps_through_a_reading_to_its_end_and_is_told_so") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let psalm = "Psalms 117:1-2";
+    for view in ["service", "bible"] {
+        for lined_up in [false, true] {
+            let what = format!("the {view} view, a song lined up on the page: {lined_up}");
+            copy.ok(&["clear", "all"]);
+            copy.ok(&["view", "service"]);
+            copy.ok(&["playlist", "go", "1"]);
+            copy.ok(&["bible", "Psalm 117:1", "--show"]);
+            copy.ok(&["view", view]);
+            copy.assert_live(psalm, 1);
+            phone.catch_up();
+            let aim = phone.uid(8);
+            let args = |key: &'static str| if lined_up { vec![key, "--aim", &aim] } else { vec![key] };
+            let first = phone.ask(&args("previous"));
+            assert_eq!(first["data"]["at_end"], true, "{what}: before the first verse: {first}");
+            phone.ask(&args("next"));
+            copy.assert_live(psalm, 2);
+            let last = phone.ask(&args("next"));
+            let (then, stays) = match (lined_up, view) {
+                (true, _) => (("Last Light", 1), false),
+                (false, "service") => (("Morning Field", 1), false),
+                _ => ((psalm, 2), true),
+            };
+            copy.assert_live(then.0, then.1);
+            assert_eq!(last["data"]["at_end"] == true, stays, "{what}: at the last verse: {last}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.
