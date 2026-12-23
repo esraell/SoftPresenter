@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicUsize;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
@@ -157,7 +157,10 @@ impl Test {
                 .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let tcp = TcpStream::connect(("127.0.0.1", self.port)).await?;
+        // Taking little at a time, so that what a page doesn't read stays with the server.
+        let tcp = TcpSocket::new_v4()?;
+        tcp.set_recv_buffer_size(64 * 1024)?;
+        let tcp = tcp.connect(SocketAddr::from(([127, 0, 0, 1], self.port))).await?;
         let name = rustls::pki_types::ServerName::try_from(name).map_err(std::io::Error::other)?.to_owned();
         connector.connect(name, tcp).await
     }
@@ -626,6 +629,40 @@ fn a_page_disconnected_while_it_is_sending_still_hears_why() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+    });
+}
+
+/// The same for a page whose network took nothing while it was disconnected: the app was still
+/// writing to it, and gave that up.
+#[test]
+fn a_page_disconnected_while_a_write_to_it_is_stuck_still_hears_why() {
+    let test = start_test("close-stuck");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        // More than the network holds, and the page reads none of it.
+        let stuck = Instant::now();
+        test.shared.publish([("library", format!("\"{}\"", "x".repeat(3 * 1024 * 1024)))]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        test.shared.publish([("live", r#"{"slide":"after"}"#.to_owned())]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let id = test.shared.pages()[0].id;
+        test.shared.disconnect(id);
+        // It reads again just after the app has given up writing.
+        tokio::time::sleep_until((stuck + WRITE_WITHIN + Duration::from_millis(300)).into()).await;
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(5), page.next()).await.expect("in time") {
+                Some(Ok(tungstenite::Message::Close(frame))) => break frame.map(|frame| u16::from(frame.code)),
+                Some(Ok(tungstenite::Message::Text(text))) => {
+                    assert!(!text.contains("after"), "the write before it was never stuck: this shows nothing");
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break None,
+            }
+        };
+        assert_eq!(code, Some(close::DISCONNECTED));
     });
 }
 
@@ -2076,5 +2113,22 @@ fn audit_a5_a_message_past_the_limit_is_closed_as_too_big() {
         let big = format!(r#"{{"type":"command","id":1,"args":["{}"]}}"#, "x".repeat(MOST_MESSAGE_BYTES + 10));
         let _ = page.send(tungstenite::Message::text(big)).await;
         assert_eq!(closed_with(&mut page).await, Some(1009), "0 means no close frame at all");
+    });
+}
+
+/// It hears so even when it reads that only a moment later, with more of its own on the way: the
+/// connection isn't cut off under it.
+#[test]
+fn a_page_whose_message_was_too_long_hears_why_while_it_is_still_sending() {
+    let test = start_test("too-long-heard");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let _ = page.send(tungstenite::Message::text("x".repeat(MOST_MESSAGE_BYTES + 10))).await;
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            page.send(tungstenite::Message::Pong(Default::default())).await.expect("not cut off");
+        }
+        assert_eq!(closed_with(&mut page).await, Some(1009));
     });
 }

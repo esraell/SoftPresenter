@@ -2006,12 +2006,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     tokio::pin!(hello_check);
     loop {
         tokio::select! {
-            _ = kick.notify.notified() => {
-                let code = kick.code.load(Ordering::Acquire);
-                let reason = if code == close::SIGNED_OUT { "Signed out." } else { "Disconnected at the computer." };
-                close_with(&mut socket, code, reason).await;
-                break;
-            }
+            _ = kick.notify.notified() => break,
             _ = closing.changed() => {
                 close_with(&mut socket, close::SWITCHED_OFF, "Remote Control was switched off.").await;
                 break;
@@ -2027,6 +2022,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         // too long: …"). `audit_a5_…` fails if a new tungstenite changes them.
                         if error.to_string().starts_with("Space limit exceeded:") {
                             close_with(&mut socket, 1009, "Too long.").await;
+                            // Nothing more can be read after this error, so the rest of the
+                            // message would cut the connection off before the page has heard why.
+                            // Its place is free meanwhile.
+                            drop(registered);
+                            tokio::time::sleep(CLOSE_WITHIN).await;
                         }
                         break;
                     }
@@ -2152,6 +2152,13 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 }
             }
         }
+    }
+    // Here, not where it is noticed: a write that was stuck and given up ends the loop too, and a
+    // page disconnected meanwhile would connect again by itself.
+    let code = kick.code.load(Ordering::Acquire);
+    if code != 0 {
+        let reason = if code == close::SIGNED_OUT { "Signed out." } else { "Disconnected at the computer." };
+        close_with(&mut socket, code, reason).await;
     }
     let _ = started;
 }
