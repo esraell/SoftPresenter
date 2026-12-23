@@ -748,7 +748,9 @@ the window marks it; null with no slide on screen, and for a passage put there b
 same for the slide last on screen: it stays once the screen is cleared, so a page that was away
 meanwhile knows where the show is. With no slide on screen and an opened picture, video or media
 playlist up, it is that item, which Next at the computer goes on from (also in a song whose words
-were cleared over it, even once it has come off by itself): aim there, not at the song. It is null when the slide was from no item of
+were cleared over it, even once it has come off by itself): aim there, not at the song. A picture
+taken off with no words cleared over it is `next_item` still, and Next at the computer puts it on
+again, while an aim at `last_item` goes on in the song before it. It is null when the slide was from no item of
 the playlist in front, and before anything has been shown. `next_item` is the item of the playlist
 in front that Next at the computer acts on: the one open there, on screen or only lined up, or one a
 command put up since; null when there is none (a library listed there, or a header open). `build` is the click build step; `advance_at` when the slide goes on by itself (null
@@ -765,6 +767,9 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 - `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
   `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
   same for every page; for a page with another item opened, that item is what its Next starts.
+  With no slide on screen it answers the bare `next` only, which acts on the item open at the
+  computer (`next_item`): an aim at that item does the same, and an aim at any other, `last_item`
+  too, may do something else.
   A bare `next` with an item on screen is not it: that one starts from the item open at the
   computer, which may be another. So a button panel that sends a bare `next` must not show this
   as what its button does; one that sends `next --aim` with the `uid` of `live_item` may.
