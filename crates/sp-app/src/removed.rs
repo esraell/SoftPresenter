@@ -212,6 +212,65 @@ pub(crate) fn out_of_playlists_as(
     })
 }
 
+/// Where these items of the media bin are still used, with how many of each: songs (behind a
+/// slide, announced by one, or placed on one), playlists, media playlists, macros, props, themes
+/// and stage layouts. `None` when nowhere. Said before they are deleted, as nothing puts them back.
+pub fn media_still_used(show: &Show, themes: &[sp_model::Theme], state: &HomeState, items: &[usize]) -> Option<String> {
+    use sp_model::{Announced, ShowAction};
+    let items: Vec<&sp_model::MediaItem> = items.iter().filter_map(|at| show.media().get(*at)).collect();
+    let named = |id: &Uuid| items.iter().any(|item| item.id == *id);
+    let acts = |actions: &[ShowAction]| {
+        actions.iter().any(|action| match action {
+            ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } => named(id),
+            _ => false,
+        })
+    };
+    let files: Vec<&std::path::Path> =
+        items.iter().filter(|item| item.ndi.is_none()).map(|item| item.path.as_path()).collect();
+    let placed = |slide: &sp_model::Slide| {
+        slide.objects.iter().any(|object| files.iter().any(|file| crate::images::shows_file(object, file)))
+    };
+    // Themes and layouts keep a file by its path, in many places: looked for as it is written.
+    let written: Vec<String> =
+        files.iter().filter_map(|file| serde_json::to_string(&file.to_string_lossy()).ok()).collect();
+    let kept = |json: serde_json::Result<String>| json.is_ok_and(|json| written.iter().any(|path| json.contains(path)));
+
+    let songs = show
+        .presentations()
+        .iter()
+        .filter(|song| song.slides().any(|(_, slide)| acts(&slide.actions) || placed(slide)))
+        .count() as u64;
+    let playlists = state
+        .services
+        .list
+        .iter()
+        .filter(|list| list.items.iter().any(|item| matches!(item, Item::Media { id, .. } if named(id))))
+        .count() as u64;
+    let media_playlists =
+        state.media_playlists.iter().filter(|list| files.iter().any(|file| list.has(file))).count() as u64;
+    let macros = state.macros.iter().filter(|one| acts(&one.actions)).count() as u64;
+    let props = state.props.iter().filter(|prop| placed(&prop.slide)).count() as u64;
+    let themes = themes.iter().filter(|theme| kept(serde_json::to_string(theme))).count() as u64;
+    let layouts = state.stage_layouts.iter().filter(|layout| kept(serde_json::to_string(layout))).count() as u64;
+    let n = |n: u64, said: String| (n > 0).then_some(said);
+    let places: Vec<String> = [
+        n(songs, tn("dialogs.media_used.songs", songs, "{n} song", "{n} songs", &[])),
+        n(playlists, tn("dialogs.media_used.playlists", playlists, "{n} playlist", "{n} playlists", &[])),
+        n(
+            media_playlists,
+            tn("dialogs.media_used.media_playlists", media_playlists, "{n} media playlist", "{n} media playlists", &[]),
+        ),
+        n(macros, tn("dialogs.media_used.macros", macros, "{n} macro", "{n} macros", &[])),
+        n(props, tn("dialogs.media_used.props", props, "{n} prop", "{n} props", &[])),
+        n(themes, tn("dialogs.media_used.themes", themes, "{n} theme", "{n} themes", &[])),
+        n(layouts, tn("dialogs.media_used.stage_layouts", layouts, "{n} stage layout", "{n} stage layouts", &[])),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!places.is_empty()).then(|| tf("dialogs.media_used", "Still used: {places}.", &[("places", &places.join(", "))]))
+}
+
 /// What the question asked before songs are deleted says of the screens, as the songs come off
 /// them: the slide on screen, and the song on the Announcements layer. `None` when none is up.
 pub fn off_the_screens(show: &Show, state: &HomeState, songs: &[usize]) -> Option<String> {
@@ -1316,6 +1375,48 @@ impl HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deleting media names every place that still uses it, once each, before it is gone.
+    #[test]
+    fn media_about_to_be_deleted_says_where_it_is_still_used() {
+        use sp_model::{Announced, MediaItem, ShowAction, Slide};
+        let mut show = Show::new(Vec::new());
+        let sky = MediaItem::new("Sky.mp4".to_owned(), std::path::PathBuf::from("/media/Sky.mp4"));
+        let sea = MediaItem::new("Sea.png".to_owned(), std::path::PathBuf::from("/media/Sea.png"));
+        let (sky_id, sky_path) = (sky.id, sky.path.clone());
+        let (sky, sea) = (show.add_media(sky), show.add_media(sea));
+        let mut state = HomeState::default();
+        assert_eq!(media_still_used(&show, &[], &state, &[sky, sea]), None);
+
+        let twice = vec![Item::Media { id: sky_id, name: "Sky.mp4".to_owned() }; 2];
+        state.services.list =
+            vec![Service { name: "Sunday".to_owned(), items: twice, uids: Default::default(), origin: None }];
+        let mut round = crate::media::Playlist::new("Walk-in".to_owned());
+        round.toggle(&sky_path);
+        state.media_playlists = vec![round];
+        let mut one = crate::macros::Macro::new("Start".to_owned());
+        one.actions = vec![ShowAction::Announce { what: Announced::Media { id: sky_id } }];
+        state.macros = vec![one];
+        let theme = sp_model::Theme {
+            background_picture: Some(sky_path.to_string_lossy().into_owned()),
+            ..sp_model::Theme::builtin()
+        };
+        assert_eq!(
+            media_still_used(&show, &[theme], &state, &[sky]).as_deref(),
+            Some("Still used: 1 playlist, 1 media playlist, 1 macro, 1 theme.")
+        );
+        assert_eq!(media_still_used(&show, &[], &state, &[sea]), None, "the other is used nowhere");
+
+        let mut slide = Slide::new(Vec::new());
+        slide.actions = vec![ShowAction::Media { id: sky_id }];
+        let mut song = sp_model::parse_song_text("Hymn", "Morning has broken");
+        song.groups[0].slides = vec![slide];
+        show.add_presentation(std::sync::Arc::new(song));
+        assert_eq!(
+            media_still_used(&show, &[], &state, &[sky, sea]).as_deref(),
+            Some("Still used: 1 song, 1 playlist, 1 media playlist, 1 macro.")
+        );
+    }
 
     /// A change `object …` made to a prop's or a stage layout's objects is one step: Undo puts
     /// them back and Redo makes it again, only while they are as the step left them; a theme's

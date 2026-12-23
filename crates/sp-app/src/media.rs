@@ -757,13 +757,28 @@ fn extension(path: &Path) -> String {
 /// bundles, imported presentations and the samples put theirs in Media itself, where slides and
 /// themes may name them), and a picture put on a slide from the bin is copied (`images`), so a
 /// file there is the media bin's alone, and deleting its item from the bin deletes the file (see
-/// `MediaRequest::Delete`). The one exception, a video placed on a slide, a theme, a prop or a
+/// `App::delete_from_bin`). The one exception, a video placed on a slide, a theme, a prop or a
 /// stage layout, which is named where it is, keeps its file (`App::placed_somewhere`).
 pub const UPLOADS: &str = "Uploads";
 
 /// Where pictures and videos sent from a page are kept ([`UPLOADS`]), if there is a library.
 pub fn uploads_folder() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|data| data.join("Media").join(UPLOADS))
+}
+
+/// The files in `uploads` that nothing uses: left by an earlier build, which kept the file of a
+/// video it couldn't read, or by a stop between placing a file and adding it. Plain files only,
+/// never a link nor a folder.
+pub fn left_in(uploads: &Path, used: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(uploads) else { return Vec::new() };
+    let mut left: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| is_media(path) && !used(path))
+        .collect();
+    left.sort();
+    left
 }
 
 /// Whether a bin item's file is one sent from a page: right in `uploads` ([`uploads_folder`]).
@@ -1020,6 +1035,23 @@ pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
 mod tests {
 
     use super::*;
+
+    /// Files sent from pages that nothing uses are found, and nothing else is: no other kind of
+    /// file, no folder, and no link, which would name a file somewhere else.
+    #[test]
+    fn files_left_in_uploads_are_found() {
+        let folder = std::env::temp_dir().join(format!("sp-left-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("Folder.mp4")).expect("a folder");
+        for name in ["Broken.mp4", "Used.mp4", "Notes.txt"] {
+            std::fs::write(folder.join(name), b"x").expect("a file");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join("Notes.txt"), folder.join("Link.mp4")).expect("a link");
+        let left = left_in(&folder, |path| path.ends_with("Used.mp4"));
+        assert_eq!(left, [folder.join("Broken.mp4")]);
+        assert!(left_in(&folder.join("Nowhere"), |_| false).is_empty());
+        std::fs::remove_dir_all(&folder).expect("cleared");
+    }
 
     #[test]
     fn picture_countdown_uses_the_playlists_time_or_its_own_show_for() {

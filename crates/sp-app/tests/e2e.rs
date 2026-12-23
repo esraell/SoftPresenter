@@ -15682,11 +15682,46 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
         assert!(kept.is_file(), "a slide still shows it");
     }
+    // A right beginning with a broken body: the page is told that it couldn't be added, by its name
+    // and with why, and neither a tile nor its file stays.
+    let uploads = run.data.join("Media").join("Uploads");
+    let mut broken_video = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42".to_vec();
+    broken_video.extend([7u8; 4096]);
+    let mut broken_picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    broken_picture.extend([7u8; 4096]);
+    for (name, bytes) in [("Broken.mp4", broken_video), ("Broken.png", broken_picture)] {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", name);
+        let refused = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(refused.status, 422, "{name}: {}", refused.body);
+        let said: Value = serde_json::from_str(&refused.body).expect("JSON");
+        let text = said["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with(&format!("{name} couldn't be added: ")), "{text}");
+        assert!(!uploads.join(name).exists(), "{name} stayed in Media/Uploads");
+        assert!(!copy.ok(&["media"]).data.to_string().contains("Broken"), "{name} stayed in the bin");
+    }
+    // What still uses it is said before it is deleted.
+    copy.ok(&["media-playlist", "new", "Walk-in"]);
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    copy.ok(&["media-playlist", "add", "Walk-in", "Sent.png"]);
+    copy.refused(&["media", "delete", "Sent.png"], "Still used: 1 media playlist. Add --yes to do it.");
+    copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     // A file of the computer's own stays where it is.
     let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");
     assert!(mine.is_file(), "the computer's own file stays");
     assert_eq!(copy.ok(&["media"]).data, serde_json::json!([]));
+    // With a media playlist open in the window, a file added at the computer joins it; one sent from
+    // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    copy.ok(&["media", "add", &mine.to_string_lossy()]);
+    assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
+    assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
 #[test]
@@ -16801,6 +16836,10 @@ fn an_if_rev_refusal_names_only_what_the_page_may_read() {
     let mut phone = page.socket(&token);
     page.send(&mut phone, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    // This computer is no room's box: its media isn't a room phone's to delete.
+    let refused = page.command(&mut phone, 90, &["media", "delete", "1"]);
+    assert_eq!((refused["ok"].as_bool(), refused["code"].as_str()), (Some(false), Some("refused_role")), "{refused}");
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("a room's own box only")), "{refused}");
     let nowhere = "screen:00000000-0000-4000-8000-000000000000";
     let mut seen = Vec::new();
     for (number, if_rev, dry_run) in [
@@ -22521,6 +22560,32 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         room["connected"] == false && room["let_go"] == true && room["following"] == true
     });
     assert_eq!(main.ok(&["room"]).data["rooms"][0]["let_go"], true);
+    // Identify acts beside the main's last picture: it stays, and the main coming back puts
+    // Identify off, though its picture is the one it left.
+    assert_eq!(page.command(&mut phone, 46, &["identify", "on"])["ok"], true);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(boxed.status()["identify"], true, "{}", run.context());
+    assert_eq!(at_box(&boxed)["following"], true, "Identify took the main's picture off");
+    main.ok(&["room", "take", &address]);
+    wait_until(&run, "the main back, Identify off", Duration::from_secs(45), || {
+        followed(&boxed, "Morning has broken") && boxed.status()["identify"] == false
+    });
+    main.ok(&["room", "release", &address]);
+    wait_until(&run, "the main let go again", Duration::from_secs(20), || {
+        let room = at_box(&boxed);
+        room["connected"] == false && room["let_go"] == true && room["following"] == true
+    });
+    // Opening a playlist, or preparing, only lines things up: the main's last picture stays.
+    for (id, args) in [
+        (43, &["playlist", "new", "Evening"][..]),
+        (44, &["playlist", "open", "Evening"]),
+        (45, &["select", "Sample song"]),
+    ] {
+        let done = page.command(&mut phone, id, args);
+        assert_eq!(done["ok"], true, "{args:?}: {done}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(at_box(&boxed)["following"], true, "{args:?} took the main's picture off");
+    }
     let taken = page.command(&mut phone, 50, &["go", "Sample song", "1"]);
     assert_eq!(taken["ok"], true, "{taken}");
     wait_until(&run, "the phone running the room", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
@@ -22528,7 +22593,20 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let (asked, sent) = send_picture(&phone_token, "Phone.png");
     assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
     assert!(uploads.join("Phone.png").is_file());
-    boxed.ok(&["media", "delete", "Phone.png", "--yes"]);
+    // It may delete it: never while it is on the screens, and once the app's question is answered.
+    assert_eq!(page.command(&mut phone, 51, &["media", "show", "Phone.png"])["ok"], true);
+    let refused = page.command(&mut phone, 52, &["media", "delete", "Phone.png", "--yes"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("is on the screens now")), "{refused}");
+    assert_eq!(page.command(&mut phone, 53, &["clear", "media"])["ok"], true);
+    let asked = page.command(&mut phone, 54, &["media", "delete", "Phone.png", "--yes"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    let token = &asked["data"]["ask"]["token"];
+    assert!(token.is_string(), "{asked}");
+    assert!(uploads.join("Phone.png").is_file(), "nothing is deleted before the yes");
+    let deleted = page.command_with_ask(&mut phone, 55, &["media", "delete", "Phone.png"], token);
+    assert_eq!(deleted["ok"], true, "{deleted}");
+    assert!(!uploads.join("Phone.png").exists(), "its file goes with it");
     // The program paired with editing allowed prepares now, as the admin's page may.
     let prepared = page.command(&mut program, 60, &["playlist", "new", "Program Sunday"]);
     assert_eq!(prepared["ok"], true, "{prepared}");

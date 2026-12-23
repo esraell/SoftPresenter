@@ -126,6 +126,7 @@
   "remote.refused.admin": "Un dispositivo emparejado o una tecla de Stream Deck no puede usar {command}: las salidas se configuran en el ordenador o desde una página con la sesión iniciada con la contraseña.",
   "remote.refused.room_admin": "Solo el administrador de la sala puede usar {command}: en el ordenador de la sala o desde su página, iniciando sesión con la contraseña.",
   "remote.refused.room": "Un móvil unido a la sala no puede usar {command}; para eso, inicia sesión con la contraseña.",
+  "remote.refused.room_at_a_box": "Un móvil unido a la sala solo puede usar {command} en el equipo propio de una sala. Aquí, hazlo en el ordenador o desde una página con la sesión iniciada con la contraseña.",
   "remote.room.wrong": "Este código no funciona. Pide el código de la sala a quien lleva las pantallas.",
   "remote.room.in_use": "Las pantallas están en uso; pregunta a quien las lleva.",
   "remote.room.title": "Unirse a la sala",
@@ -266,6 +267,7 @@
   "remote.refused.undo_editing": "Se está editando una canción en el ordenador. Deshaz el cambio allí o cuando se cierre la vista Editar.",
   "remote.media.added": "Se añadió {name} a la mediateca.",
   "remote.media.deleted_file": "Se eliminó de la mediateca: {name}. El archivo también se eliminó de este ordenador.",
+  "remote.media.on_screen": "{name} está en las pantallas ahora. Quítalo primero y luego elimínalo.",
   "remote.upload.signed_out": "Vuelve a iniciar sesión para añadir imágenes y vídeos desde aquí.",
   "remote.upload.role": "Este dispositivo no puede añadir imágenes ni vídeos.",
   "remote.upload.no_name": "El nombre del archivo no llegó con él.",
@@ -280,6 +282,7 @@
   "remote.upload.not_written": "No se pudo guardar {name} en este ordenador.",
   "remote.upload.stalled": "{name} dejó de llegar. Inténtalo de nuevo.",
   "remote.upload.no_answer": "{name} llegó, y SoftPresenter todavía no lo ha añadido a la mediateca.",
+  "remote.upload.reading": "{name} se envió y todavía se está leyendo.",
   "remote.upload.already": "{name} ya está en la mediateca.",
   "remote.upload.not_added": "No se pudo añadir {name}: {problem}"
 }

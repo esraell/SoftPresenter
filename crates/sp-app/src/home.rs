@@ -438,6 +438,9 @@ pub struct HomeState {
     pub songs_to_delete: Vec<usize>,
     /// Media bin items waiting for a yes before they are taken out of the bin.
     pub confirm_delete_media: Vec<usize>,
+    /// What that question says of where they are still used, and of which items (the app fills it
+    /// in: the themes are its).
+    pub delete_media_note: Option<(Vec<usize>, Option<String>)>,
     /// The slides picked out in the slide area (Command- or Shift-click, or a box dragged
     /// across them), and where each slide was drawn last, for the box to find them.
     pub picked_slides: Vec<SlideRef>,
@@ -2750,6 +2753,7 @@ impl Default for HomeState {
             delete_songs_note: None,
             songs_to_delete: Vec::new(),
             confirm_delete_media: Vec::new(),
+            delete_media_note: None,
             picked_slides: Vec::new(),
             slide_rects: Vec::new(),
             picked_songs: Vec::new(),
@@ -9895,7 +9899,16 @@ fn confirm_delete_media(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             "Files sent from the phone remote are deleted too; the others stay where they are on your Mac.",
         ),
     };
-    if let Some(delete) = confirm_delete(ui, &question, note) {
+    let note = match &state.delete_media_note {
+        Some((of, Some(used))) if *of == items => format!("{used} {note}"),
+        Some((of, None)) if *of == items => note.to_owned(),
+        // Said from the next frame on, once the app has looked.
+        _ => {
+            ui.ctx().request_repaint();
+            note.to_owned()
+        }
+    };
+    if let Some(delete) = confirm_delete(ui, &question, &note) {
         state.confirm_delete_media.clear();
         if delete {
             state.picked_media.clear();

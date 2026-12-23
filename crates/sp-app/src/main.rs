@@ -9869,6 +9869,7 @@ impl App {
                 }
                 Arrived::Small(id) => {
                     self.added_by_hand.remove(&id);
+                    self.upload_read(id, None);
                     // One that was missing, or couldn't be read, is here again: its tile shows it.
                     if let Some(running) = self.running.as_mut()
                         && running.home_state.media_unavailable.remove(&id).is_some()
@@ -9890,14 +9891,16 @@ impl App {
                     let Some(index) = self.show.media().iter().position(|item| item.id == id) else { continue };
                     // A media playlist that was to start with it starts with the next instead.
                     let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|c| c.playlist);
-                    // A video added by hand this run whose picture can't be read says so as it
-                    // leaves the bin: such a file was never let in.
+                    // One added by hand this run whose picture can't be read says so as it leaves
+                    // the bin (its file with it, if a page sent it): such a file was never let in.
+                    // The page that sent it is told why.
                     if self.added_by_hand.remove(&id) {
+                        self.upload_read(id, never_read.then_some(problem.as_str()));
                         if never_read {
                             if let Some(running) = self.running.as_mut() {
                                 running.home_state.notices.trouble(problem.clone());
                             }
-                            refresh |= self.remove_bin_item(index);
+                            refresh |= self.delete_from_bin(vec![index]);
                             if let Some(playlist) = playing {
                                 let _ = self.play_media_playlist(playlist);
                             }
@@ -9981,12 +9984,9 @@ impl App {
         }
     }
 
-    /// Takes the item at `index` out of the media bin, with its pictures, and moves what names
-    /// bin items by their place (the media playlist playing, the items picked out) along with
-    /// it. True when that took media off the screens.
     /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage layout
     /// shows this file as an object of its own.
-    fn placed_somewhere(&self, path: &std::path::Path) -> bool {
+    pub(crate) fn placed_somewhere(&self, path: &std::path::Path) -> bool {
         let on = |slide: &Slide| slide.objects.iter().any(|object| images::shows_file(object, path));
         // Themes, layouts and props are few: looked for in all they keep, a theme's versions too.
         // Compared as they are written, with the path as it is in JSON.
@@ -10002,12 +10002,84 @@ impl App {
             })
     }
 
+    /// Deletes items of the media bin by their places, and keeps the bin's list. A picture or
+    /// video sent from a page is the bin's own (`media::UPLOADS`): its file goes with it, so a box
+    /// run from a phone doesn't fill up. Both ways a tile goes come here: deleted by a person,
+    /// and added by hand but unreadable. True when that took media off the screens.
+    fn delete_from_bin(&mut self, mut items: Vec<usize>) -> bool {
+        // From the last to the first, so each place still names the same item.
+        items.sort_unstable();
+        items.dedup();
+        let mut media_changed = false;
+        let mut files = Vec::new();
+        for index in items.into_iter().rev() {
+            if let Some(item) = self.show.media().get(index) {
+                applog::event("media", &format!("deleted {} from the bin", item.path.display()));
+                if !self.followed_items.contains(&item.id) {
+                    files.push(item.path.clone());
+                }
+            }
+            media_changed |= self.remove_bin_item(index);
+        }
+        self.save_media_list();
+        for path in files {
+            self.delete_sent_file(&path);
+        }
+        media_changed
+    }
+
+    /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
+    /// does, nor while a slide does (a video placed on one is named where it is), nor while it
+    /// waits for FFmpeg to be added, and never through a link. A file anywhere else stays.
+    pub(crate) fn delete_sent_file(&self, path: &std::path::Path) {
+        if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
+            || self.show.media().iter().any(|item| item.path == path)
+            || self.waits_for_ffmpeg(path)
+            || self.placed_somewhere(path)
+            || !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        {
+            return;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
+            Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
+        }
+    }
+
+    /// Says in the log, at the start, which files sent from pages nothing uses, and how the
+    /// admin takes them away. They are never deleted by themselves.
+    fn say_left_uploads(&self) {
+        let Some(folder) = media::uploads_folder() else { return };
+        let lists = self.running.as_ref().map_or(&[][..], |running| running.home_state.media_playlists.as_slice());
+        let left = media::left_in(&folder, |path| {
+            self.show.media().iter().any(|item| item.path == path)
+                || lists.iter().any(|playlist| playlist.has(path))
+                || self.placed_somewhere(path)
+        });
+        for path in left {
+            applog::event(
+                "media",
+                &format!(
+                    "{} was sent from a page and nothing uses it: `sp media add` puts it in the bin, and `sp media delete` then deletes it",
+                    path.display()
+                ),
+            );
+        }
+    }
+
+    /// Takes the item at `index` out of the media bin, with its pictures, and moves what names
+    /// bin items by their place (the media playlist playing, the items picked out) along with
+    /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
         let Some(id) = self.show.media().get(index).map(|item| item.id) else { return false };
         let changed = self.show.remove_media(index).media;
         self.bin_pictures.forget(id);
         self.ndi_media_thumbnails.remove(&id);
         self.followed_items.remove(&id);
+        // Deleted before it was read: whoever sent it was told nothing yet, and it did come.
+        if self.added_by_hand.remove(&id) {
+            self.upload_read(id, None);
+        }
         if let Some(cycle) = self.media_cycle.as_mut()
             && let Some(at) = media::place_after_removal(cycle.shown, index)
         {
@@ -10746,43 +10818,9 @@ impl App {
                 }
             }
             MediaRequest::Move(moving, slot) => self.move_bin_items(&moving, slot),
-            MediaRequest::Delete(mut items) => {
-                // From the last to the first, so each place still names the same item.
-                items.sort_unstable();
-                items.dedup();
-                let mut media_changed = false;
-                let uploads = media::uploads_folder();
-                let mut sent = Vec::new();
-                for index in items.into_iter().rev() {
-                    if let Some(item) = self.show.media().get(index) {
-                        applog::event("media", &format!("deleted {} from the bin", item.path.display()));
-                        if uploads.as_deref().is_some_and(|folder| media::is_sent(&item.path, folder))
-                            && !self.followed_items.contains(&item.id)
-                        {
-                            sent.push(item.path.clone());
-                        }
-                    }
-                    media_changed |= self.remove_bin_item(index);
-                }
-                if media_changed {
+            MediaRequest::Delete(items) => {
+                if self.delete_from_bin(items) {
                     self.refresh_output();
-                }
-                self.save_media_list();
-                // A picture or video sent from a page is the bin's own (`media::UPLOADS`): its file
-                // goes with it, so a box run from a phone doesn't fill up. Not while another item
-                // still shows it, nor while a slide does (a video placed on one is named where it
-                // is), and never through a link. A file anywhere else stays.
-                for path in sent {
-                    if self.show.media().iter().any(|item| item.path == path)
-                        || self.placed_somewhere(&path)
-                        || !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
-                    {
-                        continue;
-                    }
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
-                        Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
-                    }
                 }
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
@@ -15705,6 +15743,14 @@ impl App {
         };
         running.home_state.media_countdown = countdown;
         running.home_state.media_turn = turn;
+        // Where the media about to be deleted is still used, looked for once per question.
+        let state = &mut running.home_state;
+        if state.confirm_delete_media.is_empty() {
+            state.delete_media_note = None;
+        } else if state.delete_media_note.as_ref().is_none_or(|(of, _)| *of != state.confirm_delete_media) {
+            let used = removed::media_still_used(&self.show, &self.themes, state, &state.confirm_delete_media);
+            state.delete_media_note = Some((state.confirm_delete_media.clone(), used));
+        }
         let Running {
             home_window,
             home_parts,
@@ -16032,6 +16078,18 @@ impl App {
         if running.frames == 5 && testing_aids::capture_var("SOFTPRESENTER_PREVIEW").as_deref() == Some("stage") {
             running.home_state.preview_stage = true;
         }
+        // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST=1 shows the first media playlist in the
+        // media strip, in a run that saves a picture and in a test copy; `play` also plays it on
+        // the media layer, as its Play key does.
+        if running.frames == 5
+            && let Some(asked) = testing_aids::capture_var("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST")
+        {
+            let first = running.home_state.media_playlists.first().map(|p| p.id);
+            running.home_state.media_playlist_shown = first;
+            if asked == "play" {
+                running.home_state.media_request = first.map(|id| home::MediaRequest::PlayPlaylist(Some(id)));
+            }
+        }
         if let Some(path) = &self.options.capture_home {
             const GO_LIVE_AT: u32 = 3;
             const CAPTURE_AT: u32 = 30;
@@ -16343,17 +16401,6 @@ impl App {
             // Testing aid: list the playlist in front in the left column.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_PLAYLIST").is_some() {
                 running.home_state.playlist_open = true;
-            }
-            // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST=1 shows the first media playlist in
-            // the media strip; `play` also plays it on the media layer, as its Play key does.
-            if running.frames == GO_LIVE_AT + 2
-                && let Some(asked) = std::env::var_os("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST")
-            {
-                let first = running.home_state.media_playlists.first().map(|p| p.id);
-                running.home_state.media_playlist_shown = first;
-                if asked == "play" {
-                    running.home_state.media_request = first.map(|id| home::MediaRequest::PlayPlaylist(Some(id)));
-                }
             }
             // Testing aid: SOFTPRESENTER_CAPTURE_CHOOSER=1 opens the chooser of playlists and
             // libraries in the left column.
@@ -18850,6 +18897,7 @@ impl App {
                 }
                 running.home_window.request_redraw();
                 self.running = Some(running);
+                self.say_left_uploads();
                 self.tick_live_values(Instant::now());
                 self.prefs_settle_until = Some(Instant::now() + Duration::from_secs(1));
                 // On Windows, FFmpeg's own folder in the user's AppData is checked to hold the

@@ -40,6 +40,8 @@ struct Fake {
     answers_after: Mutex<Duration>,
     /// The files pages sent, as the server handed them over: where, and whether put there for it.
     uploaded: Mutex<Vec<(PathBuf, bool)>>,
+    /// The answers to files whose names begin with "Slow", kept: the app still reads them.
+    reading: Mutex<Vec<oneshot::Sender<Reply>>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -132,7 +134,12 @@ impl Backend for FakeBackend {
     fn media_uploaded(&self, _caller: Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let _ = reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        if name.starts_with("Slow") {
+            self.0.reading.lock().expect("kept").push(reply);
+        } else {
+            let _ =
+                reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        }
         if let Ok(mut uploaded) = self.0.uploaded.lock() {
             uploaded.push((file, placed));
         }
@@ -3714,6 +3721,36 @@ mod uploads {
             (folders.media.join("Sky.png"), false),
         ];
         assert_eq!(uploaded, expected);
+    }
+
+    /// A file the app takes long to read (a long video on a small computer) is no failure: the page
+    /// is told in time that it came and is still being read, and the same device's next file is
+    /// taken meanwhile.
+    #[test]
+    fn a_file_still_being_read_is_said_so_and_holds_up_no_other() {
+        let test = start_test("upload-reading");
+        let _folders = test.take_files(0, plenty);
+        let token = test.token();
+        let started = Instant::now();
+        let (first, second) = (png(3000, 1), png(3000, 2));
+        let (slow, next) = test.runtime.block_on(async {
+            let slow = test.upload_request(Some(&token), "Slow.png", &first, None);
+            let next = async {
+                while test.fake.reading.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let answer = test.upload_request(Some(&token), "Sky.png", &second, None).await;
+                (answer, started.elapsed())
+            };
+            tokio::join!(slow, next)
+        });
+        let (next, taken) = next;
+        assert_eq!(next.status, 200, "{}", next.text());
+        assert!(taken < Duration::from_millis(500), "the next waited for the first: {taken:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(slow.status, 200, "{}", slow.text());
+        assert!(slow.text().contains("Slow.png was sent, and is still being read."), "{}", slow.text());
+        assert!(slow.text().contains("\"reading\":true"), "{}", slow.text());
     }
 
     #[test]

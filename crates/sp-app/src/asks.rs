@@ -157,6 +157,18 @@ impl Pending {
     }
 }
 
+/// Whether a page in this role is asked before `args` is carried out: one with Control as the window
+/// asks, and a room phone about the one thing it may delete, media.
+pub(super) fn asked_of(role: super::Role, args: &[String]) -> bool {
+    match role {
+        super::Role::Control => true,
+        super::Role::Room => {
+            crate::commands::resolve::resolve(args).is_some_and(|parsed| parsed.spec.id == "media.delete")
+        }
+        _ => false,
+    }
+}
+
 /// Looks at the app's current names without reloading or changing anything.
 pub fn window_asks(app: &App, args: &[String]) -> Option<Ask> {
     question(Some(app), args, Names::Page)
@@ -213,6 +225,11 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
             });
             target =
                 (!items.is_empty()).then(|| items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>().join(","));
+            // Where it is still used comes first: nothing puts it back there.
+            let used = app.zip(state).and_then(|(app, state)| {
+                let at: Vec<usize> = find_media_many(app.show.media(), &given).unwrap_or_default();
+                crate::removed::media_still_used(&app.show, &app.themes, state, &at)
+            });
             // Those sent from a page go with their files, as the window's question says.
             let uploads = crate::media::uploads_folder();
             let sent =
@@ -228,13 +245,14 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
                     "Files sent from the phone remote are deleted too; the others stay where they are on your Mac.",
                 ),
             };
+            let note = used.map_or_else(|| note.to_owned(), |used| format!("{used} {note}"));
             let name = match items.as_slice() {
                 [] => names_as.quoted(typed.as_str()),
                 many => many.iter().map(|item| names_as.quoted(&item.name)).collect::<Vec<_>>().join(", "),
             };
             (
                 tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
-                cant_undo(note),
+                cant_undo(&note),
                 delete(),
             )
         }
@@ -394,6 +412,20 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A room phone is asked about the one thing it may delete, by any of its words; a page with
+    /// Control about all the window asks about; others never.
+    #[test]
+    fn a_room_phone_is_asked_about_deleting_media_alone() {
+        use super::super::Role;
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(asked_of(Role::Room, &words("media delete Sky")));
+        for line in ["song delete Hymn", "media show Sky", "next"] {
+            assert!(!asked_of(Role::Room, &words(line)), "{line}");
+        }
+        assert!(asked_of(Role::Control, &words("song delete Hymn")));
+        assert!(!asked_of(Role::Buttons, &words("media delete Sky")));
+    }
 
     #[test]
     fn kelvin_keep_asks() {

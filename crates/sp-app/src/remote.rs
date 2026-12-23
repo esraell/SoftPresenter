@@ -191,6 +191,27 @@ impl server::Backend for Bridge {
     }
 }
 
+/// A picture or video a page sent, its item in the bin and its picture still being read: the answer
+/// it gets once it is read.
+struct UploadReading {
+    id: sp_model::Uuid,
+    file: PathBuf,
+    answer: Reply,
+    reply: oneshot::Sender<Reply>,
+}
+
+/// The answer to a page whose file couldn't be added, with why: the reader's words begin with the
+/// file's name, which the answer says itself.
+fn not_added(file: &Path, problem: &str) -> Reply {
+    let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let problem = problem.strip_prefix(&format!("{name}: ")).unwrap_or(problem);
+    Reply::failed(tf(
+        "remote.upload.not_added",
+        "{name} couldn't be added: {problem}",
+        &[("name", &name), ("problem", problem)],
+    ))
+}
+
 /// Where Remote Control keeps its settings, devices and certificate: `remote` in the data
 /// folder, a folder only this user may enter.
 pub fn folder() -> Option<PathBuf> {
@@ -353,6 +374,9 @@ pub struct Remote {
     /// When the main computer's link was lost, kept the same way: a box goes on being kept for a
     /// main that links again in a moment.
     main_lost_kept: Option<Instant>,
+    /// Pictures and videos sent from pages, in the bin and still being read: their pages wait for
+    /// their answer (`App::upload_read`).
+    uploads_reading: Vec<UploadReading>,
     /// This computer's lookup of its public name (`name`), for the join address.
     lookup: name::Lookup,
     /// Why a Room box listens on the port kept rather than [`ROOM_PORT`], when it couldn't.
@@ -450,6 +474,7 @@ impl Remote {
             room_kept: None,
             room_last_kept: None,
             main_lost_kept: None,
+            uploads_reading: Vec::new(),
             lookup: name::Lookup::default(),
             port_problem: None,
             name_problem: None,
@@ -2234,7 +2259,7 @@ impl crate::App {
                 let now = Instant::now();
                 // Spend the token even if the command is later refused (for example by expect);
                 // never on a dry run, which asks nothing and carries nothing out.
-                let confirmation = if caller.role == Role::Control && !dry_run {
+                let confirmation = if asks::asked_of(caller.role, &args) && !dry_run {
                     self.remote.asks.take(ask.as_deref(), now)
                 } else {
                     None
@@ -2269,7 +2294,7 @@ impl crate::App {
                     // needs no change looked at; nothing carried out.
                     // What the window asks first is said, never asked (no token is made or spent).
                     None if dry_run => {
-                        let asks_first = caller.role == Role::Control && asks::window_asks(self, &args).is_some();
+                        let asks_first = asks::asked_of(caller.role, &args) && asks::window_asks(self, &args).is_some();
                         let reader = Reader::Page { role: caller.role, via: caller.via };
                         // A page's, while it is planned as while it is carried out: what is only
                         // for the computer is refused in its plan.
@@ -2304,7 +2329,7 @@ impl crate::App {
                                 return;
                             }
                         }
-                        if caller.role == Role::Control
+                        if asks::asked_of(caller.role, &args)
                             && let Some(ask) = asks::window_asks(self, &args)
                         {
                             if let Err(answer) =
@@ -2392,7 +2417,22 @@ impl crate::App {
                 }
             }
             ToApp::Uploaded { caller, file, placed, reply } => {
-                let _ = reply.send(reply_for_page(self.media_sent(&caller, &file, placed)));
+                let answer = self.media_sent(&caller, &file, placed);
+                // One whose picture is still being read may yet turn out not to be readable: the
+                // page is told once it is known (`upload_read`).
+                let reading = self
+                    .show
+                    .media()
+                    .iter()
+                    .find(|item| item.path == file)
+                    .map(|item| item.id)
+                    .filter(|id| answer.ok && self.added_by_hand.contains(id));
+                match reading {
+                    Some(id) => self.remote.uploads_reading.push(UploadReading { id, file, answer, reply }),
+                    None => {
+                        let _ = reply.send(reply_for_page(answer));
+                    }
+                }
             }
         }
     }
@@ -2409,6 +2449,30 @@ impl crate::App {
         args: &[String],
     ) -> Option<(Code, String)> {
         let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+        if role == Role::Room
+            && let Some(parsed) = crate::commands::resolve::resolve(args)
+        {
+            if parsed.spec.opens.room_at_a_box && !room_box {
+                let refused = crate::commands::policy::Refusal {
+                    code: Code::RefusedRole,
+                    why: crate::commands::policy::Why::RoomAtABox(parsed.spec.words.join(" ")),
+                };
+                return Some((refused.code, refused.words()));
+            }
+            // What is on the screens isn't deleted from under them by a phone.
+            if parsed.spec.id == "media.delete"
+                && let Some(name) = self.media_on_the_screens(parsed.rest())
+            {
+                return Some((
+                    Code::RefusedRole,
+                    tf(
+                        "remote.media.on_screen",
+                        "{name} is on the screens now. Take it off first, then delete it.",
+                        &[("name", &crate::i18n::quoted(&name))],
+                    ),
+                ));
+            }
+        }
         if role != Role::Room {
             if !room_box || via == policy::Via::Password {
                 return None;
@@ -2420,10 +2484,40 @@ impl crate::App {
         self.edits_a_screens_own_theme(args).then(|| policy::refused_as_a_screens_setup(role, args))
     }
 
+    /// Of the media these words name (`media delete`'s), one that is on the screens now, behind the
+    /// words or as an announcement: its name.
+    fn media_on_the_screens(&self, named: &[String]) -> Option<String> {
+        let named: Vec<String> = named.iter().filter(|word| *word != "--yes").cloned().collect();
+        let bin = self.show.media();
+        let announced = self.running.as_ref().and_then(|running| match running.home_state.announcement_live {
+            Some((crate::announcements::Announce::Media(id), _)) => Some(id),
+            _ => None,
+        });
+        let places = crate::control::find_media_many(bin, &named).ok()?;
+        places
+            .into_iter()
+            .find(|at| self.show.live_media() == Some(*at) || announced == Some(bin[*at].id))
+            .map(|at| bin[at].name.clone())
+    }
+
+    /// An item just added was read, or not (`problem`): each page that sent it is answered.
+    pub(crate) fn upload_read(&mut self, id: sp_model::Uuid, problem: Option<&str>) {
+        let (read, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.remote.uploads_reading).into_iter().partition(|upload| upload.id == id);
+        self.remote.uploads_reading = waiting;
+        for UploadReading { file, answer, reply, .. } in read {
+            let answer = match problem {
+                None => answer,
+                Some(problem) => not_added(&file, problem),
+            };
+            let _ = reply.send(reply_for_page(answer));
+        }
+    }
+
     /// A picture or video a page sent (`server::upload`), in the Media folder now: added to the
     /// media bin as a file dropped on the window is, and said in the log with who sent it. One
-    /// that can't be added is taken away again when it was put there for this (`placed`), so
-    /// nothing is left in the folder that the bin doesn't show.
+    /// that can't be added is taken away again, so nothing is left in the folder that the bin
+    /// doesn't show.
     fn media_sent(&mut self, caller: &server::Caller, file: &Path, placed: bool) -> Reply {
         let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
@@ -2437,7 +2531,9 @@ impl crate::App {
             crate::applog::event("remote", &format!("{from} sent {name}: not kept, the main computer is in control"));
             return crate::room::follow::refused_main_in_control();
         }
-        match self.add_media_file(file) {
+        // Never into the media playlist open in this computer's window, which may be playing: what
+        // a phone sends comes up only once somebody shows it.
+        match self.add_media_file_to(file, None) {
             Ok(fresh) => {
                 let said = if fresh { "added to the media bin" } else { "in the media bin already" };
                 crate::applog::event("remote", &format!("{from} sent {name}: {said}"));
@@ -2453,15 +2549,10 @@ impl crate::App {
                 Reply::with(text, data)
             }
             Err(problem) => {
-                if placed {
-                    let _ = std::fs::remove_file(file);
-                }
+                // (Kept while it waits for FFmpeg, to be added then.)
+                self.delete_sent_file(file);
                 crate::applog::problem("remote", &format!("{from} sent {name}, which couldn't be added: {problem}"));
-                Reply::failed(tf(
-                    "remote.upload.not_added",
-                    "{name} couldn't be added: {problem}",
-                    &[("name", &name), ("problem", &problem)],
-                ))
+                not_added(file, &problem)
             }
         }
     }

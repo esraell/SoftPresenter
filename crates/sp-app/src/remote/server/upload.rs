@@ -64,8 +64,9 @@ pub const PIECE_WITHIN: Duration = Duration::from_secs(30);
 /// [`super::LONGEST_CONNECTION`] would cut a large video short; this lets one of many GB come
 /// over slow Wi-Fi).
 pub const LONGEST_SENDING: Duration = Duration::from_secs(4 * 60 * 60);
-/// How long the app may take to add the file to the media bin.
-const ADD_WITHIN: Duration = Duration::from_secs(30);
+/// How long a page waits for the app to add the file to the media bin and read its picture. Past it
+/// (a long video on a small, busy computer) the page is told that it came and is still being read.
+const ADD_WITHIN: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(20) };
 /// What is gathered before it is written: a megabyte at a time.
 const WRITE_EVERY: usize = 1024 * 1024;
 /// The first bytes looked at.
@@ -440,7 +441,7 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
         }
         return json(StatusCode::OK, host, serde_json::json!({"ok": true}));
     }
-    let _sending = match Sending::take(&shared, &device, size, &place) {
+    let sending = match Sending::take(&shared, &device, size, &place) {
         Ok(sending) => sending,
         Err(why) => return busy(why),
     };
@@ -554,11 +555,20 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
     let Some((file, new)) = placed else {
         return no(StatusCode::INTERNAL_SERVER_ERROR, not_written());
     };
+    // All of it is on the disk: the next file may come while this one is read.
+    drop(sending);
     let caller = Caller { client: 0, device, name: device_name, ip: gate.ip, role, via: gate.via, seen: None };
     let answer = shared.backend.media_uploaded(caller, file, new);
     let reply = match tokio::time::timeout(ADD_WITHIN, answer).await {
         Ok(Ok(reply)) => reply,
-        _ => Reply::failed(shared.said(|| {
+        // Not refused: it is here, and the app goes on with it.
+        Err(_) => Reply::with(
+            shared
+                .said(|| tf("remote.upload.reading", "{name} was sent, and is still being read.", &[("name", &shown)])),
+            serde_json::json!({ "reading": true }),
+        ),
+        // The app is closing.
+        Ok(Err(_)) => Reply::failed(shared.said(|| {
             tf(
                 "remote.upload.no_answer",
                 "{name} came, and SoftPresenter hasn't added it to the media bin yet.",

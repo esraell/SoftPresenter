@@ -1075,7 +1075,8 @@ answers keep a more exact status (`410` for a code run out, `403` for a wrong ro
 ### Commands that ask before making a change
 
 For a command that needs confirmation, a page or program with the Control role gets an
-`ask` reply in the app's language. Nothing changes. The text and the question are the same.
+`ask` reply in the app's language. So does a room phone for `media delete`, the one thing it may
+delete. Nothing changes. The text and the question are the same.
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}
@@ -1106,6 +1107,10 @@ These commands ask from a Control page today:
 | `bible remove NAME` | Remove in the Bibles window acts immediately | Yes |
 | `song reload SONG --now` | Reload under a song changed outside SoftPresenter, or in Notices | No |
 | `song keep SONG` | Keep mine under a song changed outside SoftPresenter, or in Notices | No |
+
+The question of `media delete` says first where the items are still used ("Still used: 2 songs,
+1 playlist."); so does its refusal without `--yes`. A room phone may delete media at a Room box
+only, and never what is on the screens then.
 
 The asks for `catalog remove`, `songbook remove`, and `voxlive`, `canva` and
 `timelychurch disconnect` will apply once their commands open to pages. Today those commands
@@ -2140,9 +2145,13 @@ The file is written to a folder of the app's own in the data folder, then moved 
 `Media/Uploads` in the library under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same
 bytes already there are the file there), then added to the bin. Only files sent from pages are
 kept in `Media/Uploads`, so they are the bin's alone: `media delete` of one (from a page, the
-window or `sp`) deletes its file too, unless another bin item still shows it. A file not
+window or `sp`) deletes its file too, unless another bin item, or a video
+placed on a slide, a theme, a prop or a stage layout, still shows it. A file not
 finished, refused or not added is taken away; what a stop leaves part way is taken away when
-Remote Control next starts. There is no largest file: one of any size is taken while 2 GB stay
+Remote Control next starts. The answer comes once the app has read the picture: one it can't
+read is taken out of the bin and deleted, and the answer names it and says why. A file that takes
+longer than 20 seconds to read is answered `200` with `"reading": true` in `data` ("was sent, and is
+still being read"). While one is being read the device may send its next. A file sent never joins the media playlist open in the app's window. There is no largest file: one of any size is taken while 2 GB stay
 free on the disk, counting the files under way.
 
 `POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
@@ -2161,7 +2170,7 @@ Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
 | `409` | This device is sending a file already |
 | `411` | No size, or an empty file |
 | `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
-| `422` | The app couldn't add it (it is taken away) |
+| `422` | The app couldn't add it, or couldn't read it (it is taken away); the text says why |
 | `423` | The room's phone, or a program paired with the box, while the box's main computer is in control (asked again in the app once the file has come): "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
 | `429` | Two files are coming from other devices |
 | `503` | No library folder on this computer |
