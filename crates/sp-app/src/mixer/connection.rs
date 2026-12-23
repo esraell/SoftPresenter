@@ -66,6 +66,11 @@ pub struct Connection {
     pub armed: bool,
     /// What the window should say, once each (taken by the app).
     pub said: Vec<Said>,
+    /// The mute just sent by a command, whose reply waits for the desk's own word of it (taken by
+    /// the app as it answers).
+    pub sent_mute: Option<super::SentMute>,
+    /// The desk's own last word for each value: how many it has given, and the last.
+    words: HashMap<Param, (u64, Value)>,
     /// The connection steps are sent on (counted by the worker).
     epoch: u64,
     /// When each value was last changed on the desk itself.
@@ -98,6 +103,8 @@ impl Connection {
             state: State::default(),
             armed,
             said: Vec::new(),
+            sent_mute: None,
+            words: HashMap::new(),
             epoch: 0,
             desk_changed: HashMap::new(),
             limiter: Limiter::new(),
@@ -224,6 +231,11 @@ impl Connection {
                     if *by == By::Desk {
                         self.desk_changed.insert(*param, now);
                     }
+                    // (`By::Us` is said as a step goes out, before the desk has said anything.)
+                    if *by != By::Us {
+                        let (count, last) = self.words.entry(*param).or_insert((0, *value));
+                        (*count, *last) = (*count + 1, *value);
+                    }
                 }
                 Heard::Scene(number) => self.state.scene = Some(*number),
                 Heard::NotTaken(param) => self.said.push(Said::NotTaken(*param)),
@@ -232,6 +244,11 @@ impl Connection {
             }
         }
         heard
+    }
+
+    /// How many times the desk itself has said a value, and what it said last.
+    pub(super) fn desk_word(&self, param: Param) -> (u64, Option<Value>) {
+        self.words.get(&param).map_or((0, None), |(count, value)| (*count, Some(*value)))
     }
 
     /// Sends a step, after the guards, or says why it isn't sent.

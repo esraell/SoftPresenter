@@ -998,12 +998,16 @@ pub fn wait_for(args: &[String]) -> Option<Result<(Duration, Option<String>), St
 }
 
 /// Whether a command's reply may wait to hear whether a track can be played (`audio play`,
-/// `audio next`, `audio previous`; see `answer_audio`): the socket then answers it on a thread
-/// of its own, as it does a wait for a change.
+/// `audio next`, `audio previous`; see `answer_audio`), or whether the sound desk took a mute
+/// (`mixer mute`, `mixer unmute`, `mixer toggle`; see `answer_mixer`): the socket then answers it
+/// on a thread of its own, as it does a wait for a change.
 fn waits_for_audio(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
-    word(0).as_deref() == Some("audio")
-        && matches!(word(1).as_deref(), Some("play" | "next" | "previous" | "prev" | "back"))
+    matches!(
+        (word(0).as_deref(), word(1).as_deref()),
+        (Some("audio"), Some("play" | "next" | "previous" | "prev" | "back"))
+            | (Some("mixer"), Some("mute" | "unmute" | "toggle"))
+    )
 }
 
 fn shows_media(args: &[String]) -> bool {
@@ -1483,6 +1487,15 @@ fn audio_reply_without_wait(mut reply: Reply, name: &str) -> Reply {
         &[("name", name), ("limit", &MOST_WAITING_FOR_AUDIO.to_string())],
     );
     reply
+}
+
+/// A reply to a mute sent to the sound desk, held until the desk says it took it, says otherwise,
+/// or [`crate::mixer::MUTE_WAIT`] is up.
+pub(crate) struct MixerReply {
+    sent: crate::mixer::SentMute,
+    until: Instant,
+    reply: Reply,
+    send: Box<dyn FnOnce(Reply)>,
 }
 
 /// A media show reply waiting for the capture thread to start giving pictures or report a failure.
@@ -3434,6 +3447,7 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         self.capture_reply_due = None;
+        self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
         forget_noted();
@@ -3482,7 +3496,9 @@ impl crate::App {
             "timelychurch" => self.ctl_timelychurch(args),
             "mixer" => {
                 let outside = self.outside_call();
-                self.gear.mixer_command(args, outside)
+                let reply = self.gear.mixer_command(args, outside);
+                self.mixer_reply_due = self.gear.mixer.sent_mute.take();
+                reply
             }
             "atem" => self.gear.atem_command(args),
             // A Stream Deck plugged into this computer: its decks, pages and keys.
@@ -4335,6 +4351,31 @@ impl crate::App {
             showing,
             send: Box::new(send),
         });
+    }
+
+    /// Holds the reply to a mute until the desk's own word (`answer_mixer`).
+    pub(crate) fn hold_mixer_reply(
+        &mut self,
+        sent: crate::mixer::SentMute,
+        reply: Reply,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        let until = Instant::now() + crate::mixer::MUTE_WAIT;
+        self.held_mixer.push(MixerReply { sent, until, reply, send: Box::new(send) });
+    }
+
+    /// Sends each reply held for a mute the desk has said it took, or that it hasn't, or whose
+    /// wait is up: only the first says that it is done. Says when to look again.
+    pub(crate) fn answer_mixer(&mut self, quitting: bool) -> Option<Instant> {
+        let now = Instant::now();
+        for held in std::mem::take(&mut self.held_mixer) {
+            match held.sent.confirmed(&self.gear.mixer) {
+                Some(true) => (held.send)(held.sent.done(held.reply)),
+                None if !quitting && now < held.until => self.held_mixer.push(held),
+                Some(false) | None => (held.send)(held.reply),
+            }
+        }
+        self.held_mixer.iter().map(|held| held.until.min(now + Duration::from_millis(40))).min()
     }
 
     pub(crate) fn answer_capture(&mut self, quitting: bool) -> Option<Instant> {
@@ -6822,12 +6863,32 @@ mod tests {
     #[test]
     fn only_a_command_that_may_wait_for_a_track_is_answered_on_a_thread_of_its_own() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let waits = ["audio play Tone", "Audio PLAY tone", "audio next", "audio previous", "audio prev", "audio back"];
+        let waits = [
+            "audio play Tone",
+            "Audio PLAY tone",
+            "audio next",
+            "audio previous",
+            "audio prev",
+            "audio back",
+            "mixer mute 1",
+            "mixer unmute ch1 st1",
+            "mixer toggle 1",
+        ];
         for line in waits {
             assert!(super::waits_for_audio(&words(line)), "{line}");
         }
-        let in_turn =
-            ["audio", "audio stop", "audio pause", "audio seek 3", "audio add x.wav", "play audio", "status", ""];
+        let in_turn = [
+            "mixer",
+            "mixer level 1 0",
+            "audio",
+            "audio stop",
+            "audio pause",
+            "audio seek 3",
+            "audio add x.wav",
+            "play audio",
+            "status",
+            "",
+        ];
         for line in in_turn {
             assert!(!super::waits_for_audio(&words(line)), "{line}");
         }

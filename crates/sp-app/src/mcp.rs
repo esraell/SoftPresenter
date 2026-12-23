@@ -557,8 +557,9 @@ impl crate::App {
                 };
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();
-                if audio.is_some() || capture.is_some() {
-                    // Its reply waits for the track or camera while the window goes on.
+                let muted = self.mixer_reply_due.take().filter(|_| answer.ok && reply.waits_for_audio());
+                if audio.is_some() || capture.is_some() || muted.is_some() {
+                    // Its reply waits for the track, camera or sound desk while the window goes on.
                     let logged = kind != policy::Kind::Reads;
                     let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
@@ -579,6 +580,8 @@ impl crate::App {
                         self.send_audio_reply(track, answer, wait, send);
                     } else if let Some(capture) = capture {
                         self.hold_capture_reply(capture, answer, send);
+                    } else if let Some(muted) = muted {
+                        self.hold_mixer_reply(muted, answer, send);
                     }
                 } else {
                     // As for `sp`, reading isn't logged: a tool reads several times to find

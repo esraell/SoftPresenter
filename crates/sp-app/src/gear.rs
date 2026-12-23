@@ -60,6 +60,9 @@ pub struct Gear {
     was_armed: bool,
     /// The parts as last told, to know a change.
     told: Option<(Json, Json)>,
+    /// Mutes the desk was sent and answered it hasn't got, for the window's notices: each strip as
+    /// replies show it, and whether the desk has it muted.
+    pub not_taken: Vec<(String, bool)>,
 }
 
 impl Gear {
@@ -70,7 +73,7 @@ impl Gear {
 
     pub fn with(mixer: Connection, atem: Atem) -> Gear {
         let was_armed = mixer.armed;
-        Gear { mixer, atem, followed: None, was_armed, told: None }
+        Gear { mixer, atem, followed: None, was_armed, told: None, not_taken: Vec::new() }
     }
 
     /// As the app starts: each connects if it was left connected.
@@ -103,6 +106,12 @@ impl Gear {
                 Said::Status(status) => crate::applog::event("mixer", status.english()),
                 Said::NotTaken(param) => {
                     crate::applog::problem("mixer", &format!("the mixer didn't take {}", param.key()));
+                    if let mixer::Param::Mute(strip) = param
+                        && let Some(muted) = self.mixer.muted(strip)
+                    {
+                        let name = self.mixer.name(strip).map(str::to_owned);
+                        self.not_taken.push((name.unwrap_or_else(|| self.mixer.label(strip)), muted));
+                    }
                 }
                 Said::NoAnswer(param) => {
                     crate::applog::problem("mixer", &format!("the mixer didn't answer for {}", param.key()));
@@ -302,6 +311,53 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         false
+    }
+
+    /// The reply to `line` as the app gives it: held until the desk has said it took the mute, a
+    /// moment at most (`App::answer_mixer`).
+    fn answered(gear: &mut Gear, line: &str) -> Reply {
+        let reply = gear.mixer_command_here(&words(line)).expect(line);
+        let sent = gear.mixer.sent_mute.take().expect("a mute was sent");
+        assert!(reply.text.starts_with("Sent the "), "nothing is claimed before the desk says it: {}", reply.text);
+        assert_eq!(reply.data["confirmed"], json!(false));
+        let end = Instant::now() + mixer::MUTE_WAIT;
+        while Instant::now() < end {
+            gear.tick();
+            match sent.confirmed(&gear.mixer) {
+                Some(true) => return sent.done(reply),
+                Some(false) => return reply,
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        reply
+    }
+
+    /// A mute is said to be done once the desk says it has it; until then, or when it never says
+    /// so, only that it was sent. One the desk answers it hasn't got is said in the notices.
+    #[test]
+    fn a_mute_is_said_done_only_once_the_desk_says_so() {
+        let desk = idle_desk();
+        let mut gear = gear(Duration::from_millis(300));
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        let done = answered(&mut gear, "mixer mute 1 2");
+        assert_eq!((done.text.as_str(), &done.data["confirmed"]), ("Muted ch1, ch2.", &json!(true)));
+        let done = answered(&mut gear, "mixer toggle 1");
+        assert_eq!(done.text, "Unmuted ch1.");
+        assert!(gear.not_taken.is_empty());
+        // Hears it, and doesn't take it.
+        desk.desk().deaf = true;
+        let not = answered(&mut gear, "mixer mute 3");
+        assert_eq!(not.text, "Sent the mute for ch3; the mixer hasn't confirmed it.");
+        assert_eq!((&not.data["sent"], &not.data["confirmed"]), (&json!(true), &json!(false)));
+        assert!(until(&mut gear, |gear| !gear.not_taken.is_empty()), "said in the notices");
+        assert_eq!(gear.not_taken, vec![("ch3".to_owned(), false)]);
+        // Never answers for it.
+        desk.desk().deaf = false;
+        desk.desk().never_answers = vec![(0x00, 3)];
+        let silent = answered(&mut gear, "mixer mute 4");
+        assert_eq!(silent.text, "Sent the mute for ch4; the mixer hasn't confirmed it.");
     }
 
     /// Ticks for a while, for what must not happen.

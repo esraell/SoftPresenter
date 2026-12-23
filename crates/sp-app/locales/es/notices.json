@@ -283,6 +283,8 @@
   "notices.reload.waiting": "Esperando Recargar o Mantener la mía (en uso o con cambios sin guardar): {names}.",
   "notices.reload.gone": "Su archivo ya no existe (Mantener la mía lo vuelve a guardar): {names}.",
   "notices.reload.nothing": "Todas las presentaciones están como en su archivo.",
+  "notices.mixer.not_muted": "La mesa de sonido no silenció {strip}: sigue abierto.",
+  "notices.mixer.not_unmuted": "La mesa de sonido no quitó el silencio de {strip}: sigue silenciado.",
   "notices.macro.in": " de la macro {macro}",
   "notices.macro.song_gone": "No se reproduce nada en la capa de anuncios: la presentación que reproduce un paso{holder} ya no está en la biblioteca. Abre la macro en la pestaña Macros y elige qué reproduce.",
   "notices.media_playlist.empty": "Esa lista multimedia no tiene nada que reproducir.",

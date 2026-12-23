@@ -2222,7 +2222,7 @@ connecting, SoftPresenter reads every mute and level, which takes a few seconds,
 nothing until it has. Nothing may be sent at all until its kind is allowed (`mixer allow`).
 A mute, level or pan sent is shown at once, then asked for again from the desk over the next
 few seconds (the desk takes a moment); if it never agrees, `the mixer didn't take` goes in the
-log and the desk's value is shown. `SOFTPRESENTER_TRACE_MIXER=1` logs every byte sent and read,
+log, a mute not taken is said in the notices, and the desk's value is shown. `SOFTPRESENTER_TRACE_MIXER=1` logs every byte sent and read,
 for a test on a real desk.
 
 | Command | Does |
@@ -2230,8 +2230,8 @@ for a test on a real desk.
 | `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips` (with `linked`, a stereo-linked pair's second), `allow`, `follow` |
 | `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start. An address on this network only; without one, the address kept |
 | `mixer disconnect --yes` | Lets the connection go for another program, and stays off. The address is kept |
-| `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name` |
-| `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute |
+| `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name`. The reply waits for the desk to say it has it, a little over a second at most: `Muted ch1.` (`data.confirmed` true), else `Sent the mute for ch1; the mixer hasn't confirmed it.` |
+| `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute, and answered as they are |
 | `mixer level STRIP [main\|outN\|fxN] DB\|up\|down\|off` | A level, never above the ceiling (0 dB) |
 | `mixer pan STRIP main\|outN left\|right\|centre\|-100..100` | A pan |
 | `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone) |
