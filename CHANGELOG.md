@@ -11,6 +11,10 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 
 - **Removing a free songbook.** You can remove a songbook while something is on screen, and the screens carry on while its songs are looked through. A song of it that is on a slide or the Announcements layer comes off when it goes, and the question says so first. Songs you changed stay as yours, now including those with words still being typed in Edit Words and those changed outside SoftPresenter.
 - **Announcements that can't play say why.** When a macro or `sp` asks the Announcements layer to play a video input, SoftPresenter names it and says it can't play there. `sp playlist go` no longer says an announcement is playing when it was refused.
+- **Long words on a phone.** On the Remote Control page on a phone, a long name on the Screen tab (Ankündigungen, Оголошення, Diapositiva) goes onto a second line, hyphenated, instead of being cut off, and names such as Nachrichten no longer run into the Clear key beside them.
+- **Clear All on a phone.** On the Remote Control page on a phone, Clear All has moved from between Prev and Next to the top of the Screen tab, so a thumb aiming for Next can no longer empty the screens by mistake. Prev and Next share the bar under the tabs.
+- **Audience and Stage ask before switching off on a phone.** On the Remote Control page on a phone, a tap on Audience or Stage asks before it switches those screens off, so a thumb that lands there by mistake no longer leaves the congregation looking at nothing. Switching them on again is one tap, and a keyboard's keys still switch at once.
+- **Tap, not click, on a phone.** On the Remote Control page on a phone or a tablet, a picture or a media playlist opened in Service says "Tap to show it" (and "tap to play them round"), not "Click". A computer still says Click.
 
 ### Fixed
 
@@ -45,6 +49,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 - **Anonymous reports stay off when you turn them off.** In 1.0.0, if you turned them off while a report was being sent and then quit, or if the choice couldn't be saved, reports could be on again the next time you opened SoftPresenter. The choice is now saved right away; if it can't be saved, SoftPresenter tells you and keeps trying. The update can't bring back a choice that 1.0.0 lost: if you turned reports off there, check once in Settings after updating that they are still off. If the file that holds your choice is damaged, reports are off until you turn them on. Resetting your anonymous id now also starts a new count of how long SoftPresenter has been running.
 - **Reports name the exact build.** Anonymous reports and Report a Problem say the version Settings › About shows, and the commit it was made from.
 - **Anonymous reports say when SoftPresenter stopped without quitting.** After a freeze ended with Force Quit, a crash or a power cut, the next start now sends what had been noted up to about the last minute. It also says whether SoftPresenter had crashed, was frozen or was still starting; often it can't tell which. Before, that was lost, and so on Windows was the report of a run of less than about a minute. None of this happens while reports are off. PRIVACY.md lists the small files kept on your computer for it.
+- **Known problem on Linux.** With Wayland, SoftPresenter can stop answering when another window completely covers one of its screens. We've seen this only in a test setup so far. It isn't fixed in this version.
 
 ## 1.0.0 — 22 December 2026
 
