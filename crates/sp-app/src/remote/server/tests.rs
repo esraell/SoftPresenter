@@ -964,6 +964,32 @@ fn a_press_in_time_is_not_too_late_because_the_app_is_busy() {
     assert_eq!(test.fake.commands.lock().unwrap().len(), 1);
 }
 
+/// Nor because the server itself had to wait: the devices' list is held while it is written, and a
+/// failing disk can take seconds over that.
+#[test]
+fn a_press_in_time_is_not_too_late_because_the_devices_are_being_written() {
+    let test = start_test("slow-disk");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let (held, holds) = std::sync::mpsc::channel();
+        let shared = test.shared.clone();
+        let writing = std::thread::spawn(move || {
+            let _store = shared.store.lock().unwrap();
+            held.send(()).expect("told");
+            std::thread::sleep(LATE_AFTER + Duration::from_millis(700));
+        });
+        holds.recv().expect("held");
+        let next = serde_json::json!({"type": "command", "id": 1, "args": ["next"], "sent": now_ms()});
+        page.send(tungstenite::Message::text(next.to_string())).await.expect("sent");
+        let began = Instant::now();
+        let reply = next_json(&mut page).await;
+        assert!(began.elapsed() > LATE_AFTER, "it waited: {reply}");
+        assert_eq!(reply["reply"]["ok"], true, "{reply}");
+        writing.join().expect("written");
+    });
+}
+
 /// With as many commands waiting for a busy app as a page may have, one more is refused, but not a
 /// Clear: taking something off the screens is never held back by what waits before it.
 #[test]

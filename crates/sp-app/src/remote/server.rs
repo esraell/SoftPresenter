@@ -2209,6 +2209,8 @@ async fn take_message(
     replies: &mpsc::Sender<String>,
     text: &str,
 ) -> Option<String> {
+    // When it came: what follows may wait, for the devices' list while it is written to a slow disk.
+    let came = now_ms();
     // Every message counts, whatever it is, before anything else is done for it: a page sending
     // too many gets a refusal only for a command (with its id); anything else is not answered,
     // and nothing is locked.
@@ -2299,15 +2301,14 @@ async fn take_message(
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
                 return Some(reply_message(&id, &Reply::failed(refusal)));
             }
-            // Its age is taken here, as it is read, never once the app gets to it: a busy app
-            // is no reason to refuse a press that came in time.
-            let now = now_ms();
-            if let Some(late) = too_late(&message, now) {
+            // Its age is what it was as it came, never once the app gets to it: a busy app is no
+            // reason to refuse a press that came in time.
+            if let Some(late) = too_late(&message, came) {
                 shared
                     .backend
                     .log(&format!("a command came {} ms after it was pressed: not carried out", late.as_millis()));
                 let words = shared.said(|| t("remote.refused.too_late", "That came too late, so nothing changed."));
-                return Some(late_message(&id, words, now));
+                return Some(late_message(&id, words, now_ms()));
             }
             let expect = match message.get("expect") {
                 None => None,
