@@ -959,8 +959,11 @@ fn after_a_reset_nothing_old_is_sent_and_the_count_starts_again() {
     std::fs::write(queue_folder(&root).join("1.json.gz"), "made under the old number").unwrap();
     // A crash's file that can't be deleted: a folder has its name.
     std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    // Nothing keeps the change here, so the reset waits as long as it ever does for a slow disk.
+    let reset = Instant::now();
     reset_id(&reporter.shared);
-    assert!(stats::reported_ms() < before + 30, "events count from the reset");
+    let counted = stats::reported_ms();
+    assert!(u128::from(counted) <= reset.elapsed().as_millis() + 1, "events count from the reset: {counted}");
     reporter.last_report = None;
     // Not deleted yet, and then not wholly: nothing goes.
     reporter.round(false);
