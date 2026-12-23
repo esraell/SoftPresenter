@@ -746,8 +746,10 @@ with `--aim`; of a song or passage the playlist has twice, the copy it went on s
 the window marks it; null with no slide on screen, and for a passage put there by
 `bible REFERENCE --show`, unless the window's open item is that same passage). `last_item` is the
 same for the slide last on screen: it stays once the screen is cleared, so a page that was away
-meanwhile knows where the show is (null when that slide was from no item of the playlist in
-front, and before any slide has been shown). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+meanwhile knows where the show is. With no slide on screen and an opened picture, video or media
+playlist up, it is that item, which Next at the computer goes on from (also in a song whose words
+were cleared over it): aim there, not at the song. It is null when the slide was from no item of
+the playlist in front, and before anything has been shown. `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or

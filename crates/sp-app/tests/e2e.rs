@@ -5653,6 +5653,51 @@ fn a_page_steps_through_a_reading_to_its_end_and_is_told_so() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page is told which item the show is on with no slide on screen (`last_item`): the item whose
+/// words were last on, or an opened picture or media playlist that is up, where Next at the computer
+/// goes on from. Aimed there, the page's Next does what the computer's does.
+#[test]
+fn a_page_is_told_the_opened_picture_next_goes_on_from() {
+    let Some(run) = Run::new("a_page_is_told_the_opened_picture_next_goes_on_from") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    copy.ok(&["continuous", "on"]);
+    for (item, after) in [(4, "Quiet River"), (6, "Last Light")] {
+        for by_page in [false, true] {
+            // Harbour Lamp's last slide, the item put on behind it, and the words cleared: the reading
+            // between them in the playlist is gone past.
+            copy.ok(&["view", "service"]);
+            copy.ok(&["clear", "all"]);
+            copy.ok(&["playlist", "go", "2", "2"]);
+            copy.ok(&["playlist", "go", &item.to_string(), "1"]);
+            phone.until("the song's own item while it is on", |parts| parts["live"]["last_item"] == 2);
+            copy.ok(&["clear", "slide"]);
+            phone.until("the item Next goes on from", |parts| {
+                parts["live"]["live"].is_null() && parts["live"]["last_item"] == item
+            });
+            assert_eq!(phone.parts["live"]["next"]["title"], after);
+            if by_page {
+                let at = phone.uid(phone.parts["live"]["last_item"].as_u64().expect("an item"));
+                phone.send(&["next", "--aim", &at]);
+            } else {
+                copy.ok(&["next"]);
+            }
+            copy.assert_live(after, 1);
+        }
+    }
+    // Taken off, the item whose words were last on is where the show is.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "2", "2"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["clear", "media"]);
+    phone.until("the song again", |parts| {
+        parts["live"]["live"].is_null() && parts["media"]["showing"].is_null() && parts["live"]["last_item"] == 2
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
 /// media playlist or video opened on it: the first puts it on, and the others go on from there, with
 /// words on screen or none. It isn't started again.

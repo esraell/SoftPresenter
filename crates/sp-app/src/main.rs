@@ -7537,6 +7537,12 @@ impl App {
         state.item_on_screen(&holds)
     }
 
+    /// The item Next at the computer acts on as the open one: one a command leads from, else the one
+    /// open in the window.
+    fn item_next_acts_on(&self, stops: &[running::Stop]) -> Option<usize> {
+        self.item_a_command_leads_from(stops).or_else(|| self.running.as_ref()?.home_state.open_item())
+    }
+
     /// Whether the show goes on from an item a command put on screen while the window has another
     /// open (or a library): the item Next goes on into isn't opened in the window either.
     fn goes_on_beside_the_window(&self, stops: &[running::Stop]) -> bool {
@@ -7738,7 +7744,7 @@ impl App {
         } else {
             let continuous = state.continuous;
             let (mut stops, titles) = self.playlist_stops();
-            let open = aim.or_else(|| self.item_a_command_leads_from(&stops)).or_else(|| state.open_item());
+            let open = aim.or_else(|| self.item_next_acts_on(&stops));
             // A passage a command put up is from the open item (or the one aimed at) or from none.
             let reading = self.show.cursor().filter(|at| state.bible.for_commands(at.presentation));
             let here = match reading {

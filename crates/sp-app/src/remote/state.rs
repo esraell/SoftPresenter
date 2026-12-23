@@ -429,7 +429,7 @@ impl crate::App {
             Some(clock.ms(since + Duration::from_secs_f32(seconds)))
         });
         let next = self.page_next(live_item).json();
-        let last_item = self.item_up().map(|(at, _)| at + 1);
+        let last_item = self.item_last_up().map(|at| at + 1);
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),
@@ -713,6 +713,18 @@ impl crate::App {
         let crate::running::Here::Item(at) = self.cursor_item(&stops) else { return None };
         let uids = self.running.as_ref()?.home_state.services.front().uids();
         Some((at, *uids.get(at)?))
+    }
+
+    /// The item of the playlist in front the show is on, for a page to go on from: the one of the
+    /// slide on screen, or last there; with no slide on, an opened picture, video or media playlist
+    /// that is up, as Next at the computer goes on from that (`App::decide_step`).
+    fn item_last_up(&self) -> Option<usize> {
+        let opened = || {
+            let (stops, _) = self.playlist_stops();
+            self.item_next_acts_on(&stops).filter(|item| self.item_is_up(*item, &stops))
+        };
+        let opened = if self.show.live().is_none() { opened() } else { None };
+        opened.or_else(|| self.item_up().map(|(at, _)| at))
     }
 
     /// The item a page's Next or Previous is for: the one it was aimed at, or, when the page

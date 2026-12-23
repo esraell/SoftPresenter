@@ -9131,7 +9131,9 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
 // With the screen clear, it follows the item last on screen if that has changed since this page last knew: the show went on and
-// was cleared while the page was away, and Next aimed at the item it had left would start that one again.
+// was cleared while the page was away, and Next aimed at the item it had left would start that one again. An opened picture,
+// video or media playlist that is up is that item too: Next goes on from it, in words cleared over it first, as the computer's
+// does. Once one is open here it stays so while it is up (not one on the Announcements layer: Next only puts that on again).
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
 // 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
 // does: a page opened in mid-service must not start the service's first song after a Clear.
@@ -9141,14 +9143,15 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 function remoteOpen(why) {
   const P = REMOTE.parts, L = P.live || {}, on = L.live, M = P.media || {}, items = (frontPl() || {}).items || [], at = id => items.find(i => i.id === id);
   const live = (on && (Number.isInteger(L.live_item) ? items.find(i => i.num === L.live_item) : on.id && items.find(i => i.song && (byId(DOC.songs, i.song) || {}).appId === on.id))) || null;      // found as remoteLive finds it
-  const up = i => !!i && (i === live || (i.kind === 'media' && ((!!M.showing && i.media === M.showing.id) || (!!M.announcements && i.media === M.announcements.item))) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));
+  const goesOn = i => !!i && (i === live || (i.kind === 'media' && !!M.showing && i.media === M.showing.id) || (i.kind === 'mediaPlaylist' && !!M.media_playlist && i.mp === M.media_playlist.id));      // up, and Next goes on from it
+  const up = i => goesOn(i) || (!!i && i.kind === 'media' && !!M.announcements && i.media === M.announcements.item);
   if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
   const last = Number.isInteger(L.last_item) ? items.find(i => i.num === L.last_item) : null, moved = !!last && REMOTE.last !== undefined && last.id !== REMOTE.last;
   REMOTE.last = last ? last.id : REMOTE.last || null;
   if (live && !REMOTE.lined) state.openItem = live.id;
-  else if (!on && moved && !REMOTE.lined && why !== 'switched') state.openItem = last.id;
+  else if (!on && moved && !REMOTE.lined && why !== 'switched' && !goesOn(at(state.openItem))) state.openItem = last.id;
   else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }

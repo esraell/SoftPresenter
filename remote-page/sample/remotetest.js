@@ -503,6 +503,17 @@
     upAt(2); await back(cleared(2)); ok('cleared with nothing else shown, it stays on its item', state.openItem === kid(2));
     A.openItem([kid(4)]); remoteTake(cleared(2)); ok('and one lined up here after the clear stays lined up', state.openItem === kid(4) && REMOTE.lined); upAt(2);
 
+    // A picture opened at the computer and up: with no slide on, its Next goes on from there, and so does this page's.
+    const picture = DOC.media[0].id, media = up => ({ ...(P0.media || {}), showing: up ? { id: picture } : null }), over = (n, up) => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { ...cleared(n).parts, media: media(up) } });
+    A.openItem([kid(2)]); over(5, true);
+    ok('the words cleared over a picture opened at the computer: Next goes on from the picture, not in the last song shown', state.openItem === kid(5) && await press() === `next --aim ${uid(5)}`); answer(); await stepped();
+    over(2, true); ok('another item opened at the computer meanwhile leaves it there: the picture is still up', state.openItem === kid(5));
+    over(2, false); upAt(3); over(3, false); ok('taken off, the item last on screen is where Next goes on', state.openItem === kid(3));
+    A.openItem([kid(5)]); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { ...cleared(2).parts, media: { ...media(false), announcements: { item: picture } } } });
+    ok('one on the Announcements layer isn’t gone on from: the item last on screen is', state.openItem === kid(2));
+    A.openItem([kid(4)]); over(5, true); ok('one lined up here stays lined up when a picture goes up', state.openItem === kid(4) && REMOTE.lined);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { media: P0.media || {} } }); upAt(2);
+
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
   await run('A slide with no section name', async () => {
