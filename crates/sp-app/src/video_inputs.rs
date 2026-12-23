@@ -646,7 +646,7 @@ fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::Textu
         Some(texture) => {
             egui::Image::from_texture((texture, picture.size())).corner_radius(6.0).paint_at(ui, picture);
         }
-        None if look.no_signal => {
+        None if look.no_signal || look.not_allowed.is_some() => {
             let words = look.not_allowed.map_or_else(|| t("inputs.card.no_signal", "No signal"), why_words);
             let words = words.to_uppercase();
             paint_spaced(ui, picture.center(), Align2::CENTER_CENTER, &words, fixed(10.0), TEXT_FAINT, 0.7);

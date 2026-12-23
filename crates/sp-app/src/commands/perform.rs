@@ -668,7 +668,7 @@ mod tests {
         // tried (`canva sync`, `import` and `presentation`, `mirror on|off`, `allow` and `deny`,
         // `reports on|off`). `timelychurch use-newer`, `catalog` and `songbook`: made from what
         // is read from disk or fetched. `deck`: its layout is read as it is first wanted.
-        (Area::Settings, 49),
+        (Area::Settings, 50),
         (Area::Stage, 0),
         // `output test`: it sends to where the output sends, and says what came of it.
         (Area::Values, 1),
