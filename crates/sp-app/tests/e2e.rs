@@ -11937,6 +11937,18 @@ fn a_press_from_a_page_that_is_behind_never_throws_the_show_back() {
         check(&format!("Next with {verse} on screen from outside the playlist"), after[1].clone(), &known);
     }
 
+    // Taken on by another phone and cleared: where the show is stays said, for a page that was away.
+    start_at!("1", "2");
+    assert_eq!(phone.parts["live"]["last_item"], 1);
+    other.press("next", 1);
+    copy.ok(&["clear", "all"]);
+    phone.catch_up();
+    let live = &phone.parts["live"];
+    assert_eq!((&live["live"], &live["live_item"], &live["last_item"]), (&Value::Null, &Value::Null, &Value::from(2)));
+    phone.press("next", 2);
+    phone.catch_up();
+    check("Next after the show went on and was cleared, aimed at the item last on screen", phone.shown(), "Beta 2");
+
     // A program that never answers a ping (this one never reads): its aim stands, as in 1.0.0.
     start_at!("1", "2");
     let mut deaf = page.socket(&token);

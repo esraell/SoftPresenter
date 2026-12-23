@@ -429,12 +429,14 @@ impl crate::App {
             Some(clock.ms(since + Duration::from_secs_f32(seconds)))
         });
         let next = self.page_next(live_item).json();
+        let last_item = self.item_up().map(|(at, _)| at + 1);
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),
             "slide_id": slide_id,
             "thumb": thumb,
             "live_item": live_item,
+            "last_item": last_item,
             "next": next,
             "advance_at": advance_at,
             "layers": {

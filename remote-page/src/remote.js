@@ -103,7 +103,7 @@ function remoteSend(args, quiet) {
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
@@ -204,6 +204,8 @@ function remoteBack() { if (REMOTE.left === undefined) return; if (REMOTE.left !
 // then does what the computer's Next does, which may start the playlist's open item again (a verse stays at its end only
 // while the window's Bible page is open).
 // A connection lost and made again keeps an item lined up only if the show is still on the item it was on (remoteBack).
+// With the screen clear, it follows the item last on screen if that has changed since this page last knew: the show went on and
+// was cleared while the page was away, and Next aimed at the item it had left would start that one again.
 // `why`: 'opened' (an item opened here, or one of its slides tapped), 'shown' (a slide from outside the playlist tapped),
 // 'connected' (a snapshot): with nothing on screen and nothing open, the first song opens. With something else on screen nothing
 // does: a page opened in mid-service must not start the service's first song after a Clear.
@@ -217,7 +219,10 @@ function remoteOpen(why) {
   if (why === 'opened') { REMOTE.lined = !up(at(state.openItem)); REMOTE.stepAgain = 0; }      // a press that waits (see step) was not meant for this one
   if (!at(state.openItem)) state.openItem = null;
   if (!state.openItem || up(at(state.openItem))) REMOTE.lined = false;
+  const last = Number.isInteger(L.last_item) ? items.find(i => i.num === L.last_item) : null, moved = !!last && REMOTE.last !== undefined && last.id !== REMOTE.last;
+  REMOTE.last = last ? last.id : REMOTE.last || null;
   if (live && !REMOTE.lined) state.openItem = live.id;
+  else if (!on && moved && !REMOTE.lined && why !== 'switched') state.openItem = last.id;
   else if (!state.openItem && (why === 'switched' || (why === 'connected' && !on))) state.openItem = (items.find(i => i.kind === 'song') || items.find(i => i.kind !== 'header' && i.kind !== 'placeholder') || {}).id || null;
   REMOTE.away = !REMOTE.lined && (why === 'shown' || (!!on && !live));
 }

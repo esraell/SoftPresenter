@@ -493,6 +493,16 @@
     REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); hold();
     ok('and one that reconnects after the show moved on opens what is on screen now', state.openItem === kid(7));
 
+    // Moved on by another page and cleared, all while this one was away: nothing on screen says where the show was.
+    const cleared = last => ({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(null, 1, list), last_item: last }, playlist: pl(list, rev, null), playlists: pls(rev) } });
+    const upAt = n => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...liveOf(n, 1, list), last_item: n }, playlist: pl(list, rev, n), playlists: pls(rev) } });
+    upAt(2); await back(cleared(3));
+    ok('back after the show went on and was cleared, Next goes on from the item last on screen, never back', state.openItem === kid(3) && await press() === `next --aim ${uid(3)}`); await settle(3, 2);
+    upAt(2); A.openItem([kid(4)]); await back(cleared(3));
+    ok('also with another lined up here before: it may have been up already', state.openItem === kid(3));
+    upAt(2); await back(cleared(2)); ok('cleared with nothing else shown, it stays on its item', state.openItem === kid(2));
+    A.openItem([kid(4)]); remoteTake(cleared(2)); ok('and one lined up here after the clear stays lined up', state.openItem === kid(4) && REMOTE.lined); upAt(2);
+
     state.smooth = smooth; F.snapshot = snap0; answer(); REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && !!REMOTE.socket, 4000); await wait(60);
   });
   await run('A slide with no section name', async () => {

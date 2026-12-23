@@ -734,7 +734,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "main_theme_built_in": true, "main_theme_label": "Incluido",
      "version": {"name": "Offering", "kept": false, "waiting": false},
      "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
-     "live_item": 3, "advance_at": 1795370004000,
+     "live_item": 3, "last_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
      "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
@@ -744,7 +744,10 @@ ticks (`timers`, `audio`, `token`), plus:
 window would), `live_item` which item the slide on screen is from (also when a page started it
 with `--aim`; of a song or passage the playlist has twice, the copy it went on screen from, as
 the window marks it; null with no slide on screen, and for a passage put there by
-`bible REFERENCE --show`, unless the window's open item is that same passage). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+`bible REFERENCE --show`, unless the window's open item is that same passage). `last_item` is the
+same for the slide last on screen: it stays once the screen is cleared, so a page that was away
+meanwhile knows where the show is (null when that slide was from no item of the playlist in
+front, and before any slide has been shown). `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
@@ -1020,6 +1023,9 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 - On connecting with nothing on screen, the playlist's first song opens. With something from
   outside the playlist on screen, nothing opens: Next is sent with no `--aim`, also once the screen
   is cleared.
+- With the screen clear, take `last_item` when it has changed since the last state you had and
+  nothing is lined up: the show went on and was cleared while the page was away, and Next aimed at
+  the item before would start that one again.
 - When another playlist is put in front, with nothing of it on screen and nothing open, its first
   song opens. While something else is still on screen, Next goes on in that; once it is cleared,
   Next starts the first song. (Sent with no `--aim` it would go on in the last song shown, one of
