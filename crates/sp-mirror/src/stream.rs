@@ -38,6 +38,15 @@ pub struct Header {
     /// The picture's size as the header says it (only meaningful with settings).
     pub width: f32,
     pub height: f32,
+    /// When the sender took the picture, in nanoseconds on its own clock (the one its answers
+    /// to a time request, and its sound's sync packets, are in); 0 when it says none.
+    pub stamp: u64,
+}
+
+/// A time as a sender writes it (seconds, then a fraction of 2^32) in nanoseconds.
+pub fn ntp_nanos(time: u64) -> u64 {
+    let (seconds, fraction) = (time >> 32, time & 0xffff_ffff);
+    seconds * 1_000_000_000 + ((fraction * 1_000_000_000) >> 32)
 }
 
 /// Reads a packet's header. `None` when the payload it claims is longer than any packet may be.
@@ -57,7 +66,9 @@ pub fn header(bytes: &[u8; HEADER_LEN]) -> Option<Header> {
     if !side_ok(width) || !side_ok(height) {
         (width, height) = (float(16), float(20));
     }
-    Some(Header { payload_len, kind, width, height })
+    let stamp =
+        u64::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]]);
+    Some(Header { payload_len, kind, width, height, stamp: ntp_nanos(stamp) })
 }
 
 fn side_ok(side: f32) -> bool {
@@ -142,11 +153,17 @@ pub fn settings(header: &Header, payload: &[u8]) -> Option<Settings> {
 
 /// The access unit delimiter written after every picture, so FFmpeg's reader knows the picture
 /// has ended without waiting for the next one.
-fn delimiter(codec: Codec) -> &'static [u8] {
+pub fn delimiter(codec: Codec) -> &'static [u8] {
     match codec {
         Codec::H264 => &[0, 0, 0, 1, 0x09, 0xf0],
         Codec::Hevc => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
     }
+}
+
+/// Whether an H.264 access unit (start codes) is a whole picture, made from no other: one a
+/// decoder can start at.
+pub fn is_whole(unit: &[u8]) -> bool {
+    unit.windows(4).any(|bytes| bytes[..3] == [0, 0, 1] && bytes[3] & 0x1f == 5)
 }
 
 /// Turns a decrypted picture (NAL units, each behind its length as four big-endian bytes) into
@@ -247,10 +264,20 @@ pub mod tests {
     #[test]
     fn a_header_says_its_length_kind_and_size() {
         let read = header(&header_bytes(1234, 1, 1920.0, 1080.0)).unwrap();
-        assert_eq!(read, Header { payload_len: 1234, kind: Kind::Settings, width: 1920.0, height: 1080.0 });
+        assert_eq!(read, Header { payload_len: 1234, kind: Kind::Settings, width: 1920.0, height: 1080.0, stamp: 0 });
         assert_eq!(header(&header_bytes(0, 0, 0.0, 0.0)).unwrap().kind, Kind::Picture);
         assert_eq!(header(&header_bytes(25_000, 5, 0.0, 0.0)).unwrap().kind, Kind::Other(5));
         assert_eq!(header(&header_bytes(MAX_PAYLOAD as u32, 0, 0.0, 0.0)).unwrap().payload_len, MAX_PAYLOAD);
+    }
+
+    #[test]
+    fn a_pictures_time_is_read_in_nanoseconds_on_the_senders_clock() {
+        let mut bytes = header_bytes(10, 0, 0.0, 0.0);
+        // 100 seconds and a half: the fraction is the low half, little end first.
+        bytes[8..16].copy_from_slice(&((100_u64 << 32) | 0x8000_0000).to_le_bytes());
+        assert_eq!(header(&bytes).unwrap().stamp, 100_500_000_000);
+        // Whatever a stranger writes there is a number and no more.
+        assert_eq!(ntp_nanos(u64::MAX), 4_294_967_295_999_999_999);
     }
 
     #[test]
@@ -316,6 +343,13 @@ pub mod tests {
         }
         assert!(annex_b(Codec::Hevc, &payload, &mut out));
         assert_eq!(out, [0, 0, 0, 1, 0x26, 1, 7, 0, 0, 0, 1, 0x46, 0x01, 0x50]);
+    }
+
+    #[test]
+    fn a_whole_picture_is_told_from_one_made_from_others() {
+        assert!(is_whole(&[0, 0, 0, 1, 0x06, 5, 0, 0, 0, 1, 0x65, 1]));
+        assert!(!is_whole(&[0, 0, 0, 1, 0x41, 5]));
+        assert!(!is_whole(&[]));
     }
 
     #[test]

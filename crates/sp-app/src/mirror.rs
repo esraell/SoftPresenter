@@ -12,8 +12,8 @@
 //!   `{"stop":true}`. Closing it makes the program leave, so it never outlives the app;
 //! - its standard error gives one JSON object a line ([`Event`]): listening, a device asks,
 //!   connected, stopped, refused, a line for the log, a problem in plain words;
-//! - its standard output gives pictures only: a 16-byte header ([`picture_header`]) and the
-//!   picture's RGBA bytes. A thread reads them and hands each to the renderer through the door
+//! - its standard output gives pictures only: a 32-byte header ([`Header`]) and as many bytes
+//!   as it says. A thread reads them and hands each to the renderer through the door
 //!   NDI sources use (`sp_render::show_mirror`); nothing is queued, the newest wins.
 //!
 //! A device can never put itself on a screen: its picture shows only where the operator has put
@@ -46,8 +46,9 @@ const PROGRAM: &str = "softpresenter-mirror";
 const NAME_MOST: usize = 60;
 /// The longest line read from the helper; a longer one is skipped.
 const LINE_MOST: u64 = 64 * 1024;
-/// The first bytes of a picture's header.
-const PICTURE_MARK: &[u8; 4] = b"SPMP";
+/// The first bytes of a message's header, and its length.
+const PICTURE_MARK: &[u8; 4] = b"SPM2";
+const HEADER_LEN: usize = 32;
 /// The smallest and largest side of a picture taken from the helper, and the most bytes.
 const SIDE_LEAST: u32 = 16;
 const SIDE_MOST: u32 = 4096;
@@ -235,21 +236,51 @@ pub fn parse_event(line: &str) -> Event {
     event.unwrap_or_else(unknown)
 }
 
-/// What a picture's 16-byte header says: its width, height and session, or why the bytes are
-/// not a header this app takes. Checked before anything is set aside for the picture.
-pub fn picture_header(header: &[u8; 16]) -> Result<(u32, u32, u32), &'static str> {
-    if &header[..4] != PICTURE_MARK {
-        return Err("not a picture's header");
+/// What a message from the helper holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A picture's RGBA bytes.
+    Rgba,
+    /// Anything this copy doesn't read: passed over, by its length.
+    Other(u32),
+}
+
+/// What the 32 bytes in front of a message say (`softpresenter-mirror`'s `decode::header`). (The
+/// last eight are when the device took the picture, in nanoseconds on its own clock.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub kind: Kind,
+    pub width: u32,
+    pub height: u32,
+    /// How many bytes follow.
+    pub len: usize,
+}
+
+impl Header {
+    /// Reads a header, or says why the bytes are not one this app takes. Checked before
+    /// anything is set aside for what follows.
+    pub fn read(bytes: &[u8; HEADER_LEN]) -> Result<Header, &'static str> {
+        if &bytes[..4] != PICTURE_MARK {
+            return Err("not a picture's header");
+        }
+        let number = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let (width, height, len) = (number(8), number(12), number(20));
+        if u64::from(len) > BYTES_MOST {
+            return Err("a message too long to take");
+        }
+        let header = |kind| Ok(Header { kind, width, height, len: len as usize });
+        let kind = match number(4) {
+            1 => Kind::Rgba,
+            other => return header(Kind::Other(other)),
+        };
+        if !(SIDE_LEAST..=SIDE_MOST).contains(&width) || !(SIDE_LEAST..=SIDE_MOST).contains(&height) {
+            return Err("a picture of a size that is not taken");
+        }
+        if u64::from(width) * u64::from(height) * 4 != u64::from(len) {
+            return Err("a picture whose length is not its size's");
+        }
+        header(kind)
     }
-    let number = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    let (width, height, session) = (number(4), number(8), number(12));
-    if !(SIDE_LEAST..=SIDE_MOST).contains(&width) || !(SIDE_LEAST..=SIDE_MOST).contains(&height) {
-        return Err("a picture of a size that is not taken");
-    }
-    if u64::from(width) * u64::from(height) * 4 > BYTES_MOST {
-        return Err("a picture too large to take");
-    }
-    Ok((width, height, session))
 }
 
 /// One line of at most [`LINE_MOST`] bytes; the rest of a longer one is read and left out.
@@ -344,16 +375,22 @@ fn read_events(errors: impl Read, to: &Sender<Event>, wake: &Waker) {
 
 fn read_pictures(mut pictures: impl Read, shared: &Shared, wake: &Waker) {
     loop {
-        let mut header = [0_u8; 16];
+        let mut header = [0_u8; HEADER_LEN];
         if pictures.read_exact(&mut header).is_err() {
             return;
         }
-        let Ok((width, height, _session)) = picture_header(&header) else {
+        let Ok(Header { kind, width, height, len }) = Header::read(&header) else {
             shared.broken.store(true, Ordering::Release);
             wake();
             return;
         };
-        let mut pixels = vec![0_u8; width as usize * height as usize * 4];
+        if matches!(kind, Kind::Other(_)) {
+            if std::io::copy(&mut pictures.by_ref().take(len as u64), &mut std::io::sink()).is_err() {
+                return;
+            }
+            continue;
+        }
+        let mut pixels = vec![0_u8; len];
         if pictures.read_exact(&mut pixels).is_err() {
             return;
         }
@@ -1336,29 +1373,40 @@ mod tests {
         assert_eq!(text.len(), 400);
     }
 
-    fn header(mark: &[u8; 4], width: u32, height: u32, session: u32) -> [u8; 16] {
-        let mut bytes = [0_u8; 16];
+    fn message(mark: &[u8; 4], kind: u32, (width, height): (u32, u32), len: u32) -> [u8; HEADER_LEN] {
+        let mut bytes = [0_u8; HEADER_LEN];
         bytes[..4].copy_from_slice(mark);
-        bytes[4..8].copy_from_slice(&width.to_le_bytes());
-        bytes[8..12].copy_from_slice(&height.to_le_bytes());
-        bytes[12..].copy_from_slice(&session.to_le_bytes());
+        for (at, number) in [(4, kind), (8, width), (12, height), (16, 1), (20, len)] {
+            bytes[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
         bytes
+    }
+
+    /// An RGBA picture's header.
+    fn header(mark: &[u8; 4], width: u32, height: u32) -> [u8; HEADER_LEN] {
+        message(mark, 1, (width, height), width.wrapping_mul(height).wrapping_mul(4))
     }
 
     #[test]
     fn a_pictures_header_is_checked_before_room_is_made_for_it() {
-        assert_eq!(picture_header(&header(b"SPMP", 1920, 1080, 7)), Ok((1920, 1080, 7)));
-        assert_eq!(picture_header(&header(b"SPMP", 16, 16, 0)), Ok((16, 16, 0)));
-        assert_eq!(picture_header(&header(b"SPMP", 4096, 2304, 0)), Ok((4096, 2304, 0)));
-        assert!(picture_header(&header(b"SPMQ", 1920, 1080, 7)).is_err());
-        assert!(picture_header(&header(b"\0\0\0\0", 1920, 1080, 7)).is_err());
+        for (width, height) in [(1920, 1080), (16, 16), (4096, 2304)] {
+            let read = Header::read(&header(b"SPM2", width, height)).unwrap();
+            assert_eq!((read.kind, read.width, read.height), (Kind::Rgba, width, height));
+            assert_eq!(read.len, width as usize * height as usize * 4);
+        }
+        assert!(Header::read(&header(b"SPMQ", 1920, 1080)).is_err());
+        assert!(Header::read(&header(b"\0\0\0\0", 1920, 1080)).is_err());
         for (width, height) in [(0, 0), (0, 1080), (1920, 0), (15, 1080), (4097, 16), (16, 4097), (u32::MAX, u32::MAX)]
         {
-            assert!(picture_header(&header(b"SPMP", width, height, 1)).is_err(), "{width} x {height}");
+            assert!(Header::read(&header(b"SPM2", width, height)).is_err(), "{width} x {height}");
         }
-        // Each side allowed, but more bytes than a picture may have.
-        assert!(picture_header(&header(b"SPMP", 4096, 4096, 1)).is_err());
-        assert!(picture_header(&[0xff; 16]).is_err());
+        // Each side allowed, but more bytes than a picture may have; a length that isn't the size's.
+        assert!(Header::read(&header(b"SPM2", 4096, 4096)).is_err());
+        assert!(Header::read(&message(b"SPM2", 1, (16, 16), 1000)).is_err());
+        assert!(Header::read(&[0xff; HEADER_LEN]).is_err());
+        // What a later helper adds is passed over by its length, within the same limit.
+        assert_eq!(Header::read(&message(b"SPM2", 99, (0, 0), 12)).map(|read| read.kind), Ok(Kind::Other(99)));
+        assert!(Header::read(&message(b"SPM2", 99, (0, 0), u32::MAX)).is_err());
     }
 
     #[test]
@@ -1371,12 +1419,15 @@ mod tests {
             count.fetch_add(1, Ordering::AcqRel);
         });
         let mut bytes = Vec::new();
+        // Something this copy doesn't read comes first: passed over, whole.
+        bytes.extend_from_slice(&message(b"SPM2", 99, (0, 0), 5));
+        bytes.extend_from_slice(b"SPM2!");
         for shade in [10_u8, 200] {
-            bytes.extend_from_slice(&header(b"SPMP", 16, 16, 1));
+            bytes.extend_from_slice(&header(b"SPM2", 16, 16));
             bytes.extend_from_slice(&vec![shade; 16 * 16 * 4]);
         }
         // Cut off in the middle of a third: the end, and nothing breaks.
-        bytes.extend_from_slice(&header(b"SPMP", 16, 16, 1));
+        bytes.extend_from_slice(&header(b"SPM2", 16, 16));
         bytes.extend_from_slice(&[0; 100]);
         read_pictures(&bytes[..], &shared, &wake);
         assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
@@ -1386,7 +1437,7 @@ mod tests {
         assert_eq!((latest.width(), latest.height()), (16, 16));
         assert!(!shared.broken.load(Ordering::Acquire));
         // What is no picture: nothing is set aside for the size it claims, and the app is told.
-        let mut bad = header(b"SPMP", 60000, 60000, 1).to_vec();
+        let mut bad = header(b"SPM2", 60000, 60000).to_vec();
         bad.extend_from_slice(&[0; 64]);
         read_pictures(&bad[..], &shared, &wake);
         assert!(shared.broken.load(Ordering::Acquire));

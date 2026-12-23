@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
-use crate::decode::{Decoder, Pictures};
+use crate::decode::{self, Decoder, Kind, Pictures, Wanted};
 use crate::events::{clean, log, say};
 use crate::fairplay::{self, FairPlay};
 use crate::keys::{Identity, Pairing, VideoCipher};
@@ -34,9 +34,11 @@ use crate::{discovery, plists, stream};
 pub const ASK_TIME: Duration = Duration::from_secs(30);
 /// How long a connection with no session may say nothing.
 const IDLE_TIME: Duration = Duration::from_secs(30);
-/// How long the sender of the session may go without a request (it sends one about every two
-/// seconds) before it is taken to have gone.
-const HEARTBEAT_TIME: Duration = Duration::from_secs(20);
+/// How long the sender of the session may say nothing at all before it is taken to have gone
+/// (its network dropped, its battery ran out). It sends a request about every two seconds and
+/// a report on the video stream about every second, whether its picture changes or not, and
+/// either counts; until then the room looks at its last picture, standing still.
+const HEARTBEAT_TIME: Duration = Duration::from_secs(6);
 /// How many control connections are served at once.
 const MAX_CONNECTIONS: usize = 8;
 /// How many of them may come from one address, so that one device cannot take them all.
@@ -51,12 +53,15 @@ const REFUSED_TIME: Duration = Duration::from_secs(60);
 const MAX_SIZE_CHANGES: usize = 8;
 /// The size and rate asked of a sender.
 const ASK_FPS: u32 = 30;
+/// The size asked of the next sender once this computer could not keep up with one.
+const SMALLER: (u32, u32) = (1280, 720);
 
 /// How the program was started.
 pub struct Config {
     pub name: String,
     pub device_id: String,
     pub ask: bool,
+    pub pictures: Wanted,
     pub ffmpeg: PathBuf,
     pub model: String,
     pub features_2: u32,
@@ -74,6 +79,8 @@ struct Session {
     video: Option<VideoCipher>,
     control: Option<TcpStream>,
     video_stream: Option<TcpStream>,
+    /// When the video stream last brought something.
+    heard: Arc<Mutex<Instant>>,
     ended: Arc<AtomicBool>,
 }
 
@@ -94,6 +101,8 @@ pub struct Shared {
     identity: Identity,
     public_key: [u8; 32],
     pub pictures: Arc<Pictures>,
+    /// This computer could not decode a sender's pictures as fast as they came.
+    behind: Arc<AtomicBool>,
     state: Mutex<State>,
     next_id: AtomicU32,
     pub control_port: u16,
@@ -179,6 +188,7 @@ impl Shared {
             identity,
             public_key,
             pictures: Arc::new(Pictures::default()),
+            behind: Arc::default(),
             state: Mutex::new(State::default()),
             next_id: AtomicU32::new(1),
             control_port,
@@ -242,6 +252,7 @@ impl Shared {
         };
         let Some(session) = session else { return };
         session.ended.store(true, Ordering::Relaxed);
+        self.pictures.forget(id);
         let control = if hang_up { &session.control } else { &None };
         for stream in [control, &session.video_stream].into_iter().flatten() {
             let _ = stream.shutdown(Shutdown::Both);
@@ -253,6 +264,23 @@ impl Shared {
             log(format!("session {id} was refused: {why}"));
             say(json!({ "event": "refused", "id": id, "name": session.name, "why": why }));
         }
+    }
+
+    /// Whether the session's video stream has brought anything lately.
+    fn video_heard(&self, id: u32) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                let session = state.session.as_ref().filter(|session| session.id == id)?;
+                session.heard.lock().ok().map(|heard| heard.elapsed() < HEARTBEAT_TIME)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The largest picture asked of a sender.
+    fn size_asked(&self) -> (u32, u32) {
+        if self.behind.load(Ordering::Relaxed) { SMALLER } else { (decode::MAX_WIDTH, decode::MAX_HEIGHT) }
     }
 
     /// True when this address may open another connection now.
@@ -384,6 +412,8 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
         let quiet = if connection.session.is_some() { HEARTBEAT_TIME } else { IDLE_TIME };
         let request = match read_request(&mut &stream, &mut pending, quiet) {
             Ok(request) => request,
+            // Only the control channel is quiet: the pictures or the reports beside it still come.
+            Err(Bad::Quiet) if connection.session.is_some_and(|(id, ..)| shared.video_heard(id)) => continue,
             Err(Bad::Closed) => break "the sender closed the connection".to_owned(),
             Err(Bad::Quiet) => break "nothing came from the sender for too long".to_owned(),
             Err(Bad::Refused(reason)) => {
@@ -444,13 +474,14 @@ fn handle(
             let answer = if asks_txt {
                 plists::info_txt(&shared.record().airplay_txt_bytes())
             } else {
+                let (width, height) = shared.size_asked();
                 plists::info(&plists::Info {
                     name: &shared.config.name,
                     device_id: &shared.config.device_id,
                     public_key: shared.public_key(),
                     features: discovery::features(shared.config.features_2),
-                    width: crate::decode::MAX_WIDTH,
-                    height: crate::decode::MAX_HEIGHT,
+                    width,
+                    height,
                     fps: ASK_FPS,
                 })
             };
@@ -608,6 +639,7 @@ fn setup(
                 video: None,
                 control: stream.try_clone().ok(),
                 video_stream: None,
+                heard: Arc::new(Mutex::new(Instant::now())),
                 ended: ended.clone(),
             });
         }
@@ -800,6 +832,40 @@ fn start_sound(peer: IpAddr, control_port: u16, ended: Arc<AtomicBool>) -> (u16,
     ports
 }
 
+/// How a stream's pictures go on to SoftPresenter.
+enum Way {
+    /// Decoded here, by FFmpeg.
+    Decoded(Decoder),
+    /// As they are, for the computer's own decoder: with the parameter sets in front of the
+    /// first. `lost` is since when pictures are left out, SoftPresenter having taken none for
+    /// too long: the rest are made from them, so it starts again at the next whole picture.
+    Coded { first: bool, lost: Option<Instant> },
+}
+
+/// How long after a stall a whole picture is waited for before the session ends: a phone may
+/// send none until something calls for it, and the room must not look at a still one.
+const WHOLE_WITHIN: Duration = Duration::from_secs(3);
+
+impl Way {
+    fn start(shared: &Shared, settings: &stream::Settings, session: u32) -> std::io::Result<Way> {
+        let kind = match shared.config.pictures {
+            Wanted::H264 if decode::chip_takes(settings) => return Ok(Way::Coded { first: true, lost: None }),
+            Wanted::H264 | Wanted::Nv12 => Kind::Nv12,
+            Wanted::Rgba => Kind::Rgba,
+        };
+        let (pictures, behind) = (shared.pictures.clone(), shared.behind.clone());
+        Decoder::start(&shared.config.ffmpeg, settings, kind, session, pictures, behind).map(Way::Decoded)
+    }
+
+    /// The size its pictures are shown at.
+    fn size(&self, settings: &stream::Settings) -> (u32, u32) {
+        match self {
+            Way::Decoded(decoder) => (decoder.width, decoder.height),
+            Way::Coded { .. } => (settings.width, settings.height),
+        }
+    }
+}
+
 fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
     // Only the sender that was allowed, and only once it has asked for the stream.
     let expected = {
@@ -807,19 +873,19 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         match state.session.as_mut() {
             Some(session) if session.allowed && session.peer == peer.ip() && session.video.is_some() => {
                 session.video_stream = stream.try_clone().ok();
-                session.video.take().map(|cipher| (session.id, cipher, session.ended.clone()))
+                session.video.take().map(|cipher| (session.id, cipher, session.ended.clone(), session.heard.clone()))
             }
             _ => None,
         }
     };
-    let Some((id, mut cipher, ended)) = expected else {
+    let Some((id, mut cipher, ended, heard)) = expected else {
         log(format!("a video connection from {} that nobody was expecting was closed", peer.ip()));
         return;
     };
     log("the video stream connected");
     let _ = stream.set_nodelay(true);
     let mut reader = &stream;
-    let mut decoder: Option<Decoder> = None;
+    let mut way: Option<Way> = None;
     let mut settings: Option<stream::Settings> = None;
     let mut payload = Vec::new();
     let mut annex_b = Vec::new();
@@ -838,13 +904,16 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         if reader.read_exact(&mut payload).is_err() {
             break "the video stream closed";
         }
+        if let Ok(mut heard) = heard.lock() {
+            *heard = Instant::now();
+        }
         match head.kind {
             stream::Kind::Settings => {
                 let Some(new) = stream::settings(&head, &payload) else {
                     log(format!("the codec's settings were not understood ({} bytes)", payload.len()));
                     continue;
                 };
-                if settings.as_ref() == Some(&new) && decoder.is_some() {
+                if settings.as_ref() == Some(&new) && way.is_some() {
                     continue;
                 }
                 // A new size (a phone turned on its side) is a new FFmpeg: it would stretch the
@@ -854,22 +923,26 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                     break "the picture changed size too often";
                 }
                 size_changes.push(Instant::now());
-                decoder = None;
-                match Decoder::start(&shared.config.ffmpeg, &new, id, shared.pictures.clone()) {
+                way = None;
+                match Way::start(shared, &new, id) {
                     Ok(started) => {
+                        let (width, height) = started.size(&new);
                         log(format!(
-                            "{} at {}x{}, shown at {}x{}",
+                            "{} at {}x{}, shown at {width}x{height}{}",
                             new.codec.name(),
                             new.width,
                             new.height,
-                            started.width,
-                            started.height
+                            if matches!(started, Way::Coded { .. }) {
+                                ", decoded by the computer's own decoder"
+                            } else {
+                                ""
+                            },
                         ));
                         say(json!({
-                            "event": "picture_size", "id": id, "width": started.width, "height": started.height,
+                            "event": "picture_size", "id": id, "width": width, "height": height,
                             "codec": new.codec.name(),
                         }));
-                        decoder = Some(started);
+                        way = Some(started);
                         settings = Some(new);
                     }
                     Err(error) => {
@@ -881,7 +954,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
             stream::Kind::Picture => {
                 // Every picture is decrypted, shown or not: the cipher runs across them all.
                 cipher.decrypt(&mut payload);
-                let (Some(decoder), Some(settings)) = (decoder.as_mut(), settings.as_ref()) else {
+                let (Some(way), Some(settings)) = (way.as_mut(), settings.as_ref()) else {
                     dropped += 1;
                     continue;
                 };
@@ -893,8 +966,31 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                     continue;
                 }
                 pictures += 1;
-                if !decoder.feed(&annex_b) {
-                    break "FFmpeg stopped";
+                let taken = match way {
+                    Way::Decoded(decoder) => decoder.feed(&annex_b, head.stamp),
+                    Way::Coded { first, lost } => {
+                        // (The mark of a picture's end is for FFmpeg's reader.)
+                        let unit = &annex_b[..annex_b.len() - stream::delimiter(settings.codec).len()];
+                        if lost.is_some() && !stream::is_whole(unit) {
+                            dropped += 1;
+                        } else {
+                            let sets = if *first { settings.parameter_sets.as_slice() } else { &[] };
+                            let len = (sets.len() + unit.len()) as u32;
+                            let size = (settings.width, settings.height);
+                            let head = decode::header(Kind::H264, id, size, len, head.stamp);
+                            if shared.pictures.queue(id, [&head[..], sets, unit].concat()) {
+                                (*first, *lost) = (false, None);
+                            } else {
+                                *first = true;
+                                lost.get_or_insert_with(Instant::now);
+                                dropped += 1;
+                            }
+                        }
+                        lost.is_none_or(|since| since.elapsed() < WHOLE_WITHIN)
+                    }
+                };
+                if !taken {
+                    break "the decoder stopped";
                 }
             }
             stream::Kind::Other(_) => {}
@@ -903,7 +999,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
             break "the session ended";
         }
     };
-    drop(decoder);
+    drop(way);
     log(format!(
         "the video stream ended ({why}): {pictures} pictures in, {dropped} dropped, {} decoded, {} replaced by a newer one before SoftPresenter took them",
         shared.pictures.decoded.load(Ordering::Relaxed),
@@ -940,6 +1036,7 @@ mod tests {
             name: "Test".into(),
             device_id: "AA:BB:CC:DD:EE:FF".into(),
             ask: true,
+            pictures: Wanted::Rgba,
             ffmpeg: PathBuf::from("ffmpeg"),
             model: discovery::MODEL.into(),
             features_2: discovery::FEATURES_2,

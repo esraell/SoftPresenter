@@ -23,13 +23,15 @@
 //! control port (7100 if not given; 0 for any free one); the video port is the next one.
 //!
 //! - **Standard input**, a JSON object on each line. First
-//!   `{"hello":{"name":"…","device_id":"AA:BB:CC:DD:EE:FF","ask":true}}`; then `{"allow":3}`,
-//!   `{"deny":3}` (the operator's answer to a sender that asked) and `{"stop":true}` (end the
+//!   `{"hello":{"name":"…","device_id":"AA:BB:CC:DD:EE:FF","ask":true,"pictures":"rgba"}}`
+//!   (`rgba`, `nv12` or `h264`: [`decode::Wanted`]); then `{"allow":3}`, `{"deny":3}` (the operator's answer to a sender that asked) and `{"stop":true}` (end the
 //!   session). When standard input closes the program stops, so it never outlives SoftPresenter.
 //! - **Standard error**, a JSON object on each line: `listening`, `asks`, `connected`,
 //!   `picture_size`, `stopped`, `refused`, `log`, `problem` ([`events`]).
-//! - **Standard output**, pictures only: 16 bytes (`SPMP`, width, height, session; little-endian)
-//!   and then `width × height × 4` bytes of RGBA. Only the newest picture is ever waiting.
+//! - **Standard output**, pictures only: 32 bytes ([`decode::header`]: `SPM2`, what it is, width,
+//!   height, session, length, the sender's time for it; little-endian) and then as many bytes as
+//!   the header says. Only the newest decoded picture is ever waiting; what must arrive whole
+//!   and in order (pictures still coded) is queued.
 //!
 //! No key, and nothing secret, crosses any of these or is written to the log.
 
@@ -89,6 +91,7 @@ struct Hello {
     name: String,
     device_id: String,
     ask: bool,
+    pictures: decode::Wanted,
 }
 
 fn hello(line: &str) -> Result<Hello, String> {
@@ -102,7 +105,8 @@ fn hello(line: &str) -> Result<Hello, String> {
     }
     // Asking is the safe way: only a plain `false` switches it off.
     let ask = hello.get("ask").and_then(serde_json::Value::as_bool) != Some(false);
-    Ok(Hello { name, device_id, ask })
+    let pictures = decode::Wanted::named(hello.get("pictures").and_then(|word| word.as_str()).unwrap_or_default());
+    Ok(Hello { name, device_id, ask, pictures })
 }
 
 /// A command from SoftPresenter.
@@ -183,6 +187,7 @@ fn main() -> std::process::ExitCode {
         name: hello.name,
         device_id: hello.device_id,
         ask: hello.ask,
+        pictures: hello.pictures,
         ffmpeg: arguments.ffmpeg,
         model,
         features_2,
@@ -265,9 +270,16 @@ mod tests {
             Ok(Hello {
                 name: "SoftPresenter \u{2014} Front Mac".into(),
                 device_id: "AA:BB:CC:DD:EE:0F".into(),
-                ask: false
+                ask: false,
+                pictures: decode::Wanted::Rgba,
             })
         );
+        for (word, wanted) in
+            [("nv12", decode::Wanted::Nv12), ("h264", decode::Wanted::H264), ("bmp", decode::Wanted::Rgba)]
+        {
+            let line = format!(r#"{{"hello":{{"device_id":"AA:BB:CC:DD:EE:FF","pictures":"{word}"}}}}"#);
+            assert_eq!(hello(&line).unwrap().pictures, wanted, "{word}");
+        }
         let read = hello(r#"{"hello":{"name":"\u0007","device_id":"AA:BB:CC:DD:EE:FF","ask":"no"}}"#).unwrap();
         assert_eq!(read.name, "SoftPresenter");
         assert!(read.ask);

@@ -10,12 +10,13 @@
 //! raw-video writer is given one thread (`-threads 1` as an *output* option), because with more
 //! it keeps each picture until the next arrives.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::stream::{Codec, Settings};
 
@@ -23,22 +24,79 @@ use crate::stream::{Codec, Settings};
 pub const MAX_WIDTH: u32 = 1920;
 pub const MAX_HEIGHT: u32 = 1080;
 
-/// The words in front of each picture on standard output.
-pub const MAGIC: &[u8; 4] = b"SPMP";
+/// The most bytes of ordered messages ([`Pictures::queue`]) that wait to be written: several
+/// seconds of a mirrored screen still coded, and its sound.
+const MOST_QUEUED: usize = 8 * 1024 * 1024;
 
-/// The 16 bytes in front of a picture: the magic, then the width, the height and the session,
-/// each as four little-endian bytes. `width * height * 4` bytes of RGBA follow.
-pub fn picture_header(session: u32, width: u32, height: u32) -> [u8; 16] {
-    let mut header = [0_u8; 16];
+/// The words in front of each message on standard output.
+pub const MAGIC: &[u8; 4] = b"SPM2";
+/// The length of the header in front of each message.
+pub const HEADER_LEN: usize = 32;
+
+/// What a message on standard output holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Kind {
+    /// A picture, `width * height * 4` bytes of RGBA.
+    Rgba = 1,
+    /// A picture in two planes (NV12), BT.709 and limited range: `width * height` bytes of
+    /// brightness, then half as many of colour pairs. Both sides are even.
+    Nv12 = 2,
+    /// One picture still coded: an H.264 access unit (start codes), with the parameter sets in
+    /// front of the first and of the first after they change.
+    H264 = 3,
+}
+
+/// The 32 bytes in front of a message: the magic, then the kind, the width, the height, the
+/// session and the length of what follows, each as four little-endian bytes, and the time the
+/// sender gave it in eight: nanoseconds on the sender's own clock, 0 when it gave none.
+pub fn header(kind: Kind, session: u32, (width, height): (u32, u32), len: u32, stamp: u64) -> [u8; HEADER_LEN] {
+    let mut header = [0_u8; HEADER_LEN];
     header[..4].copy_from_slice(MAGIC);
-    header[4..8].copy_from_slice(&width.to_le_bytes());
-    header[8..12].copy_from_slice(&height.to_le_bytes());
-    header[12..].copy_from_slice(&session.to_le_bytes());
+    for (at, number) in [(4, kind as u32), (8, width), (12, height), (16, session), (20, len)] {
+        header[at..at + 4].copy_from_slice(&number.to_le_bytes());
+    }
+    header[24..].copy_from_slice(&stamp.to_le_bytes());
     header
 }
 
-/// FFmpeg's command line for a stream. Everything is fixed but the codec and the size shown.
-pub fn ffmpeg_args(codec: Codec, width: u32, height: u32) -> Vec<String> {
+/// The pictures SoftPresenter asked for as it said hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wanted {
+    /// RGBA, as a painted slide takes them.
+    #[default]
+    Rgba,
+    /// Two planes, as a display's own plane takes them (a Room box): less than half the bytes,
+    /// and no turning into RGBA, which costs a small computer more than the decoding.
+    Nv12,
+    /// The coded pictures themselves where the computer's own decoder takes them
+    /// ([`chip_takes`]), and two planes from FFmpeg otherwise.
+    H264,
+}
+
+impl Wanted {
+    pub fn named(word: &str) -> Wanted {
+        match word {
+            "nv12" => Wanted::Nv12,
+            "h264" => Wanted::H264,
+            _ => Wanted::Rgba,
+        }
+    }
+}
+
+/// Whether a Raspberry Pi 4's decoder takes a stream: H.264 of up to 1920 x 1088, a multiple of
+/// 32 pixels wide (its rows are padded to that, which a picture's readers don't take).
+pub fn chip_takes(settings: &Settings) -> bool {
+    settings.codec == Codec::H264
+        && settings.width <= 1920
+        && settings.height <= 1088
+        && settings.width.is_multiple_of(32)
+        && settings.height.is_multiple_of(2)
+}
+
+/// FFmpeg's command line for a stream. Everything is fixed but the codec, the size shown and
+/// which of the two kinds of picture comes out.
+pub fn ffmpeg_args(codec: Codec, width: u32, height: u32, kind: Kind) -> Vec<String> {
     let mut args: Vec<String> = [
         "-hide_banner",
         "-loglevel",
@@ -58,20 +116,31 @@ pub fn ffmpeg_args(codec: Codec, width: u32, height: u32) -> Vec<String> {
         "-dn",
         "-threads",
         "1",
+        // Each picture once, as it comes: never one doubled or left out to keep a rate the
+        // stream claims, which would also put the pictures' times beside the wrong ones.
+        "-fps_mode",
+        "passthrough",
         "-vf",
     ]
     .iter()
     .map(|word| (*word).to_owned())
     .collect();
-    args.push(format!("scale={width}:{height}"));
-    args.extend(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"].iter().map(|word| (*word).to_owned()));
+    let (scale, format) = match kind {
+        Kind::Nv12 => (format!("scale={width}:{height}:out_color_matrix=bt709:out_range=tv"), "nv12"),
+        _ => (format!("scale={width}:{height}"), "rgba"),
+    };
+    args.push(scale);
+    args.extend(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"].iter().map(|word| (*word).to_owned()));
     args
 }
 
 struct Picture {
+    kind: Kind,
     session: u32,
     width: u32,
     height: u32,
+    /// The sender's time for it, in nanoseconds on its clock; 0 when not known.
+    stamp: u64,
     bytes: Vec<u8>,
 }
 
@@ -79,10 +148,17 @@ struct Picture {
 struct Slot {
     newest: Option<Picture>,
     spare: Option<Vec<u8>>,
+    /// Whole messages (header and bytes), written in order and never dropped.
+    queued: VecDeque<(u32, Vec<u8>)>,
+    /// The bytes of the queued together, at most [`MOST_QUEUED`].
+    queued_bytes: usize,
+    /// Writing has failed: nothing waits for it any longer.
+    closed: bool,
 }
 
-/// The newest decoded picture, waiting to be written out. Nothing is queued: a picture that
-/// arrives while the one before has not been taken replaces it.
+/// What waits to be written out: the newest decoded picture, and the messages that must all
+/// arrive in order ([`Pictures::queue`]). Decoded pictures are not queued: one that arrives
+/// while the one before has not been taken replaces it.
 #[derive(Default)]
 pub struct Pictures {
     slot: Mutex<Slot>,
@@ -110,26 +186,120 @@ impl Pictures {
         buffer
     }
 
-    /// Writes each newest picture to `out` until writing fails (SoftPresenter has gone).
+    /// Puts one message (its header, then its bytes, in one piece) behind those already waiting.
+    /// Never waits, so whoever reads the network is never held up: `false`, with the message
+    /// left out, when too much waits already ([`MOST_QUEUED`]) or SoftPresenter has gone.
+    pub fn queue(&self, session: u32, message: Vec<u8>) -> bool {
+        let Ok(mut slot) = self.slot.lock() else { return false };
+        if slot.closed || slot.queued_bytes + message.len() > MOST_QUEUED {
+            return false;
+        }
+        slot.queued_bytes += message.len();
+        slot.queued.push_back((session, message));
+        self.ready.notify_one();
+        true
+    }
+
+    /// What still waits of a session that is over is not written.
+    pub fn forget(&self, session: u32) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.queued.retain(|(of, _)| *of != session);
+            slot.queued_bytes = slot.queued.iter().map(|(_, message)| message.len()).sum();
+            slot.newest.take_if(|picture| picture.session == session);
+        }
+    }
+
+    /// Writes each queued message, and each newest picture, to `out` until writing fails
+    /// (SoftPresenter has gone).
     pub fn write_to(&self, mut out: impl Write) {
+        enum Next {
+            Message(Vec<u8>),
+            Picture(Picture),
+        }
         loop {
-            let picture = {
+            let next = {
                 let Ok(mut slot) = self.slot.lock() else { return };
                 loop {
+                    // The queued first: they are small, and sound among them cannot wait.
+                    if let Some((_, message)) = slot.queued.pop_front() {
+                        slot.queued_bytes -= message.len();
+                        break Next::Message(message);
+                    }
                     if let Some(picture) = slot.newest.take() {
-                        break picture;
+                        break Next::Picture(picture);
                     }
                     let Ok(next) = self.ready.wait(slot) else { return };
                     slot = next;
                 }
             };
-            let header = picture_header(picture.session, picture.width, picture.height);
-            if out.write_all(&header).and_then(|()| out.write_all(&picture.bytes)).and_then(|()| out.flush()).is_err() {
+            let written = match &next {
+                Next::Message(message) => out.write_all(message),
+                Next::Picture(picture) => {
+                    let len = picture.bytes.len() as u32;
+                    let size = (picture.width, picture.height);
+                    out.write_all(&header(picture.kind, picture.session, size, len, picture.stamp))
+                        .and_then(|()| out.write_all(&picture.bytes))
+                }
+            };
+            let failed = written.and_then(|()| out.flush()).is_err();
+            let Ok(mut slot) = self.slot.lock() else { return };
+            if failed {
+                slot.closed = true;
+                slot.queued.clear();
                 return;
             }
-            if let Ok(mut slot) = self.slot.lock() {
+            if let Next::Picture(picture) = next {
                 slot.spare = Some(picture.bytes);
             }
+        }
+    }
+}
+
+/// The pictures FFmpeg has been given and has not given back: the sender's time for each, and
+/// when it was handed over. FFmpeg gives them back in order, one for one (`low_delay`, and a
+/// mirrored screen has no pictures shown out of order); a raw stream has no place for a time.
+#[derive(Default)]
+struct Given(VecDeque<(u64, Instant)>);
+
+impl Given {
+    /// More than this many waiting means FFmpeg left some out (it could not decode them): the
+    /// oldest go, so the times stay beside their pictures.
+    const MOST: usize = 32;
+
+    fn give(&mut self, stamp: u64) {
+        if self.0.len() >= Self::MOST {
+            self.0.pop_front();
+        }
+        self.0.push_back((stamp, Instant::now()));
+    }
+
+    /// The time of the picture that just came back, and how long it took.
+    fn back(&mut self) -> (u64, Duration) {
+        self.0.pop_front().map_or((0, Duration::ZERO), |(stamp, at)| (stamp, at.elapsed()))
+    }
+}
+
+/// Says when decoding has fallen behind: every picture for [`Behind::FOR`] came out more than
+/// [`Behind::LATE`] after it went in. Said once.
+#[derive(Default)]
+struct Behind {
+    since: Option<Instant>,
+    said: bool,
+}
+
+impl Behind {
+    const LATE: Duration = Duration::from_millis(400);
+    const FOR: Duration = Duration::from_secs(3);
+
+    fn came(&mut self, took: Duration, now: Instant) -> bool {
+        if took < Self::LATE {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        !self.said && now.duration_since(since) >= Self::FOR && {
+            self.said = true;
+            true
         }
     }
 }
@@ -140,23 +310,27 @@ pub struct Decoder {
     stdin: Option<ChildStdin>,
     threads: Vec<std::thread::JoinHandle<()>>,
     alive: Arc<AtomicBool>,
+    given: Arc<Mutex<Given>>,
     pub width: u32,
     pub height: u32,
 }
 
 impl Decoder {
     /// Starts FFmpeg for a stream with these settings and writes the settings to it. Its
-    /// pictures go to `pictures` under the session's number.
+    /// pictures go to `pictures`, of this `kind`, under the session's number. `behind` is set
+    /// when this computer decodes slower than the pictures come.
     pub fn start(
         ffmpeg: &Path,
         settings: &Settings,
+        kind: Kind,
         session: u32,
         pictures: Arc<Pictures>,
+        behind: Arc<AtomicBool>,
     ) -> std::io::Result<Decoder> {
         let (width, height) = crate::stream::shown_size(settings.width, settings.height, MAX_WIDTH, MAX_HEIGHT);
         let mut command = Command::new(ffmpeg);
         command
-            .args(ffmpeg_args(settings.codec, width, height))
+            .args(ffmpeg_args(settings.codec, width, height, kind))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -171,13 +345,16 @@ impl Decoder {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let alive = Arc::new(AtomicBool::new(true));
+        let given = Arc::new(Mutex::new(Given::default()));
         let mut threads = Vec::new();
         if let Some(mut stdout) = stdout {
-            let alive = alive.clone();
+            let (alive, given) = (alive.clone(), given.clone());
             let started = Instant::now();
             threads.push(std::thread::spawn(move || {
-                let len = width as usize * height as usize * 4;
+                let pixels = width as usize * height as usize;
+                let len = if kind == Kind::Nv12 { pixels * 3 / 2 } else { pixels * 4 };
                 let mut first = true;
+                let mut slow = Behind::default();
                 loop {
                     let mut bytes = pictures.buffer(len);
                     if stdout.read_exact(&mut bytes).is_err() {
@@ -190,7 +367,15 @@ impl Decoder {
                             started.elapsed().as_millis()
                         ));
                     }
-                    pictures.put(Picture { session, width, height, bytes });
+                    let (stamp, took) = given.lock().map(|mut given| given.back()).unwrap_or_default();
+                    if slow.came(took, Instant::now()) {
+                        behind.store(true, Ordering::Relaxed);
+                        crate::events::log(format!(
+                            "this computer decodes the screen slower than it comes ({} ms behind); the next one is asked for smaller",
+                            took.as_millis()
+                        ));
+                    }
+                    pictures.put(Picture { kind, session, width, height, stamp, bytes });
                 }
                 alive.store(false, Ordering::Relaxed);
             }));
@@ -201,13 +386,16 @@ impl Decoder {
         if let Some(stdin) = stdin.as_mut() {
             stdin.write_all(&settings.parameter_sets)?;
         }
-        Ok(Decoder { child, stdin, threads, alive, width, height })
+        Ok(Decoder { child, stdin, threads, alive, given, width, height })
     }
 
-    /// Gives FFmpeg a picture. `false` when FFmpeg has stopped.
-    pub fn feed(&mut self, bytes: &[u8]) -> bool {
+    /// Gives FFmpeg a picture, with the sender's time for it. `false` when FFmpeg has stopped.
+    pub fn feed(&mut self, bytes: &[u8], stamp: u64) -> bool {
         if !self.alive.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Ok(mut given) = self.given.lock() {
+            given.give(stamp);
         }
         match self.stdin.as_mut() {
             Some(stdin) => stdin.write_all(bytes).and_then(|()| stdin.flush()).is_ok(),
@@ -253,7 +441,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_is_told_the_format_and_given_one_output_thread() {
-        let args = ffmpeg_args(Codec::Hevc, 498, 1080);
+        let args = ffmpeg_args(Codec::Hevc, 498, 1080, Kind::Rgba);
         let at = |word: &str| args.iter().position(|arg| arg == word).unwrap();
         // The format is named, before the input.
         assert_eq!(args[at("-f") + 1], "hevc");
@@ -264,16 +452,96 @@ mod tests {
         assert_eq!(args[at("-threads") + 1], "1");
         assert_eq!(args[at("-vf") + 1], "scale=498:1080");
         assert_eq!(&args[args.len() - 3..], ["-f", "rawvideo", "pipe:1"]);
-        assert_eq!(ffmpeg_args(Codec::H264, 16, 16)[at("-f") + 1], "h264");
+        assert_eq!(ffmpeg_args(Codec::H264, 16, 16, Kind::Rgba)[at("-f") + 1], "h264");
         // Nothing but fixed words and the two numbers.
         assert!(args.iter().all(|arg| arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=:".contains(&b))));
+        // For a display's plane: two planes in the colours the app is told they are in.
+        let planes = ffmpeg_args(Codec::H264, 1280, 720, Kind::Nv12);
+        assert!(planes.contains(&"scale=1280:720:out_color_matrix=bt709:out_range=tv".to_owned()));
+        assert!(planes.contains(&"nv12".to_owned()) && !planes.contains(&"rgba".to_owned()));
+    }
+
+    #[test]
+    fn the_pis_decoder_is_given_only_what_it_takes() {
+        let of = |codec, width, height| Settings { codec, width, height, parameter_sets: Vec::new() };
+        assert!(chip_takes(&of(Codec::H264, 1920, 1080)));
+        assert!(chip_takes(&of(Codec::H264, 1920, 886)));
+        assert!(!chip_takes(&of(Codec::H264, 498, 1080)), "a phone held upright: rows not of 32");
+        assert!(!chip_takes(&of(Codec::H264, 2560, 1440)));
+        assert!(!chip_takes(&of(Codec::Hevc, 1920, 1080)));
+    }
+
+    #[test]
+    fn a_pictures_time_stays_with_it_and_a_slow_computer_is_noticed_once() {
+        let mut given = Given::default();
+        given.give(5);
+        given.give(6);
+        assert_eq!((given.back().0, given.back().0, given.back().0), (5, 6, 0));
+        (0..100).for_each(|n| given.give(n));
+        assert_eq!(given.0.len(), Given::MOST);
+        assert_eq!(given.back().0, 100 - Given::MOST as u64);
+        let start = Instant::now();
+        let late = Duration::from_millis(500);
+        let mut slow = Behind::default();
+        assert!(!slow.came(late, start));
+        assert!(!slow.came(Duration::from_millis(30), start + Duration::from_secs(2)));
+        assert!(!slow.came(late, start + Duration::from_secs(4)), "it had caught up");
+        assert!(slow.came(late, start + Duration::from_secs(8)));
+        assert!(!slow.came(late, start + Duration::from_secs(9)));
+    }
+
+    #[test]
+    fn queued_messages_all_arrive_in_order_before_the_newest_picture() {
+        let pictures = Arc::new(Pictures::default());
+        pictures.put(Picture { kind: Kind::Rgba, session: 1, width: 1, height: 1, stamp: 0, bytes: vec![9; 4] });
+        for n in 0..64_u8 {
+            assert!(pictures.queue(1, vec![n]));
+        }
+        // More than may wait: left out at once, and nobody is held up.
+        assert!(!pictures.queue(1, vec![200; MOST_QUEUED]));
+        struct Until(Vec<u8>, usize);
+        impl Write for Until {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.0.len() >= self.1 {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let whole = 64 + HEADER_LEN + 4;
+        let mut out = Until(Vec::new(), whole);
+        std::thread::scope(|scope| {
+            scope.spawn(|| pictures.write_to(&mut out));
+            std::thread::sleep(Duration::from_millis(100));
+            // The next write fails: whoever brings more is told.
+            pictures.queue(1, vec![7]);
+        });
+        assert_eq!(out.0[..64], (0..64_u8).collect::<Vec<_>>());
+        assert_eq!(&out.0[64..68], MAGIC);
+        assert!(!pictures.queue(1, vec![7]));
+    }
+
+    #[test]
+    fn what_waits_of_a_session_that_ended_is_let_go() {
+        let pictures = Pictures::default();
+        pictures.queue(1, vec![1]);
+        pictures.queue(2, vec![2]);
+        pictures.put(Picture { kind: Kind::Nv12, session: 1, width: 2, height: 2, stamp: 0, bytes: vec![0; 6] });
+        pictures.forget(1);
+        let slot = pictures.slot.lock().unwrap();
+        assert!(slot.newest.is_none());
+        assert_eq!((slot.queued.len(), slot.queued_bytes), (1, 1));
     }
 
     #[test]
     fn a_picture_that_was_not_taken_is_replaced_by_the_next() {
         let pictures = Arc::new(Pictures::default());
         for n in 0..3_u8 {
-            pictures.put(Picture { session: 7, width: 2, height: 1, bytes: vec![n; 8] });
+            pictures.put(Picture { kind: Kind::Rgba, stamp: 3, session: 7, width: 2, height: 1, bytes: vec![n; 8] });
         }
         assert_eq!(pictures.decoded.load(Ordering::Relaxed), 3);
         assert_eq!(pictures.replaced.load(Ordering::Relaxed), 2);
@@ -293,16 +561,16 @@ mod tests {
             }
         }
         let mut out = Once(Vec::new(), 1);
-        pictures.put(Picture { session: 7, width: 2, height: 1, bytes: vec![9; 8] });
+        pictures.put(Picture { kind: Kind::Rgba, stamp: 3, session: 7, width: 2, height: 1, bytes: vec![9; 8] });
         let writer = pictures.clone();
         std::thread::scope(|scope| {
             scope.spawn(|| writer.write_to(&mut out));
             std::thread::sleep(std::time::Duration::from_millis(50));
-            pictures.put(Picture { session: 7, width: 2, height: 1, bytes: vec![1; 8] });
+            pictures.put(Picture { kind: Kind::Rgba, stamp: 3, session: 7, width: 2, height: 1, bytes: vec![1; 8] });
         });
-        let mut expected = picture_header(7, 2, 1).to_vec();
+        let mut expected = header(Kind::Rgba, 7, (2, 1), 8, 3).to_vec();
         expected.extend([9; 8]);
         assert_eq!(out.0, expected);
-        assert_eq!(&out.0[..4], b"SPMP");
+        assert_eq!(&out.0[..4], b"SPM2");
     }
 }
