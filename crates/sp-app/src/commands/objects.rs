@@ -101,6 +101,12 @@ pub fn asks_for_a_web_page(args: &[String]) -> bool {
     }
 }
 
+/// Whether `object add TARGET media …` is asked, `args` being the whole command's words.
+pub fn adds_media(args: &[String]) -> bool {
+    let target = args.get(2..).and_then(Target::words_in);
+    target.and_then(|target| args.get(2 + target)).is_some_and(|kind| kind.eq_ignore_ascii_case("media"))
+}
+
 /// What a resolution found.
 #[derive(Debug, PartialEq)]
 enum Found {

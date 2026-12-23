@@ -432,7 +432,7 @@ the tools keep:
   a command `sp mcp` asks the person about first, with Full control too, is said to ask first
   (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist, song,
-  library, slide, theme, prop, stage, live value or settings change, and most media, timer,
+  library, slide, object, theme, prop, stage, live value or settings change, and most media, timer,
   message, macro, screen, Bible page, updater and Remote Control changes, it is
   planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
   with the thing changed) and in `data.changed`, as the real call's reply would name it but for what

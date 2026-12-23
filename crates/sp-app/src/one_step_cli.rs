@@ -4,7 +4,6 @@
 
 use sp_model::Uuid;
 
-use crate::commands::ids::find as find_by_id;
 use crate::control::find;
 
 /// What `song new` was given besides its title: its words, or one blank slide (and that slide's
@@ -91,60 +90,22 @@ pub(crate) fn song_new_title_is_one_word(words: &[String]) -> bool {
 /// kilobytes; the socket and the pages take a request of 64 KB at most.
 pub(crate) const LONGEST_WORDS: usize = 32 * 1024;
 
-impl crate::App {
-    /// The theme (`None`: the main one) and blank slide's template a new song is made with, as
-    /// New Presentation's pickers give them: the template one of that theme's slide templates.
-    pub(crate) fn new_song_look(&self, options: &NewOptions) -> Result<(Option<Uuid>, Option<Uuid>), String> {
-        let theme = match options.theme.as_deref() {
-            None => None,
-            Some(typed) if typed.eq_ignore_ascii_case("main") => None,
-            Some(typed) => {
-                let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
-                let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
-                Some(find_by_id("theme", &names, &ids, typed)?)
-            }
-        };
-        let template = match options.template.as_deref() {
-            None => None,
-            Some(typed) => {
-                let look = theme.and_then(|at| self.themes.get(at)).unwrap_or(&self.theme);
-                let templates: Vec<_> = look.slide_templates().collect();
-                let names: Vec<String> = templates.iter().map(|template| template.name.clone()).collect();
-                let ids: Vec<Uuid> = templates.iter().map(|template| template.id).collect();
-                let at = find_by_id("template", &names, &ids, typed)
-                    .map_err(|problem| format!("{problem} The theme {} has: {}.", look.name, names.join(", ")))?;
-                Some(templates[at].id)
-            }
-        };
-        Ok((theme.map(|at| self.themes[at].id), template))
+/// Where `--playlist P [at N]` puts a new song: the playlist's place among the playlists, the
+/// place in it (at its end unless one is given), and its name. Asked before the song is made, so
+/// a place that isn't there makes nothing.
+pub(crate) fn playlist_spot(
+    state: &crate::home::HomeState,
+    options: &NewOptions,
+) -> Result<Option<(usize, usize, String)>, String> {
+    let Some(typed) = options.playlist.as_deref() else { return Ok(None) };
+    let names: Vec<String> = state.services.list.iter().map(|playlist| playlist.name.clone()).collect();
+    let list = find("playlist", &names, typed)?;
+    let count = state.services.list[list].items.len();
+    let place = options.at.unwrap_or(count + 1);
+    if !(1..=count + 1).contains(&place) {
+        return Err(format!("{} has {count} items; a song can go at 1 to {}.", names[list], count + 1));
     }
-
-    /// Where `--playlist P [at N]` puts a new song: the playlist's place among the playlists, the
-    /// place in it (at its end unless one is given), and its name. Asked before the song is
-    /// made, so a place that isn't there makes nothing.
-    pub(crate) fn new_song_spot(&self, options: &NewOptions) -> Result<Option<(usize, usize, String)>, String> {
-        let Some(typed) = options.playlist.as_deref() else { return Ok(None) };
-        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.services.list.iter().map(|playlist| playlist.name.clone()).collect();
-        let list = find("playlist", &names, typed)?;
-        let count = state.services.list[list].items.len();
-        let place = options.at.unwrap_or(count + 1);
-        if !(1..=count + 1).contains(&place) {
-            return Err(format!("{} has {count} items; a song can go at 1 to {}.", names[list], count + 1));
-        }
-        Ok(Some((list, place, names[list].clone())))
-    }
-
-    /// Puts the song made at `song` (its place in the show) into the playlist at the place
-    /// [`App::new_song_spot`] found, as a drop between two rows does, without opening it; what
-    /// it says of it.
-    pub(crate) fn put_new_song(&mut self, song: usize, (list, place, name): (usize, usize, String)) -> Option<String> {
-        let title = self.show.presentations().get(song)?.title.clone();
-        let state = &mut self.running.as_mut()?.home_state;
-        let key = state.song_keys.get(song)?.clone();
-        crate::service_cli::put_without_opening(state, list, place - 1, crate::service::Item::song(key, title));
-        Some(format!("Put it at place {place} in {name}."))
-    }
+    Ok(Some((list, place, names[list].clone())))
 }
 
 /// What `song import` was given besides its files: a playlist (and a place in it) the songs go
@@ -233,14 +194,14 @@ impl crate::App {
             Some(typed) => {
                 let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
                 let ids: Vec<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
-                Some(self.themes[find_by_id("theme", &names, &ids, typed)?].id)
+                Some(self.themes[crate::commands::ids::find("theme", &names, &ids, typed)?].id)
             }
         };
-        let spot = self.new_song_spot(&NewOptions {
-            playlist: options.playlist.clone(),
-            at: options.at,
-            ..NewOptions::default()
-        })?;
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let spot = playlist_spot(
+            state,
+            &NewOptions { playlist: options.playlist.clone(), at: options.at, ..NewOptions::default() },
+        )?;
         // Slides made in the background ride the playlist's place to its end; songs read now are
         // put in afterwards, at the place asked.
         let deck_spot = spot.as_ref().filter(|_| decks > 0).map(|(index, _, name)| crate::PlaylistSpot {

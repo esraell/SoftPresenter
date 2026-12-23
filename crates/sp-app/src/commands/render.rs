@@ -1426,7 +1426,7 @@ pub const SECTIONS: &[Section] = &[
             line("object keys", &["object.keys"], &["the settings object set and object add take"]),
             line(
                 "object add TARGET KIND [WHAT] [key=value…]",
-                &["object.add", "object.add-web"],
+                &["object.add", "object.add-media", "object.add-web"],
                 &[
                     "an object, as the editor's Add menu makes it: text [WORDS],",
                     "shape [SHAPE], media ITEM (from the media bin), web URL (at the",

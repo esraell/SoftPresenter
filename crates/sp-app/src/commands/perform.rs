@@ -10,7 +10,8 @@
 //! [`App::perform`] is how a row on plan and apply is carried out, whoever sends it.
 //! `control()`, which `sp`, the remote pages, the Stream Deck and the assistants all reach,
 //! hands every such row to it ([`planned`]) before any handler of their words. The playlist,
-//! song, library and slide rows have no other arm. The media handlers carry out the same plans
+//! song, library and slide rows have no other arm, nor do the object rows that change something but
+//! `object add … media`. The media handlers carry out the same plans
 //! for the words none of their rows fits (`audio stop now`, `backdrop none`), through
 //! `App::media_now`, so both answer alike. The show's handlers, and those of the live values, the
 //! outputs, Remote Control and the updater, keep theirs for the words none of their rows on plan
@@ -64,7 +65,10 @@ pub enum Step {
     Playlist(super::playlists::Planned),
     Show(Box<super::show::Planned>),
     Song(super::songs::Planned),
+    SongMade(super::songs_made::Planned),
+    Tidy(crate::tidy_cli::Planned),
     Slides(super::slides::Planned),
+    Object(super::object_rows::Planned),
     Settings(super::settings::Planned),
     Media(super::media::Planned),
     Timer(super::timers::Planned),
@@ -89,7 +93,10 @@ impl Plan {
             Step::Playlist(planned) => planned.words(),
             Step::Show(planned) => planned.words(),
             Step::Song(planned) => planned.words(),
+            Step::SongMade(planned) => planned.words(),
+            Step::Tidy(planned) => planned.words(),
             Step::Slides(planned) => planned.words(),
+            Step::Object(planned) => planned.words(),
             Step::Settings(planned) => planned.words(),
             Step::Media(planned) => planned.words(),
             Step::Timer(planned) => planned.words(),
@@ -112,7 +119,10 @@ impl Plan {
             Step::Playlist(planned) => planned.data(),
             Step::Show(planned) => planned.data(),
             Step::Song(planned) => planned.data(),
+            Step::SongMade(planned) => planned.data(),
+            Step::Tidy(planned) => planned.data(),
             Step::Slides(planned) => planned.data(),
+            Step::Object(planned) => planned.data(),
             Step::Settings(planned) => planned.data(),
             Step::Media(planned) => planned.data(),
             Step::Timer(planned) => planned.data(),
@@ -140,7 +150,10 @@ impl Plan {
             // A live move keeps nothing (`data.changed` names no song, playlist or screen).
             Step::Show(_) => Vec::new(),
             Step::Song(planned) => planned.changed(app),
+            Step::SongMade(planned) => planned.changed(),
+            Step::Tidy(planned) => planned.changed(app),
             Step::Slides(planned) => planned.changed(),
+            Step::Object(planned) => planned.changed(),
             Step::Settings(planned) => planned.changed(),
             // A media bin delete names what it takes out; nothing else here keeps a revision.
             Step::Media(planned) => planned.changed(),
@@ -458,6 +471,11 @@ mod tests {
         "bible.language-set",
         "bible.install",
         "bible.remove",
+        "song.new",
+        "song.new-file",
+        "song.new-words",
+        "song.new-blank",
+        "song.new-into",
         "library.open",
         "song.delete",
         "playlist.open",
@@ -479,7 +497,9 @@ mod tests {
         "library.move",
         "library.add",
         "library.remove",
+        "library.tidy-apply",
         "song.rename",
+        "song.duplicate",
         "song.theme",
         "song.transition",
         "song.info-set",
@@ -489,6 +509,8 @@ mod tests {
         "song.arrangement.set",
         "song.arrangement.delete",
         "song.arrangement.chorus-after",
+        "catalog.add",
+        "catalog.use-newer",
         "catalog.keep-mine",
         "theme.main",
         "theme.duplicate",
@@ -537,6 +559,17 @@ mod tests {
         "slide.web",
         "slide.web-off",
         "slide.link",
+        "object.add",
+        "object.add-web",
+        "object.set",
+        "object.set-url",
+        "object.delete",
+        "object.duplicate",
+        "object.order",
+        "object.rename",
+        "object.hide",
+        "object.lock",
+        "object.build",
         "screen.add",
         "screen.add-ndi",
         "screen.set",
@@ -590,18 +623,11 @@ mod tests {
         // media|media-playlist` and `voxlive show`: whether they refuse is known only once they
         // are tried. `undo` and `redo` take back the window's own changes, through the editors.
         (Area::Show, 13),
-        // `song new` (all five shapes) and `song duplicate`: what they make gets its id, its file
-        // and the key a playlist knows it by only as it is made, so neither the song's revision
-        // nor a playlist's it goes into can be planned. `library tidy --apply`: it reads and
-        // rewrites every song's file. `catalog add` and `catalog use-newer`: they read the
-        // catalog's index, which is read from disk the first time and kept (`&mut` in effect).
-        (Area::Songs, 9),
-        // The objects of a slide, a prop, a theme's template or a stage layout (`object add|set|
-        // delete|duplicate|order|rename|hide|lock|build …`, `add-web`, `set-url`): each is found
-        // by opening its target as its editor opens it (`App::open_objects`, `&mut`: a song is
-        // read again as it is found), and `object add` of a picture copies it into the app's
-        // pictures as it is made, so a plan, which takes the app as it is, can't find them yet.
-        (Area::Slides, 11),
+        (Area::Songs, 0),
+        // `object add … media`: the picture is read and copied into the app's pictures as it is
+        // added, and whether it can be, its size (so where it goes) and its copy's name are known
+        // only then.
+        (Area::Slides, 1),
         // `playlist passage`: a passage is read through the Bible shelf, which loads each
         // Bible as it is first read (`&mut`), so a plan, which takes the app as it is, can't
         // read one yet.

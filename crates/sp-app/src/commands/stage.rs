@@ -125,7 +125,8 @@ impl Planned {
     }
 
     /// The stage screens the layout changed is shown on, by name: those set to it, and with the
-    /// first, those set to none or to one that is gone.
+    /// first, those set to none or to one that is gone. One switched off shows nothing, so it is
+    /// named only when the layout is deleted, which gives it another.
     fn shown_on(&self) -> Vec<&str> {
         let (Some((_, layout)), Against::Layouts { layouts, screens }) = (self.layout(), &self.against) else {
             return Vec::new();
@@ -133,6 +134,7 @@ impl Planned {
         screens
             .iter()
             .filter(|screen| screen.kind == Kind::Stage)
+            .filter(|screen| !screen.is_off() || matches!(self.change, Change::Delete { .. }))
             .filter(|screen| crate::stage::layout_for(layouts, screen.stage_layout).id == layout.id)
             .map(|screen| screen.name.as_str())
             .collect()
@@ -740,7 +742,7 @@ mod tests {
                 .collect(),
             screens: ["Main", "Stream", "Foyer", "Platform"]
                 .into_iter()
-                .map(|name| Screen::new(name.to_owned(), Output::Off))
+                .map(|name| Screen::new(name.to_owned(), Output::Window))
                 .collect(),
             ..HomeState::default()
         };
@@ -760,6 +762,22 @@ mod tests {
 
     fn names(state: &HomeState) -> Vec<&str> {
         state.stage_layouts.iter().map(|layout| layout.name.as_str()).collect()
+    }
+
+    /// A stage screen switched off shows no layout, so a change to one doesn't name it; deleting
+    /// the layout does, as that gives the screen another.
+    #[test]
+    fn a_stage_plan_names_only_the_screens_that_are_on() {
+        let mut state = a_bench();
+        let picture = "stage picture Band main";
+        assert_eq!(planned(&state, picture).data()["screens"], json!(["Platform"]));
+        state.screens[3].on = false;
+        let plan = planned(&state, picture);
+        assert_eq!(plan.data()["screens"], json!([]));
+        assert!(!plan.words().contains("Platform"), "{}", plan.words());
+        let plan = planned(&state, "stage layout delete Band");
+        assert_eq!(plan.data()["screens"], json!(["Platform"]));
+        assert!(plan.words().ends_with("then show Lyrics: Platform."), "{}", plan.words());
     }
 
     /// Each stage row but the message: its plan changes nothing and says what it would do, and

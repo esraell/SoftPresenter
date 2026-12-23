@@ -128,12 +128,17 @@ pub fn copy_name(layout: &sp_model::ThemeTemplate) -> String {
 }
 
 /// Puts a changed layout in its place, to be saved; the Edit view, if it has the layout open,
-/// opens it again as it now is.
+/// opens it again as it now is, with what is being typed there going on
+/// ([`EditDraft::going_on`](crate::editor::EditDraft::going_on)).
 pub fn put(state: &mut HomeState, at: usize, layout: sp_model::ThemeTemplate) {
     state.stage_layouts[at] = layout;
     state.stage_layouts_changed = true;
     if open_layout(state) == Some(at) {
-        state.editing = draft(state, at);
+        let open = state.editing.take();
+        state.editing = draft(state, at).map(|now| match &open {
+            Some(open) => now.going_on(open),
+            None => now,
+        });
     }
 }
 

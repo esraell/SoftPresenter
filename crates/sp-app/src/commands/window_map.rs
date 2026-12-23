@@ -225,7 +225,7 @@ routes! {
         Menu::NewWindowedOutput => Screens, Command("screen.add");
         Menu::PasteMatchStyle => Slides, Missing(CLIPBOARD);
         // A picture or video from the media bin; a file on the computer goes in the bin first.
-        Menu::InsertPicture => Slides, Command("object.add");
+        Menu::InsertPicture => Slides, Command("object.add-media");
         Menu::InsertShape(_) => Slides, Command("object.add");
         Menu::ShowView => Show, Command("view");
         Menu::EditView => Show, Command("view");
@@ -511,7 +511,7 @@ routes! {
     of_add, add_arm, ADD_ARMS: AddKind {
         AddKind::Text => Slides, Command("object.add");
         AddKind::Shape => Slides, Command("object.add");
-        AddKind::Picture => Slides, Command("object.add");
+        AddKind::Picture => Slides, Command("object.add-media");
         AddKind::Web => Slides, Command("object.add-web");
         AddKind::Ndi => Slides, Command("object.add");
         AddKind::Mirror => Slides, Command("object.add");
