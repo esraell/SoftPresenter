@@ -1048,10 +1048,9 @@ macro_rules! say {
 
 /// The same, for the error stream.
 macro_rules! say_err {
-    ($($words:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($words)*);
-    }};
+    ($($words:tt)*) => {
+        sp_video::say_err(format_args!($($words)*))
+    };
 }
 
 pub fn run_client(args: Vec<String>) -> std::process::ExitCode {

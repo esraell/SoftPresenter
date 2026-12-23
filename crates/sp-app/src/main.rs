@@ -18746,7 +18746,7 @@ fn long_context_wait_words(waited: Duration, thread: Option<&str>, file: &str, l
 fn graphics_error(error: &str) {
     use std::sync::Mutex;
     static SAID: Mutex<Vec<(String, u32, Instant)>> = Mutex::new(Vec::new());
-    eprintln!("Graphics error: {error}");
+    sp_video::say_err(format_args!("Graphics error: {error}"));
     let Ok(mut said) = SAID.lock() else { return };
     // Each kind is counted by itself: one frame the GPU refuses brings two errors (as it is put
     // together, and as it is handed in), which said turn about were both written every time.

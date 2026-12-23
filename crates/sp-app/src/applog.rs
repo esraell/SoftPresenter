@@ -235,11 +235,8 @@ fn write_line(line: &str) {
 }
 
 /// Writes a problem to the log, and to the terminal for someone running the app from one.
-///
-/// Where the terminal can't take it (its window is gone, or it is sent to a file on a full disk),
-/// `eprintln!` would panic, and a problem told of would end the app.
 pub fn problem(area: &str, message: &str) {
-    let _ = writeln!(std::io::stderr(), "{}", crate::i18n::english_of(message));
+    sp_video::say_err(crate::i18n::english_of(message));
     event(area, message);
     crate::reports::stats::problem_in(area, message);
 }

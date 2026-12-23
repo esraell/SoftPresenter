@@ -189,7 +189,7 @@ pub fn start_failed(failure: &Failure, quiet: bool) {
     // "SoftPresenter is starting…" is no longer true, and would stand beside the message.
     crate::starting::down();
     let system = System::here();
-    eprintln!("{}", crate::i18n::english_of(&failure.words(system)));
+    sp_video::say_err(crate::i18n::english_of(&failure.words(system)));
     crate::applog::event("start", &failure.log_line());
     let (kind, line) = failure.for_report();
     crate::reports::start_failed(kind, line.as_ref().map(|(area, line)| (*area, line.as_str())));
