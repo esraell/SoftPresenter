@@ -1011,10 +1011,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   systems the full-size pixels are let go the moment the smaller copy is made. Photos are turned
   the way the camera held them. Videos play with their sound and loop: MP4, MOV and M4V
   (including HEVC and ProRes) through macOS's own player, and everything else (MKV, WebM, AVI,
-  WMV, FLV, MPEG, TS and others, or an MP4 the Mac's player can't decode) through FFmpeg,
+  WMV, FLV, MPEG, TS and others, or an MP4 or MOV whose pictures or sound the Mac's player can't decode) through FFmpeg,
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
-  plays on Macs whose video hardware decodes it (M3 and later; no Intel Mac). On Windows every video plays
+  plays on Macs whose video hardware decodes it (M3 and later; no Intel Mac). A video nothing on the
+  computer can decode says so in the notices, and one the screens steadily fall behind on (for
+  twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
   `%LOCALAPPDATA%\SoftPresenter\ffmpeg`, so it never matters where `SoftPresenter.exe` is (a
