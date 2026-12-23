@@ -258,6 +258,10 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_MIRROR_PICTURES",
     "SOFTPRESENTER_MIRROR_SEND_TO",
     "SOFTPRESENTER_MIRROR_SEND_SECONDS",
+    "SOFTPRESENTER_MIRROR_SEND_FPS",
+    "SOFTPRESENTER_MIRROR_SEND_SKEW",
+    "SOFTPRESENTER_MIRROR_SEND_SOUND",
+    "SOFTPRESENTER_MIRROR_SEND_AHEAD",
     "SOFTPRESENTER_FONT_COPIES",
     // Handed by the app to a program it starts (NDI's installer on Windows), never read from
     // the app's own environment.
