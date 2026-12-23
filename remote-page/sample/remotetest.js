@@ -158,6 +158,18 @@
       ok('a message for the stage goes to the app as its stage message', sentSince(i).includes('stage message Two minutes')); click('msgTo:screens'); }
     click('tab:Timers');
   });
+  await run('The sample beats like the app, so it stays connected', async () => {
+    // The app sends a beat every 15 seconds and the page counts a connection dead after 30 without one; a stand-in that never beat
+    // was counted dead every half minute, connected again, and came back in English. Here its beat is made quick to be seen.
+    if (typeof FixtureSocket !== 'function') return;
+    const was = FixtureSocket.BEAT; FixtureSocket.BEAT = 40;
+    const ws = new FixtureSocket(); let beats = 0; ws.addEventListener('message', e => { try { if (JSON.parse(e.data).type === 'beat') beats++; } catch (_) {} });
+    await new Promise(r => setTimeout(r, 200)); ws.close(); const after = beats; await new Promise(r => setTimeout(r, 120));
+    FixtureSocket.BEAT = was;
+    ok('the stand-in sends beats', after >= 2);
+    ok('and stops when it is closed', beats === after);
+    ok('as often as the app does, every 15 seconds', was === 15000);
+  });
   await run('The phone: a picture in Service says Tap, not Click', async () => {
     if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && matchMedia('(hover: none)').matches)) return;      // a phone, touched
     click('phTab:playlist'); await wait();
