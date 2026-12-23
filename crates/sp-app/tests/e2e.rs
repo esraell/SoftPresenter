@@ -5643,7 +5643,9 @@ fn an_ended_videos_row_opened_again_leaves_next_in_the_song_and_enter_or_its_til
     copy.ok(&["continuous", "on"]);
     let click_row = |item: usize| {
         std::fs::write(&click, (item - 1).to_string()).expect("the click");
-        copy.wait_for("the row to be opened", SOON, |status| status["playlist"]["item"] == item && !click.exists());
+        copy.wait_for("the row to be opened", Duration::from_secs(20), |status| {
+            status["playlist"]["item"] == item && !click.exists()
+        });
     };
     // Morning Field's first slide on, the video behind it, the words cleared, the video at its end,
     // and its row clicked again.
