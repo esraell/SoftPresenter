@@ -15704,7 +15704,7 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     copy.ok(&["media-playlist", "new", "Walk-in"]);
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
-    copy.ok(&["media-playlist", "add", "Walk-in", "Sent.png"]);
+    copy.ok(&["media-playlist", "add", "Sent.png", "to", "Walk-in"]);
     copy.refused(&["media", "delete", "Sent.png"], "Still used: 1 media playlist. Add --yes to do it.");
     copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     // A file of the computer's own stays where it is.
@@ -22109,7 +22109,7 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     std::fs::write(room_run.data.join("deck.json"), layout).expect("the box's deck layout");
     let boxed = room_run.start_with(&["--screens-only"], &[("SOFTPRESENTER_PRETEND_STREAMDECK", deck.as_str())]);
     boxed.ok(&["deck", "set", "1", "1", "Names", "--do", "identify", "on"]);
-    boxed.ok(&["deck", "set", "1", "2", "Delete", "--do", "song", "delete", "Sample song", "--yes"]);
+    boxed.ok(&["deck", "set", "1", "2", "Delete", "--do", "song", "delete", "Sample song"]);
     let press = |key: &str, refused: &str| {
         let before = room_run.log().matches(refused).count();
         std::fs::write(std::path::Path::new(&deck).join("press"), key).expect("pressed");
