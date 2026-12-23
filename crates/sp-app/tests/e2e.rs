@@ -5242,6 +5242,7 @@ impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
 
     /// Asserts the slide on screen, and the picture or the media playlist's picture behind it.
     fn assert_up(&self, slide: Option<(&str, u64)>, media: &str, what: &str) {
+        self.page.hear(&mut self.socket.borrow_mut().0);
         let slide = slide.map(|(song, slide)| (song.to_owned(), slide));
         assert_eq!((self.copy.live(), self.copy.status()["media"].clone()), (slide, media.into()), "{what}");
     }
@@ -10965,6 +10966,14 @@ mod remote {
             })
         }
 
+        /// Reads and drops what has come already, as a browser does by itself all the time: that
+        /// answers the server's pings, and a page that answers none for 45 s is let go.
+        pub fn hear(&self, socket: &mut Socket) {
+            self.runtime.block_on(async {
+                while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(5), socket.next()).await {}
+            });
+        }
+
         /// Every JSON message until none has come for a while, so that the server has had this
         /// page's answers to its pings too.
         pub fn receive_all(&self, socket: &mut Socket) -> Vec<Value> {
@@ -11542,13 +11551,32 @@ fn at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_serv
 impl AimingPage<'_> {
     /// Reads everything sent to it, as a page does that has had the time.
     fn catch_up(&mut self) {
+        // A slow computer takes longer over a press than any pause worth waiting for, so the page
+        // asks something and has the answer: what was sent before it is done by then. Twice, as
+        // its answer to a ping goes out with the second question.
+        for _ in 0..2 {
+            self.id += 1;
+            let asked = self.id;
+            self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": asked, "args": ["status"]}));
+            loop {
+                let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+                self.take(&message);
+                if message["type"] == "reply" && message["id"] == asked {
+                    break;
+                }
+            }
+        }
         for message in self.page.receive_all(&mut self.socket) {
-            if message["type"] == "reply" {
-                assert_eq!(message["reply"]["ok"], true, "{message}");
-            }
-            for (part, value) in message["parts"].as_object().into_iter().flatten() {
-                self.parts[part] = value.clone();
-            }
+            self.take(&message);
+        }
+    }
+
+    fn take(&mut self, message: &serde_json::Value) {
+        if message["type"] == "reply" {
+            assert_eq!(message["reply"]["ok"], true, "{message}");
+        }
+        for (part, value) in message["parts"].as_object().into_iter().flatten() {
+            self.parts[part] = value.clone();
         }
     }
 
