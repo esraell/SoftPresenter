@@ -220,7 +220,11 @@ impl DeviceSound {
             }
         }
         if let Some(writer) = writer {
+            // Where a display says when its pictures reached it, by that: later than when they
+            // were handed to the screens. (What it said last may be another source's, sooner.)
+            let reached = sp_video::shown_after(true).filter(|_| crate::ndi_in::planes_route());
             let shown = clock.shown().and_then(|shown| Duration::try_from_secs_f64(shown).ok());
+            let shown = shown.map(|shown| reached.map_or(shown, |reached| reached.max(shown)));
             writer.stamped(rate, [&sides[0], &sides[1]], at, shown);
         }
     }
@@ -228,6 +232,11 @@ impl DeviceSound {
     /// The loudest on each side since last asked, heard or not.
     pub fn take_peaks(&self) -> [f32; 2] {
         self.0.lock().map(|mut now| std::mem::take(&mut now.peaks)).unwrap_or_default()
+    }
+
+    /// Whether its sound goes to the sound output now.
+    pub fn is_heard(&self) -> bool {
+        self.0.lock().is_ok_and(|now| now.writer.is_some())
     }
 
     /// Whether the device's sound is heard: `play` starts it on `live`, or stops it. Asked again

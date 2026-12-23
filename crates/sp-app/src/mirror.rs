@@ -1220,6 +1220,7 @@ impl Mirror {
             "asking": asking,
             "picture": self.size.as_ref().map(|(width, height, codec)| serde_json::json!({ "width": width, "height": height, "codec": codec })),
             "sound": self.sound,
+            "heard": self.shared.sound.is_heard(),
             "pictures": self.shared.pictures.load(Ordering::Acquire),
             "problem": self.problem,
         });
@@ -1616,6 +1617,8 @@ impl crate::App {
             _ => false,
         };
         if changes {
+            // (Its sound also from a box, which stays on the slide: heard again at the next look.)
+            self.mirror.sync_sound(false);
             self.airplay_off_the_screens();
         }
         let Some(running) = self.running.as_mut() else { return };
@@ -2142,6 +2145,123 @@ mod tests {
         door.close();
         reader.join().unwrap();
         assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
+    }
+
+    /// A message of `session`, with these bytes behind it.
+    fn say(kind: u32, session: u32, size: (u32, u32), bytes: &[u8]) -> Vec<u8> {
+        let mut said = message(b"SPM2", kind, size, bytes.len() as u32).to_vec();
+        said[16..20].copy_from_slice(&session.to_le_bytes());
+        said.extend_from_slice(bytes);
+        said
+    }
+
+    /// The header of a 16 x 16 RGBA picture (1024 bytes) that comes in parts.
+    fn opens(session: u32) -> Vec<u8> {
+        let mut said = message(b"SPM2", 1 | IN_PARTS, (16, 16), 1024).to_vec();
+        said[16..20].copy_from_slice(&session.to_le_bytes());
+        said
+    }
+
+    fn part(session: u32, len: usize) -> Vec<u8> {
+        say(PART, session, (0, 0), &vec![session as u8 * 50; len])
+    }
+
+    fn sound(session: u32) -> Vec<u8> {
+        say(16, session, (44_100, 2), &0.5_f32.to_le_bytes().repeat(64))
+    }
+
+    #[test]
+    fn a_picture_in_parts_is_put_together_with_sound_between_them() {
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(2);
+        // The device before had one half sent as it went, and one to be passed over.
+        door.over(1);
+        let bytes = [
+            opens(1),
+            part(1, 600),
+            sound(1),
+            opens(1),
+            part(1, 24),
+            part(1, 1000),
+            // This one's first lost its end; the second is whole.
+            opens(2),
+            part(2, 600),
+            opens(2),
+            part(2, 600),
+            sound(2),
+            part(2, 424),
+        ]
+        .concat();
+        read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+        assert!(!shared.broken.load(Ordering::Acquire));
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 1);
+        assert!(shared.newest().unwrap().1.pixels().iter().all(|byte| *byte == 100));
+        assert_eq!(shared.sound.take_peaks(), [0.5; 2]);
+    }
+
+    #[test]
+    fn a_part_that_belongs_to_no_picture_marks_the_helper_broken() {
+        let whole = say(1, 1, (16, 16), &[7; 1024]);
+        for (what, wrong, taken) in [
+            ("no picture is open", part(1, 100), 0),
+            ("of another device", [opens(1), part(2, 100)].concat(), 0),
+            ("longer than what lacks", [opens(1), part(1, 1000), part(1, 25)].concat(), 0),
+            ("after the last", [opens(1), part(1, 1024), part(1, 1)].concat(), 1),
+            ("after another picture", [opens(1), part(1, 100), whole, part(1, 924)].concat(), 1),
+            ("sound in parts", message(b"SPM2", 16 | IN_PARTS, (44_100, 2), 512).to_vec(), 0),
+            ("a part in parts", message(b"SPM2", PART | IN_PARTS, (0, 0), 512).to_vec(), 0),
+            ("a size too large", message(b"SPM2", 1 | IN_PARTS, (60_000, 60_000), 1024).to_vec(), 0),
+        ] {
+            let (shared, door) = (Arc::new(Shared::default()), Door::default());
+            door.open(1);
+            door.over(2);
+            let bytes = [wrong, say(1, 1, (16, 16), &[7; 1024])].concat();
+            read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+            assert!(shared.broken.load(Ordering::Acquire), "{what}");
+            assert_eq!(shared.pictures.load(Ordering::Acquire), taken, "{what}");
+        }
+    }
+
+    /// The device goes while its picture is half here: what came of it is not taken.
+    #[test]
+    fn a_picture_whose_device_goes_between_its_parts_is_dropped() {
+        struct Goes<'a>(&'a Door, Vec<Vec<u8>>);
+        impl Read for Goes<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                while self.1.first().is_some_and(Vec::is_empty) {
+                    self.1.remove(0);
+                    self.0.over(1);
+                    self.0.open(2);
+                }
+                let Some(now) = self.1.first_mut() else { return Ok(0) };
+                let got = now.len().min(out.len());
+                out[..got].copy_from_slice(&now[..got]);
+                now.drain(..got);
+                Ok(got)
+            }
+        }
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(1);
+        let after = [part(1, 424), sound(1), say(1, 2, (16, 16), &[9; 1024])].concat();
+        let bytes = Goes(&door, vec![[opens(1), part(1, 600)].concat(), after]);
+        read_pictures(bytes, &shared, &door, &quiet_waker());
+        assert!(!shared.broken.load(Ordering::Acquire));
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 1, "only the next device's");
+        assert_eq!(shared.newest().unwrap().1.pixels()[0], 9);
+        assert_eq!(shared.sound.take_peaks(), [0.0; 2]);
+    }
+
+    /// A device's sound may be here before the app knows it is connected, as its pictures may.
+    #[test]
+    fn a_devices_sound_waits_until_the_app_has_let_it_in() {
+        let (shared, door) = (Arc::new(Shared::default()), Arc::new(Door::default()));
+        let (theirs, at_door) = (Arc::clone(&shared), Arc::clone(&door));
+        let reader = std::thread::spawn(move || read_pictures(&sound(3)[..], &theirs, &at_door, &quiet_waker()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(shared.sound.take_peaks(), [0.0; 2], "not before");
+        door.open(3);
+        reader.join().unwrap();
+        assert_eq!(shared.sound.take_peaks(), [0.5; 2]);
     }
 
     /// Pictures that come as planes are kept as the screens' planes and as a tile's small

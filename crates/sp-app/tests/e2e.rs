@@ -22988,6 +22988,17 @@ done
         self.give("send", &bytes);
     }
 
+    /// Sends a tenth of a second of this device's sound.
+    fn sounds(&self, session: u32) {
+        let mut bytes = b"SPM2".to_vec();
+        for number in [16, 44_100, 2, session, 4410 * 8] {
+            bytes.extend(u32::to_le_bytes(number));
+        }
+        bytes.extend(1_000_000_000_u64.to_le_bytes());
+        bytes.extend(0.25_f32.to_le_bytes().repeat(4410 * 2));
+        self.give("send", &bytes);
+    }
+
     fn heard(&self) -> String {
         std::fs::read_to_string(self.folder.join("heard")).unwrap_or_default()
     }
@@ -23546,4 +23557,56 @@ fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socke
     page.send(&mut phone, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
     (page, phone)
+}
+
+/// A device's sound goes with its screen: heard while its tile is on the media layer and not
+/// muted, or a box with its sound on is on the slide; never before, and never the next device's.
+#[test]
+#[cfg(unix)]
+fn a_devices_sound_is_heard_while_its_screen_is_shown() {
+    let Some(run) = Run::new("a_devices_sound_is_heard_while_its_screen_is_shown") else { return };
+    let mirror = StandInMirror::new(&run);
+    let copy = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &mirror.program())]);
+    copy.ok(&["media", "input", "add", "AirPlay"]);
+    wait_for_mirror(&copy, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
+    let heard = |what: &str, wanted: bool| wait_for_mirror(&copy, what, |mirror| mirror["heard"] == wanted);
+    let still_not = |what: &str| {
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(copy.ok(&["mirror"]).data["heard"], false, "{what}{}", run.context());
+    };
+    mirror.connects(&copy, 1, "Anna's iPhone");
+    mirror.says(&serde_json::json!({"event": "sound", "id": 1, "codec": "AAC-ELD"}));
+    mirror.sounds(1);
+    wait_for_mirror(&copy, "its sound", |mirror| mirror["sound"] == "AAC-ELD");
+    still_not("let in, and not shown");
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("its sound on the media layer", true);
+    copy.ok(&["media", "input", "mute", "AirPlay", "on"]);
+    heard("muted", false);
+    copy.ok(&["media", "input", "mute", "AirPlay", "off"]);
+    heard("not muted", true);
+    copy.ok(&["clear", "media"]);
+    heard("cleared", false);
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("shown again", true);
+    copy.ok(&["clear"]);
+    heard("all cleared", false);
+    // It leaves while it is heard; the next one's is not heard until it is shown.
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("shown a third time", true);
+    mirror.says(&serde_json::json!({"event": "stopped", "id": 1, "name": "Anna's iPhone", "why": "it said goodbye"}));
+    heard("gone", false);
+    mirror.connects(&copy, 2, "Tom's iPad");
+    mirror.sounds(2);
+    still_not("the next device");
+    // In a box on the slide.
+    copy.ok(&["object", "add", "slide", "Sample song", "1", "airplay"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    heard("in a box", true);
+    copy.ok(&["object", "set", "slide", "Sample song", "1", "AirPlay", "sound=off"]);
+    copy.ok(&["go", "Sample song", "2"]);
+    heard("another slide", false);
+    copy.ok(&["go", "Sample song", "1"]);
+    still_not("its box is silent");
+    copy.quit().assert_clean(&run);
 }

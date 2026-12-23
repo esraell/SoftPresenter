@@ -6710,15 +6710,15 @@ impl App {
         let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
         // Behind the gate of a box that follows a main computer, its own media layer's source
         // isn't heard, as in a quiet run; it is again with its own show (`room::follow`).
-        let silent = self.quiet() || self.room_following();
-        let live = ndi_in::audible_media(&self.show, on_screen, source, silent);
-        self.ndi.sync_sound(live);
-        // The device showing its screen by AirPlay is heard while it is in a box on the slide the
-        // audience sees. (A box on a stage screen alone is not heard. A quiet run's speakers are
-        // silent anyway, `sp_video::sound`.)
+        let live = ndi_in::audible_media(&self.show, on_screen, source, self.room_following());
+        let airplay = live.is_some_and(|(_, source)| ndi_in::is_airplay(source));
+        self.ndi.sync_sound(live.filter(|_| !airplay && !self.quiet()));
+        // The device showing its screen by AirPlay is heard while it is on the media layer, or in
+        // a box on the slide the audience sees. (A box on a stage screen alone is not heard. A
+        // quiet run's speakers are silent anyway, `sp_video::sound`.)
         let on_slide = self.show.live_slide().is_some_and(|(_, slide)| mirror_sound::heard_in(&slide.objects))
             || self.live_layout_objects().is_some_and(|behind| mirror_sound::heard_in(&behind.objects));
-        self.mirror.sync_sound(on_slide && self.show.output_enabled() && !self.room_following());
+        self.mirror.sync_sound(airplay || on_slide && self.show.output_enabled() && !self.room_following());
     }
 
     fn mute_ndi_media(&mut self, id: Uuid, muted: bool) {
@@ -6955,7 +6955,11 @@ impl App {
         let meter = if sounding && in_sight {
             let since_read = self.ndi_meter_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
             self.ndi_meter_at = Some(now);
-            before.unwrap_or_default().after(self.ndi.take_peaks(&source), since_read)
+            let peaks = match ndi_in::is_airplay(&source) {
+                true => self.mirror.shared().sound.take_peaks(),
+                false => self.ndi.take_peaks(&source),
+            };
+            before.unwrap_or_default().after(peaks, since_read)
         } else {
             self.ndi_meter_at = None;
             ndi_in::Meter::default()

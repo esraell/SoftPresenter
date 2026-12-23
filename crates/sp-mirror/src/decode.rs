@@ -674,4 +674,160 @@ mod tests {
         assert_eq!(out.0, expected);
         assert_eq!(&out.0[..4], b"SPM2");
     }
+
+    fn sound_message(first: u8) -> Vec<u8> {
+        [&header(Kind::Sound, 7, (44_100, 2), 8, 1)[..], &[first; 8]].concat()
+    }
+
+    fn picture(shade: u8, len: usize) -> Picture {
+        Picture { kind: Kind::Nv12, stamp: 3, session: 7, width: 2, height: 1, bytes: vec![shade; len] }
+    }
+
+    /// Each message as it was written: its kind, its length's word, its bytes.
+    fn messages(mut wire: &[u8]) -> Vec<(u32, usize, Vec<u8>)> {
+        let mut all = Vec::new();
+        while let Some((head, rest)) = wire.split_first_chunk::<HEADER_LEN>() {
+            let number = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+            assert_eq!(&head[..4], MAGIC);
+            let (kind, len) = (number(4), number(20) as usize);
+            let (bytes, rest) = rest.split_at(if kind & IN_PARTS != 0 { 0 } else { len });
+            all.push((kind, len, bytes.to_vec()));
+            wire = rest;
+        }
+        all
+    }
+
+    /// Takes what is written, and does something as each part comes.
+    struct At<'a, F: FnMut(usize)> {
+        wire: &'a mut Vec<u8>,
+        parts: usize,
+        does: F,
+    }
+
+    impl<F: FnMut(usize)> Write for At<'_, F> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.wire.extend_from_slice(bytes);
+            if bytes.len() > HEADER_LEN {
+                self.parts += 1;
+                (self.does)(self.parts);
+            }
+            if bytes.len() == 1 { Err(std::io::ErrorKind::BrokenPipe.into()) } else { Ok(bytes.len()) }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sound_goes_between_the_parts_of_a_long_picture_and_other_messages_after_it() {
+        let (pictures, mut wire) = (Pictures::default(), Vec::new());
+        let len = 3 * PART + 5;
+        pictures.put(picture(9, len));
+        let coded = [&header(Kind::H264, 7, (2, 1), 4, 4)[..], &[5; 4]].concat();
+        pictures.write_to(At {
+            wire: &mut wire,
+            parts: 0,
+            does: |part| {
+                if part == 2 {
+                    pictures.queue(7, coded.clone());
+                    pictures.queue(7, sound_message(1));
+                    pictures.queue(7, sound_message(2));
+                    // (One byte ends the writer here.)
+                    pictures.queue(7, vec![0]);
+                }
+            },
+        });
+        let wire = messages(&wire[..wire.len() - 1]);
+        let kinds: Vec<u32> = wire.iter().map(|(kind, ..)| *kind).collect();
+        let (part, sound) = (Kind::Part as u32, Kind::Sound as u32);
+        assert_eq!(kinds, [Kind::Nv12 as u32 | IN_PARTS, part, part, sound, sound, part, part, Kind::H264 as u32]);
+        assert_eq!((wire[0].1, wire[3].2[0], wire[4].2[0], wire[7].2.len()), (len, 1, 2, 4));
+        let whole: Vec<u8> =
+            wire.iter().filter(|(kind, ..)| *kind == part).flat_map(|(.., bytes)| bytes.clone()).collect();
+        assert_eq!(whole, vec![9; len]);
+        assert_eq!(pictures.slot.lock().unwrap().queued_bytes, 0);
+    }
+
+    #[test]
+    fn a_long_picture_stops_where_its_session_ends_and_the_next_one_is_whole() {
+        let (pictures, mut wire) = (Pictures::default(), Vec::new());
+        let len = 4 * PART;
+        pictures.put(picture(9, len));
+        pictures.write_to(At {
+            wire: &mut wire,
+            parts: 0,
+            does: |part| match part {
+                2 => {
+                    pictures.queue(7, sound_message(1));
+                    pictures.forget(7);
+                    pictures.put(picture(4, len));
+                }
+                6 => drop(pictures.queue(7, vec![0])),
+                _ => {}
+            },
+        });
+        let wire = messages(&wire[..wire.len() - 1]);
+        let shades: Vec<(usize, Option<u8>)> =
+            wire.iter().map(|(_, len, bytes)| (*len, bytes.first().copied())).collect();
+        let (first, next) = ((PART, Some(9)), (PART, Some(4)));
+        assert_eq!(shades, [(len, None), first, first, (len, None), next, next, next, next]);
+    }
+
+    /// A measurement (`--ignored --nocapture`, in release): pictures of 8 MB to a reader over a
+    /// pipe, whole as they were and in parts: how long one takes, and how long sound that comes
+    /// every ten milliseconds waits at most, with a reader that is quick and one that is slow.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_sound_waits_behind_pictures() {
+        const LEN: usize = 1920 * 1080 * 4;
+        for (reader_waits, count) in [(Duration::ZERO, 300_u32), (Duration::from_micros(500), 40)] {
+            for (parts, sounds) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (mut from, to) = std::io::pipe().unwrap();
+                let pictures = Arc::new(Pictures::default());
+                let reader = std::thread::spawn(move || {
+                    let mut room = vec![0; 256 * 1024];
+                    while from.read(&mut room).is_ok_and(|got| got > 0) {
+                        if !reader_waits.is_zero() {
+                            std::thread::sleep(reader_waits);
+                        }
+                    }
+                });
+                let over = Arc::new(AtomicBool::new(false));
+                let source = sounds.then(|| {
+                    let (pictures, over) = (pictures.clone(), over.clone());
+                    std::thread::spawn(move || {
+                        while !over.load(Ordering::Relaxed) {
+                            pictures.queue(7, [&header(Kind::Sound, 7, (44_100, 2), 3840, 1)[..], &[0; 3840]].concat());
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    })
+                });
+                let mut out = std::io::LineWriter::new(to);
+                let bytes = vec![9_u8; LEN];
+                let began = Instant::now();
+                for _ in 0..count {
+                    let head = header(Kind::Rgba, 7, (1920, 1080), LEN as u32, 3);
+                    if parts {
+                        pictures.write_parts(&mut out, 7, head, &bytes).unwrap();
+                    } else {
+                        out.write_all(&head).and_then(|()| out.write_all(&bytes)).and_then(|()| out.flush()).unwrap();
+                    }
+                    while let Some((sound, since)) = { pictures.slot.lock().unwrap().sound() } {
+                        out.write_all(&sound).unwrap();
+                        pictures.taken(since);
+                    }
+                }
+                let each = began.elapsed().as_secs_f64() * 1000.0 / f64::from(count);
+                over.store(true, Ordering::Relaxed);
+                source.into_iter().for_each(|source| source.join().unwrap());
+                drop(out);
+                reader.join().unwrap();
+                println!(
+                    "reader waits {reader_waits:?}, {}, sound {sounds}: {each:.2} ms a picture, sound waited {:.2} ms at most",
+                    if parts { "in parts" } else { "whole" },
+                    pictures.longest_wait().as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
 }
