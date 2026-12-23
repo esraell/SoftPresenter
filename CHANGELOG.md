@@ -13,6 +13,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 - **Announcements that can't play say why.** When a macro or `sp` asks the Announcements layer to play a video input, SoftPresenter names it and says it can't play there. `sp playlist go` no longer says an announcement is playing when it was refused.
 - **Long words on a phone.** On the Remote Control page on a phone, a long name on the Screen tab (Ankündigungen, Оголошення, Diapositiva) goes onto a second line, hyphenated, instead of being cut off, and names such as Nachrichten no longer run into the Clear key beside them.
 - **Clear All on a phone.** On the Remote Control page on a phone, Clear All has moved from between Prev and Next to the top of the Screen tab, so a thumb aiming for Next can no longer empty the screens by mistake. Prev and Next share the bar under the tabs.
+- **Audience and Stage ask before switching off on a phone.** On the Remote Control page on a phone, a tap on Audience or Stage asks before it switches those screens off, so a thumb that lands there by mistake no longer leaves the congregation looking at nothing. Switching them on again is one tap, and a keyboard's keys still switch at once.
 
 ### Fixed
 
