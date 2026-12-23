@@ -505,6 +505,23 @@
     for (const l of ['de', 'es', 'ru', 'uk']) { UI.set(l); await wait(60); const bad = cut(); ok(`in ${l}, every name on the Screen tab and in the tabs is whole` + (bad.length ? ` (cut: ${bad.join(', ')})` : ''), !bad.length); }
     UI.set('en'); await wait(30); click('phTab:remote'); await wait(30);
   });
+  await run('The phone: Slide, Media and Announcements are rows with a Clear key, like Messages', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    const i = REMOTE.sent.length; click('phTab:live'); await wait(60);
+    ok('opening the Screen tab sends nothing', REMOTE.sent.length === i);
+    const rows = all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers');
+    ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
+    ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
+    const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
+    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => !r.disabled && +getComputedStyle(r.querySelector('.ph-act')).opacity < 1));
+    const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
+    ok('and its name is still easy to read', off.every(r => { const nm = r.querySelector('.nm'), st = getComputedStyle(nm); return +getComputedStyle(r).opacity === 1 && +st.opacity === 1 && light(st.color) > 0.6; }));
+    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44));
+    if (lit) { const k = lit.dataset.a.split(':')[1], j = REMOTE.sent.length; click(lit); await wait(60);
+      ok('a lit row’s tap sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
+    else ok('the sample has something on screen', false);
+    click('phTab:remote'); await wait(30);
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));

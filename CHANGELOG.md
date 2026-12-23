@@ -15,6 +15,7 @@ Words you are typing in Edit Words are kept, even when the song is changed some 
 - **Clear All on a phone.** On the Remote Control page on a phone, Clear All has moved from between Prev and Next to the top of the Screen tab, so a thumb aiming for Next can no longer empty the screens by mistake. Prev and Next share the bar under the tabs.
 - **Audience and Stage ask before switching off on a phone.** On the Remote Control page on a phone, a tap on Audience or Stage asks before it switches those screens off, so a thumb that lands there by mistake no longer leaves the congregation looking at nothing. Switching them on again is one tap, and a keyboard's keys still switch at once.
 - **Tap, not click, on a phone.** On the Remote Control page on a phone or a tablet, a picture or a media playlist opened in Service says "Tap to show it" (and "tap to play them round"), not "Click". A computer still says Click.
+- **Clear keys that say Clear on a phone.** On the Remote Control page on a phone, Slide, Media and Announcements on the Screen tab are rows like Messages under them, each with a Clear key, instead of three keys that only lit up. One with nothing on screen is dimmed but can still be tapped.
 
 ### Fixed
 
