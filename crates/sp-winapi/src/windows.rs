@@ -1,4 +1,5 @@
 pub mod credentials;
+pub mod folder;
 pub mod network;
 mod recycle;
 pub mod security;

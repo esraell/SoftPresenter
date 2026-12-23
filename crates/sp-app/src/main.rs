@@ -107,6 +107,7 @@ mod setup;
 mod show_cli;
 mod slide_cli;
 mod song_ids;
+mod song_pack;
 mod song_report;
 mod songbooks;
 mod stage;
@@ -19016,17 +19017,16 @@ fn main() -> ExitCode {
     };
     let (mut songs, mut sources): (Vec<_>, Vec<_>) = songs.into_iter().unzip();
     // The songs made in the app are kept in its Songs folder; they are always loaded.
-    let own: Vec<PathBuf> = bible_store::data_dir()
-        .and_then(|dir| std::fs::read_dir(dir.join("Songs")).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| load::is_song_file(path))
-        .collect();
+    // Of a large library, the text of each file not changed since comes from one packed copy.
+    // (A list of the displays leaves that copy alone.)
+    let pack = if options.list_displays { None } else { song_pack::place() };
+    let own = bible_store::data_dir().map(|dir| song_pack::load(&dir.join("Songs"), pack.as_deref()));
+    let song_pack::Start { songs: mut made_here, unreadable: unreadable_songs, next } = own.unwrap_or_default();
+    if let Some(next) = next {
+        next.write_soon();
+    }
     // A song file that can't be read is never left out unsaid: logged here, then listed in the
     // library ("can't be read") and told in the notices once the window opens.
-    let (mut made_here, unreadable_songs) = load::load_library(&own);
     for unreadable in &unreadable_songs {
         applog::event(
             "library",

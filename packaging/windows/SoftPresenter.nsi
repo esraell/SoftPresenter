@@ -441,10 +441,13 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST_KEY}"
 
   ; What the app keeps for itself in this user's local folder, which it makes again: its copy of
-  ; FFmpeg, the control socket's folder, the sp command's folder.
+  ; FFmpeg, the control socket's folder, its packed copy of the song files, the sp command's
+  ; folder.
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg.part"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\control"
+  Delete "$LOCALAPPDATA\SoftPresenter\songs-at-start.cache"
+  Delete "$LOCALAPPDATA\SoftPresenter\songs-at-start.part"
   RMDir "$LOCALAPPDATA\SoftPresenter\bin"
   RMDir "$LOCALAPPDATA\SoftPresenter"
 

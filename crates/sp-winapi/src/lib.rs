@@ -5,6 +5,13 @@
 #[allow(unsafe_code)]
 mod windows;
 
+mod listing;
+pub use listing::{FileLook, FolderFile};
+/// A folder's files with the time each last changed in any way, none of them opened; and the same
+/// of an open file, from the file itself.
+#[cfg(windows)]
+pub use windows::folder::{list_folder, look_at};
+
 /// Up Wi-Fi and Ethernet hardware with IPv4 addresses, as (name, Wi-Fi, address).
 /// Ask off the window and screens threads.
 #[cfg(windows)]

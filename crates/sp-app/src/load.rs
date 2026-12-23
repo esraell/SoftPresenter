@@ -124,12 +124,31 @@ fn library_readers(files: usize) -> usize {
 /// every word (why a file can't be read) is made here, on the calling thread, in the files'
 /// order, in the language set for this thread, as before.
 fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unreadable>) {
+    read_by(paths, readers, |path| path, |path| read_song(path, true))
+}
+
+/// Every one of `files` through `read`, by several threads as [`load_library`] reads, where a
+/// file is more than its path (`song_pack`, which may have its text already).
+pub(crate) fn read_files<F: Sync, T: Send>(
+    files: &[F],
+    path: impl Fn(&F) -> &PathBuf,
+    read: impl Fn(&F) -> Result<T, NotRead> + Sync,
+) -> (Vec<T>, Vec<Unreadable>) {
+    read_by(files, library_readers(files.len()), path, read)
+}
+
+fn read_by<F: Sync, T: Send>(
+    files: &[F],
+    readers: usize,
+    path: impl Fn(&F) -> &PathBuf,
+    read: impl Fn(&F) -> Result<T, NotRead> + Sync,
+) -> (Vec<T>, Vec<Unreadable>) {
     let mut songs = Vec::new();
     let mut unreadable = Vec::new();
-    for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path, true))) {
+    for (file, read) in files.iter().zip(in_order(files, readers, read)) {
         match read {
-            Ok(loaded) => songs.push(loaded),
-            Err(reason) => unreadable.push(Unreadable::of(path, reason.words())),
+            Ok(song) => songs.push(song),
+            Err(reason) => unreadable.push(Unreadable::of(path(file), reason.words())),
         }
     }
     (songs, unreadable)
@@ -884,7 +903,7 @@ pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
 
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
 /// library's readers says nothing, and the calling thread says it in its language.
-enum NotRead {
+pub(crate) enum NotRead {
     /// The system's own words.
     System(String),
     TooLarge,
@@ -905,15 +924,40 @@ impl NotRead {
 /// [`read_song_file`], with why it couldn't be read not said yet, and the file's stamp from
 /// what the system said of it before it was read (`outside::stamp_of`).
 fn read_song(path: &Path, repair_lyrics: bool) -> Result<Loaded, NotRead> {
-    let meta = std::fs::metadata(path).map_err(|e| NotRead::System(e.to_string()))?;
+    let (text, stamp) = read_text(path, |_| ())?.0;
+    song_of(path, &text, stamp, repair_lyrics)
+}
+
+/// A song file's text and its stamp from before it was read, and what `look` says of the open
+/// file before it is read. The file is opened once: on Windows each opening of a file is what
+/// costs a large library its start.
+pub(crate) fn read_text<L>(
+    path: &Path,
+    look: impl FnOnce(&std::fs::File) -> L,
+) -> Result<((String, Option<crate::outside::Stamp>), L), NotRead> {
+    let system = |e: std::io::Error| NotRead::System(e.to_string());
+    let mut file = std::fs::File::open(path).map_err(system)?;
+    let meta = file.metadata().map_err(system)?;
     if meta.len() > LARGEST_SONG_FILE * 4 {
         return Err(NotRead::TooLarge);
     }
-    let text = std::fs::read_to_string(path).map_err(|e| NotRead::System(e.to_string()))?;
+    let looked = look(&file);
+    let mut text = String::with_capacity(meta.len() as usize);
+    std::io::Read::read_to_string(&mut file, &mut text).map_err(system)?;
+    Ok(((text, crate::outside::stamp_of(&meta)), looked))
+}
+
+/// The song a file's text holds.
+pub(crate) fn song_of(
+    path: &Path,
+    text: &str,
+    stamp: Option<crate::outside::Stamp>,
+    repair_lyrics: bool,
+) -> Result<Loaded, NotRead> {
     let (song, repaired_lyrics) =
-        if repair_lyrics { sp_model::from_library_json(&text) } else { from_json(&text).map(|song| (song, false)) }
+        if repair_lyrics { sp_model::from_library_json(text) } else { from_json(text).map(|song| (song, false)) }
             .map_err(NotRead::Reader)?;
-    Ok(Loaded { song, path: path.to_owned(), stamp: crate::outside::stamp_of(&meta), repaired_lyrics })
+    Ok(Loaded { song, path: path.to_owned(), stamp, repaired_lyrics })
 }
 
 /// True for a SoftPresenter song file, of either extension.

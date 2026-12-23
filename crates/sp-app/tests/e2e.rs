@@ -8513,6 +8513,73 @@ fn a_free_songbook_removed_comes_off_the_screens() {
     copy.quit().assert_clean(&run);
 }
 
+/// A large library's second start takes the songs from the packed copy the first one wrote; one
+/// changed by the app since, and one changed by another program that kept its size and date, show
+/// their new words; one deleted is gone; and no song is taken for one changed outside.
+#[test]
+fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
+    const SONGS: usize = 300;
+    const WRITTEN: Duration = Duration::from_secs(60);
+    let Some(run) = Run::new("a_large_library_starts_from_its_packed_copy_and_shows_every_change") else { return };
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let files: Vec<PathBuf> = (0..SONGS)
+        .map(|n| {
+            let title = format!("Field {n:03}");
+            let song = sp_model::parse_song_text(&title, &format!("[Verse 1]\nThe morning of field {n:03}"));
+            let file = songs.join(format!("{}.sppres", song.id));
+            std::fs::write(&file, sp_model::to_json(&song)).expect("a song");
+            file
+        })
+        .collect();
+    let packed_said = |run: &Run| {
+        let log = run.log();
+        let line = log.lines().rev().find(|line| line.contains("[start] songs: ")).unwrap_or_default().to_owned();
+        line.split_once("[start] ").map(|(_, said)| said.to_owned()).unwrap_or_default()
+    };
+    let written = |run: &Run| run.log().matches("the packed copy of ").count();
+
+    let copy = run.start(&[]);
+    assert!(packed_said(&run).starts_with("songs: 0 of 300 files taken from the packed copy (not used"));
+    wait_until(&run, "the copy written", WRITTEN, || written(&run) == 1);
+    copy.ok(&["slide", "text", "Field 001", "1", "The evening the app wrote"]);
+    copy.quit().assert_clean(&run);
+
+    let meta = std::fs::metadata(&files[2]).expect("a song's file");
+    let words = std::fs::read_to_string(&files[2]).expect("a song's file");
+    std::fs::write(&files[2], words.replace("The morning of", "The evening of")).expect("changed outside");
+    let file = std::fs::File::options().write(true).open(&files[2]).expect("a song's file");
+    file.set_modified(meta.modified().expect("its date")).expect("its date put back");
+    drop(file);
+    assert_eq!(std::fs::metadata(&files[2]).expect("a song's file").len(), meta.len());
+    std::fs::remove_file(&files[3]).expect("a song deleted");
+
+    let copy = run.start(&[]);
+    assert!(packed_said(&run).starts_with("songs: 297 of 299 files"), "{}", packed_said(&run));
+    let live = |copy: &Copy<'_>, song: &str| {
+        copy.ok(&["go", song]);
+        copy.status()["live"]["words"].clone()
+    };
+    assert_eq!(live(&copy, "Field 001"), "The evening the app wrote");
+    assert_eq!(live(&copy, "Field 002"), "The evening of field 002");
+    assert_eq!(live(&copy, "Field 004"), "The morning of field 004");
+    assert!(!titles(&copy).iter().any(|title| title == "Field 003"));
+    // A song from the copy is as its file is to the app: it is changed and saved, unasked.
+    copy.ok(&["slide", "text", "Field 004", "1", "The evening of a packed song"]);
+    assert_eq!(asked_about_files(&copy), 0);
+    wait_until(&run, "the copy written again", WRITTEN, || written(&run) == 2);
+    copy.quit().assert_clean(&run);
+    let cache = std::fs::read(run.data.join("songs-at-start.cache")).expect("the packed copy");
+    assert!(!String::from_utf8_lossy(&cache).contains("field 003"), "a deleted song's words leave the copy");
+
+    // Switched off: every file is opened, and the copy is let alone.
+    let copy = run.start(&[("SOFTPRESENTER_SONG_PACK", "off")]);
+    assert!(packed_said(&run).starts_with("songs: all 299 files opened"), "{}", packed_said(&run));
+    assert_eq!(live(&copy, "Field 004"), "The evening of a packed song");
+    copy.quit().assert_clean(&run);
+    assert_eq!(std::fs::read(run.data.join("songs-at-start.cache")).expect("the packed copy"), cache);
+}
+
 /// The question whether to read a song again, its file changed outside the app while it was on
 /// screen, goes with the song when its import is undone: neither answer could do anything then.
 #[test]
