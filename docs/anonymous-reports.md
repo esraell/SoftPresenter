@@ -86,7 +86,7 @@ file, so the two can't drift apart.
   with no such event. A start that finds them takes them away and sends that report, with one more event
   that says how the run ended (`ended_…`, below), at once; for a run that had kept no report yet
   it sends one with only that event, the app's version, the system's name and architecture and
-  the number of cores, and what the computer is once it has answered. Each end is sent once at the most. A run that ended so while reports were
+  the number of cores, and what the computer is once it has answered. Each end is in one report at the most. A run that ended so while reports were
   off, or before the person was told, left nothing and is never told of. Turning reports off, or
   asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
   lists the files.)
@@ -132,10 +132,17 @@ file, so the two can't drift apart.
     Content-Type: application/json
     Content-Encoding: gzip
 
-No key and no other header. Answers: `201 {"id":"…"}` taken; `400` not a valid report (drop
+No key and no other header. Answers: `201 {"id":"…"}` taken; `200 {"repeat":true}`
+taken before, and kept once; `400` not a valid report (drop
 it); `413` too large (drop it); `429` too many, try again in a minute or later; `503` the
 store is full for today (`Retry-After` says when; keep it or drop it); anything else, try
 again later. The error text never repeats what was sent.
+
+A report leaves the disk only once an answer has come. When the app ends, or the network goes,
+between the server taking a report and that answer, the same report is sent again. The server
+knows it by what is in it, all but the three the next start may add (`os.version`, `cpu`,
+`ram_gb`), and keeps the first. Two crashes alike in everything, or two runs that ended before
+they had kept a report, whose reports are made in the same second count as one.
 
 ## The fields
 

@@ -2059,9 +2059,12 @@ fn a_wait_for_opengl_that_runs_out_does_not_end_the_program() {
 
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
 /// what each said, unpacked.
+/// Like the server, it keeps a report that comes again once.
 struct ReportsStandIn {
     port: u16,
     reports: std::sync::Arc<Mutex<Vec<String>>>,
+    /// How many came that it had already.
+    repeats: std::sync::Arc<AtomicUsize>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// While true, a report that has come isn't answered: its sending goes on.
     slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2073,10 +2076,11 @@ impl ReportsStandIn {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
         listener.set_nonblocking(true).expect("non-blocking");
         let port = listener.local_addr().expect("its port").port();
-        let reports = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let reports = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (kept, stopping, holding) = (reports.clone(), stop.clone(), slow.clone());
+        let repeats = std::sync::Arc::new(AtomicUsize::new(0));
+        let (kept, stopping, holding, again) = (reports.clone(), stop.clone(), slow.clone(), repeats.clone());
         let thread = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -2102,7 +2106,11 @@ impl ReportsStandIn {
                     if flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut text).is_ok()
                         && let Ok(mut reports) = kept.lock()
                     {
-                        reports.push(text);
+                        if reports.iter().any(|had| the_report(had) == the_report(&text)) {
+                            again.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            reports.push(text);
+                        }
                     }
                 }
                 while holding.load(Ordering::Relaxed) && !stopping.load(Ordering::Relaxed) {
@@ -2111,12 +2119,27 @@ impl ReportsStandIn {
                 let _ = write!(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
             }
         });
-        ReportsStandIn { port, reports, stop, slow, thread: Some(thread) }
+        ReportsStandIn { port, reports, repeats, stop, slow, thread: Some(thread) }
     }
 
     fn reports(&self) -> Vec<String> {
         self.reports.lock().map(|reports| reports.clone()).unwrap_or_default()
     }
+
+    fn repeats(&self) -> usize {
+        self.repeats.load(Ordering::Relaxed)
+    }
+}
+
+/// What the server knows a report by: all of it but what the next start may add of the computer
+/// (docs/anonymous-reports.md, "Sending").
+fn the_report(text: &str) -> Option<Value> {
+    let mut report: Value = serde_json::from_str(text).ok()?;
+    let fields = report.as_object_mut()?;
+    fields.remove("cpu");
+    fields.remove("ram_gb");
+    fields.get_mut("os")?.as_object_mut()?.remove("version");
+    Some(report)
 }
 
 impl Drop for ReportsStandIn {
@@ -2146,7 +2169,8 @@ impl Choosing {
         std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
         for at in [1, 2] {
             let crash = r#"{"message": "", "location": "crates/sp-app/src/deck.rs:1:1", "thread": "main",
-                "backtrace": "", "uptime_s": 1}"#;
+                "backtrace": "", "uptime_s": AT}"#;
+            let crash = crash.replace("AT", &at.to_string());
             std::fs::write(kept.join(format!("crash-{at}.json")), crash).expect("a crash that waits");
         }
         let server = ReportsStandIn::serve();
@@ -2360,6 +2384,12 @@ impl Reporting {
             .collect()
     }
 
+    /// Waits into the next second. Reports of runs that had kept nothing differ in only the second they
+    /// were made in, and nobody starts the app twice in one.
+    fn next_second(&self) {
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+
     /// The codes that say a run ended without quitting.
     fn ends(&self) -> Vec<String> {
         self.events().into_iter().filter(|kind| kind.starts_with("ended_")).collect()
@@ -2537,6 +2567,48 @@ fn the_reports_watcher_goes_with_the_app_and_sends_nothing_without_a_crash() {
     assert!(crashes(&it).is_empty(), "{}", it.run.context());
 }
 
+/// Killed after the server took a report and before its answer, the app can't know, and sends it
+/// again: the very same report, which the server keeps once. So for a crash and for how a run ended.
+#[test]
+fn a_report_whose_answer_never_came_is_sent_again_as_the_same_report() {
+    let Some(it) = Reporting::new("a_report_whose_answer_never_came_is_sent_again_as_the_same_report", true) else {
+        return;
+    };
+    // Killed before it answered.
+    let killed_once_taken = |reports: usize| {
+        it.next_second();
+        it.server.slow.store(true, Ordering::Relaxed);
+        let mut copy = it.start();
+        it.wait("a report is on its way", || it.server.reports().len() == reports);
+        copy.kill();
+        it.server.slow.store(false, Ordering::Relaxed);
+    };
+    let record = r#"{"message": "", "location": "crates/a.rs:1:1", "thread": "main", "backtrace": "", "uptime_s": 1}"#;
+    std::fs::write(it.this_run.with_file_name("crash-1.json"), record).expect("a crash that waits");
+    killed_once_taken(1);
+    assert_eq!(crashes(&it).len(), 1, "{}", it.run.context());
+    // The crash goes again, and then how the killed run ended.
+    it.next_second();
+    let mut copy = it.start();
+    it.wait("the crash comes again", || it.server.repeats() == 1);
+    it.wait("the run that was killed is told of", || it.ends().len() == 1);
+    let queue = it.this_run.with_file_name("queue");
+    let waiting = || std::fs::read_dir(&queue).map_or(0, |waiting| waiting.count());
+    it.wait("both had their answers", || waiting() == 0);
+    copy.kill();
+    drop(copy);
+    // The run just killed is told of, and killed in turn before the answer.
+    let (had, again) = (it.server.reports().len(), it.server.repeats());
+    killed_once_taken(had + 1);
+    assert_eq!(it.ends().len(), 2, "{}", it.run.context());
+    it.next_second();
+    let copy = it.start();
+    it.wait("that end comes again", || it.server.repeats() == again + 1);
+    it.wait("and the last one", || it.ends().len() == 3);
+    copy.quit().assert_clean(&it.run);
+    assert_eq!((crashes(&it).len(), it.ends().len()), (1, 3), "each kept once{}", it.run.context());
+}
+
 #[test]
 fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
     let Some(it) = Reporting::new("a_run_that_quits_is_never_reported_as_ended_without_quitting", true) else { return };
@@ -2570,6 +2642,7 @@ fn a_run_of_a_few_seconds_is_reported_once_by_the_next_start() {
     it.start().quit().assert_clean(&it.run);
     let session = first["session"].as_str().expect("its run's number");
     assert_eq!(it.server.reports().iter().filter(|text| text.contains(session)).count(), 1, "sent once");
+    assert_eq!(it.server.repeats(), 0, "nor again{}", it.run.context());
     assert_eq!(it.ends(), [""; 0], "it quit{}", it.run.context());
 }
 
@@ -2607,6 +2680,7 @@ fn starts_that_never_finished_are_each_said_once_and_reported_once() {
     // Ended while its reporter says it is starting, and once the ends before it (`ended`) are in the
     // queue or have come.
     let dies_starting = |ended: usize| {
+        it.next_second();
         let starting = it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
         let began = Instant::now();
         while !(it.this_run.join("starting").exists() && (it.ends().len() >= ended || waits())) {
@@ -2626,6 +2700,7 @@ fn starts_that_never_finished_are_each_said_once_and_reported_once() {
         ("[start] an unfinished start: the last time, ", "[start] unfinished starts: the last 2 times, ");
     // The start after some that ended: every end so far is reported by the time it has quit.
     let finishes = |ends: usize| {
+        it.next_second();
         let copy = it.start();
         it.wait("every end is reported", || it.ends().len() >= ends);
         copy.quit().assert_clean(&it.run);
