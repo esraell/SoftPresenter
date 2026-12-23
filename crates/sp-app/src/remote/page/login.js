@@ -554,6 +554,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Ton wieder ein",
    "Run this macro now": "Dieses Makro jetzt ausführen",
    "On stage": "Auf der Bühne",
+   "Switch the audience screens off?": "Bildschirme im Saal ausschalten?",
+   "Switch the stage screens off?": "Bildschirme auf der Bühne ausschalten?",
+   "The congregation sees nothing on them until they are switched on again.": "Die Gemeinde sieht darauf nichts, bis sie wieder eingeschaltet werden.",
+   "The people on the stage see nothing on them until they are switched on again.": "Die Leute auf der Bühne sehen darauf nichts, bis sie wieder eingeschaltet werden.",
+   "Switch Off": "Ausschalten",
+   "Look Up": "Suchen",
+   "Looked up": "Zuletzt gesucht",
+   "Look it up": "Nachschlagen",
+   "A book, chapter and verse": "Buch, Kapitel und Vers",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Gib Buch, Kapitel und Vers in einer der Sprachen der App ein, etwa Johannes 3,16 oder John 3:16. Die Verse erscheinen in den am Computer gewählten Übersetzungen.",
+   "Tap to show it": "Zum Zeigen tippen",
+   "In the Service": "Im Ablauf",
+   "Open it in Service": "Im Ablauf öffnen",
+   "Next item": "Nächster Eintrag",
+   "Looking…": "Suche …",
+   "Previous Track": "Vorheriger Track",
+   "Next Track": "Nächster Track",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -572,9 +589,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "Zu „{1}“ wurde nichts gefunden. Gib Buch, Kapitel und Vers ein.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, dann 1 bis 9 für das, was darin ist)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Einträge: {1} · zum Abspielen klicken",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Einträge: {1} · zum Abspielen tippen",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -1282,6 +1314,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Volver a activar el sonido",
    "Run this macro now": "Ejecutar esta macro ahora",
    "On stage": "En el escenario",
+   "Switch the audience screens off?": "¿Apagar las pantallas del público?",
+   "Switch the stage screens off?": "¿Apagar las pantallas del escenario?",
+   "The congregation sees nothing on them until they are switched on again.": "La congregación no verá nada en ellas hasta que se vuelvan a encender.",
+   "The people on the stage see nothing on them until they are switched on again.": "Los que están en el escenario no verán nada en ellas hasta que se vuelvan a encender.",
+   "Switch Off": "Apagar",
+   "Look Up": "Buscar",
+   "Looked up": "Buscados",
+   "Look it up": "Buscarlo",
+   "A book, chapter and verse": "Un libro, un capítulo y un versículo",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Escribe un libro, un capítulo y un versículo en cualquiera de los idiomas del programa, como Juan 3:16 o John 3:16. Los versículos salen en las traducciones elegidas en el ordenador.",
+   "Tap to show it": "Toca para mostrarlo",
+   "In the Service": "En el culto",
+   "Open it in Service": "Abrir en Culto",
+   "Next item": "Siguiente elemento",
+   "Looking…": "Buscando…",
+   "Previous Track": "Pista anterior",
+   "Next Track": "Pista siguiente",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -1300,9 +1349,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "No se encontró nada para “{1}”. Escribe un libro, un capítulo y un versículo.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, luego del 1 al 9 para lo que contiene)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Elementos: {1} · haz clic para reproducirlos en bucle",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Elementos: {1} · toca para reproducirlos en bucle",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -2010,6 +2074,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Включить звук",
    "Run this macro now": "Запустить этот макрос сейчас",
    "On stage": "На сцене",
+   "Switch the audience screens off?": "Выключить экраны для зала?",
+   "Switch the stage screens off?": "Выключить экраны для сцены?",
+   "The congregation sees nothing on them until they are switched on again.": "Церковь ничего на них не увидит, пока их снова не включат.",
+   "The people on the stage see nothing on them until they are switched on again.": "Те, кто на сцене, ничего на них не увидят, пока их снова не включат.",
+   "Switch Off": "Выключить",
+   "Look Up": "Найти",
+   "Looked up": "Вы искали",
+   "Look it up": "Найти",
+   "A book, chapter and verse": "Книга, глава и стих",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введите книгу, главу и стих на любом из языков программы, например Иоанна 3:16 или John 3:16. Стихи показываются в переводах, выбранных на компьютере.",
+   "Tap to show it": "Нажмите, чтобы показать",
+   "In the Service": "В служении",
+   "Open it in Service": "Открыть в Служении",
+   "Next item": "Следующий пункт",
+   "Looking…": "Поиск…",
+   "Previous Track": "Предыдущий трек",
+   "Next Track": "Следующий трек",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -2028,9 +2109,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "По запросу «{1}» ничего не найдено. Введите книгу, главу и стих.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, затем 1 … 9 внутри вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -2738,6 +2834,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Увімкнути звук",
    "Run this macro now": "Запустити цей макрос зараз",
    "On stage": "На сцені",
+   "Switch the audience screens off?": "Вимкнути екрани для залу?",
+   "Switch the stage screens off?": "Вимкнути екрани для сцени?",
+   "The congregation sees nothing on them until they are switched on again.": "Церква нічого на них не бачитиме, доки їх знову не ввімкнуть.",
+   "The people on the stage see nothing on them until they are switched on again.": "Ті, хто на сцені, нічого на них не бачитимуть, доки їх знову не ввімкнуть.",
+   "Switch Off": "Вимкнути",
+   "Look Up": "Знайти",
+   "Looked up": "Ви шукали",
+   "Look it up": "Знайти",
+   "A book, chapter and verse": "Книга, розділ і вірш",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введіть книгу, розділ і вірш будь-якою з мов програми, як-от Івана 3:16 чи John 3:16. Вірші показуються в перекладах, вибраних на компʼютері.",
+   "Tap to show it": "Торкніться, щоб показати",
+   "In the Service": "У служінні",
+   "Open it in Service": "Відкрити в Служінні",
+   "Next item": "Наступний пункт",
+   "Looking…": "Пошук…",
+   "Previous Track": "Попередній трек",
+   "Next Track": "Наступний трек",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -2756,9 +2869,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "За запитом «{1}» нічого не знайдено. Введіть книгу, розділ і вірш.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, потім 1 … 9 усередині вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктів: {1} · клацніть, щоб відтворювати по колу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктів: {1} · торкніться, щоб відтворювати по колу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",

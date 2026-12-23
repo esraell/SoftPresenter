@@ -529,7 +529,7 @@ impl crate::App {
                     // refused in `policy::decide_full`).
                     self.assistant_undo(session.as_ref().map(|who| who.id.as_str()))
                 } else {
-                    self.control(el, &args)
+                    self.command_from_outside(el, &args)
                 };
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.

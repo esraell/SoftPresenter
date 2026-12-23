@@ -1095,7 +1095,7 @@ nothing while nobody watches.
 
 ### Heartbeats
 
-Every 15 seconds the server sends a WebSocket ping and `{"type": "beat", "now": …}` (use `now`
+Every 15 seconds the server sends `{"type": "beat", "now": …}` and a WebSocket ping (use `now`
 to keep the clock offset fresh, and to notice a dead connection: no beat for 30 seconds, close
 and reconnect). The server closes a page it has heard nothing from (no message, no pong; a
 browser answers pings by itself) for 45 seconds.
@@ -1444,6 +1444,7 @@ ticks (`timers`, `audio`, `token`), plus:
      "version": {"name": "Offering", "kept": false, "waiting": false},
      "build": 0, "slide_id": "<uuid>", "thumb": "/thumb/<uuid>/usual/<look>.jpg",
      "live_item": 3, "advance_at": 1795370004000,
+     "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
      "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
      "version_id": "<uuid>"}
@@ -1451,7 +1452,8 @@ ticks (`timers`, `audio`, `token`), plus:
 `live.item`/`live.playlist` say which item of the playlist in front it was opened from (as the
 window would), `live_item` which item the slide on screen is from (also when a page started it
 with `--aim`; of a song or passage the playlist has twice, the copy it went on screen from, as
-the window marks it; null with no slide on screen). `build` is the click build step; `advance_at` when the slide goes on by itself (null
+the window marks it; null with no slide on screen, and for a passage put there by
+`bible REFERENCE --show`, unless the window's open item is that same passage). `build` is the click build step; `advance_at` when the slide goes on by itself (null
 if it doesn't); `captions` whether VoxLive's captions are on screen; `version_id` the theme
 version the screens draw in. A Bible passage on screen is `kind: "passage"`, and a song of the
 song catalog shown from the find box and not in the library `kind: "catalog"` (with no `id` or
@@ -1462,6 +1464,25 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.
 
+- `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
+  `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
+  same for every page; for a page with another item opened, that item is what its Next starts.
+  Only in this part: `sp status --json` has no `next`. One of:
+
+      {"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"}
+      {"kind": "build"}
+      {"kind": "end", "of": "item"}
+      {"kind": "end", "of": "service"}
+      null
+
+  `slide`: this slide goes on screen, of what is on now or the first of the next item. `title` is
+  its song's or passage's, `group` its group's name (null when it has none) and `words` the first
+  line of its words (`""` on a slide with none). `build`: the slide on screen goes on to its next
+  click build. `end`: nothing changes; `item` is the end of the song or passage on screen (with
+  Continuous off, or from outside the playlist), or a picture, video or media playlist on screen
+  with no slide on and Continuous off, `service` the end of the playlist. `null`: not
+  known, or no slide: Next would be refused, would start a picture, a video or a media playlist,
+  or would go into a passage whose Bible hasn't been read since the app started.
 - `live.backdrop` is the configured backdrop's display name and whether its picture is missing,
   or `null` when no backdrop is set.
 - `live.media_ndi_source` is the live media input's source name (a short name for a local
@@ -1823,8 +1844,19 @@ act "on the open item" are told which item:
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
 
-Which item is open is the page's to keep right: aimed at the item before, a Next starts that one
-again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
+A press from a page that is a moment behind never throws the show back. When Next or Previous is
+aimed at an item whose slide was on screen in the state the page has received, or has been since,
+and the show has meanwhile gone on to another item, it goes on from the one on screen now: two quick
+presses go two steps, and so do two phones pressing at once. The app learns what a page has
+received from WebSocket pings, sent after a `snapshot`, a change of `live` and each heartbeat, one
+at a time: an answer says that what was sent before that ping has come. The pings are empty (older
+Chrome writes a ping's bytes over the message before it). Browsers and WebSocket libraries answer
+pings by themselves; a program that handles them itself must answer each with an empty pong. One
+that never answers has its aim taken as it stands. With something from outside the playlist on screen by then (a reading, a
+library's song), such a press is taken as the bare Next the page would have sent had it known.
+
+Which item is open is still the page's to keep right: once it has been told of the item now on
+screen, a Next aimed at the item before starts that one again. The rule is the window's (Next moves what the audience sees; opening an item only lines it
 up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`:
 
 - The open item is the one on screen (`live_item`), whoever put it there: this page, another, the
@@ -1853,10 +1885,10 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
   goes by what is open in its window.
 - While something from outside the playlist is on screen (a verse of the Bible page, a library's
   song) and nothing is lined up, the open item keeps its place in the list but Next is sent with
-  no `--aim`: the computer's own Next. At the end of a library's song that one stays there, but it
-  starts the window's open item, from its first slide, if the window hasn't been drawn since
-  (minimised, say). At the end of a verse it starts that item unless the window's Bible page is
-  open. With an item lined up, Next is aimed at it: the verse goes on,
+  no `--aim`: the computer's own Next. At the end of a library's song a command put up, and at the
+  end of a verse, it starts the window's open item, from its first slide (after a verse, unless the
+  window's Bible page is open). At the end of a library's song shown from the window, which has no
+  item open then, that one stays there. With an item lined up, Next is aimed at it: the verse goes on,
   and that item comes after it. A slide the app refuses changes none of
   this: what was open before the tap is open again.
 - A second Next waits until the first one's change has moved what is on screen (it comes right
@@ -1865,8 +1897,10 @@ up), and the served page keeps it in one function, `remoteOpen` in `page/app.js`
 - Following changes what Next is aimed at, not what the page shows: it never scrolls, changes the
   tab, or drops picks or the cue.
 
-`first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows; from a
-page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
+`first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows (`first` and
+`last` on what `go SONG`, `--aim`, `group NAME`, the song step of a macro a command started or `bible REFERENCE --show` put on
+screen, until a song is chosen or a slide clicked in the window, whatever other item is opened there; a passage only while
+it is on screen); from a page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
 The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
 is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the

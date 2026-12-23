@@ -20,6 +20,7 @@ pub(crate) mod asks;
 pub mod auth;
 pub mod cert;
 pub use crate::showstate::hub;
+mod items_up;
 pub mod name;
 pub mod overlays;
 pub mod pane;
@@ -305,6 +306,11 @@ pub struct Remote {
     pub(crate) published_language: Option<crate::i18n::Language>,
     pub clock: Clock,
     pub(crate) looks: state::Looks,
+    /// The items that have been on screen lately, for a page a moment behind ([`items_up`]).
+    items_up: items_up::ItemsUp,
+    /// While a page's command is carried out: the version of the state that page had when it sent
+    /// it, if known ([`server::Caller::seen`]).
+    page_seen: Option<u64>,
     /// A new certificate the operator should hear of, once.
     pub cert_news: Option<String>,
     /// When it was last looked whether the certificate must be made again.
@@ -385,6 +391,8 @@ impl Remote {
             published_language: None,
             clock: Clock::new(),
             looks: state::Looks::default(),
+            items_up: items_up::ItemsUp::default(),
+            page_seen: None,
             cert_news: None,
             cert_checked: None,
             devices_checked: None,
@@ -2093,8 +2101,10 @@ impl crate::App {
                         // A page's, while it is planned as while it is carried out: what is only
                         // for the computer is refused in its plan.
                         self.remote_call = true;
+                        self.remote.page_seen = caller.seen;
                         let answer = self.dry_run(&args, if_rev.as_ref(), asks_first, reader);
                         self.remote_call = false;
+                        self.remote.page_seen = None;
                         let _ = reply.send(reply_for_page(answer));
                     }
                     None => {
@@ -2143,6 +2153,7 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        self.remote.page_seen = caller.seen;
                         // The admin's commands are a password sign-in's alone, here too
                         // (`outputs::Asked`).
                         self.remote_admin = caller.via == policy::Via::Password;
@@ -2166,6 +2177,7 @@ impl crate::App {
                         );
                         self.remote_call = false;
                         self.remote_admin = false;
+                        self.remote.page_seen = None;
                     }
                 }
             }
@@ -2424,6 +2436,7 @@ mod tests {
             ip: std::net::Ipv4Addr::LOCALHOST.into(),
             role: policy::Role::Control,
             via,
+            seen: None,
         };
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         // A dry run is refused the same, and says that it was one.

@@ -617,8 +617,8 @@ mod tests {
         // find its slide. `words show`: Show Again forgets a slide the last clear took off that
         // can't come back, and only then refuses; a plan refused before it would keep it.
         // `show-picked`: its refusal comes after Enter is carried out (the slide picked taken).
-        // `group LETTER`: its song is shown in the window before the letter is looked for, even
-        // when it then refuses. `pick SLIDE` sets the pick, then takes it back when it doesn't
+        // `group NAME|LETTER`: what it does is foreseen for Live lock only (`show::foresee`), and
+        // a song named is read again from its file as it is found. `pick SLIDE` sets the pick, then takes it back when it doesn't
         // hold; `pick next|previous` moves it as it finds where to (`&mut`). `announce SONG|
         // media|media-playlist` and `voxlive show`: whether they refuse is known only once they
         // are tried. `undo` and `redo` take back the window's own changes, through the editors.

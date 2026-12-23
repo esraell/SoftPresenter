@@ -1526,6 +1526,8 @@ const verLive = d => !!(d.item && d.item.version && state.version && state.versi
 const verPill = d => d.item && d.item.version && byId(DOC.versions, d.item.version) ? html`<i class="sh-ver ${verLive(d) ? 'on' : ''}" title="Shows with the ${versionName(d.item.version)} version">${versionName(d.item.version)}</i>` : '';
 // The easy way to set it: a version button among the song's (or passage's) title-bar tools, lit when one is set; one click
 // opens the choice. Shown only when a theme has a version.
+// A screen that is touched, not clicked (a phone or a tablet; 22 December, the review of the phone view): its keys say Tap.
+const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : click;
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
 function pickSong(title, done) {
   openSheet({ title, body: html`<div class="ui-list">${DOC.songs.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t">${s.title}</span><span class="meta mono">${state.src.type === 'pl' && playlist().items.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${s.slides.length} slides</span></button>`)}</div>`, buttons: [{ t: 'Cancel' }] });
@@ -1787,9 +1789,9 @@ function deckHTML(d) {
   if (d.kind === 'header') return html`${at}<div class="sh-head cap" ${open} ${m}>${d.title}</div>`;
   if (d.kind === 'missing') return html`${at}<div class="grp-h gone" ${open} ${m}><b>${d.title}</b><span class="pill">Missing</span><span class="sp"></span></div>`;
   if (d.kind === 'media') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">${d.media && d.media.video ? 'Video' : 'Picture'}</span><span class="sp"></span></div>
-    <div class="grid"><button class="slide ${d.media && state.mediaOn === d.media.id ? 'live' : ''} ${d.media ? '' : 'off'}" ${d.media ? { 'data-a': `media:${d.media.id}` } : null}><div class="thumb"><div class="bg" style="background:${d.media ? d.media.bg : '#111'}"></div>${d.media && d.media.poster ? html`<img class="sl-img" src="${d.media.poster}" alt="" draggable="false">` : ''}${d.media && d.media.video ? html`<span class="vlen">${lenText(d.media.length || 0)}</span>` : ''}</div><div class="strip"><span class="lbl say">Click to show it</span></div></button></div>`;
+    <div class="grid"><button class="slide ${d.media && state.mediaOn === d.media.id ? 'live' : ''} ${d.media ? '' : 'off'}" ${d.media ? { 'data-a': `media:${d.media.id}` } : null}><div class="thumb"><div class="bg" style="background:${d.media ? d.media.bg : '#111'}"></div>${d.media && d.media.poster ? html`<img class="sl-img" src="${d.media.poster}" alt="" draggable="false">` : ''}${d.media && d.media.video ? html`<span class="vlen">${lenText(d.media.length || 0)}</span>` : ''}</div><div class="strip"><span class="lbl say">${touchSay('Click to show it', 'Tap to show it')}</span></div></button></div>`;
   if (d.kind === 'mediaPlaylist') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Media playlist</span><span class="sp"></span></div>
-    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl">${d.mp ? `${d.mp.items.length} items · click to play them round` : 'Gone'}</span></div></button></div>`;
+    <div class="grid"><button class="slide ${d.mp && state.mediaPl && state.mediaPl.id === d.mp.id ? 'live' : ''}" ${d.mp ? { 'data-a': `playMp:${d.mp.id}` } : null}><div class="thumb sh-stack">${d.mp ? d.mp.items.slice(0, 3).map((id, n) => html`<div class="bg" style="background:${(mediaById(id) || {}).bg};inset:${n * 7}% ${(2 - n) * 7}% ${(2 - n) * 7}% ${n * 7}%"></div>`) : ''}</div><div class="strip"><span class="lbl say">${d.mp ? `${d.mp.items.length} items · ${touchSay('click to play them round', 'tap to play them round')}` : 'Gone'}</span></div></button></div>`;
   if (d.kind === 'placeholder') return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b><span class="pill">Placeholder</span><span class="sp"></span></div>
     <div class="grid"><button class="sh-slottile" data-a="fillSlot:${d.key}"><span>${I.plus} Choose a song…</span></button></div>`;
   const s = d.song, a = s && arrOf(s), showArr = s && (a || state.arrOpen[s.id]);
@@ -2235,7 +2237,7 @@ function renderRight() {
     : ri ? { big: ri.x.live ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || 'Nothing is coming in' }
     : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
   put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
-      <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
+      <span class="txtline"><span class="l1">${s ? html`${s.group ? html`<b>${s.group}</b> · ` : ''}${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button>${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button>`}${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>`}
         <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" style="--p:${vm.length ? v.pos / vm.length * 100 : 0}%;--in:${vm.length ? (vm.in || 0) / vm.length * 100 : 0}%;--out:${vm.length ? vidEndAt(vm) / vm.length * 100 : 100}%" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         ${state.vidLook === 'a' ? '' : html`<button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button>`}${state.vidLook === 'a' ? html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>` : html`<button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>`}${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}${state.vidLook === 'a' && state.vidMore !== 2 ? html`<button class="vk wide vd-more ${state.vidOpen ? 'act' : ''}" data-a="vidFold" title="More control of the video" aria-expanded="${!!state.vidOpen}">${state.vidMore === 1 ? 'Controls' : 'More'}<span class="sc-chev">${I.chev}</span></button>` : ''}</div>`
@@ -2259,7 +2261,7 @@ function renderRight() {
     else put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
       html`<button class="clearall ${on || state.stageMsg ? '' : 'idle'}" data-a="clear:all">Clear All</button>`); }
   put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
-  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
+  put('mobilebar', html`<div class="ph-nav" role="tablist">${PH_TABS.map(([k, nm]) => html`<button role="tab" class="${phNavOf(state.phTab || PH_HOME) === k ? 'on' : ''}" aria-selected="${phNavOf(state.phTab || PH_HOME) === k}" data-a="phTab:${k}">${nm}</button>`)}</div><button class="tbtn" data-a="step:-1">${I.prev} Prev</button>${document.body.classList.contains('ph2') ? '' : html`<button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button>`}<button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);      // on the phone Clear All is on the Screen tab (phLiveDraw), not between the two keys a thumb hits most
 
   if (typeof phLiveDraw === 'function') phLiveDraw();
   if (typeof phRemoteDraw === 'function') requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } });
@@ -6281,6 +6283,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Ton wieder ein",
    "Run this macro now": "Dieses Makro jetzt ausführen",
    "On stage": "Auf der Bühne",
+   "Switch the audience screens off?": "Bildschirme im Saal ausschalten?",
+   "Switch the stage screens off?": "Bildschirme auf der Bühne ausschalten?",
+   "The congregation sees nothing on them until they are switched on again.": "Die Gemeinde sieht darauf nichts, bis sie wieder eingeschaltet werden.",
+   "The people on the stage see nothing on them until they are switched on again.": "Die Leute auf der Bühne sehen darauf nichts, bis sie wieder eingeschaltet werden.",
+   "Switch Off": "Ausschalten",
+   "Look Up": "Suchen",
+   "Looked up": "Zuletzt gesucht",
+   "Look it up": "Nachschlagen",
+   "A book, chapter and verse": "Buch, Kapitel und Vers",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Gib Buch, Kapitel und Vers in einer der Sprachen der App ein, etwa Johannes 3,16 oder John 3:16. Die Verse erscheinen in den am Computer gewählten Übersetzungen.",
+   "Tap to show it": "Zum Zeigen tippen",
+   "In the Service": "Im Ablauf",
+   "Open it in Service": "Im Ablauf öffnen",
+   "Next item": "Nächster Eintrag",
+   "Looking…": "Suche …",
+   "Previous Track": "Vorheriger Track",
+   "Next Track": "Nächster Track",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6299,9 +6318,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "Zu „{1}“ wurde nichts gefunden. Gib Buch, Kapitel und Vers ein.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, dann 1 bis 9 für das, was darin ist)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Einträge: {1} · zum Abspielen klicken",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Einträge: {1} · zum Abspielen tippen",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -7009,6 +7043,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Volver a activar el sonido",
    "Run this macro now": "Ejecutar esta macro ahora",
    "On stage": "En el escenario",
+   "Switch the audience screens off?": "¿Apagar las pantallas del público?",
+   "Switch the stage screens off?": "¿Apagar las pantallas del escenario?",
+   "The congregation sees nothing on them until they are switched on again.": "La congregación no verá nada en ellas hasta que se vuelvan a encender.",
+   "The people on the stage see nothing on them until they are switched on again.": "Los que están en el escenario no verán nada en ellas hasta que se vuelvan a encender.",
+   "Switch Off": "Apagar",
+   "Look Up": "Buscar",
+   "Looked up": "Buscados",
+   "Look it up": "Buscarlo",
+   "A book, chapter and verse": "Un libro, un capítulo y un versículo",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Escribe un libro, un capítulo y un versículo en cualquiera de los idiomas del programa, como Juan 3:16 o John 3:16. Los versículos salen en las traducciones elegidas en el ordenador.",
+   "Tap to show it": "Toca para mostrarlo",
+   "In the Service": "En el culto",
+   "Open it in Service": "Abrir en Culto",
+   "Next item": "Siguiente elemento",
+   "Looking…": "Buscando…",
+   "Previous Track": "Pista anterior",
+   "Next Track": "Pista siguiente",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7027,9 +7078,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "No se encontró nada para “{1}”. Escribe un libro, un capítulo y un versículo.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, luego del 1 al 9 para lo que contiene)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Elementos: {1} · haz clic para reproducirlos en bucle",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Elementos: {1} · toca para reproducirlos en bucle",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -7737,6 +7803,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Включить звук",
    "Run this macro now": "Запустить этот макрос сейчас",
    "On stage": "На сцене",
+   "Switch the audience screens off?": "Выключить экраны для зала?",
+   "Switch the stage screens off?": "Выключить экраны для сцены?",
+   "The congregation sees nothing on them until they are switched on again.": "Церковь ничего на них не увидит, пока их снова не включат.",
+   "The people on the stage see nothing on them until they are switched on again.": "Те, кто на сцене, ничего на них не увидят, пока их снова не включат.",
+   "Switch Off": "Выключить",
+   "Look Up": "Найти",
+   "Looked up": "Вы искали",
+   "Look it up": "Найти",
+   "A book, chapter and verse": "Книга, глава и стих",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введите книгу, главу и стих на любом из языков программы, например Иоанна 3:16 или John 3:16. Стихи показываются в переводах, выбранных на компьютере.",
+   "Tap to show it": "Нажмите, чтобы показать",
+   "In the Service": "В служении",
+   "Open it in Service": "Открыть в Служении",
+   "Next item": "Следующий пункт",
+   "Looking…": "Поиск…",
+   "Previous Track": "Предыдущий трек",
+   "Next Track": "Следующий трек",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7755,9 +7838,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "По запросу «{1}» ничего не найдено. Введите книгу, главу и стих.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, затем 1 … 9 внутри вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктов: {1} · нажмите, чтобы пустить по кругу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -8465,6 +8563,23 @@ const REMOTE_WORDS = {
    "Sound back on": "Увімкнути звук",
    "Run this macro now": "Запустити цей макрос зараз",
    "On stage": "На сцені",
+   "Switch the audience screens off?": "Вимкнути екрани для залу?",
+   "Switch the stage screens off?": "Вимкнути екрани для сцени?",
+   "The congregation sees nothing on them until they are switched on again.": "Церква нічого на них не бачитиме, доки їх знову не ввімкнуть.",
+   "The people on the stage see nothing on them until they are switched on again.": "Ті, хто на сцені, нічого на них не бачитимуть, доки їх знову не ввімкнуть.",
+   "Switch Off": "Вимкнути",
+   "Look Up": "Знайти",
+   "Looked up": "Ви шукали",
+   "Look it up": "Знайти",
+   "A book, chapter and verse": "Книга, розділ і вірш",
+   "Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.": "Введіть книгу, розділ і вірш будь-якою з мов програми, як-от Івана 3:16 чи John 3:16. Вірші показуються в перекладах, вибраних на компʼютері.",
+   "Tap to show it": "Торкніться, щоб показати",
+   "In the Service": "У служінні",
+   "Open it in Service": "Відкрити в Служінні",
+   "Next item": "Наступний пункт",
+   "Looking…": "Пошук…",
+   "Previous Track": "Попередній трек",
+   "Next Track": "Наступний трек",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8483,9 +8598,24 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
+    "to": "За запитом «{1}» нічого не знайдено. Введіть книгу, розділ і вірш.",
+    "key": "page.bible.nothing"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, потім 1 … 9 усередині вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+) items · click to play them round$",
+    "to": "Пунктів: {1} · клацніть, щоб відтворювати по колу",
+    "key": "page.slides.click_to_play"
+   },
+   {
+    "re": "^(\\d+) items · tap to play them round$",
+    "to": "Пунктів: {1} · торкніться, щоб відтворювати по колу",
+    "key": "page.slides.tap_to_play"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
@@ -9337,7 +9467,11 @@ for (const [tab, what] of [['Stage', 'Choosing the stage layouts'], ['VoxLive', 
 /* ───────── a stand-in for the app's socket, playing its captured samples (the checks, ?remote=fixture) ───────── */
 // It replays the app's own clock as captured (each message's `now`), so times are worked out as they would be live.
 class FixtureSocket extends EventTarget {
-  constructor() { super(); this.readyState = 0; this.binaryType = 'blob'; setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }, 0); }
+  // It beats like the app (BEAT_EVERY, 15 seconds), so the page's watch, which counts a connection dead after 30 seconds without a
+  // beat, doesn't drop it every half minute and connect again (which brought the sample back in English).
+  static BEAT = 15000;
+  constructor() { super(); this.readyState = 0; this.binaryType = 'blob'; setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open'));
+    this.beat = setInterval(() => this.emit(JSON.stringify({ type: 'beat', now: Date.now() })), FixtureSocket.BEAT); }, 0); }
   emit(data) { setTimeout(() => { if (this.readyState === 1) { const e = new MessageEvent('message', { data: typeof data === 'string' ? data : data }); this.dispatchEvent(e); } }, 0); }
   // ?fixture=es plays the same state in Spanish; ?fixture=first (or first-es) the untouched first playlist ("Service", "Culto")
   get mode() { return new URLSearchParams(location.search).get('fixture') || window.SP_FIXTURE || ''; }
@@ -9362,6 +9496,7 @@ class FixtureSocket extends EventTarget {
     if (a[0] === 'menu') return reply(es && F.refusedSpanish ? F.refusedSpanish : F.replies.refused);
     if (a[0] === 'settings' && /^language=/.test(String(a[2] || ''))) return reply(F.refusedLanguageFromPage || { ok: false, text: 'The app’s language is chosen at the computer.' });
     if (first && a[0] === 'playlist' && a[1] === 'open' && a[2] === 'Service') return reply(first.refusedOpenServiceSpanish || { ok: false, text: 'No playlist called “Service”.' });
+    const more = F.answers && (F.answers[a.join(' ')] || F.answers[a.slice(0, 2).join(' ')]); if (more) return reply(more);      // sample/answers.js
     if (a[0] === 'slides' && a[1] === 'item') return reply(a[2] === '2' ? F.replies.slidesItem2 : { ok: true, text: '', data: [] });
     if (a[0] === 'slides' && a[1] === ((F.replies.songs.data || []).find(x => x.title === 'Harbour Lights') || {}).id) return reply(F.replies.slidesItem2);      // Harbour Lights, by its id
     if (a[0] === 'playlist' && a.length === 1) return reply(F.replies.playlist);
@@ -9374,7 +9509,7 @@ class FixtureSocket extends EventTarget {
   }
   picture() { const c = document.createElement('canvas'); c.width = 64; c.height = 36; const g = c.getContext('2d'); g.fillStyle = '#1d2a3a'; g.fillRect(0, 0, 64, 36);
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
-  close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; this.dispatchEvent(new CloseEvent('close', { code })); }
+  close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
 // A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
 document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);
@@ -9416,7 +9551,7 @@ document.addEventListener('change', e => {
   try { if (C[name]) C[name](el.type === 'checkbox' ? el.checked : el.value, args, el); } finally { fromField = false; }
 });
 A.nav = () => document.body.classList.toggle('nav-open');
-// PROPOSED, 15 December: the phone has four places, named in a row over Prev, Clear All and Next (?phone=old is the phone as it was:
+// PROPOSED, 15 December: the phone has four places, named in a row over Prev and Next, with Clear All first on the Screen tab (?phone=old is the phone as it was:
 // what is on screen, the slides and the three keys, with the playlist in a drawer).
 // PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
@@ -9525,6 +9660,18 @@ A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
 const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
+// On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
+// stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
+// one tap (the owner, 22 December). Switch Off sits on the left and Cancel on the right, where Next is, so a tap meant for Next
+// cancels; and it sends off whatever happened meanwhile (someone at the computer may have switched them), never a toggle. A key
+// of a keyboard (⇧⌘1, ⇧⌘2) still switches at once.
+{ const out0 = A.out, ASK = {
+    audience: ['Switch the audience screens off?', 'The congregation sees nothing on them until they are switched on again.'],
+    stage: ['Switch the stage screens off?', 'The people on the stage see nothing on them until they are switched on again.'] };
+  const off = (k, args, el, ev) => { if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteSend([k, 'off']); if (state[k]) out0(args, el, ev); };
+  A.out = (args, el, ev) => { const k = args[0], ask = ASK[k];
+    if (!ask || !el || !state[k] || !document.body.classList.contains('ph2') || !PH_NARROW.matches) return out0(args, el, ev);
+    openSheet({ cls: 'ph-ask-off', title: ask[0], body: html`<p class="ui-p">${ask[1]}</p>`, buttons: [{ t: 'Switch Off', primary: true, f: () => off(k, args, el, ev) }, { t: 'Cancel' }] }); }; }
 { const at0 = A.goAt; A.goAt = (args, el, ev) => { if (!phWordsOn()) return at0(args, el, ev); const d = deckByKey(args[0]); return A.phSlideEdit([args[0], d ? d.seq[+args[1]] : -1]); }; }      // a group sung again is the same slide
 for (const k of ['media', 'playMp']) { const f0 = A[k]; A[k] = (args, el, ev) => phWordsOn() && state.phTab === 'slides' ? refuse('Only a song’s slides have words to change here.') : f0(args, el, ev); }
 const phWordsOff = () => { if (!state.phWords) return; state.phWords = false; document.body.classList.remove('ph-words-edit'); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.remove('on'); k.setAttribute('aria-pressed', 'false'); k.textContent = 'Edit'; } };
@@ -9675,12 +9822,16 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
+  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
+  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
+    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
   document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
-  put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
@@ -10104,7 +10255,7 @@ function renderFind() {
   const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the page cannot look the Bible up in the app yet, and the sample's verses are not the app's
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   let n = 0;
-  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
+  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
   rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }

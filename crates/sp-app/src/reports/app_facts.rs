@@ -65,6 +65,13 @@ impl App {
             running.home_state.notices.settle(crate::outside::Waiting::Reports);
             running.home_window.request_redraw();
         }
+        // A choice that couldn't be saved is said wherever it was made, once until it is saved.
+        if let Some(running) = self.running.as_mut()
+            && super::unsaved_since()
+        {
+            running.home_state.notices.trouble(super::ui::unsaved_words());
+            running.home_window.request_redraw();
+        }
         if !super::should_tell() {
             return;
         }

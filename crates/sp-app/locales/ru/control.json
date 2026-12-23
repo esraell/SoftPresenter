@@ -201,7 +201,7 @@
   "control.plan.object.unlock": "открепить «{object}».",
   "control.plan.object.next_slide": "На экранах есть слайд: изменение будет видно со следующего показанного слайда.",
   "control.plan.view.words": "Открыть «Изменить слова» для «{song}».",
-  "control.plan.view.words_replacing": "Её собственные слова заменят те, что сейчас набираются для неё.",
+  "control.plan.view.words_typing": "Слова, которые сейчас набираются для неё, останутся.",
   "control.plan.view.words_left": "Вернутся слова, оставленные для неё.",
   "control.plan.settings.set": "Настроить: {settings}.",
   "control.plan.settings.one": "{setting} — {value} (сейчас {now})",

@@ -592,7 +592,11 @@ for (const [tab, what] of [['Stage', 'Choosing the stage layouts'], ['VoxLive', 
 /* ───────── a stand-in for the app's socket, playing its captured samples (the checks, ?remote=fixture) ───────── */
 // It replays the app's own clock as captured (each message's `now`), so times are worked out as they would be live.
 class FixtureSocket extends EventTarget {
-  constructor() { super(); this.readyState = 0; this.binaryType = 'blob'; setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }, 0); }
+  // It beats like the app (BEAT_EVERY, 15 seconds), so the page's watch, which counts a connection dead after 30 seconds without a
+  // beat, doesn't drop it every half minute and connect again (which brought the sample back in English).
+  static BEAT = 15000;
+  constructor() { super(); this.readyState = 0; this.binaryType = 'blob'; setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open'));
+    this.beat = setInterval(() => this.emit(JSON.stringify({ type: 'beat', now: Date.now() })), FixtureSocket.BEAT); }, 0); }
   emit(data) { setTimeout(() => { if (this.readyState === 1) { const e = new MessageEvent('message', { data: typeof data === 'string' ? data : data }); this.dispatchEvent(e); } }, 0); }
   // ?fixture=es plays the same state in Spanish; ?fixture=first (or first-es) the untouched first playlist ("Service", "Culto")
   get mode() { return new URLSearchParams(location.search).get('fixture') || window.SP_FIXTURE || ''; }
@@ -617,6 +621,7 @@ class FixtureSocket extends EventTarget {
     if (a[0] === 'menu') return reply(es && F.refusedSpanish ? F.refusedSpanish : F.replies.refused);
     if (a[0] === 'settings' && /^language=/.test(String(a[2] || ''))) return reply(F.refusedLanguageFromPage || { ok: false, text: 'The app’s language is chosen at the computer.' });
     if (first && a[0] === 'playlist' && a[1] === 'open' && a[2] === 'Service') return reply(first.refusedOpenServiceSpanish || { ok: false, text: 'No playlist called “Service”.' });
+    const more = F.answers && (F.answers[a.join(' ')] || F.answers[a.slice(0, 2).join(' ')]); if (more) return reply(more);      // sample/answers.js
     if (a[0] === 'slides' && a[1] === 'item') return reply(a[2] === '2' ? F.replies.slidesItem2 : { ok: true, text: '', data: [] });
     if (a[0] === 'slides' && a[1] === ((F.replies.songs.data || []).find(x => x.title === 'Harbour Lights') || {}).id) return reply(F.replies.slidesItem2);      // Harbour Lights, by its id
     if (a[0] === 'playlist' && a.length === 1) return reply(F.replies.playlist);
@@ -629,7 +634,7 @@ class FixtureSocket extends EventTarget {
   }
   picture() { const c = document.createElement('canvas'); c.width = 64; c.height = 36; const g = c.getContext('2d'); g.fillStyle = '#1d2a3a'; g.fillRect(0, 0, 64, 36);
     c.toBlob(b => this.emit(new Blob([new Uint8Array([1]), b])), 'image/jpeg'); }
-  close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; this.dispatchEvent(new CloseEvent('close', { code })); }
+  close(code = 1000) { if (this.readyState === 3) return; this.readyState = 3; clearInterval(this.beat); this.dispatchEvent(new CloseEvent('close', { code })); }
 }
 // A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
 document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);

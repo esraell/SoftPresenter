@@ -201,7 +201,7 @@
   "control.plan.object.unlock": "{object} entsperren.",
   "control.plan.object.next_slide": "Eine Folie ist auf den Bildschirmen: die Änderung ist ab der nächsten gezeigten Folie zu sehen.",
   "control.plan.view.words": "Text bearbeiten für {song} öffnen.",
-  "control.plan.view.words_replacing": "Ihr eigener Text ersetzt den, der gerade dafür getippt wird.",
+  "control.plan.view.words_typing": "Der Text, der gerade dafür getippt wird, bleibt.",
   "control.plan.view.words_left": "Der dafür zurückgelassene Text kommt wieder.",
   "control.plan.settings.set": "Einstellen: {settings}.",
   "control.plan.settings.one": "{setting} auf {value} (jetzt {now})",

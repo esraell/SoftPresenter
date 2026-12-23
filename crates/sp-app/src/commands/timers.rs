@@ -282,7 +282,7 @@ pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
     // Started, stopped or set back as a slide or a macro does it.
     if let Change::Do { id, name, act } = planned.change {
         let name = still_there(state, id, &name)?;
-        app.run_action(ShowAction::Timer { id, act });
+        app.run_action(ShowAction::Timer { id, act }).map_err(|text| Refusal::of(text, "timer"))?;
         let done = match act {
             TimerDo::Start => "Started",
             TimerDo::Stop => "Stopped",

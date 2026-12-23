@@ -60,6 +60,9 @@ pub(crate) trait Maker {
     fn read_again(&mut self, at: usize);
     /// The song asked for, made as New Presentation makes it, into `library`.
     fn make(&mut self, asked: NewSong, library: Option<Uuid>);
+    /// What the reply adds when the song made wasn't opened as it would have been, something
+    /// being unfinished in the window (`App::said_not_opened`).
+    fn said_not_opened(&self, at: usize) -> Option<String>;
     /// The song at `at` copied as its menu's Duplicate copies it, then given `title`: the copy's
     /// place, if one was made.
     fn copy(&mut self, at: usize, title: Option<String>) -> Option<usize>;
@@ -115,6 +118,10 @@ impl Maker for crate::App {
         let given = self.import_library_override.replace(library);
         self.handle_songs();
         self.import_library_override = given;
+    }
+
+    fn said_not_opened(&self, at: usize) -> Option<String> {
+        crate::App::said_not_opened(self, at)
     }
 
     fn copy(&mut self, at: usize, title: Option<String>) -> Option<usize> {
@@ -403,6 +410,7 @@ fn a_new_song(desk: &impl Maker, words: &[String], library: Option<Option<Uuid>>
         // place asked, without opening it.
         playlist: None,
         start: if blank { NewStart::Blank } else { NewStart::Words },
+        by_command: true,
         ..NewSong::default()
     };
     // Made as it would be, to say what that is; the real one is made as it is carried out.
@@ -573,6 +581,10 @@ pub(crate) fn apply_on(desk: &mut impl Maker, planned: Planned) -> Outcome {
                 && put_in(desk, at, spot).is_some()
             {
                 text.push_str(&format!(" Put it at place {} in {}.", spot.place, spot.playlist.name));
+            }
+            if let Some(said) = desk.said_not_opened(at) {
+                text.push(' ');
+                text.push_str(&said);
             }
             let mut reply = Reply::with(text, json!({"id": song.id}));
             reply.changed(json!({"kind": "song", "id": song.id, "rev": crate::control::song_rev(&song)}));
@@ -747,6 +759,10 @@ mod tests {
             if let Some(library) = self.state.libraries.iter_mut().find(|have| Some(have.id) == library) {
                 library.toggle(&key);
             }
+        }
+
+        fn said_not_opened(&self, _at: usize) -> Option<String> {
+            None
         }
 
         fn copy(&mut self, at: usize, title: Option<String>) -> Option<usize> {

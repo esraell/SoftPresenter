@@ -457,12 +457,7 @@ impl Show {
     }
 
     pub fn group_start(&self, names: &[&str]) -> Option<SlideRef> {
-        self.group_start_with(names, self.selected)
-    }
-
-    /// As [`Show::group_start`], as it would be with `selected` the presentation selected.
-    pub fn group_start_with(&self, names: &[&str], selected: usize) -> Option<SlideRef> {
-        let presentation = self.live.or(self.cursor).map_or(selected, |at| at.presentation);
+        let presentation = self.live.or(self.cursor).map_or(self.selected, |at| at.presentation);
         let song = self.presentations.get(presentation)?;
         let mut slide = 0;
         for group in &song.groups {

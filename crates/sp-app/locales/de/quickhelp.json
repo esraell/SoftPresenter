@@ -137,7 +137,7 @@
   "quickhelp.remote.set": "Dieses Passwort für die Anmeldung von Handys festlegen.",
   "quickhelp.reports.copy": "Den Bericht kopieren.",
   "quickhelp.reports.privacy": "Die Datenschutzseite in deinem Browser öffnen.",
-  "quickhelp.reports.reset": "Eine neue anonyme Nummer nehmen, damit sich spätere Berichte nicht den früheren zuordnen lassen.",
+  "quickhelp.reports.reset": "Eine neue anonyme Nummer nehmen. Spätere Berichte tragen nur die neue und beschreiben weiterhin diesen Computer.",
   "quickhelp.request.cancel": "Dieses Fenster schließen, ohne etwas zu senden.",
   "quickhelp.request.github": "Im Browser das GitHub-Formular für ein neues Issue öffnen, ohne etwas darin.",
   "quickhelp.request.kind.problem": "Dem SoftPresenter-Projekt sagen, dass etwas nicht funktioniert.",

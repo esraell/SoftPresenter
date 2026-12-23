@@ -7,7 +7,11 @@
 //! the exception while it is on screen: they go on with it, and the open item waits; at its last
 //! slide Next starts the open item (Previous at its first stays), and once it has been cleared,
 //! Next and Previous start the open item. Next always moves what the audience sees; opening an
-//! item only lines it up (the owner, 2026-11-25).
+//! item only lines it up (the owner, 2026-11-25). An open item that can't be shown now (a missing
+//! picture) is gone past while words are on screen, and refused otherwise ([`step_past`]).
+//! An open picture, video or media playlist that is on screen already isn't started again: with
+//! words on, Next and Previous go on with them, as with words cleared over it, and with no words
+//! on since, from the item to the song or passage after or before it ([`step_from_up`]).
 //! At the end of a song Next goes on into the next song or Bible passage when Continuous is on,
 //! passing over headers, placeholders, pictures and videos; Previous goes back the same way,
 //! into the last slide of the item before. At either end of the playlist, or with Continuous
@@ -26,7 +30,7 @@
 //! show is, and carries out what comes back.
 
 use crate::i18n::{t, tf};
-use sp_engine::{Command, SlideRef};
+use sp_engine::{Command, Show, SlideRef};
 
 /// One item of the playlist in front, as the keys see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +58,13 @@ impl Stop {
     /// Whether opening it and pressing a key has something to put on screen.
     pub(crate) fn startable(self) -> bool {
         self.steps_into() || matches!(self, Stop::Media(Some(_)) | Stop::MediaPlaylist(true))
+    }
+
+    /// Whether starting it put a slide of it on screen (`live` now, `before` until then). A picture
+    /// or a media playlist leaves the slide there as it was, and so does an item that can't start.
+    pub(crate) fn went_up(self, before: Option<SlideRef>, live: Option<SlideRef>) -> bool {
+        let own = |at: SlideRef| matches!(self, Stop::Song { at: song, .. } if song == at.presentation);
+        live.is_some_and(|at| before != live || own(at))
     }
 }
 
@@ -85,6 +96,8 @@ pub struct Situation<'a> {
     pub picked: Option<&'static str>,
     /// A slide is on screen now (not cleared).
     pub showing: bool,
+    /// The words were cleared over the picture, video or media playlist that is still on screen.
+    pub words_cleared: bool,
 }
 
 /// What to do.
@@ -110,6 +123,9 @@ pub enum End {
     Slide { last: bool },
     /// The last or first slide of an item of the playlist (by its title), with Continuous off.
     ContinuousOff { title: String, last: bool },
+    /// A picture, video or media playlist with no slide on, and Continuous off. The reply names it
+    /// after this, as what is on screen.
+    ContinuousOffMedia,
     /// The last or first slide of the playlist.
     Playlist { last: bool },
 }
@@ -123,6 +139,7 @@ impl End {
             End::ContinuousOff { title, last } => {
                 format!("That is the {} slide of {title}, and Continuous is off.", end(*last))
             }
+            End::ContinuousOffMedia => "Continuous is off.".to_owned(),
             End::Playlist { last } => format!("That is the {} slide of the playlist.", end(*last)),
         }
     }
@@ -191,6 +208,63 @@ pub fn step(situation: &Situation, forward: bool) -> Do {
     }
 }
 
+/// Whether a slide is on screen with its words showing (not hidden by Hide the Words).
+pub fn words_on(show: &Show) -> bool {
+    show.live().is_some() && !show.words_hidden()
+}
+
+/// What Next (`forward`) or Previous does with an open item that can't be shown now (a picture
+/// or video that is missing, a media playlist with nothing to play): while a slide is on screen
+/// and its words aren't hidden (`words_on`) they go on with it, as if the item weren't open, so
+/// the keys never stick on it. With no words on, or none to go on to, the item is started all the
+/// same: that is refused, and says why, and nothing goes on screen that nobody asked for.
+pub fn step_past(situation: &Situation, words_on: bool, forward: bool) -> Do {
+    let decided = step(situation, forward);
+    let starts_it = matches!(&decided, Do::Start { item, .. } if Some(*item) == situation.open);
+    if !starts_it || !words_on {
+        return decided;
+    }
+    match step(&Situation { open: None, ..*situation }, forward) {
+        Do::Stay(_) => decided,
+        on => on,
+    }
+}
+
+/// What Next (`forward`) or Previous does with an open picture, video or media playlist that is on
+/// screen already: Next moves what the audience sees, and starting it again would move nothing. With
+/// a slide on and its words showing (`words_on`) they go on with it, as if the item weren't open.
+/// With no slide on, the item is where the show is: with Continuous on they go into the song or
+/// passage after or before it. Words of the playlist cleared over it (for an instrumental) are gone
+/// on with first, as long as they have a slide in that direction; after that Next goes on from
+/// whichever of the two is later in the playlist, and Previous from the earlier, so neither turns
+/// back. With the words hidden it is started again, which changes nothing: whether the hidden words
+/// or the item then lead isn't decided.
+pub fn step_from_up(situation: &Situation, words_on: bool, forward: bool) -> Do {
+    let decided = step(situation, forward);
+    let Do::Start { item, .. } = decided else { return decided };
+    if Some(item) != situation.open || (situation.showing && !words_on) {
+        return decided;
+    }
+    if situation.showing {
+        return step(&Situation { open: None, ..*situation }, forward);
+    }
+    let edge = if forward { situation.at_end } else { situation.at_start };
+    let from = match situation.here {
+        Here::Item(_) if situation.words_cleared && !edge => {
+            return step(&Situation { open: None, ..*situation }, forward);
+        }
+        Here::Item(song) if situation.words_cleared && forward => song.max(item),
+        Here::Item(song) if situation.words_cleared => song.min(item),
+        _ => item,
+    };
+    // The open item is up already, so it must not lead here either, or it would be started again.
+    let on = Situation { open: None, here: Here::Item(from), at_end: true, at_start: true, ..*situation };
+    match step(&on, forward) {
+        Do::Stay(End::ContinuousOff { .. }) => Do::Stay(End::ContinuousOffMedia),
+        decided => decided,
+    }
+}
+
 /// What Next would put on screen, said before it is pressed: the line under the preview and
 /// `sp status`'s Next. Made from what Next decides ([`next_up`]), so it never says other than
 /// the key does.
@@ -250,9 +324,98 @@ pub fn next_up(
             slides: stops.get(*item).is_some_and(|stop| stop.steps_into()),
         },
         Do::Stay(End::Playlist { .. }) => NextUp::PlaylistEnd,
-        Do::Stay(End::ContinuousOff { .. }) => NextUp::ContinuousOff,
+        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia) => NextUp::ContinuousOff,
         Do::Show(_) | Do::Say(_) | Do::Stay(End::Slide { .. }) => NextUp::Nothing,
     }
+}
+
+/// What Next will do, as a remote page is told it (the `live` part's `next`): for its Next key,
+/// which never guesses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageNext {
+    /// It puts this slide on: the title of its song or passage, its group's name if it has one,
+    /// and the first line of its words.
+    Slide { title: String, group: Option<String>, words: String },
+    /// It sets the next click build of the slide on screen going.
+    Build,
+    /// Nothing: the last slide of the playlist (`service`), or of what is on screen.
+    End { service: bool },
+    /// The app doesn't know, or Next would only say why it does nothing.
+    Unknown,
+}
+
+impl PageNext {
+    /// The slide at `slide` of a song or passage; `Unknown` when it has none there.
+    pub fn slide(song: &sp_model::Presentation, slide: usize) -> PageNext {
+        let Some((group, slide)) = song.slide(slide) else { return PageNext::Unknown };
+        let words = slide
+            .texts()
+            .iter()
+            .flat_map(|(_, text)| text.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        let group = Some(group.name.trim()).filter(|name| !name.is_empty()).map(str::to_owned);
+        PageNext::Slide { title: song.title.clone(), group, words }
+    }
+
+    /// As the page is sent it.
+    pub fn json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            PageNext::Slide { title, group, words } => {
+                json!({"kind": "slide", "title": title, "group": group, "words": words})
+            }
+            PageNext::Build => json!({"kind": "build"}),
+            PageNext::End { service } => json!({"kind": "end", "of": if *service { "service" } else { "item" }}),
+            PageNext::Unknown => serde_json::Value::Null,
+        }
+    }
+}
+
+/// What Next does, as a remote page is told it, from what was decided (`App::next_decided`: with
+/// the next item's start in place of the show's own Next where Continuous goes on into it).
+/// `passage` gives the first slide of the passage at a place in the playlist.
+pub fn page_next(show: &Show, decided: &Do, stops: &[Stop], passage: impl FnOnce(usize) -> PageNext) -> PageNext {
+    let slide_at = |at: SlideRef| {
+        show.presentations().get(at.presentation).map_or(PageNext::Unknown, |song| PageNext::slide(song, at.slide))
+    };
+    match decided {
+        Do::Show(Command::Next) if show.builds_left() => PageNext::Build,
+        // A slide sung twice running goes on to itself: nothing new for the screens
+        // (`Show::next_on_screen`), but not the end.
+        Do::Show(Command::Next) => match show.next_on_screen().or(show.live().and(show.upcoming())) {
+            Some(at) => slide_at(at),
+            // The Bible page and the editors step the show, which stays at the last slide.
+            None if show.live().is_some() => PageNext::End { service: false },
+            None => PageNext::Unknown,
+        },
+        Do::Show(Command::GoTo(at)) => slide_at(*at),
+        Do::Start { item, .. } => match stops.get(*item) {
+            Some(Stop::Song { at, .. }) => show
+                .presentations()
+                .get(*at)
+                .and_then(|song| Some(PageNext::slide(song, *song.order().get(edge_step(song, false)?)?)))
+                .unwrap_or(PageNext::Unknown),
+            Some(Stop::Passage) => passage(*item),
+            // A picture, a video or a media playlist is no slide.
+            _ => PageNext::Unknown,
+        },
+        Do::Stay(End::Playlist { .. }) => PageNext::End { service: true },
+        Do::Stay(End::ContinuousOff { .. } | End::ContinuousOffMedia | End::Slide { .. }) => {
+            PageNext::End { service: false }
+        }
+        Do::Show(_) | Do::Say(_) => PageNext::Unknown,
+    }
+}
+
+/// Where a song started from the playlist begins in the order it is sung: its first slide that
+/// isn't switched off (its last with `last`). `None` when all are.
+pub fn edge_step(song: &sp_model::Presentation, last: bool) -> Option<usize> {
+    let order = song.order();
+    let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
+    if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }
 }
 
 /// Where Next goes on from the end of an item without anyone pressing a key (a slide that
@@ -362,6 +525,20 @@ pub fn pick_beside(order: &[usize], at: usize, forward: bool) -> Option<usize> {
 mod tests {
     use super::*;
 
+    /// A command's song goes on leading Next while a picture is started over it.
+    #[test]
+    fn only_a_slide_going_up_takes_the_place_of_the_one_before() {
+        let at = |presentation, slide| Some(SlideRef { presentation, slide });
+        let (song, picture) = (Stop::Song { at: 1, slides: true }, Stop::Media(Some(0)));
+        assert!(song.went_up(at(0, 1), at(1, 0)));
+        assert!(song.went_up(at(1, 0), at(1, 0)), "its own slide, up already");
+        assert!(Stop::Passage.went_up(None, at(4, 2)));
+        for stop in [picture, Stop::MediaPlaylist(true)] {
+            assert!(!stop.went_up(at(1, 0), at(1, 0)) && !stop.went_up(None, None), "{stop:?}");
+        }
+        assert!(!song.went_up(at(0, 1), at(0, 1)) && !Stop::Passage.went_up(None, None), "nothing went up");
+    }
+
     /// The playlist the tests run: a video, a header, two songs, a header, a passage, a
     /// placeholder, a song and a media playlist, as a service might be.
     fn service() -> (Vec<Stop>, Vec<String>) {
@@ -389,7 +566,269 @@ mod tests {
         at_end: bool,
         at_start: bool,
     ) -> Situation<'a> {
-        Situation { stops, titles, open, here, at_end, at_start, continuous: true, picked: None, showing: true }
+        Situation {
+            stops,
+            titles,
+            open,
+            here,
+            at_end,
+            at_start,
+            continuous: true,
+            picked: None,
+            showing: true,
+            words_cleared: false,
+        }
+    }
+
+    /// With an open item that can't be shown now (the video at 0), the keys go on in the slide on
+    /// screen; with none on, or at an end of it, they start the item all the same, to be refused.
+    #[test]
+    fn an_open_item_that_would_be_refused_is_gone_past_only_while_a_slide_is_on_and_can_go_on() {
+        let playlist = service();
+        let refused = Do::Start { item: 0, last: false };
+        let step = |here, at_end, at_start, continuous, showing, forward| {
+            let s = Situation { continuous, showing, ..situation(&playlist, here, Some(0), at_end, at_start) };
+            step_past(&s, showing, forward)
+        };
+        let (next, previous) = (Do::Show(Command::Next), Do::Show(Command::Previous));
+        // Alpha (2) then Beta (3), mid-song and at its ends.
+        assert_eq!(step(Here::Item(2), false, false, true, true, true), next);
+        assert_eq!(step(Here::Item(2), false, false, true, true, false), previous);
+        assert_eq!(step(Here::Item(2), true, false, true, true, true), Do::Start { item: 3, last: false });
+        assert_eq!(step(Here::Item(3), false, true, true, true, false), Do::Start { item: 2, last: true });
+        assert_eq!(step(Here::Item(2), true, false, false, true, true), refused, "Continuous off");
+        assert_eq!(step(Here::Item(7), true, false, true, true, true), refused, "the last song");
+        assert_eq!(step(Here::Item(2), false, true, true, true, false), refused, "the first song");
+        // A reading from outside the playlist.
+        assert_eq!(step(Here::Elsewhere, false, false, true, true, true), next);
+        assert_eq!(step(Here::Elsewhere, true, false, true, true, true), refused);
+        // A slide on with its words hidden: they don't come back.
+        let mut show = Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text("Alpha", "One\n\nTwo\n"))]);
+        let mid_song = situation(&playlist, Here::Item(2), Some(0), false, false);
+        for (command, then) in [
+            (Command::GoTo(SlideRef { presentation: 0, slide: 0 }), &next),
+            (Command::HideWords, &refused),
+            (Command::ShowAgain, &next),
+            (Command::ClearAll, &refused),
+        ] {
+            show.apply(command);
+            assert_eq!(&step_past(&mid_song, words_on(&show), true), then, "{command:?}");
+        }
+        // No slide on: nothing goes up that nobody asked for.
+        for here in [Here::Nothing, Here::Elsewhere, Here::Item(2)] {
+            for forward in [true, false] {
+                assert_eq!(step(here, false, false, true, false, forward), refused, "{here:?}");
+            }
+        }
+    }
+
+    /// With the open item (the video at 0, the media playlist at 8, a picture between two songs) on
+    /// screen already, the keys go on: with words on, in them, and with no slide on, from the item.
+    #[test]
+    fn an_open_picture_that_is_on_screen_is_gone_on_from_and_not_started_again() {
+        let mut playlist = service();
+        playlist.0[4] = Stop::Media(Some(1));
+        playlist.1[4] = "Garden".to_owned();
+        let step = |open, here, (at_end, at_start), continuous, showing, forward| {
+            let s = Situation { continuous, showing, ..situation(&playlist, here, Some(open), at_end, at_start) };
+            step_from_up(&s, showing, forward)
+        };
+        let (next, previous) = (Do::Show(Command::Next), Do::Show(Command::Previous));
+        let (first, last) = (|item| Do::Start { item, last: false }, |item| Do::Start { item, last: true });
+        let (mid, end, start) = ((false, false), (true, false), (false, true));
+        for open in [0, 4, 8] {
+            // Words on: Alpha (2) then Beta (3), mid-song and at its ends.
+            assert_eq!(step(open, Here::Item(2), mid, true, true, true), next);
+            assert_eq!(step(open, Here::Item(2), mid, false, true, true), next, "Continuous off");
+            assert_eq!(step(open, Here::Item(2), mid, true, true, false), previous);
+            assert_eq!(step(open, Here::Item(2), end, true, true, true), first(3));
+            assert_eq!(step(open, Here::Item(3), start, true, true, false), last(2));
+            let off = |last| Do::Stay(End::ContinuousOff { title: "Alpha".to_owned(), last });
+            assert_eq!(step(open, Here::Item(2), end, false, true, true), off(true));
+            assert_eq!(step(open, Here::Item(2), start, false, true, false), off(false));
+            assert_eq!(step(open, Here::Item(7), end, true, true, true), Do::Stay(End::Playlist { last: true }));
+            assert_eq!(step(open, Here::Item(2), start, true, true, false), Do::Stay(End::Playlist { last: false }));
+            // A reading from outside the playlist goes on, and stays at its end.
+            assert_eq!(step(open, Here::Elsewhere, mid, true, true, true), next);
+            assert_eq!(step(open, Here::Elsewhere, end, true, true, true), Do::Stay(End::Slide { last: true }));
+        }
+        // No slide on, whatever was on last: on from the item itself.
+        for here in [Here::Nothing, Here::Elsewhere, Here::Item(2), Here::Item(7)] {
+            assert_eq!(step(4, here, mid, true, false, true), first(5), "{here:?}");
+            assert_eq!(step(4, here, mid, true, false, false), last(3), "{here:?}");
+            assert_eq!(step(0, here, mid, true, false, true), first(2), "{here:?}");
+            assert_eq!(step(0, here, mid, true, false, false), Do::Stay(End::Playlist { last: false }), "{here:?}");
+            assert_eq!(step(8, here, mid, true, false, true), Do::Stay(End::Playlist { last: true }), "{here:?}");
+            for forward in [true, false] {
+                let stays = step(4, here, mid, false, false, forward);
+                assert_eq!(stays, Do::Stay(End::ContinuousOffMedia), "{here:?}");
+                let Do::Stay(end) = &stays else { unreachable!() };
+                assert_eq!(end.words(), "Continuous is off.");
+                assert_eq!(next_up(&stays, &[], &[], |_| NextUp::Nothing), NextUp::ContinuousOff);
+            }
+        }
+        // A slide picked waits for Enter, as ever.
+        let picked = Situation {
+            picked: Some("verse"),
+            showing: false,
+            ..situation(&playlist, Here::Nothing, Some(4), false, false)
+        };
+        assert!(matches!(step_from_up(&picked, false, true), Do::Say(_)));
+    }
+
+    /// Words cleared over the open picture (at 4, between Beta at 3 and Delta at 5) are gone on with.
+    /// From their last slide it is on from the later of the two, and back from their first, from
+    /// the earlier.
+    #[test]
+    fn words_cleared_over_an_open_picture_are_gone_on_with() {
+        let mut playlist = service();
+        playlist.0[4] = Stop::Media(Some(1));
+        let step = |here, (at_end, at_start), continuous, forward| {
+            let s = situation(&playlist, here, Some(4), at_end, at_start);
+            step_from_up(&Situation { continuous, showing: false, words_cleared: true, ..s }, false, forward)
+        };
+        let (mid, end, start) = ((false, false), (true, false), (false, true));
+        for continuous in [true, false] {
+            for (edge, forward, command) in [
+                (mid, true, Command::Next),
+                (start, true, Command::Next),
+                (mid, false, Command::Previous),
+                (end, false, Command::Previous),
+            ] {
+                assert_eq!(step(Here::Item(2), edge, continuous, forward), Do::Show(command), "{edge:?}");
+            }
+        }
+        assert_eq!(step(Here::Item(2), end, true, true), Do::Start { item: 5, last: false });
+        assert_eq!(step(Here::Item(3), start, true, false), Do::Start { item: 2, last: true }, "not Beta's own end");
+        assert_eq!(step(Here::Item(2), start, true, false), Do::Stay(End::Playlist { last: false }));
+        // The picture is above the passage at 5.
+        assert_eq!(step(Here::Item(5), end, true, true), Do::Start { item: 7, last: false }, "never back to it");
+        assert_eq!(step(Here::Item(5), start, true, false), Do::Start { item: 3, last: true });
+        for here in [Here::Item(2), Here::Item(5)] {
+            assert_eq!(step(here, end, false, true), Do::Stay(End::ContinuousOffMedia), "{here:?}");
+            assert_eq!(step(here, start, false, false), Do::Stay(End::ContinuousOffMedia), "{here:?}");
+        }
+        // The song is gone, or is from outside the playlist: on from the picture.
+        for here in [Here::Nothing, Here::Elsewhere] {
+            assert_eq!(step(here, mid, true, true), Do::Start { item: 5, last: false }, "{here:?}");
+        }
+    }
+
+    /// The words hidden with the open picture on screen: not decided, so nothing changes, as before.
+    #[test]
+    fn with_the_words_hidden_an_open_picture_on_screen_is_still_what_next_starts() {
+        let playlist = service();
+        for forward in [true, false] {
+            let hidden = situation(&playlist, Here::Item(2), Some(0), false, false);
+            assert_eq!(step_from_up(&hidden, false, forward), Do::Start { item: 0, last: false });
+        }
+    }
+
+    #[test]
+    fn a_page_is_told_what_next_will_do_in_the_names_agreed() {
+        use serde_json::json;
+        let mut song = sp_model::parse_song_text("Harbour Lights", "[Chorus]\nSteady ground beneath us\nAnd on\n");
+        let told = |song: &sp_model::Presentation, slide| PageNext::slide(song, slide).json();
+        assert_eq!(
+            told(&song, 0),
+            json!({"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"})
+        );
+        assert_eq!(told(&song, 1), json!(null), "no such slide");
+        song.groups[0].name = " ".to_owned();
+        song.groups[0].slides[0].objects.clear();
+        assert_eq!(told(&song, 0), json!({"kind": "slide", "title": "Harbour Lights", "group": null, "words": ""}));
+        assert_eq!(PageNext::Build.json(), json!({"kind": "build"}));
+        assert_eq!(PageNext::End { service: false }.json(), json!({"kind": "end", "of": "item"}));
+        assert_eq!(PageNext::End { service: true }.json(), json!({"kind": "end", "of": "service"}));
+        assert_eq!(PageNext::Unknown.json(), json!(null));
+    }
+
+    /// Next pressed through a song that sings its chorus twice running and has a click build, and
+    /// then what it says it will do is what the show then does, with the words hidden and at a
+    /// loop's end too.
+    #[test]
+    fn a_page_is_told_the_slide_the_show_then_puts_on() {
+        let at = |presentation, slide| Command::GoTo(SlideRef { presentation, slide });
+        let mut song = sp_model::parse_song_text("Alpha", "[Verse 1]\nOne\n\n[Chorus]\nSing\n\n[Verse 2]\nTwo\n");
+        let groups = [0, 1, 1, 2].map(|group: usize| song.groups[group].id).to_vec();
+        let twice =
+            sp_model::Arrangement { id: sp_model::Uuid::new_v4(), name: "Twice".to_owned(), groups, auto: false };
+        song.arrangement = Some(twice.id);
+        song.arrangements = vec![twice];
+        let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+        song.groups[2].slides[0].objects[0].build_in = Some(click);
+        let mut looped = sp_model::parse_song_text("Notices", "First\n\nLast\n");
+        looped.loops = true;
+        let mut show = Show::new([song, looped].map(std::sync::Arc::new).to_vec());
+        let no_passage = |_: usize| -> PageNext { panic!("no passage is next") };
+        let told = |show: &Show| page_next(show, &Do::Show(Command::Next), &[], no_passage);
+        let slide = |title: &str, group: &str, words: &str| PageNext::Slide {
+            title: title.to_owned(),
+            group: Some(group.to_owned()).filter(|group| !group.is_empty()),
+            words: words.to_owned(),
+        };
+        show.apply(at(0, 0));
+        let to_come = [
+            slide("Alpha", "Chorus", "Sing"),
+            slide("Alpha", "Chorus", "Sing"),
+            slide("Alpha", "Verse 2", "Two"),
+            PageNext::Build,
+            PageNext::End { service: false },
+        ];
+        for (press, next) in to_come.iter().enumerate() {
+            assert_eq!(&told(&show), next, "after Next {press} times");
+            let (before, build) = (show.live(), show.build_step());
+            show.apply(Command::Next);
+            let live = show.live().expect("a slide on screen");
+            match next {
+                PageNext::Slide { .. } => assert_eq!(&PageNext::slide(&show.presentations()[0], live.slide), next),
+                PageNext::Build => assert_eq!((show.live(), show.build_step()), (before, build + 1)),
+                _ => assert_eq!((show.live(), show.build_step()), (before, build)),
+            }
+        }
+
+        // The words hidden: the slide after them, which brings words back.
+        show.apply(at(0, 0));
+        show.apply(Command::HideWords);
+        assert_eq!(told(&show), slide("Alpha", "Chorus", "Sing"));
+        show.apply(Command::Next);
+        assert_eq!((show.live(), show.words_hidden()), (Some(SlideRef { presentation: 0, slide: 1 }), false));
+
+        // A loop goes round.
+        show.apply(at(1, 1));
+        let Some((group, _)) = show.presentations()[1].slide(0) else { panic!("a slide") };
+        let round = slide("Notices", group.name.trim(), "First");
+        assert_eq!(told(&show), round);
+        show.apply(Command::Next);
+        assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 0 }));
+    }
+
+    #[test]
+    fn a_page_is_told_the_item_next_starts_and_both_ends() {
+        let mut song = sp_model::parse_song_text("Beta", "Off\n\nOn\n");
+        song.groups[0].slides[0].enabled = false;
+        let show = Show::new(vec![std::sync::Arc::new(song)]);
+        let stops =
+            [Stop::Song { at: 0, slides: true }, Stop::Passage, Stop::Media(Some(0)), Stop::MediaPlaylist(true)];
+        let verse =
+            PageNext::Slide { title: "John 3:16".to_owned(), group: None, words: "For God so loved".to_owned() };
+        let told = |decided: Do| {
+            page_next(&show, &decided, &stops, |item| {
+                assert_eq!(item, 1);
+                verse.clone()
+            })
+        };
+        let start = |item| Do::Start { item, last: false };
+        let PageNext::Slide { title, words, .. } = told(start(0)) else { panic!("a slide") };
+        assert_eq!((title.as_str(), words.as_str()), ("Beta", "On"), "its first slide that isn't switched off");
+        assert_eq!(told(start(1)), verse);
+        assert_eq!(told(start(2)), PageNext::Unknown, "a picture is no slide");
+        assert_eq!(told(start(3)), PageNext::Unknown, "nor is a media playlist");
+        assert_eq!(told(Do::Stay(End::Playlist { last: true })), PageNext::End { service: true });
+        assert_eq!(told(Do::Stay(End::Slide { last: true })), PageNext::End { service: false });
+        let off = End::ContinuousOff { title: "Beta".to_owned(), last: true };
+        assert_eq!(told(Do::Stay(off)), PageNext::End { service: false });
+        assert_eq!(told(Do::Say("Press Enter".to_owned())), PageNext::Unknown);
     }
 
     /// A song sung again at the end: Alpha at 0 and again at 2, Beta between. Each copy is an

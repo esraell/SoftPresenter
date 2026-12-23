@@ -28,11 +28,20 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use crate::applog::last_run::Starting;
+
 /// How long a start turned away goes on asking the copy running to come to the front: that copy
 /// may still be starting, its control socket not up yet.
 const ASK_WITHIN: Duration = Duration::from_secs(10);
 /// The wait between two tries.
 const PAUSE: Duration = Duration::from_millis(200);
+/// A start still going after this long is taken for one that hangs. The longest a start is let take
+/// on purpose is the two waits of a minute where the graphics draw through OpenGL
+/// (`output::PAINTERS_WAIT`, each way), and 30 s for a message (`unfinished_start`); this is well over
+/// that, and over what other programs may add: with a miner using the graphics chip, a start on the
+/// conference room's PC took two minutes (22 December 2026). The start's own time is what counts: its log is no sign of life, as it gets a line every
+/// few seconds saying the window's thread is busy (`stall`) just when that thread hangs.
+const LONGEST_START: Duration = Duration::from_secs(10 * 60);
 /// The file locked on a Mac and Linux.
 #[cfg(unix)]
 const LOCK_FILE: &str = "one-copy.lock";
@@ -111,20 +120,22 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
             Start::End(ExitCode::SUCCESS)
         }
         Settled::NotAnswered => {
+            let starting = crate::applog::last_run::starting();
+            let still = still_starting_words(starting);
             eprintln!(
-                "{ALREADY_OPEN}. It didn't answer when asked to come to the front; no second copy was opened.{not_opened}"
+                "{ALREADY_OPEN}{still}. It didn't answer when asked to come to the front; no second copy was opened.{not_opened}"
             );
             // Said in that copy's log too, which is all a person's report may hold of it.
             crate::applog::add_from_outside(
                 "start",
                 &format!(
-                    "a start of SoftPresenter turned away by this copy got no answer when it asked this window to come to the front for {} s; it opened nothing",
+                    "a start of SoftPresenter turned away by this copy got no answer when it asked this window to come to the front for {} s; it opened nothing{still}",
                     ASK_WITHIN.as_secs()
                 ),
             );
             let quiet = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
             learn_language();
-            if let Some(words) = message_box_words(&Settled::NotAnswered, std::env::consts::OS, quiet) {
+            if let Some(words) = message_box_words(&Settled::NotAnswered, starting, std::env::consts::OS, quiet) {
                 show_message(words);
             }
             Start::End(ExitCode::SUCCESS)
@@ -135,15 +146,23 @@ pub fn at_start(capturing: bool, files: bool) -> Start {
 /// The app's language, as well as a start that opens nothing can tell it: the Language setting
 /// saved, else the computer's (Windows' own display languages, asked at once; elsewhere none,
 /// which is English, as nothing here is shown elsewhere).
-fn learn_language() {
+pub(crate) fn learn_language() {
+    let (choice, computer) = asked_language();
+    crate::i18n::set_choice(choice);
+    crate::i18n::set_computer(&computer);
+}
+
+/// The Language setting saved, and the computer's languages, its own first.
+pub(crate) fn asked_language() -> (crate::i18n::Choice, Vec<String>) {
     // Only looked at: the copy running has the folder, and a file it can't read is its to keep.
-    crate::i18n::set_choice(crate::i18n::Choice::from_code(&crate::service::peek_prefs().language));
+    let choice = crate::i18n::Choice::from_code(&crate::service::peek_prefs().language);
     // Testing aid: SOFTPRESENTER_LANGUAGE stands in for the computer's language, as for the app
     // (`system_language`).
-    match std::env::var("SOFTPRESENTER_LANGUAGE") {
-        Ok(tags) => crate::i18n::set_computer(&tags.split(',').map(str::trim).collect::<Vec<_>>()),
-        Err(_) => crate::i18n::set_computer(&sp_winapi::ui_languages()),
-    }
+    let computer = match std::env::var("SOFTPRESENTER_LANGUAGE") {
+        Ok(tags) => tags.split(',').map(|tag| tag.trim().to_owned()).collect(),
+        Err(_) => sp_winapi::ui_languages(),
+    };
+    (choice, computer)
 }
 
 /// Shows the words in a message of the system's own (the app's file windows' way), and waits for
@@ -221,15 +240,42 @@ pub fn ending_words(since_quit: Option<Duration>, letting_go: Duration) -> Strin
     )
 }
 
+/// What the terminal and the log add of the copy that didn't answer, while its window isn't up
+/// yet: for how long it has been starting, or that it couldn't.
+fn still_starting_words(starting: Option<Starting>) -> String {
+    match starting {
+        None => String::new(),
+        Some(Starting::For(time)) => format!(". The copy running has been starting for {} s", time.as_secs()),
+        Some(Starting::SaysWhyNot) => {
+            ". The copy running couldn't start, and its message saying why is still open".to_owned()
+        }
+    }
+}
+
 /// The words a start that got no answer shows in a message of the system's own, when it shows one:
 /// only on Windows, where a start from its icon has no console to say anything in, and never in a
-/// quiet run (a test's), where nobody would close it.
-fn message_box_words(settled: &Settled, system: &str, quiet: bool) -> Option<&'static str> {
-    (matches!(settled, Settled::NotAnswered) && system == "windows" && !quiet).then(|| {
-        crate::i18n::t(
+/// quiet run (a test's), where nobody would close it. A copy whose window isn't up yet
+/// (`starting`: for how long) is let start: nobody is told to end it in Task Manager until it has
+/// taken longer than any start may ([`LONGEST_START`]). One that couldn't start has a message open
+/// that says why, however long: the person is sent to that.
+fn message_box_words(settled: &Settled, starting: Option<Starting>, system: &str, quiet: bool) -> Option<&'static str> {
+    (matches!(settled, Settled::NotAnswered) && system == "windows" && !quiet).then(|| match starting {
+        Some(Starting::SaysWhyNot) => crate::i18n::t(
+            "dialogs.start_failed_already",
+            "SoftPresenter couldn't start, and is showing a message that says why. Close that message first (it may be behind another window), then open SoftPresenter again.",
+        ),
+        Some(Starting::For(time)) if time < LONGEST_START => crate::i18n::t(
+            "dialogs.still_starting",
+            "SoftPresenter is still starting. Its window opens by itself when it is ready, which can take a few minutes on some computers. If it is showing a message, answer that first.",
+        ),
+        Some(Starting::For(_)) => crate::i18n::t(
+            "dialogs.start_hangs",
+            "SoftPresenter has been starting for more than ten minutes and hasn't opened its window. End it in Task Manager, then open it again.",
+        ),
+        None => crate::i18n::t(
             "dialogs.already_running",
             "SoftPresenter is already running, or still closing: wait a moment, and if you still can't see its window, end it in Task Manager.",
-        )
+        ),
     })
 }
 
@@ -468,7 +514,10 @@ mod tests {
     /// console), in the person's language; nothing else shows one.
     #[test]
     fn only_a_start_on_windows_that_got_no_answer_shows_a_message() {
-        let words = message_box_words(&Settled::NotAnswered, "windows", false).expect("a message on Windows");
+        // In English whatever the language is by now: another test may be changing it.
+        let words = crate::i18n::with_language(crate::i18n::Language::English, || {
+            message_box_words(&Settled::NotAnswered, None, "windows", false).expect("a message on Windows")
+        });
         assert!(words.contains("Task Manager"), "{words}");
         let others = [
             (Settled::NotAnswered, "macos", false, "a Mac says it on the standard error"),
@@ -478,7 +527,8 @@ mod tests {
             (Settled::Go(None, None), "windows", false, "the app opens"),
         ];
         for (settled, system, quiet, why) in others {
-            assert!(message_box_words(&settled, system, quiet).is_none(), "{why}");
+            assert!(message_box_words(&settled, None, system, quiet).is_none(), "{why}");
+            assert!(message_box_words(&settled, Some(Starting::SaysWhyNot), system, quiet).is_none(), "{why}");
         }
         for (language, words) in [
             (crate::i18n::Language::Spanish, "Administrador de tareas"),
@@ -486,10 +536,49 @@ mod tests {
             (crate::i18n::Language::Ukrainian, "Диспетчері завдань"),
             (crate::i18n::Language::German, "Task-Manager"),
         ] {
-            let said =
-                crate::i18n::with_language(language, || message_box_words(&Settled::NotAnswered, "windows", false));
-            assert!(said.is_some_and(|said| said.contains(words)), "{said:?}");
+            let said = |starting| {
+                crate::i18n::with_language(language, || {
+                    message_box_words(&Settled::NotAnswered, starting, "windows", false).expect("a message")
+                })
+            };
+            // Its window is up, or it is closing; or its start hangs.
+            for starting in [None, Some(Starting::For(LONGEST_START))] {
+                assert!(said(starting).contains(words), "{:?}", said(starting));
+            }
+            // It is still starting, or couldn't and says why.
+            for starting in [Starting::For(Duration::from_secs(20)), Starting::SaysWhyNot] {
+                assert!(!said(Some(starting)).contains(words), "{:?}", said(Some(starting)));
+            }
         }
+    }
+
+    /// A second click while a slow start goes on once told the person to end it in Task Manager.
+    #[test]
+    fn nobody_is_told_to_end_a_start_that_may_still_be_healthy() {
+        let shown = |starting| {
+            crate::i18n::with_language(crate::i18n::Language::English, || {
+                message_box_words(&Settled::NotAnswered, Some(starting), "windows", false).unwrap()
+            })
+        };
+        let said = |seconds| shown(Starting::For(Duration::from_secs(seconds)));
+        for seconds in [0, 10, 60, 150, 599] {
+            assert!(said(seconds).contains("still starting"), "{}", said(seconds));
+            assert!(!said(seconds).contains("Task Manager"), "{}", said(seconds));
+        }
+        for seconds in [600, 3600] {
+            assert!(said(seconds).contains("Task Manager"), "{}", said(seconds));
+        }
+        // One that couldn't start and has its message open is no hang, however long that stays.
+        let failed = shown(Starting::SaysWhyNot);
+        assert!(failed.contains("showing a message") && !failed.contains("Task Manager"), "{failed}");
+        assert!(still_starting_words(Some(Starting::SaysWhyNot)).contains("its message saying why is still open"));
+        // Well over the longest a start waits on purpose: for the painters, each way.
+        assert!(LONGEST_START >= crate::output::PAINTERS_WAIT * 4);
+        assert_eq!(
+            still_starting_words(Some(Starting::For(Duration::from_millis(12_800)))),
+            ". The copy running has been starting for 12 s"
+        );
+        assert_eq!(still_starting_words(None), "");
     }
 
     #[test]

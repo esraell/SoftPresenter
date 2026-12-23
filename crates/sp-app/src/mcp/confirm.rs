@@ -397,7 +397,7 @@ impl crate::App {
             // A slide, an object, an arrangement or a group is in the song in front, or the song
             // named (tied too).
             Of::Slide | Of::Object | Of::Arrangement | Of::Group => {
-                let at = self.show.live().map_or(self.show.selected(), |at| at.presentation);
+                let at = self.group_song();
                 let song = self.show.presentations().get(at)?;
                 inside(format!("in {}:{}", song.id, crate::control::revs::song_rev(song)))
             }

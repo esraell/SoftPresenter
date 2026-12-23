@@ -214,7 +214,7 @@ pub(crate) fn carry_out(app: &mut App, change: Change) -> Result<Reply, String> 
             crate::applog::event("timelychurch", "the token was forgotten on this computer");
             Ok(Reply::done("Forgot the TimelyChurch connection on this computer. The songs and playlists it made stay."))
         }
-        Change::ReportsResetId => Ok(crate::reports::new_id_asked()),
+        Change::ReportsResetId => crate::reports::new_id_asked(),
     }
 }
 

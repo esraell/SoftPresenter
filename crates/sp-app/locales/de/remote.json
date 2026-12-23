@@ -1,4 +1,6 @@
 {
+  "remote.not_opened": "Nicht geöffnet: Am Computer ist etwas noch nicht fertig.",
+  "remote.not_opened.reference": "Nicht geöffnet: Am Computer wird auf der Bibelseite gerade eine Bibelstelle eingegeben ({typed}).",
   "remote.song.made": "Lied {title} erstellt.",
   "remote.song.made_in": "Lied {title} in der Bibliothek {library} erstellt.",
   "remote.presentation.made": "Präsentation {title} erstellt.",
@@ -192,7 +194,6 @@
   "remote.pair.read": "Es liest nur, was auf den Bildschirmen ist, und kann nichts ändern.",
   "remote.pair.main_open": ["Das Verbinden ist {n} Minute lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein.", "Das Verbinden ist {n} Minuten lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein."],
   "remote.refused.main": "Der mit diesem Raum verbundene Hauptcomputer steuert seine Bildschirme über eine eigene Verbindung; er sendet keine Befehle.",
-  "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis die Bearbeitungsansicht geschlossen ist.",
   "remote.at_computer.deck_picture": "Ein Bild legst du am Computer auf eine Stream-Deck-Taste, nicht über die Fernsteuerung.",
   "remote.overlays.title": "Overlays",
   "remote.overlays.card.about": "Für die Browserquelle eines Streaming-Programms",
@@ -256,5 +257,7 @@
   "remote.overlays.index.options": "Optionen",
   "remote.overlays.index.options.about": "Werden an eine Adresse nach einem ? angehängt, mit & dazwischen: {example}",
   "remote.overlays.index.custom": "Eigene",
-  "remote.overlays.index.custom.about": "Selbst gemachte Seiten: jede ein Ordner mit einer index.html, im Ordner overlays im Datenordner von SoftPresenter. Sie bekommen dieselben Live-Daten und werden nur auf diesem Computer ausgeliefert. sp remote overlays custom sagt, wo der Ordner liegt."
+  "remote.overlays.index.custom.about": "Selbst gemachte Seiten: jede ein Ordner mit einer index.html, im Ordner overlays im Datenordner von SoftPresenter. Sie bekommen dieselben Live-Daten und werden nur auf diesem Computer ausgeliefert. sp remote overlays custom sagt, wo der Ordner liegt.",
+  "remote.refused.passage_editing": "Am Computer ist gerade eine Bibelfolie im Editor geöffnet. Versuche es noch einmal, sobald der Editor geschlossen ist.",
+  "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis der Editor geschlossen ist."
 }

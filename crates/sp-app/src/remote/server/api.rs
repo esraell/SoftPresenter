@@ -128,6 +128,7 @@ fn reader(shared: &Shared, parts: &Parts) -> Result<Reader, Box<Response<Body>>>
         ip: gate.ip,
         role,
         via: gate.via,
+        seen: None,
     };
     Ok(Reader { host, caller })
 }

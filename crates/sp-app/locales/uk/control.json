@@ -201,7 +201,7 @@
   "control.plan.object.unlock": "розблокувати «{object}».",
   "control.plan.object.next_slide": "На екранах є слайд: зміну буде видно з наступного показаного слайда.",
   "control.plan.view.words": "Відкрити «Редагувати слова» для «{song}».",
-  "control.plan.view.words_replacing": "Її власні слова замінять ті, що зараз набираються для неї.",
+  "control.plan.view.words_typing": "Слова, які зараз набираються для неї, залишаться.",
   "control.plan.view.words_left": "Повернуться слова, залишені для неї.",
   "control.plan.settings.set": "Налаштувати: {settings}.",
   "control.plan.settings.one": "{setting} — {value} (зараз {now})",

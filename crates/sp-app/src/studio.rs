@@ -4784,7 +4784,7 @@ pub struct SongFinder<'a> {
 
 impl<'a> SongFinder<'a> {
     pub fn new(show: &'a Show, state: &'a HomeState) -> SongFinder<'a> {
-        let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+        let hidden = state.bible.places();
         Self::with_keys(show, &state.song_keys, |index| {
             !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
         })
@@ -4827,7 +4827,7 @@ impl<'a> SongFinder<'a> {
 
 /// Updates every playlist together, using the same lookup as opening an item.
 pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -> usize {
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let keys = state.song_keys.as_slice();
     let catalog = &state.catalog;
     let removed = &state.removed_songs;
@@ -4864,7 +4864,7 @@ pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -
 pub fn playlist_song(show: &Show, state: &HomeState, key: &str) -> Option<usize> {
     // Never a Bible passage or a catalog song being looked at (the VoxLive item has a key of its
     // own, which playlists name).
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let listed =
         |index: usize| !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index);
     let by_title = key.strip_prefix("title:");
@@ -5727,6 +5727,8 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Open(index) => {
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
             state.services.chosen = Some(index);
+            // Opened again, it counts as chosen too: Next goes by it, not by what a command put up.
+            state.opened_here();
             // Delete then takes it (or the items picked with it) out of the playlist.
             state.picking = crate::home::Picking::Items;
             // The slides scroll to it, even if it was the one last scrolled to.
@@ -5751,6 +5753,7 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
         ItemAsk::Bible(index) => {
             if let Some(Item::Passage(saved)) = state.services.front().items.get(index).cloned() {
                 state.services.chosen = Some(index);
+                state.opened_here();
                 state.bible_open = true;
                 state.bible.open_saved(&saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Page);
             }
@@ -5895,7 +5898,7 @@ pub fn list_keys_work(ui: &egui::Ui, state: &HomeState) -> bool {
 /// are dragged up and down to change the order.
 fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     use crate::service::Item;
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let removed = state.removed_songs.clone();
     let listed = |index: usize| !hidden.contains(&index) && !removed.contains(&index);
     // A song in a playlist is found by the name its file gave it; one saved before it had a
@@ -5932,7 +5935,10 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     };
     let live_in = show.live().map(|at| at.presentation);
     // The passage on screen, by its slides' title and as its place keeps it (see `holds_kept`).
-    let live_passage = live_in.filter(|at| hidden.contains(at)).and_then(|at| {
+    // One a command put there is the open item's, or no item's.
+    let reading = live_in.and_then(|at| state.reading_item(at, state.open_item()));
+    let from_page = |at: &usize| hidden.contains(at) && !state.bible.for_commands(*at);
+    let live_passage = live_in.filter(from_page).and_then(|at| {
         let title = show.presentations().get(at)?.title.clone();
         let kept = state.bible.passage_held(at, &title).0;
         Some((title, kept))
@@ -5944,7 +5950,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     let slide_holds: Vec<usize> = (0..items.len())
         .filter(|index| match &items[*index] {
             Item::Song { .. } => live_in.is_some() && looked_up.get(*index).and_then(|(found, _)| *found) == live_in,
-            Item::Passage(saved) => shows_passage(&saved.lookup),
+            Item::Passage(saved) => shows_passage(&saved.lookup) || reading == Some(*index),
             _ => false,
         })
         .collect();
@@ -6878,19 +6884,21 @@ fn preview_block(
     // What shows, bright, then whose it is, dim: the slide's group and its song, or the
     // announcements and what plays there. Too long for the room, they are cut short with "…"
     // (whose it is in what room the first leaves), and the whole line is given back to show on
-    // hover.
+    // hover. A slide in a group with no name (an imported deck's) has whose it is alone, with no
+    // dot before it.
     let what_and_whose = |what: &str, whose: &str| -> Option<String> {
         let room = words.width();
         let shown = spaced_within(ui, &what.to_uppercase(), fixed_bold(12.0), TEXT, 0.7, room);
         let (wide, mut cut) = (shown.size().x, shown.elided);
         painter.galley(pos2(words.min.x, first_y - shown.size().y / 2.0), shown, TEXT);
-        let after = format!(" \u{b7} {}", whose.to_uppercase());
+        let dot = if what.is_empty() { "" } else { " \u{b7} " };
+        let after = format!("{dot}{}", whose.to_uppercase());
         if !cut {
             let shown = spaced_within(ui, &after, label.clone(), SCREEN_DIM, 0.7, room - wide);
             cut = shown.elided;
             painter.galley(pos2(words.min.x + wide, first_y - shown.size().y / 2.0), shown, SCREEN_DIM);
         }
-        cut.then(|| format!("{what} \u{b7} {whose}"))
+        cut.then(|| format!("{what}{dot}{whose}"))
     };
     let whole = match (at, song, &state.announcement_live) {
         // Media by itself: what it is, and its name.
@@ -11236,7 +11244,7 @@ pub mod tests {
 
         // The readout under the preview: the slide's group, then a song too long for the room.
         let title = "The Long Road Home Through the Quiet Valley";
-        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text(title, "One\n\nTwo\n"))]);
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text(title, "[Verse 1]\nOne\n\nTwo\n"))]);
         show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let group = show.presentations()[0].slides().next().map(|(group, _)| group.name.clone()).expect("a group");
         let mut state = HomeState::default();
@@ -11258,13 +11266,35 @@ pub mod tests {
         );
         // A short one fits: whole, with no ellipsis, and its hover only says what a click does.
         let show = {
-            let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Evening", "One\n\nTwo\n"))]);
+            let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Evening", "[Verse 1]\nOne\n\nTwo\n"))]);
             show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
             show
         };
         let words = preview_frames(&show, &mut state, &frames);
         assert!(words.iter().any(|w| w == " \u{b7} EVENING"), "{words:?}");
         assert!(words.iter().any(|w| w == "Go to the slide on screen"), "{words:?}");
+    }
+
+    #[test]
+    fn a_slide_in_a_group_with_no_name_has_its_title_alone_in_the_readout() {
+        // An imported deck's slides are in a group with no name. Its title fits, or is cut short
+        // and shown whole on hover: no dot stands before it.
+        for title in ["Sermon", "The Long Road Home Through the Quiet Valley and Over Every Hill"] {
+            let mut deck = sp_model::parse_song_text(title, "One\n\nTwo\n");
+            deck.groups.iter_mut().for_each(|group| group.name.clear());
+            let mut show = Show::new(vec![Arc::new(deck)]);
+            show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+            let mut state = HomeState::default();
+            let mut frames = vec![vec![Event::PointerMoved(pos2(200.0, 263.0))]];
+            frames.extend((0..9).map(|_| vec![]));
+            let words = preview_frames(&show, &mut state, &frames);
+            let start = &title.to_uppercase()[..6];
+            assert!(words.iter().any(|w| w.starts_with(start)), "the title is there: {words:?}");
+            assert!(!words.iter().any(|w| w.trim_start().starts_with('\u{b7}')), "no dot before it: {words:?}");
+            if title.len() > 6 {
+                assert!(words.iter().any(|w| w.starts_with(title)), "whole on hover: {words:?}");
+            }
+        }
     }
 
     #[test]

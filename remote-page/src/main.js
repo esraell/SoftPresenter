@@ -34,7 +34,7 @@ document.addEventListener('change', e => {
   try { if (C[name]) C[name](el.type === 'checkbox' ? el.checked : el.value, args, el); } finally { fromField = false; }
 });
 A.nav = () => document.body.classList.toggle('nav-open');
-// PROPOSED, 15 December: the phone has four places, named in a row over Prev, Clear All and Next (?phone=old is the phone as it was:
+// PROPOSED, 15 December: the phone has four places, named in a row over Prev and Next, with Clear All first on the Screen tab (?phone=old is the phone as it was:
 // what is on screen, the slides and the three keys, with the playlist in a drawer).
 // PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
@@ -143,6 +143,18 @@ A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
 const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
+// On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
+// stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
+// one tap (the owner, 22 December). Switch Off sits on the left and Cancel on the right, where Next is, so a tap meant for Next
+// cancels; and it sends off whatever happened meanwhile (someone at the computer may have switched them), never a toggle. A key
+// of a keyboard (⇧⌘1, ⇧⌘2) still switches at once.
+{ const out0 = A.out, ASK = {
+    audience: ['Switch the audience screens off?', 'The congregation sees nothing on them until they are switched on again.'],
+    stage: ['Switch the stage screens off?', 'The people on the stage see nothing on them until they are switched on again.'] };
+  const off = (k, args, el, ev) => { if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteSend([k, 'off']); if (state[k]) out0(args, el, ev); };
+  A.out = (args, el, ev) => { const k = args[0], ask = ASK[k];
+    if (!ask || !el || !state[k] || !document.body.classList.contains('ph2') || !PH_NARROW.matches) return out0(args, el, ev);
+    openSheet({ cls: 'ph-ask-off', title: ask[0], body: html`<p class="ui-p">${ask[1]}</p>`, buttons: [{ t: 'Switch Off', primary: true, f: () => off(k, args, el, ev) }, { t: 'Cancel' }] }); }; }
 { const at0 = A.goAt; A.goAt = (args, el, ev) => { if (!phWordsOn()) return at0(args, el, ev); const d = deckByKey(args[0]); return A.phSlideEdit([args[0], d ? d.seq[+args[1]] : -1]); }; }      // a group sung again is the same slide
 for (const k of ['media', 'playMp']) { const f0 = A[k]; A[k] = (args, el, ev) => phWordsOn() && state.phTab === 'slides' ? refuse('Only a song’s slides have words to change here.') : f0(args, el, ev); }
 const phWordsOff = () => { if (!state.phWords) return; state.phWords = false; document.body.classList.remove('ph-words-edit'); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.remove('on'); k.setAttribute('aria-pressed', 'false'); k.textContent = 'Edit'; } };
@@ -293,12 +305,16 @@ if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => D
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
+  // Clear All comes first, and is drawn once and then only switched, so the key under a finger is never replaced; the rest goes in the box after it
+  if (!$('phLiveRest')) { const all = document.createElement('button'); all.className = 'clearall ph-clearall'; all.dataset.a = 'clear:all'; all.textContent = 'Clear All';
+    const rest = document.createElement('div'); rest.id = 'phLiveRest'; rest.className = 'ph-live-rest'; box.replaceChildren(all, rest); }
+  { const all = box.firstElementChild; all.classList.toggle('idle', !(anythingOn() || state.stageMsg)); all.hidden = !!state.phSec; }
   document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
-  put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
@@ -722,7 +738,7 @@ function renderFind() {
   const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the page cannot look the Bible up in the app yet, and the sample's verses are not the app's
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   let n = 0;
-  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
+  for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
   rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }

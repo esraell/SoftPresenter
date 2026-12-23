@@ -712,7 +712,7 @@ impl App {
     fn save_streamdeck(&mut self) {
         let Some(path) = layout_file() else { return };
         let bytes = serde_json::to_vec_pretty(&self.streamdeck.layout).unwrap_or_default();
-        self.writer.then(move || {
+        self.writer.then(vec![path.clone()], move || {
             let written = (|| {
                 if let Some(folder) = path.parent() {
                     std::fs::create_dir_all(folder)?;

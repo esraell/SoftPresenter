@@ -1684,7 +1684,7 @@ fn prop_picture_name(prop: &crate::props::Prop) -> Option<&str> {
 fn listed_songs<'a>(
     show: &'a sp_engine::Show,
     state: &'a HomeState,
-    hidden: [usize; 2],
+    hidden: [usize; 4],
 ) -> impl Iterator<Item = (&'a str, &'a sp_model::Presentation)> {
     state
         .song_keys
@@ -1827,7 +1827,7 @@ fn group_steps(
             chosen = Some(step);
         }
     };
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     match group {
         StepGroup::Clear => {
             for what in ClearWhat::ALL {
@@ -2202,7 +2202,7 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
     if let Some((index, ask)) = asked {
         state.macros_changed |= !matches!(ask, MacroAsk::Run);
         match ask {
-            MacroAsk::Run => state.actions_to_run.extend(state.macros[index].actions.iter().cloned()),
+            MacroAsk::Run => state.run_later(state.macros[index].actions.clone(), false),
             MacroAsk::Color(color) => state.macros[index].color = color,
             MacroAsk::Startup => state.macros[index].on_startup = !state.macros[index].on_startup,
             MacroAsk::Add(action) => state.macros[index].actions.push(action),

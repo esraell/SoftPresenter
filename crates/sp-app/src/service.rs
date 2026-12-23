@@ -1228,6 +1228,11 @@ pub struct Prefs {
     /// has none. One since uninstalled stays in the list, though the menu leaves it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_fonts: Vec<String>,
+    /// Songs that are the church's own though their files may still mark them as a free
+    /// songbook's: they stayed when it was removed, their files changed outside the app and not
+    /// written over. The next start takes the mark off them (`App::settle_own_songs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_songs: Vec<sp_model::Uuid>,
     /// The Backdrop: the one picture that stands where the audience screens would be black
     /// (`backdrop.rs`), with its Size and Always Stays Up. None is set in a file from before it,
     /// and in one whose backdrop was removed, which then says nothing of it.
@@ -1309,6 +1314,7 @@ impl Default for Prefs {
             language: String::new(),
             interface_size: String::new(),
             recent_fonts: Vec::new(),
+            own_songs: Vec::new(),
             backdrop: None,
         }
     }

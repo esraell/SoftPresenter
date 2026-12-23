@@ -11,7 +11,7 @@
 use crate::i18n::{t, tf};
 
 /// Where problems are told.
-const ISSUES: &str = "github.com/esraell/SoftPresenter/issues";
+pub(crate) const ISSUES: &str = "github.com/esraell/SoftPresenter/issues";
 
 /// Why nothing here can draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,8 +157,8 @@ impl Failure {
     /// meanwhile waits for an answer that never comes), the screens' thread may run, and the
     /// copy still holds its data folder. So another start while the message is open is turned
     /// away as from any copy running: it asks this one to come to the front, gets no answer for
-    /// ten seconds, and ends, on Windows with the message that SoftPresenter is already running
-    /// or still closing (`one_copy`), once for each such start. Not tried on a real screen.
+    /// ten seconds, and ends, on Windows with a message that sends the person to this one (`one_copy`),
+    /// once for each such start. Not tried on a real screen.
     pub fn show_window(&self, system: System) {
         let quit = t("dialogs.no_graphics.quit", "Quit").to_owned();
         let report = t("dialogs.no_graphics.report", "Report…").to_owned();
@@ -186,12 +186,15 @@ const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// message window of the system's own, which is waited for. Then the report is given a few
 /// seconds to go. Nothing is on screen: no screen ever opened.
 pub fn start_failed(failure: &Failure, quiet: bool) {
+    // "SoftPresenter is starting…" is no longer true, and would stand beside the message.
+    crate::starting::down();
     let system = System::here();
     eprintln!("{}", crate::i18n::english_of(&failure.words(system)));
     crate::applog::event("start", &failure.log_line());
     let (kind, line) = failure.for_report();
     crate::reports::start_failed(kind, line.as_ref().map(|(area, line)| (*area, line.as_str())));
     if !quiet {
+        crate::applog::last_run::says_why_it_failed();
         failure.show_window(system);
     }
     crate::reports::wait_sent(REPORT_WAIT);
@@ -200,7 +203,7 @@ pub fn start_failed(failure: &Failure, quiet: bool) {
 /// Whether the window's answer is its Report… key: only that key by its own words. A window
 /// closed any other way (Quit, Escape, a system that shows its own OK and Cancel) only quits, so
 /// that nothing opens a browser the person didn't ask for.
-fn report_chosen(answer: &rfd::MessageDialogResult, report: &str) -> bool {
+pub(crate) fn report_chosen(answer: &rfd::MessageDialogResult, report: &str) -> bool {
     matches!(answer, rfd::MessageDialogResult::Custom(chosen) if chosen == report)
 }
 

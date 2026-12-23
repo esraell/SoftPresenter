@@ -21,6 +21,7 @@ pub fn counting() -> std::sync::MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     let guard = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     stats::switch_on();
+    this_run::another_program();
     guard
 }
 
@@ -72,6 +73,95 @@ fn spoiled(fixtures: &Value, case: &Value) -> Value {
 
 // ---------------------------------------------------------------------------------------------
 // The format
+
+/// A report says the version the app says, a pre-release's too, and the commit the build was given.
+/// (Built with SOFTPRESENTER_RELEASE_VERSION and SOFTPRESENTER_GIT_COMMIT set, it is those it says.)
+#[test]
+fn a_report_says_the_apps_own_version_and_the_commit_it_was_built_from() {
+    let (hardware, gpu, facts) = (info::Hardware::default(), GpuFacts::default(), Facts::default());
+    let mut report = serde_json::to_value(format::base("report", &about(&hardware, &gpu, &facts))).unwrap();
+    assert_eq!(report["app"]["version"], crate::updates::VERSION);
+    let given = option_env!("SOFTPRESENTER_GIT_COMMIT").filter(|commit| check::is_commit(commit));
+    assert_eq!(report["app"]["commit"], given.unwrap_or("unknown"));
+    for version in ["1.0.0", "1.0.1-dev.3", "0.9.0-dev.39"] {
+        report["app"]["version"] = version.into();
+        report["app"]["commit"] = "2c47f79791692a0f870fa21d52ab52dc232898a7".into();
+        assert_eq!(check::report(&report), Ok(()), "{version}");
+    }
+}
+
+/// The packaging scripts' commit: as given, git's, or the one an export carries; and a version to
+/// share isn't built without one.
+#[cfg(unix)]
+#[test]
+fn a_packages_commit_is_found_in_a_checkout_and_in_an_exported_folder() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let outer = folder("source-commit");
+    let copy = outer.join("copy");
+    std::fs::create_dir_all(copy.join("scripts")).unwrap();
+    std::fs::create_dir_all(copy.join("packaging")).unwrap();
+    std::fs::copy(repo.join("scripts/source-commit.sh"), copy.join("scripts/source-commit.sh")).unwrap();
+    // As it is in the repository (in an export, git has filled it in).
+    std::fs::write(copy.join("packaging/source-commit"), "$Format:%H$\n").unwrap();
+    let say = |set: &[(&str, &str)]| {
+        let mut run = std::process::Command::new("sh");
+        run.arg(copy.join("scripts/source-commit.sh"));
+        for name in ["SOFTPRESENTER_GIT_COMMIT", "SOFTPRESENTER_RELEASE_VERSION", "SOFTPRESENTER_DEV_VERSION"] {
+            run.env_remove(name);
+        }
+        let out = run.envs(set.iter().copied()).output().unwrap();
+        out.status.success().then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
+    };
+    let git = |at: &Path, args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8(run.stdout).unwrap().trim().to_owned()
+    };
+    let release = ("SOFTPRESENTER_RELEASE_VERSION", "1.0.1");
+    // A copied folder, inside another repository, whose commit it isn't.
+    git(&outer, &["init", "-q"]);
+    git(&outer, &["commit", "-q", "--allow-empty", "-m", "outer"]);
+    assert_eq!(say(&[]).as_deref(), Some("unknown"));
+    assert_eq!(say(&[release]), None);
+    assert_eq!(say(&[("SOFTPRESENTER_DEV_VERSION", "1.0.1-dev.3")]), None);
+    // As given.
+    assert_eq!(say(&[release, ("SOFTPRESENTER_GIT_COMMIT", "2c47f7979")]).as_deref(), Some("2c47f7979"));
+    assert_eq!(say(&[("SOFTPRESENTER_GIT_COMMIT", "master")]), None);
+    // A checkout, and what git exports from it.
+    std::fs::copy(repo.join(".gitattributes"), copy.join(".gitattributes")).unwrap();
+    git(&copy, &["init", "-q"]);
+    git(&copy, &["add", "."]);
+    git(&copy, &["commit", "-q", "-m", "inner"]);
+    let head = git(&copy, &["rev-parse", "HEAD"]);
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    // Changed since, by a file or a new one, it isn't that commit: no release says it is, and a
+    // report of any other build says "unknown".
+    let given = format!("{head}-dirty");
+    let new = copy.join("new.txt");
+    std::fs::write(&new, "new").unwrap();
+    assert_eq!(say(&[release]), None);
+    assert_eq!(say(&[]).as_deref(), Some(given.as_str()));
+    assert!(!check::is_commit(&given));
+    std::fs::remove_file(&new).unwrap();
+    let attributes = std::fs::read(copy.join(".gitattributes")).unwrap();
+    std::fs::write(copy.join(".gitattributes"), "").unwrap();
+    assert_eq!(say(&[release]), None);
+    std::fs::write(copy.join(".gitattributes"), attributes).unwrap();
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    assert_eq!(say(&[release, ("SOFTPRESENTER_GIT_COMMIT", given.as_str())]), None);
+    git(&copy, &["archive", "-o", "../export.tar", "HEAD"]);
+    std::fs::remove_dir_all(copy.join(".git")).unwrap();
+    let unpacked =
+        std::process::Command::new("tar").args(["-xf", "../export.tar"]).current_dir(&copy).status().unwrap();
+    assert!(unpacked.success());
+    assert_eq!(say(&[release]).as_deref(), Some(head.as_str()));
+    std::fs::remove_dir_all(&outer).unwrap();
+}
 
 #[test]
 fn the_check_takes_the_valid_fixtures_and_refuses_every_invalid_one() {
@@ -532,12 +622,33 @@ fn no_choice_is_kept_until_one_is_made_and_nobody_has_been_told_yet() {
     assert!(first.enabled.is_none() && !first.seen && check::is_hex32(&first.install_id));
     // The id is random each time until it is kept, and never made from the computer.
     assert_ne!(first.install_id, read_saved(&root).install_id);
-    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: first.install_id.clone() });
+    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: first.install_id.clone() }).unwrap();
     assert_eq!(read_saved(&root), Saved { enabled: Some(false), seen: true, install_id: first.install_id });
-    // A file that can't be read: no choice, and not told, so the person is told again first.
-    std::fs::write(root.join("settings.json"), "{ not json").unwrap();
-    let broken = read_saved(&root);
-    assert!(broken.enabled.is_none() && !broken.seen);
+    // A file that can't be read, or was half written, may have said Off: it is Off, wherever the
+    // computer is, and nothing is announced.
+    for broken in ["{ not json", "", "{\"enabled\": tr"] {
+        std::fs::write(root.join("settings.json"), broken).unwrap();
+        let read = read_saved(&root);
+        assert!(read.enabled == Some(false) && read.seen && check::is_hex32(&read.install_id), "{broken:?}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The settings file is 1.0.0's, byte for byte, both ways: a choice made there is read here, and one
+/// made here is read by a person who goes back to 1.0.0.
+#[test]
+fn the_settings_file_is_the_one_1_0_0_reads_and_writes() {
+    let root = folder("saved-1-0-0");
+    let id = "0123456789abcdef0123456789abcdef";
+    for (said, enabled) in [("true", Some(true)), ("false", Some(false)), ("null", None)] {
+        // As 1.0.0 (2c47f7979) writes it.
+        let file = format!("{{\n  \"enabled\": {said},\n  \"seen\": true,\n  \"install_id\": \"{id}\"\n}}");
+        std::fs::write(root.join("settings.json"), &file).unwrap();
+        let saved = Saved { enabled, seen: true, install_id: id.to_owned() };
+        assert_eq!(read_saved(&root), saved);
+        write_saved(&root, &saved).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("settings.json")).unwrap(), file);
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -585,19 +696,19 @@ fn serve(replies: Vec<u16>) -> (String, Arc<Mutex<Vec<Received>>>) {
 
 fn reporter(url: Option<&str>, root: &Path, enabled: bool, seen: bool) -> Reporter {
     let saved = Saved { enabled: Some(enabled), seen, install_id: random_hex() };
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
+    let shared = Arc::new(Shared::new(
+        State {
             enabled,
             chosen: Some(enabled),
             starts_on: Some(true),
             seen,
             install_id: saved.install_id.clone(),
             ..State::default()
-        }),
-        wake: Condvar::new(),
-        target: url.map(|url| Target { url: url.to_owned(), local: true }),
-        folder: root.to_path_buf(),
-    });
+        },
+        url.map(|url| Target { url: url.to_owned(), local: true }),
+        root.to_path_buf(),
+    ));
+    this_run::another_program();
     let mut reporter = Reporter::new(shared, saved);
     // The tests don't wait out the first minute.
     reporter.grace = Duration::ZERO;
@@ -645,7 +756,7 @@ fn nothing_is_counted_written_or_sent_before_the_person_has_been_told() {
     let report = gunzip(&received[0].body);
     assert_eq!(check::report(&report), Ok(()), "{report:#}");
     assert_eq!(report["kind"], json!("report"));
-    assert_eq!(report["install_id"], json!(reporter.saved.install_id));
+    assert_eq!(report["install_id"], json!(reporter.install_id));
     assert_eq!(waiting(&root), 0, "what was sent no longer waits");
     drop(received);
     ACTIVE.store(false, Ordering::Relaxed);
@@ -694,12 +805,11 @@ fn an_install_told_in_an_earlier_run_starts_counting_with_nothing_asked() {
 /// A reporter for someone who has made no choice, on a computer where reports start on or off,
 /// run on its own thread until it has taken its first round; then asked to quit.
 fn with_no_choice(starts_on: bool, seen: bool, root: &Path, then: impl FnOnce(&Arc<Shared>)) -> Saved {
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State { starts_on: Some(starts_on), seen, install_id: random_hex(), ..State::default() }),
-        wake: Condvar::new(),
-        target: Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
-        folder: root.to_path_buf(),
-    });
+    let shared = Arc::new(Shared::new(
+        State { starts_on: Some(starts_on), seen, install_id: random_hex(), ..State::default() },
+        Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
+        root.to_path_buf(),
+    ));
     let saved = Saved { enabled: None, seen, install_id: lock(&shared).install_id.clone() };
     let reporter = Reporter::new(shared.clone(), saved);
     let thread = std::thread::spawn(move || reporter.run());
@@ -755,20 +865,19 @@ fn where_reports_start_off_nothing_is_on_until_the_person_turns_it_on() {
     assert!(!State::default().confirm());
     // A choice made always wins over how reports start: On chosen where they start off...
     let root = folder("chosen");
-    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() });
+    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() }).unwrap();
     let saved = read_saved(&root);
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
+    let shared = Arc::new(Shared::new(
+        State {
             enabled: saved.enabled.unwrap_or(false),
             chosen: saved.enabled,
             starts_on: Some(false),
             seen: saved.seen,
             ..State::default()
-        }),
-        wake: Condvar::new(),
-        target: Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
-        folder: root.clone(),
-    });
+        },
+        Some(Target { url: "http://127.0.0.1:9/v1/public/report".to_owned(), local: true }),
+        root.clone(),
+    ));
     let mut reporter = Reporter::new(shared, saved);
     reporter.round(false);
     assert!(reporter.active && stats::is_on(), "On, chosen, is on wherever the computer is");
@@ -806,6 +915,274 @@ fn off_stops_at_once_and_deletes_what_waited() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Off and On again before the reporter's next round: what waited is gone, what it still held is
+/// neither kept nor sent, and counting goes on.
+#[test]
+fn off_and_on_within_one_round_deletes_what_waited_and_counts_on() {
+    let _guard = counting();
+    let root = folder("off-on");
+    let mut reporter = reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, true, true);
+    reporter.round(false);
+    assert!(waiting(&root) >= 1, "a report waits");
+    let held = reporter.running_report(&Facts::default(), true);
+    choose(&reporter.shared, false);
+    assert!(!stats::is_on() && !ACTIVE.load(Ordering::Relaxed), "off at once");
+    choose(&reporter.shared, true);
+    keep(&reporter.shared);
+    assert_eq!(waiting(&root), 0);
+    reporter.enqueue(held);
+    assert_eq!(waiting(&root), 0, "made before Off: not kept");
+    reporter.round(false);
+    assert!(stats::is_on() && ACTIVE.load(Ordering::Relaxed), "on again");
+    assert_eq!(read_saved(&root).enabled, Some(true));
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A new number while what waited under the old one can't be deleted yet: nothing is sent, at quit
+/// either. Once it is gone reports go on, and count from the reset, not from the app's start.
+#[test]
+fn after_a_reset_nothing_old_is_sent_and_the_count_starts_again() {
+    let _guard = counting();
+    let root = folder("reset");
+    let (url, got) = serve(vec![201; 3]);
+    let mut reporter = reporter(Some(&url), &root, true, true);
+    // It has run for a minute.
+    reporter.began = Instant::now().checked_sub(Duration::from_secs(60)).expect("a computer on for a minute");
+    std::thread::sleep(Duration::from_millis(30));
+    let before = stats::reported_ms();
+    assert!(before >= 30);
+    reporter.round(false);
+    let sent = |at: usize| gunzip(&got.lock().unwrap()[at].body);
+    assert!(sent(0)["uptime_s"].as_u64().unwrap() >= 60);
+    std::fs::create_dir_all(queue_folder(&root)).unwrap();
+    std::fs::write(queue_folder(&root).join("1.json.gz"), "made under the old number").unwrap();
+    // A crash's file that can't be deleted: a folder has its name.
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    reset_id(&reporter.shared);
+    assert!(stats::reported_ms() < before + 30, "events count from the reset");
+    reporter.last_report = None;
+    // Not deleted yet, and then not wholly: nothing goes.
+    reporter.round(false);
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).clear);
+    std::fs::create_dir_all(queue_folder(&root)).unwrap();
+    std::fs::write(queue_folder(&root).join("1.json.gz"), "made under the old number").unwrap();
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 1, "nothing goes while something old is there");
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert!(!lock(&reporter.shared).clear && waiting(&root) == 0);
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 2);
+    assert_eq!(sent(1)["install_id"], json!(reporter.install_id));
+    assert_ne!(sent(0)["install_id"], sent(1)["install_id"]);
+    assert_ne!(sent(0)["session"], sent(1)["session"]);
+    assert!(sent(1)["uptime_s"].as_u64().unwrap() < 30, "not the app's start: {}", sent(1)["uptime_s"]);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// What waited can't be deleted, and then the app ends: a new number isn't kept beside reports made
+/// under the old one, and the person is told.
+#[test]
+fn a_new_number_is_kept_only_once_what_waited_is_deleted() {
+    let _guard = counting();
+    let root = folder("reset-then-end");
+    let old = random_hex();
+    write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: old.clone() }).unwrap();
+    let (url, got) = serve(vec![201; 2]);
+    let mut reporter = self::reporter(Some(&url), &root, true, true);
+    // A folder with a crash's name: it can't be deleted as a file.
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    let _ = unsaved_since();
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    {
+        let state = lock(&reporter.shared);
+        assert!(state.unsaved && state.undeleted && unsaved_since(), "said");
+        assert_ne!(state.install_id, old);
+    }
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 0, "nothing under either number until it is gone");
+    // The app ends, and starts again: with the old number, never the new one beside old reports.
+    let saved = read_saved(&root);
+    assert_eq!((saved.install_id.as_str(), saved.enabled), (old.as_str(), Some(true)));
+    let mut next = Reporter::new(
+        Arc::new(Shared::new(
+            State { enabled: true, chosen: saved.enabled, seen: true, install_id: old.clone(), ..State::default() },
+            Some(Target { url: url.clone(), local: true }),
+            root.clone(),
+        )),
+        saved,
+    );
+    next.hardware = Some(hardware());
+    next.round(true);
+    assert!(!got.lock().unwrap().is_empty());
+    for sent in got.lock().unwrap().iter() {
+        assert_eq!(gunzip(&sent.body)["install_id"], json!(old));
+    }
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert_eq!(read_saved(&root).install_id, lock(&reporter.shared).install_id);
+    assert!(!lock(&reporter.shared).unsaved && !lock(&reporter.shared).undeleted);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A start with reports off finds something old that can't be deleted, and the person turns reports
+/// on: nothing is sent, and On isn't kept, until it is gone.
+#[test]
+fn turned_on_after_a_start_that_could_not_delete_nothing_old_is_sent() {
+    let _guard = counting();
+    let root = folder("off-then-on");
+    write_saved(&root, &Saved { enabled: Some(false), seen: true, install_id: random_hex() }).unwrap();
+    let (url, got) = serve(vec![201; 2]);
+    let mut reporter = reporter(Some(&url), &root, false, true);
+    std::fs::create_dir_all(root.join("crash-9.json").join("held")).unwrap();
+    let left = || {
+        std::fs::create_dir_all(queue_folder(&root)).unwrap();
+        std::fs::write(queue_folder(&root).join("1.json.gz"), "made before Off").unwrap();
+    };
+    left();
+    reporter.round(false);
+    {
+        let state = lock(&reporter.shared);
+        assert!(state.clear && state.asked != state.kept, "the keeper is asked to try again");
+    }
+    choose(&reporter.shared, true);
+    keep(&reporter.shared);
+    left();
+    reporter.round(false);
+    reporter.round(true);
+    assert_eq!(got.lock().unwrap().len(), 0);
+    assert_eq!(read_saved(&root).enabled, Some(false), "the next start deletes first");
+    std::fs::remove_dir_all(root.join("crash-9.json")).unwrap();
+    keep(&reporter.shared);
+    assert_eq!((read_saved(&root).enabled, waiting(&root)), (Some(true), 0));
+    reporter.round(true);
+    let received = got.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(gunzip(&received[0].body)["kind"], json!("report"));
+    drop(received);
+    let _ = unsaved_since();
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// No new file can be made: Off is written over the old one, as every version reads it. A file half
+/// written over counts as off.
+#[test]
+fn off_is_written_over_the_old_settings_where_no_new_file_fits() {
+    let root = folder("over");
+    let (path, part) = (root.join("settings.json"), root.join("settings.json.part"));
+    let on = Saved { enabled: Some(true), seen: true, install_id: random_hex() };
+    let off = Saved { enabled: Some(false), ..on.clone() };
+    // Over On, and over no choice made.
+    for before in [on.clone(), Saved { enabled: None, ..on.clone() }] {
+        let _ = std::fs::remove_dir(&part);
+        write_saved(&root, &before).unwrap();
+        let old = std::fs::read(&path).unwrap();
+        std::fs::create_dir(&part).unwrap();
+        write_saved(&root, &off).unwrap();
+        let new = std::fs::read(&path).unwrap();
+        assert_eq!(new.len(), old.len());
+        assert_eq!(serde_json::from_slice::<Saved>(&new).unwrap(), off, "plain JSON, as 1.0.0 reads it");
+        for at in 0..=new.len() {
+            std::fs::write(&path, [&new[..at], &old[at..]].concat()).unwrap();
+            let same = std::fs::read(&path).unwrap() == old;
+            assert!(same || read_saved(&root).enabled == Some(false), "stopped after {at} bytes");
+        }
+    }
+    // On isn't written that way: it says that it couldn't be kept.
+    assert!(write_saved(&root, &on).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The settings are held open by another program, as Windows lets it: where that one lets them be
+/// written but not replaced, Off is written over them; where it lets nothing, Off is tried again and
+/// kept once it lets go.
+#[cfg(windows)]
+#[test]
+fn off_is_kept_while_another_program_holds_the_settings_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _guard = counting();
+    let root = folder("held");
+    let path = root.join("settings.json");
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE; then nothing shared.
+    for (share, kept) in [(3, true), (0, false)] {
+        let reporter = reporter(None, &root, true, true);
+        write_saved(&root, &Saved { enabled: Some(true), seen: true, install_id: random_hex() }).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(share).open(&path).unwrap();
+        choose(&reporter.shared, false);
+        keep(&reporter.shared);
+        assert_eq!(!lock(&reporter.shared).unsaved, kept, "shared {share}");
+        drop(held);
+        if !kept {
+            assert_eq!(serde_json::from_slice::<Saved>(&std::fs::read(&path).unwrap()).unwrap().enabled, Some(true));
+            keep(&reporter.shared);
+        }
+        let saved: Saved = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.enabled, Some(false), "shared {share}");
+    }
+    let _ = unsaved_since();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A report whose sending was begun is given up when reports go off before it leaves.
+#[test]
+fn a_report_is_given_up_if_reports_go_off_before_it_leaves() {
+    let (url, got) = serve(vec![201]);
+    let target = Target { url, local: true };
+    assert!(matches!(post(&target, &[7; 900], Duration::from_secs(5), &|| false), Outcome::Failed(_)));
+    assert!(got.lock().unwrap().is_empty(), "nothing of it arrived whole");
+}
+
+/// The disk can't be written to: the choice is followed, said to be unsaved, and kept once it can.
+#[test]
+fn a_choice_that_cant_be_saved_is_tried_again_and_said() {
+    let _guard = counting();
+    let root = folder("unwritable");
+    let place = root.join("in-the-way");
+    std::fs::write(&place, "a file where the folder should be").unwrap();
+    let reporter = reporter(None, &place, true, true);
+    choose(&reporter.shared, false);
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).unsaved && unsaved_since() && !unsaved_since(), "said once");
+    keep(&reporter.shared);
+    assert!(lock(&reporter.shared).unsaved && !unsaved_since(), "and not at every try");
+    std::fs::remove_file(&place).unwrap();
+    keep(&reporter.shared);
+    let state = lock(&reporter.shared);
+    assert!(!state.unsaved && state.asked == state.kept);
+    assert_eq!(read_saved(&place).enabled, Some(false));
+    drop(state);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Whatever an earlier run left waiting goes when reports are off, or their setting can't be read.
+#[test]
+fn what_waited_is_deleted_at_a_start_with_reports_off_or_unreadable() {
+    let _guard = counting();
+    for left in [r#"{"enabled": false, "seen": true}"#, "{ half"] {
+        let root = folder("left");
+        std::fs::write(root.join("settings.json"), left).unwrap();
+        std::fs::write(root.join("crash-1.json"), "{}").unwrap();
+        std::fs::create_dir_all(queue_folder(&root)).unwrap();
+        std::fs::write(queue_folder(&root).join("1.json.gz"), "x").unwrap();
+        // A run that ended without quitting, and one that was being taken as that program ended.
+        this_run::begin(&root, true);
+        this_run::keep(&root, b"a report");
+        std::fs::create_dir(root.join("this-run-taken-1")).unwrap();
+        let saved = read_saved(&root);
+        let mut reporter =
+            self::reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, saved.enabled.unwrap(), saved.seen);
+        reporter.round(false);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "only the settings: {left}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 #[test]
 fn a_report_the_server_refuses_is_dropped_and_one_it_cant_take_now_waits() {
     let _guard = counting();
@@ -821,6 +1198,8 @@ fn a_report_the_server_refuses_is_dropped_and_one_it_cant_take_now_waits() {
     reporter.round(false);
     assert_eq!((got.lock().unwrap().len(), waiting(&root)), (1, 0));
     // Too many, or the store is full: it waits, and the next try is put off.
+    // (A run after the last one quit.)
+    this_run::clear(&root);
     let (url, got) = serve(vec![429, 201]);
     let mut reporter = self::reporter(Some(&url), &root, true, true);
     reporter.round(false);
@@ -882,6 +1261,7 @@ fn told_in_an_earlier_run_a_waiting_crash_and_the_quit_report_go_within_the_firs
     reporter.round(false);
     reporter.round(true);
     assert_eq!(got.lock().unwrap().len(), 0);
+    this_run::clear(&root);
     // Told in an earlier run: the crash that waited goes at once, and so does the quit report;
     // the report of how the app runs still waits for the minute.
     let mut reporter = self::reporter(Some(&url), &root, true, true);
@@ -908,23 +1288,24 @@ fn see_whats_sent_shows_the_next_report_without_taking_it() {
     let shown = lock(&reporter.shared).preview.clone().expect("the report was made");
     let report: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(check::report(&report), Ok(()), "{report:#}");
-    assert_eq!(report["install_id"], json!(reporter.saved.install_id));
+    assert_eq!(report["install_id"], json!(reporter.install_id));
     // A new id on request, kept, and the old one gone from what is shown.
-    let before = reporter.saved.install_id.clone();
-    {
-        let mut state = lock(&reporter.shared);
-        state.new_id_asked = true;
-        state.preview_asked = true;
-    }
+    let before = reporter.install_id.clone();
+    let session = reporter.session.clone();
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    lock(&reporter.shared).preview_asked = true;
     reporter.round(false);
-    assert_ne!(reporter.saved.install_id, before);
-    assert_eq!(read_saved(&root).install_id, reporter.saved.install_id);
+    assert_ne!(reporter.session, session, "nothing ties later reports to earlier ones");
+    assert_ne!(reporter.install_id, before);
+    assert_eq!(read_saved(&root).install_id, reporter.install_id);
     assert!(!lock(&reporter.shared).preview.clone().unwrap().contains(&before));
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn the_queue_keeps_its_limit_and_drops_the_oldest() {
+    let _guard = counting();
     let root = folder("queue");
     let queue = queue_folder(&root);
     std::fs::create_dir_all(&queue).unwrap();
@@ -962,4 +1343,444 @@ fn the_graphics_are_read_without_waiting_and_from_a_poisoned_lock_too() {
     .join();
     assert!(state.is_poisoned());
     assert_eq!(super::gpu_in(&state).flatten().map(|gpu| gpu.name), Some("Test GPU".to_owned()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A run that ends without quitting
+
+/// The events of a report as it is sent, by their codes.
+fn codes(body: &[u8]) -> Vec<String> {
+    let report = gunzip(body);
+    assert_eq!(check::report(&report), Ok(()), "{report:#}");
+    let events = report["events"].as_array().cloned().unwrap_or_default();
+    events.iter().map(|event| event["kind"].as_str().unwrap().to_owned()).collect()
+}
+
+/// The reports that wait in the queue, by their events' codes.
+fn queued(root: &Path) -> Vec<Vec<String>> {
+    queue_files(&queue_folder(root)).iter().map(|file| codes(&std::fs::read(file).unwrap())).collect()
+}
+
+/// A reporter told of reports in an earlier run, whose server is away, so that what it would send
+/// waits to be looked at.
+fn told_before(root: &Path) -> Reporter {
+    let mut reporter = reporter(Some("http://127.0.0.1:9/v1/public/report"), root, true, true);
+    reporter.grace = NOT_BEFORE;
+    reporter.told_before = true;
+    reporter
+}
+
+/// Lets the statics go as they were, for the next test.
+fn done(root: &Path) {
+    clear_waiting(root);
+    ACTIVE.store(false, Ordering::Relaxed);
+    FROZE.store(false, Ordering::Relaxed);
+    OPENED.store(false, Ordering::Relaxed);
+    PANICKED_AT.store(0, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+type Watched = (Option<Duration>, u32, Option<Duration>);
+const WAITS: Watched = (None, 0, None);
+
+fn busy_for(seconds: u64) -> Watched {
+    (Some(Duration::from_secs(seconds)), 2, None)
+}
+
+fn both(window: Watched, screens: Watched) -> [Seen; 2] {
+    [(stats::Who::Ui, window), (stats::Who::Screens, screens)]
+}
+
+#[test]
+fn a_freeze_is_on_disk_at_once_and_said_at_the_next_start_with_how_the_run_ended() {
+    let _guard = counting();
+    let root = folder("frozen");
+    stats::take_events();
+    let mut reporter = told_before(&root);
+    reporter.round(false);
+    let mut watch = Watch::default();
+    OPENED.store(true, Ordering::Relaxed);
+    assert!(!watch.look(&root, both(busy_for(2), WAITS)), "two seconds are no freeze");
+    let mark = this_run::folder(&root).join("frozen");
+    assert!(!mark.exists());
+    // The watchdog's own mark, before the reporter has done anything.
+    assert!(watch.look(&root, both(busy_for(4), WAITS)) && mark.exists());
+    assert!(!watch.look(&root, both(busy_for(5), WAITS)), "noted once");
+    FROZE.store(true, Ordering::Relaxed);
+    reporter.round(false);
+    assert!(queued(&root).is_empty(), "nothing goes in the first minute");
+    // Killed. The next start queues what that run gathered, with how it ended, and once only.
+    told_before(&root).round(false);
+    let reports = queued(&root);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains(&"freeze_window".to_owned()), "{reports:?}");
+    assert_eq!(reports[0].last().map(String::as_str), Some("ended_frozen"));
+    // It says which run it is about: that run's number, not this one's.
+    let body = std::fs::read(&queue_files(&queue_folder(&root))[0]).unwrap();
+    assert_eq!(gunzip(&body)["session"], json!(reporter.session));
+    done(&root);
+}
+
+#[test]
+fn a_freeze_that_is_over_is_not_how_the_run_ended() {
+    let _guard = counting();
+    let root = folder("recovered");
+    told_before(&root).round(false);
+    let mut watch = Watch::default();
+    OPENED.store(true, Ordering::Relaxed);
+    watch.look(&root, both(busy_for(4), busy_for(4)));
+    // The window goes on, the screens don't: still frozen. Then both do.
+    watch.look(&root, both((None, 2, Some(Duration::from_secs(5))), busy_for(6)));
+    assert!(this_run::folder(&root).join("frozen").exists());
+    watch.look(&root, both(WAITS, (None, 2, Some(Duration::from_secs(7)))));
+    assert_eq!(this_run::take(&root).unwrap().ended, Some("ended_unknown"));
+    done(&root);
+}
+
+#[test]
+fn how_a_run_ended_is_told_apart_and_told_once() {
+    let _guard = counting();
+    let root = folder("ended");
+    use this_run::Mark::{Frozen, Panicked, Quit};
+    for (marks, starting, ended) in [
+        (&[][..], false, Some("ended_unknown")),
+        (&[Frozen], false, Some("ended_frozen")),
+        (&[], true, Some("ended_starting")),
+        (&[Frozen], true, Some("ended_starting")),
+        (&[Frozen, Panicked], true, Some("ended_panic")),
+        // The app quit, but its last report had no time to go: no end is said.
+        (&[Frozen, Quit], false, None),
+    ] {
+        this_run::begin(&root, starting);
+        for mark in marks {
+            this_run::mark(&root, *mark);
+        }
+        assert_eq!(this_run::take(&root), Some(this_run::Left { report: None, ended }), "{marks:?}");
+        assert_eq!(this_run::take(&root), None, "told once");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing stays");
+    }
+    // A run that quits leaves nothing, or its last report where that wasn't queued.
+    this_run::begin(&root, false);
+    this_run::quit(&root, true);
+    assert!(!this_run::folder(&root).exists());
+    // Nor its report, where reports were turned off just before and it is still there.
+    this_run::another_program();
+    this_run::begin(&root, false);
+    this_run::keep(&root, b"a report");
+    this_run::quit(&root, false);
+    assert!(!this_run::folder(&root).exists());
+    this_run::another_program();
+    this_run::begin(&root, false);
+    this_run::keep(&root, b"a report");
+    this_run::quit(&root, true);
+    assert_eq!(this_run::take(&root), Some(this_run::Left { report: Some(b"a report".to_vec()), ended: None }));
+    // A run that ended before it kept a report: one with only that, about no session.
+    this_run::another_program();
+    this_run::begin(&root, true);
+    told_before(&root).round(false);
+    assert_eq!(queued(&root), [["ended_starting"]]);
+    let report = gunzip(&std::fs::read(&queue_files(&queue_folder(&root))[0]).unwrap());
+    let fields: Vec<&String> = report.as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["app", "cpu", "events", "install_id", "kind", "os", "ram_gb", "sent_at", "v"]);
+    done(&root);
+}
+
+#[test]
+fn a_panic_the_app_lived_through_is_not_how_the_run_ended() {
+    let _guard = counting();
+    let root = folder("panicked");
+    told_before(&root).round(false);
+    OPENED.store(true, Ordering::Relaxed);
+    let mut watch = Watch::default();
+    this_run::mark_now(&root, this_run::Mark::Panicked);
+    let mark = this_run::folder(&root).join("panicked");
+    PANICKED_AT.store(stats::since_start_ms().max(1), Ordering::Relaxed);
+    watch.look(&root, both(WAITS, WAITS));
+    assert!(mark.exists(), "just now: it may be what ends the run");
+    // A minute later (the counters are younger than that here, so the wait is not tried whole).
+    if stats::since_start_ms() > 60_001 {
+        PANICKED_AT.store(stats::since_start_ms() - 60_001, Ordering::Relaxed);
+        watch.look(&root, both(WAITS, WAITS));
+        assert!(!mark.exists());
+    }
+    done(&root);
+}
+
+#[test]
+fn what_was_gathered_is_on_disk_within_a_minute_and_never_sent_twice() {
+    let _guard = counting();
+    let root = folder("gathered");
+    let mut reporter = told_before(&root);
+    reporter.round(false);
+    let kept = this_run::folder(&root).join("report.json.gz");
+    stats::event("test_gathered");
+    reporter.round(false);
+    assert!(!kept.exists(), "not at every round");
+    reporter.active_since = Instant::now().checked_sub(KEEP_EVERY).unwrap();
+    reporter.round(false);
+    assert!(codes(&std::fs::read(&kept).unwrap()).contains(&"test_gathered".to_owned()));
+    let written = reporter.last_kept;
+    reporter.round(false);
+    assert_eq!(reporter.last_kept, written, "at most once a minute");
+    // The report itself goes to the queue: what is kept has it no more.
+    reporter.not_before = Instant::now();
+    reporter.round(false);
+    assert!(queued(&root).concat().contains(&"test_gathered".to_owned()));
+    assert!(!codes(&std::fs::read(&kept).unwrap()).contains(&"test_gathered".to_owned()));
+    told_before(&root).round(false);
+    let all = queued(&root).concat();
+    assert_eq!(all.iter().filter(|kind| *kind == "test_gathered").count(), 1, "{all:?}");
+    assert_eq!(all.iter().filter(|kind| kind.starts_with("ended_")).count(), 1, "{all:?}");
+    done(&root);
+}
+
+#[test]
+fn a_freeze_brings_the_next_report_forward_but_many_freezes_do_not_flood() {
+    let _guard = counting();
+    let root = folder("many");
+    let (url, got) = serve(vec![201; 9]);
+    let mut reporter = reporter(Some(&url), &root, true, true);
+    reporter.round(false);
+    let sent = || got.lock().unwrap().len();
+    assert_eq!(sent(), 1, "the first report");
+    let freeze = |reporter: &mut Reporter| {
+        stats::event_surely("freeze_window", Some(2.0), None);
+        FROZE.store(true, Ordering::Relaxed);
+        reporter.round(false);
+    };
+    let written = reporter.last_kept;
+    for _ in 0..20 {
+        freeze(&mut reporter);
+    }
+    assert_eq!((sent(), waiting(&root)), (1, 0), "none goes within five minutes of the last");
+    assert_eq!(reporter.last_kept, written, "nor is it written down again within fifteen seconds");
+    // Fifteen seconds later it is written, and five minutes later one report has them all.
+    reporter.last_kept = Instant::now().checked_sub(KEEP_FROZEN);
+    reporter.round(false);
+    let kept = std::fs::read(this_run::folder(&root).join("report.json.gz")).unwrap();
+    assert_eq!(codes(&kept).iter().filter(|kind| *kind == "freeze_window").count(), 20);
+    reporter.last_report = Instant::now().checked_sub(EARLY);
+    reporter.round(false);
+    assert_eq!(sent(), 2);
+    reporter.last_report = Instant::now().checked_sub(EARLY);
+    reporter.round(false);
+    assert_eq!(sent(), 2, "with no new freeze the next waits its fifteen minutes");
+    // With the server away, one waits, and freezes add no more to it.
+    reporter.shared = told_before(&root).shared;
+    for _ in 0..20 {
+        reporter.last_report = Instant::now().checked_sub(EARLY);
+        reporter.backoff = None;
+        freeze(&mut reporter);
+    }
+    assert_eq!(waiting(&root), 1);
+    done(&root);
+}
+
+#[test]
+fn nothing_is_kept_of_a_run_while_reports_are_off_or_before_the_person_is_told() {
+    let _guard = counting();
+    let root = folder("unkept");
+    let here = this_run::folder(&root);
+    let freeze = |reporter: &mut Reporter| {
+        Watch::default().look(&root, both(busy_for(9), WAITS));
+        this_run::mark_now(&root, this_run::Mark::Panicked);
+        FROZE.store(true, Ordering::Relaxed);
+        reporter.active_since = Instant::now().checked_sub(KEEP_EVERY).unwrap();
+        reporter.round(false);
+    };
+    for (enabled, seen) in [(false, true), (true, false)] {
+        stats::switch_off();
+        let mut reporter = reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, enabled, seen);
+        reporter.round(false);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "at the start: enabled {enabled}, told {seen}");
+        freeze(&mut reporter);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "enabled {enabled}, told {seen}");
+    }
+    // On: kept. Turned off: gone at the next round, and nothing is written after.
+    let mut reporter = told_before(&root);
+    reporter.round(false);
+    freeze(&mut reporter);
+    assert!(here.join("frozen").exists() && here.join("report.json.gz").exists());
+    // A new number: the kept report had the old one.
+    let old = reporter.install_id.clone();
+    reset_id(&reporter.shared);
+    reporter.round(false);
+    assert!(!reporter.begun, "nothing is kept until the old is gone");
+    keep(&reporter.shared);
+    assert!(!here.exists());
+    reporter.round(false);
+    freeze(&mut reporter);
+    let kept = gunzip(&std::fs::read(here.join("report.json.gz")).unwrap());
+    assert_eq!(kept["install_id"], json!(reporter.install_id));
+    assert_ne!(kept["install_id"], json!(old));
+    assert!(here.join("frozen").exists(), "a freeze that goes on is marked on the new one too");
+    lock(&reporter.shared).enabled = false;
+    reporter.round(false);
+    freeze(&mut reporter);
+    assert!(!here.exists());
+    // What a run left is deleted, not sent, by a start that finds reports off.
+    this_run::begin(&root, true);
+    self::reporter(Some("http://127.0.0.1:9/v1/public/report"), &root, false, true).round(false);
+    assert!(!here.exists() && waiting(&root) == 0);
+    done(&root);
+}
+
+#[test]
+fn a_copy_that_may_not_be_alone_leaves_another_ones_run_alone() {
+    let _guard = counting();
+    let root = folder("beside");
+    this_run::begin(&root, true);
+    let mut second = Reporter { alone: false, ..told_before(&root) };
+    second.round(false);
+    second.active_since = Instant::now().checked_sub(KEEP_EVERY).unwrap();
+    second.round(false);
+    assert!(queued(&root).is_empty(), "no end is counted of a run that goes on");
+    let here = this_run::folder(&root);
+    assert!(here.join("starting").exists() && !here.join("report.json.gz").exists());
+    done(&root);
+}
+
+#[test]
+fn a_full_report_left_behind_makes_room_for_how_it_ended() {
+    let _guard = counting();
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let report = format::running(&about(&hardware, &gpu, &facts), &mut full_collector(40), true);
+    let body = format::left_behind(&format::fit(report).unwrap(), Some("ended_unknown")).expect("it passes the check");
+    assert!(body.len() <= format::MAX_SENT);
+    let made = gunzip(&body);
+    let events = made["events"].as_array().unwrap();
+    assert_eq!(events.last().unwrap(), &json!({ "t": 905, "kind": "ended_unknown" }));
+    assert_eq!((events.len(), &made["dropped"]["events"]), (check::EVENTS, &json!(61)));
+    // What isn't a report, or not one the server would take, is never queued.
+    assert_eq!(format::left_behind(b"cut short", Some("ended_unknown")), None);
+    let named = format::gzip(br#"{"v": 1, "kind": "report", "song": "Grace"}"#);
+    assert_eq!(format::left_behind(&named, None), None);
+}
+
+#[test]
+fn what_is_left_behind_is_looked_at_before_it_is_changed_and_never_read_whole_if_too_long() {
+    let _guard = counting();
+    let root = folder("odd");
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let report = format::running(&about(&hardware, &gpu, &facts), &mut full_collector(40), true);
+    let mut odd = gunzip(&format::fit(report).unwrap());
+    odd["dropped"] = json!([1]);
+    assert_eq!(format::left_behind(&format::gzip(odd.to_string().as_bytes()), Some("ended_unknown")), None);
+    // Longer than any that is sent: it isn't read, and how the run ended is said all the same.
+    this_run::begin(&root, false);
+    this_run::keep(&root, &vec![7; format::MAX_SENT + 1]);
+    // One that was being taken when that program was killed goes too, and is not counted.
+    std::fs::create_dir(root.join("this-run-taken-1")).unwrap();
+    assert_eq!(this_run::take(&root), Some(this_run::Left { report: None, ended: Some("ended_unknown") }));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    done(&root);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A computer that takes seconds to say what it is
+
+/// A reporter told of reports in an earlier run, whose computer answers when the test says so.
+fn asking(url: &str, root: &Path) -> (Reporter, std::sync::mpsc::Sender<info::Hardware>) {
+    let mut reporter = reporter(Some(url), root, true, true);
+    reporter.grace = NOT_BEFORE;
+    reporter.told_before = true;
+    reporter.hardware = None;
+    let (answer, asking) = std::sync::mpsc::channel();
+    reporter.asking = Some((asking, Instant::now()));
+    (reporter, answer)
+}
+
+/// A run of a few seconds on a computer that hasn't answered as the app quits: its report, and a
+/// crash's file, are on disk by then, and go at the next start with what the computer says there.
+#[test]
+fn a_run_shorter_than_the_computers_answer_is_sent_at_the_next_start() {
+    let _guard = counting();
+    let root = folder("short");
+    let (url, got) = serve(vec![201; 4]);
+    let (mut short, _unanswered) = asking(&url, &root);
+    short.round(false);
+    stats::event("test_short");
+    std::fs::write(root.join("crash-1.json"), serde_json::to_string(&CrashRecord::default()).unwrap()).unwrap();
+    let began = Instant::now();
+    short.round(true);
+    assert!(began.elapsed() < QUIT_BUDGET, "a quit is no longer for it");
+    this_run::quit(&root, true);
+    assert!(!this_run::folder(&root).exists(), "the queue has it");
+    assert_eq!((got.lock().unwrap().len(), waiting(&root)), (0, 2));
+    let bare = gunzip(&std::fs::read(&queue_files(&queue_folder(&root))[0]).unwrap());
+    assert!(bare["os"].get("version").is_none() && bare["cpu"].get("model").is_none(), "{bare:#}");
+    // The next start: at once, but for the answer.
+    let (mut next, answer) = asking(&url, &root);
+    next.round(false);
+    assert_eq!(got.lock().unwrap().len(), 0);
+    answer.send(hardware()).unwrap();
+    next.round(false);
+    let sent: Vec<Value> = got.lock().unwrap().iter().map(|sent| gunzip(&sent.body)).collect();
+    assert_eq!((sent.len(), waiting(&root)), (2, 0));
+    let version = scrub::hardware_name(&hardware().os_version).unwrap();
+    for report in &sent {
+        assert_eq!(check::report(report), Ok(()));
+        assert_eq!((&report["os"]["version"], &report["ram_gb"]), (&json!(version), &json!(16)), "{report:#}");
+        assert!(report["cpu"]["model"].as_str().unwrap().starts_with("Intel"));
+    }
+    let report = sent.iter().find(|report| report["kind"] == json!("report")).expect("the short run's report");
+    assert_eq!(report["session"], json!(short.session), "it is about that run");
+    assert!(report["events"].to_string().contains("test_short"));
+    done(&root);
+}
+
+/// Every run is too short: each report goes at the start after its own, without those facts.
+#[test]
+fn runs_that_are_all_too_short_are_still_sent_each_at_the_next() {
+    let _guard = counting();
+    let root = folder("all-short");
+    let (url, got) = serve(vec![201; 4]);
+    let mut sessions = Vec::new();
+    for run in 0..3 {
+        let (mut short, _unanswered) = asking(&url, &root);
+        short.round(false);
+        short.round(true);
+        this_run::quit(&root, true);
+        sessions.push(json!(short.session));
+        let sent: Vec<Value> = got.lock().unwrap().iter().map(|sent| gunzip(&sent.body)["session"].clone()).collect();
+        assert_eq!(sent, sessions[..run], "all but its own");
+        assert_eq!(waiting(&root), 1);
+    }
+    done(&root);
+}
+
+#[test]
+fn only_a_report_that_lacks_the_computer_is_given_it() {
+    let _guard = counting();
+    let (whole, gpu, facts) = (hardware(), gpu(), facts());
+    let report = |hardware: &info::Hardware| {
+        format::fit(format::running(&about(hardware, &gpu, &facts), &mut Collector::default(), true)).unwrap()
+    };
+    assert_eq!(format::with_computer(&report(&whole), &whole), None, "it has it");
+    let bare = info::Hardware { os_version: String::new(), cpu_model: String::new(), ram_mb: 0, ..whole.clone() };
+    assert_eq!(format::with_computer(&report(&bare), &bare), None, "nothing to give");
+    let filled = format::with_computer(&report(&bare), &whole).unwrap();
+    let (mut filled, mut same) = (gunzip(&filled), gunzip(&report(&whole)));
+    (filled["sent_at"], same["sent_at"]) = (json!(0), json!(0));
+    assert_eq!(filled, same, "as if it had been known");
+    assert_eq!(format::with_computer(b"cut short", &whole), None);
+}
+
+/// A new number (or On) just before the app quits: the reporter, which is slower, begins nothing after
+/// the quit that the next start would take for a run that ended without quitting.
+#[test]
+fn nothing_is_begun_of_a_run_that_has_quit() {
+    let _guard = counting();
+    let root = folder("quit-first");
+    let mut reporter = told_before(&root);
+    reporter.round(false);
+    reset_id(&reporter.shared);
+    keep(&reporter.shared);
+    assert!(!this_run::folder(&root).exists());
+    this_run::quit(&root, true);
+    reporter.round(false);
+    assert!(reporter.begun && !this_run::folder(&root).exists());
+    told_before(&root).round(false);
+    assert!(queued(&root).is_empty(), "no end is said");
+    done(&root);
 }

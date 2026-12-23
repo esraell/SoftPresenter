@@ -2,8 +2,8 @@
 
 What SoftPresenter sends to `POST /v1/public/report` when anonymous reports are on: every
 field, and the rules the app and the server both keep. [PRIVACY.md](../PRIVACY.md) says the same
-in plain words, and Settings › About › See what's sent shows the next report exactly as it would
-go.
+in plain words, and Settings › About › See what's sent shows the next regular report as it
+stands now (a crash report, or one already waiting, isn't shown there).
 
 This page is the format's description, and the one that is edited. The app builds a report only
 from the closed types in `crates/sp-app/src/reports/format.rs`, and checks it with
@@ -47,15 +47,49 @@ file, so the two can't drift apart.
   `GetUserDefaultGeoName`, elsewhere the territory of `LC_ALL`, `LC_MESSAGES` or `LANG`), is
   never sent and is not kept; a region that can't be read counts as one where reports start
   on. A choice the person has made is kept and always wins over either starting point.
-- Turning reports off stops sending at once and deletes the queue.
+- Turning reports off stops sending at once and deletes the queue. A report on its way is given
+  up unless it has already been handed to the system, and is never tried again. The choice is saved at once and not
+  after what is being sent; a quit waits for that save, two seconds at the most. A save that fails
+  is tried again every five seconds and as the app quits, and the person is told. On a disk with
+  no room, off is written over the old choice. On one that can't be written to at all, the old setting is
+  back at the next start.
+- A choice that is on disk and **can't be read, or was only half written, counts as off**, in every
+  region, until the person turns reports on, and what waited is deleted.
+- A new anonymous id deletes the queue and what was gathered, and starts a new `session` and a new
+  count (`uptime_s`, `up_s` and `t` start from 0 again). Nothing is sent, and the new id isn't saved,
+  until that is deleted; if the app ends before then, the old id and its own reports are back at the
+  next start (the person is told that the change isn't saved).
+  The rest of a report still describes the same computer. Turning reports off and on again does
+  the same, with the id kept.
 - A test copy never sends: one run with `SOFTPRESENTER_QUIET`, with a data folder of its own
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (the same way, before the program ends; not yet on Windows) and one for a crash (at the next start if it could not go), none sooner than a
-  minute after the person was told (in a later run, a crash that waits and the report at quit
-  go at once). With no network they wait on disk, 256 KB at the
-  most, the oldest going first.
+  the most), one as a start fails (waited for for three seconds at the most before the program ends, or sent by the next start) and one for a crash (at the next start if it could not go), none sooner than a
+  minute after the person was told (in a later run, a crash or a report that waits and the report at quit
+  go at once). A freeze (a thread busy for over three seconds) brings the next report forward,
+  to no sooner than five minutes after the last one, and not while reports already wait for the
+  network. With no network they wait on disk, 256 KB at the
+  most, the oldest going first. A crash is first written down as it is (`crash-<time>.json`, readable only by
+  the person's own account on a Mac and Linux), and its report is made, and cleaned, by the reporter.
+- **What the computer is** (the system's version, the processor's name, the memory) is asked once in a
+  run, on a thread of its own when the first report needs it, as the answer takes seconds on Windows.
+  At quit a report is written to the queue first and waits at most one of the two seconds for the
+  answer. Without it, that report waits for the next start, which adds those three (`os.version`,
+  `cpu.model`, `ram_gb`; they are of the computer as it is then) and sends it; if that start ends too before the answer, it goes without them.
+- **A run that ends without quitting.** While reports are on and the person has been told, the
+  next report is also kept on disk as it stands, written again once a minute and within fifteen
+  seconds of a freeze (at once for the first), with the number the system gave the program (never
+  sent) and a few empty files that say how the run
+  stands: still starting, frozen now, a panic in the last minute, quit. The app deletes them as
+  it quits; a kept report that the quit left no time to queue stays, and the next start sends it
+  with no such event. A start that finds them takes them away and sends that report, with one more event
+  that says how the run ended (`ended_…`, below), at once; for a run that had kept no report yet
+  it sends one with only that event, the app's version, the system's name and architecture and
+  the number of cores, and what the computer is once it has answered. Each end is sent once at the most. A run that ended so while reports were
+  off, or before the person was told, left nothing and is never told of. Turning reports off, or
+  asking for a new `install_id`, deletes all of it. (`crates/sp-app/src/reports/this_run.rs`
+  lists the files.)
 - A problem line is sent only from the areas of the log that are about the computer and the
   drawing (`gpu`, `output`, `window`, `video`), and
   only if it holds no quotation, no file name, no path, nothing the log's cleaner would
@@ -94,8 +128,8 @@ Required: `v`, `kind`, `install_id`, `sent_at`, `app` (with `version` and `chann
 | `install_id` | a random number the app made up; says which reports came from the same install, not whose it is; the person can reset it | 32 lowercase hex |
 | `session` | another random number, new each time the app starts | 32 lowercase hex |
 | `sent_at` | when the report was made, unix seconds | whole number |
-| `app.version` | the app's version | 40, letters digits `. + -` |
-| `app.commit` | the commit it was built from | 7 to 40 hex, or `unknown` |
+| `app.version` | the app's version, as Settings › About shows it (a pre-release's too, such as `1.0.1-dev.3`) | 40, letters digits `. + -` |
+| `app.commit` | the commit it was built from, which the packages' scripts find (`scripts/source-commit.sh`) | 7 to 40 hex, or `unknown` |
 | `app.channel` | `release` or `dev` | |
 | `os.name` | `macos`, `windows` or `linux` | |
 | `os.version` | the system's version, as it names itself (`15.1`, `Windows 11 Pro (build 26100)`) | 80, hardware characters |
@@ -134,8 +168,20 @@ A minute row (`at` and `ticks` required):
 | `outputs_on` | how many screens were on |
 
 An event (`t` and `kind` required): `t` seconds since the app started; `kind` a code
-(`slow_pass`, `freeze`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
+(`slow_pass`, `freeze_window`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
 (`media.missing`: codes joined by dots); `n` a count; `ms` a time.
+
+How a run ended that did not quit is one of four events, the first of these that is so:
+
+| Event | What is known |
+|---|---|
+| `ended_panic` | there was a panic in the run's last minute or so; the crash itself is a report of its own |
+| `ended_starting` | its window was not up yet |
+| `ended_frozen` | the window's thread or the screens' was frozen (`freeze_window`, `freeze_screens`) and had not gone on |
+| `ended_unknown` | none of those. The app can't tell a crash in a driver or in the system's own code from a Force Quit, a kill, a shut-down that gave it no time or a power cut, so this is not a count of crashes |
+
+Its `t` is when that run last kept its report, up to about a minute before it ended. In a report with nothing
+else, `t` is 0 and there is no `session`.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,
 never from the root of a disk), `thread` (40), `backtrace` (16000, ASCII lines, tripwires

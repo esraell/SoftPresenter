@@ -173,18 +173,23 @@ impl Engine {
     }
 
     /// Takes the parts as they are now (from the app's main thread). Readers are told when any
-    /// changed; true when any did.
-    pub fn publish<'a>(&self, parts: impl IntoIterator<Item = (&'a str, String)>) -> bool {
+    /// changed. The new version, when any did.
+    pub fn publish<'a>(&self, parts: impl IntoIterator<Item = (&'a str, String)>) -> Option<u64> {
         let version = {
             let mut hub = self.hub();
             if !hub.publish(parts) {
-                return false;
+                return None;
             }
             hub.version()
         };
         self.versions.send_replace(version);
         self.wake();
-        true
+        Some(version)
+    }
+
+    /// The version of the state published last.
+    pub fn version(&self) -> u64 {
+        self.hub().version()
     }
 
     /// Checks a command's `expect` against the state published.
@@ -578,7 +583,7 @@ mod tests {
     use super::*;
 
     fn publish(engine: &Engine, parts: &[(&str, &str)]) -> bool {
-        engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())))
+        engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned()))).is_some()
     }
 
     #[test]

@@ -1306,7 +1306,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
 /// with the Bible's short name after them in brackets when Options asks for it).
 fn live_range(show: &Show, page: &mut BiblePage) -> Option<Range> {
     let live = show.live()?;
-    page.slots.filter(|slots| slots.contains(&live.presentation))?;
+    page.places().contains(&live.presentation).then_some(())?;
     let (group, _) = show.presentations().get(live.presentation)?.slide(live.slide)?;
     let lead = page.lead().and_then(|lead| page.shelf.get(lead).ok())?;
     sp_bible::parse_reference_in(verses_named(&group.name), &lead.info.language).ok()

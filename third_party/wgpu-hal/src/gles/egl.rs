@@ -332,6 +332,39 @@ impl AdapterContext {
 
         AdapterContextLock { glow, egl }
     }
+
+    /// SoftPresenter: [`lock`](Self::lock) for deleting what is let go. The same, but on a thread
+    /// that is unwinding from a panic (it may have waited for this very lock in vain) `None` once
+    /// the context can't be had, instead of a second panic, which would abort the program: what
+    /// was to be deleted stays until the context goes.
+    #[track_caller]
+    pub fn lock_to_destroy(&self) -> Option<AdapterContextLock<'_>> {
+        if !super::unwinding() {
+            return Some(self.lock());
+        }
+        let most = Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS);
+        let glow = super::lock_while_unwinding(most, |wait| self.glow.try_lock_for(wait))?;
+        let egl = match self.egl.as_ref() {
+            Some(egl) => {
+                let made = egl.instance.make_current(
+                    egl.display,
+                    egl.pbuffer,
+                    egl.pbuffer,
+                    Some(egl.raw),
+                );
+                if let Err(err) = made {
+                    log::error!("Failed to make EGL context current while unwinding: {err:?}");
+                    return None;
+                }
+                Some(EglContextLock {
+                    instance: &egl.instance,
+                    display: egl.display,
+                })
+            }
+            None => None,
+        };
+        Some(AdapterContextLock { glow, egl })
+    }
 }
 
 #[derive(Debug)]
@@ -1195,11 +1228,13 @@ impl Surface {
         khronos_egl::Surface,
         Option<*mut wayland_sys::egl::wl_egl_window>,
     )> {
-        let gl = &device.shared.context.lock();
+        let gl = &device.shared.context.lock_to_destroy();
         match self.swapchain.write().take() {
             Some(sc) => {
-                unsafe { gl.delete_renderbuffer(sc.renderbuffer) };
-                unsafe { gl.delete_framebuffer(sc.framebuffer) };
+                if let Some(gl) = gl {
+                    unsafe { gl.delete_renderbuffer(sc.renderbuffer) };
+                    unsafe { gl.delete_framebuffer(sc.framebuffer) };
+                }
                 Some((sc.surface, sc.wl_window))
             }
             None => None,

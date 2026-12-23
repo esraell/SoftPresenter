@@ -90,6 +90,19 @@ impl Stamps {
         }
     }
 
+    /// The file's stamp as the app last saw it (`None`: there was none).
+    pub fn last_seen(&self, path: &Path) -> Option<Stamp> {
+        self.seen.get(path).copied()
+    }
+
+    /// Whether a file looked at on another thread, meanwhile, was changed outside the app: `found`
+    /// is its stamp as found there, `then` what the app had last seen before ([`Self::last_seen`]).
+    /// Not by a save of the app's own since, or one on its way. A file gone isn't one changed.
+    /// Doesn't ask the system.
+    pub fn found_changed(&self, path: &Path, then: Option<Stamp>, found: Option<Stamp>) -> bool {
+        found.is_some() && !self.writing.contains_key(path) && found != then && found != self.last_seen(path)
+    }
+
     /// Whether a save of the app's is on its way to the file.
     pub fn is_writing(&self, path: &Path) -> bool {
         self.writing.contains_key(path)
@@ -188,6 +201,28 @@ mod tests {
         assert_eq!(stamp_of(&std::fs::metadata(&dir).unwrap()), None);
         assert_eq!(stamp(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file looked at on another thread is told apart from the app's own saves made meanwhile.
+    #[test]
+    fn a_file_looked_at_meanwhile_is_changed_only_when_the_app_didnt_write_it() {
+        let song = Path::new("song.sppres");
+        let at = |seconds, size| Some((SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds), size));
+        let mut stamps = Stamps::default();
+        stamps.note_as(song, at(1, 10));
+        let then = stamps.last_seen(song);
+        assert_eq!(then, at(1, 10));
+        assert!(!stamps.found_changed(song, then, at(1, 10)), "as the app last saw it");
+        assert!(stamps.found_changed(song, then, at(2, 20)), "written by another program");
+        assert!(!stamps.found_changed(song, then, None), "gone");
+        assert!(stamps.found_changed(song, None, at(2, 20)), "made where there was none");
+        // The app saves it while it is looked at: on its way, and written.
+        stamps.writing(song, 1);
+        assert!(!stamps.found_changed(song, then, at(2, 20)));
+        stamps.written(song, 1, Some(at(2, 20)));
+        assert!(!stamps.found_changed(song, then, at(2, 20)), "found as the app wrote it");
+        assert!(!stamps.found_changed(song, then, at(1, 10)), "found before the app wrote it");
+        assert!(stamps.found_changed(song, then, at(3, 30)));
     }
 
     #[test]

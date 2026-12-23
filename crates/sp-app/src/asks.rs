@@ -194,12 +194,13 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
                 crate::removed::out_of_playlists_as(&app.show, state, &[at], |name| names_as.quoted(name))
             });
             let note = playlists.map_or_else(|| note.to_owned(), |playlists| format!("{playlists} {note}"));
-            let live = app.and_then(|app| app.show.live()).is_some_and(|live| Some(live.presentation) == at);
-            let note = if live {
-                let on_screen = t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.");
-                format!("{on_screen} {note}")
-            } else {
-                note
+            let on_screen = app
+                .zip(state)
+                .zip(at)
+                .and_then(|((app, state), at)| crate::removed::off_the_screens(&app.show, state, &[at]));
+            let note = match on_screen {
+                Some(on_screen) => format!("{on_screen} {note}"),
+                None => note,
             };
             (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
         }
@@ -301,13 +302,14 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
             let book = crate::free_songbooks::find(&typed);
             target = book.map(|book| book.id.to_owned());
             let name = names_as.plain(book.map_or(typed.as_str(), |book| book.name));
+            let comes_off = app.zip(book).and_then(|(app, book)| app.songbook_off_the_screens(book));
+            let note = t(
+                "freesongbooks.remove_note",
+                "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
+            );
             (
                 tf("freesongbooks.remove_title", "Remove {name}?", &[("name", &name)]),
-                t(
-                    "freesongbooks.remove_note",
-                    "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
-                )
-                .to_owned(),
+                comes_off.map_or_else(|| note.to_owned(), |comes_off| format!("{note} {comes_off}")),
                 t("freesongbooks.remove", "Remove"),
             )
         }

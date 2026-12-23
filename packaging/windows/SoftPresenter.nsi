@@ -111,11 +111,11 @@ LangString T_RUNNING ${LANG_SPANISH} "SoftPresenter está abierto. Se cerrará p
 LangString T_RUNNING ${LANG_GERMAN} "SoftPresenter ist geöffnet. Es wird geschlossen, damit es weitergehen kann, und was auf den Bildschirmen ist, wird ausgeblendet.$\r$\n$\r$\nJetzt schließen?"
 LangString T_RUNNING ${LANG_RUSSIAN} "SoftPresenter открыт. Чтобы продолжить, он будет закрыт, и всё, что на экранах, уберётся.$\r$\n$\r$\nЗакрыть его сейчас?"
 LangString T_RUNNING ${LANG_UKRAINIAN} "SoftPresenter відкрито. Щоб продовжити, його буде закрито, і все, що на екранах, зникне.$\r$\n$\r$\nЗакрити його зараз?"
-LangString T_STILL ${LANG_ENGLISH} "SoftPresenter is still open. Close it, then choose Retry."
-LangString T_STILL ${LANG_SPANISH} "SoftPresenter sigue abierto. Ciérrelo y elija Reintentar."
-LangString T_STILL ${LANG_GERMAN} "SoftPresenter ist noch geöffnet. Schließen Sie es und wählen Sie dann Wiederholen."
-LangString T_STILL ${LANG_RUSSIAN} "SoftPresenter всё ещё открыт. Закройте его, затем нажмите «Повторить»."
-LangString T_STILL ${LANG_UKRAINIAN} "SoftPresenter досі відкрито. Закрийте його, потім натисніть «Повторити»."
+LangString T_STILL ${LANG_ENGLISH} "SoftPresenter is still open. Close it, then choose Retry.$\r$\n$\r$\nIf you see no window to close, it may still be starting or closing: wait a minute, then choose Retry. If that doesn't help, restart the computer and run this again."
+LangString T_STILL ${LANG_SPANISH} "SoftPresenter sigue abierto. Ciérrelo y elija Reintentar.$\r$\n$\r$\nSi no ve ninguna ventana que cerrar, puede que todavía se esté abriendo o cerrando: espere un minuto y elija Reintentar. Si no sirve, reinicie el equipo y ejecute esto de nuevo."
+LangString T_STILL ${LANG_GERMAN} "SoftPresenter ist noch geöffnet. Schließen Sie es und wählen Sie dann Wiederholen.$\r$\n$\r$\nWenn Sie kein Fenster zum Schließen sehen, startet es vielleicht noch oder wird gerade beendet: Warten Sie eine Minute und wählen Sie dann Wiederholen. Hilft das nicht, starten Sie den Computer neu und führen Sie dies noch einmal aus."
+LangString T_STILL ${LANG_RUSSIAN} "SoftPresenter всё ещё открыт. Закройте его, затем нажмите «Повторить».$\r$\n$\r$\nЕсли окна, которое можно закрыть, не видно, возможно, он ещё запускается или закрывается: подождите минуту и нажмите «Повторить». Если это не поможет, перезагрузите компьютер и запустите эту программу снова."
+LangString T_STILL ${LANG_UKRAINIAN} "SoftPresenter досі відкрито. Закрийте його, потім натисніть «Повторити».$\r$\n$\r$\nЯкщо вікна, яке можна закрити, не видно, можливо, він ще запускається або закривається: зачекайте хвилину й натисніть «Повторити». Якщо це не допоможе, перезавантажте комп'ютер і запустіть цю програму знову."
 LangString T_NEEDS64 ${LANG_ENGLISH} "SoftPresenter needs 64-bit Windows 10 or 11."
 LangString T_NEEDS64 ${LANG_SPANISH} "SoftPresenter necesita Windows 10 u 11 de 64 bits."
 LangString T_NEEDS64 ${LANG_GERMAN} "SoftPresenter braucht Windows 10 oder 11 (64 Bit)."
@@ -441,10 +441,13 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST_KEY}"
 
   ; What the app keeps for itself in this user's local folder, which it makes again: its copy of
-  ; FFmpeg, the control socket's folder, the sp command's folder.
+  ; FFmpeg, the control socket's folder, its packed copy of the song files, the sp command's
+  ; folder.
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg.part"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\control"
+  Delete "$LOCALAPPDATA\SoftPresenter\songs-at-start.cache"
+  Delete "$LOCALAPPDATA\SoftPresenter\songs-at-start.part"
   RMDir "$LOCALAPPDATA\SoftPresenter\bin"
   RMDir "$LOCALAPPDATA\SoftPresenter"
 

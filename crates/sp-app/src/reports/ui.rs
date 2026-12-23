@@ -35,6 +35,15 @@ pub fn notice_words() -> &'static str {
     )
 }
 
+/// A change (on, off or a new number) couldn't be kept on disk: said in the notices, on the card in
+/// Settings and by `sp reports`.
+pub fn unsaved_words() -> &'static str {
+    t(
+        "reports.unsaved",
+        "Your change to anonymous reports couldn\u{2019}t be saved on this computer. SoftPresenter follows it now and keeps trying to save it. If it can\u{2019}t before you quit, the old setting is back the next time you open SoftPresenter.",
+    )
+}
+
 /// What a test copy says where the switch is: it never sends, whatever the switch says.
 fn test_copy_words() -> &'static str {
     t("reports.test_copy", "This is a test copy: it never sends reports, whatever is chosen here.")
@@ -225,6 +234,9 @@ pub fn settings_card(ui: &mut egui::Ui, state: &mut HomeState) {
                 super::set_enabled(on);
                 preview_stale(ui.ctx());
             }
+            if standing.unsaved {
+                parts::note(ui, unsaved_words());
+            }
             let reset = t("reports.reset", "Reset my anonymous id");
             let size = parts::key_size(ui, reset);
             parts::row(
@@ -238,7 +250,7 @@ pub fn settings_card(ui: &mut egui::Ui, state: &mut HomeState) {
                 |ui, place| {
                     let hint = t(
                         "quickhelp.reports.reset",
-                        "Start a new anonymous id, so later reports can\u{2019}t be matched with earlier ones.",
+                        "Start a new anonymous id. Later reports carry only the new one, and still describe this computer.",
                     );
                     if parts::key(ui, place, ui.scope_id().with("reset anonymous id"), reset, false)
                         .hint(hint)

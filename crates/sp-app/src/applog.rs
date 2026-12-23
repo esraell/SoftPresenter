@@ -129,6 +129,7 @@ pub fn start() {
         // Written at once, whatever thread it is: the app may be about to stop.
         write_line(&line("crash", &info.to_string()));
         last_run::crashed();
+        crate::starting::start_panicked();
         crate::reports::on_panic(info);
         before(info);
     }));

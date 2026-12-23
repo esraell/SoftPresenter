@@ -34,6 +34,8 @@ struct Fake {
     held_screens: Mutex<Vec<oneshot::Sender<bool>>>,
     /// What the server wrote in the app's log.
     logged: Mutex<Vec<String>>,
+    /// The version each command's page had ([`Caller::seen`]).
+    seen: Mutex<Vec<Option<u64>>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -46,7 +48,7 @@ fn answer_for(args: &[String]) -> Reply {
 impl Backend for FakeBackend {
     fn command(
         &self,
-        _caller: Caller,
+        caller: Caller,
         args: Vec<String>,
         expect: Option<Expect>,
         if_rev: Option<serde_json::Value>,
@@ -60,6 +62,7 @@ impl Backend for FakeBackend {
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
         }
+        self.0.seen.lock().unwrap().push(caller.seen);
         if let Some(expect) = expect {
             self.0.expects.lock().unwrap().push(expect);
         }
@@ -657,6 +660,28 @@ fn a_wrong_password_is_refused_and_slowed_and_the_right_one_remembers_the_device
     assert_ne!(devices[0].token, token, "only the token's hash is kept");
 }
 
+/// A page disconnected while something of its own is still on its way hears why all the same: it
+/// would connect again by itself otherwise.
+#[test]
+fn a_page_disconnected_while_it_is_sending_still_hears_why() {
+    let test = start_test("close-heard");
+    let token = test.token();
+    let id = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        test.shared.sign_out(&id);
+        // The page hasn't read the close yet, and what it sends reaches the app after it.
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = page.send(tungstenite::Message::Pong(Default::default())).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+    });
+}
+
 #[test]
 fn a_forgotten_device_or_a_new_password_is_refused_at_once_even_on_an_open_page() {
     let test = start_test("revoked");
@@ -828,6 +853,115 @@ fn a_page_gets_a_snapshot_then_the_changes_and_catches_up_after_reconnecting() {
         assert_eq!(next_json(&mut stale).await["type"], "snapshot");
     });
     assert!(test.fake.refreshed.load(Ordering::Acquire) >= 3, "the app is asked for a fresh state at each hello");
+}
+
+/// The app is told which state a page had when it pressed something: what it has received, not
+/// what was sent to it.
+#[test]
+fn a_command_says_which_state_its_page_had() {
+    let test = start_test("seen");
+    let token = test.token();
+    let publish =
+        |slide: u32| test.shared.engine.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+    let next = |id: u32| {
+        tungstenite::Message::text(serde_json::json!({"type": "command", "id": id, "args": ["next"]}).to_string())
+    };
+    // Reads until nothing more comes, answering the pings as any browser does.
+    async fn read_all(page: &mut WebSocketStream<TlsStream<TcpStream>>) {
+        while tokio::time::timeout(Duration::from_millis(300), page.next()).await.is_ok() {}
+    }
+    let first = publish(1);
+    let (epoch, last) = test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let epoch = next_json(&mut page).await["epoch"].as_str().expect("an epoch").to_owned();
+        read_all(&mut page).await;
+        // A change it hasn't read when it presses.
+        let second = publish(2);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        page.send(next(1)).await.expect("sent");
+        read_all(&mut page).await;
+        page.send(next(2)).await.expect("sent");
+        read_all(&mut page).await;
+        assert_eq!(*test.fake.seen.lock().unwrap(), [Some(first), Some(second)]);
+        (epoch, second)
+    });
+    // It comes back saying what it had, and presses before it reads what it missed.
+    publish(3);
+    test.fake.seen.lock().unwrap().clear();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = serde_json::json!({"type": "hello", "resume": {"epoch": epoch, "version": last}});
+        page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+        page.send(next(1)).await.expect("sent");
+        read_all(&mut page).await;
+        // One that comes with nothing, and presses at once: what it has isn't known.
+        let mut new = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        new.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        new.send(next(1)).await.expect("sent");
+        read_all(&mut new).await;
+        assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last), None]);
+    });
+}
+
+#[test]
+fn a_page_that_has_answered_is_behind_when_it_stops_and_one_that_never_did_is_not_guessed_at() {
+    let mut seen = Seen { version: Some(3), ..Seen::default() };
+    assert!(seen.ping(Some(4)).is_none(), "nothing on screen changed");
+    seen.ask = true;
+    assert!(seen.ping(None).is_none(), "it has been sent nothing");
+    assert!(seen.ping(Some(4)).is_some());
+    seen.ask = true;
+    assert!(seen.ping(Some(5)).is_none(), "one at a time");
+    assert_eq!(seen.now(), Some(3));
+    seen.pong(&9_u64.to_be_bytes());
+    assert_eq!(seen.now(), Some(3), "not an answer to an empty ping");
+    // Only what it said on coming back is known of it, and it never answers.
+    seen.waiting = Instant::now().checked_sub(SEEN_WITHIN);
+    assert_eq!(seen.now(), None);
+    seen.pong(b"");
+    assert_eq!(seen.now(), Some(4), "not 5: that went out after the ping");
+    assert!(seen.waiting.is_some(), "5 is still to be asked about");
+    seen.pong(b"");
+    assert_eq!(seen.now(), Some(4), "nothing was asked");
+    assert!(seen.ping(Some(5)).is_some());
+    // It has answered, and has been silent for as long as a page may be: it is behind.
+    seen.waiting = Instant::now().checked_sub(SILENT_FOR);
+    assert_eq!(seen.now(), Some(4));
+    seen.pong(b"");
+    assert_eq!((seen.now(), seen.waiting), (Some(5), None));
+}
+
+/// Older Chrome writes a ping's bytes over the end of the message before it ([`Seen`]).
+#[test]
+fn the_pings_a_page_is_sent_are_empty_and_the_last_change_is_asked_about() {
+    let test = start_test("pings");
+    let token = test.token();
+    let publish =
+        |slide: u32| test.shared.engine.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+    publish(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        // Several changes before any answer, then the answers.
+        let mut last = 0;
+        for slide in 2..6 {
+            last = publish(slide);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let mut pings = 0;
+        while let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(400), page.next()).await {
+            if let tungstenite::Message::Ping(bytes) = message.expect("a message") {
+                assert!(bytes.is_empty(), "a ping with {bytes:?} in it");
+                pings += 1;
+            }
+        }
+        assert_eq!(pings, 2, "one while the changes went out, and one after them");
+        let next = r#"{"type":"command","id":1,"args":["next"]}"#;
+        page.send(tungstenite::Message::text(next)).await.expect("sent");
+        while tokio::time::timeout(Duration::from_millis(300), page.next()).await.is_ok() {}
+        assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last)]);
+    });
 }
 
 #[test]
@@ -1127,6 +1261,7 @@ fn a_disconnected_page_stops_counting_before_its_socket_closes() {
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
         via: policy::Via::Password,
+        seen: None,
     };
     let kick = Arc::new(Kick::default());
     // Hold the registration here so the socket's asynchronous cleanup cannot win the race.
@@ -1383,6 +1518,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
         via: policy::Via::Paired,
+        seen: None,
     };
     assert!(register(&test.shared, &caller, Arc::new(Kick::default())).is_none());
     assert_eq!(test.shared.page_count(), 0, "and not left listed");
@@ -3334,6 +3470,7 @@ fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Read,
         via: policy::Via::Paired,
+        seen: None,
     };
     let engine = test.shared.engine.clone();
     test.runtime.block_on(async {

@@ -349,10 +349,44 @@ pub struct Device {
     counters: Arc<wgt::HalCounters>,
 }
 
+/// SoftPresenter: whether this thread is unwinding from a panic, for a lock taken only to delete
+/// something (`AdapterContext::lock_to_destroy`): a second panic there would abort the program.
+#[cfg(not(webgl))]
+fn unwinding() -> bool {
+    let unwinding = std::thread::panicking();
+    if !unwinding {
+        let _ = GAVE_UP.try_with(|gave_up| gave_up.set(false));
+    }
+    unwinding
+}
+
+#[cfg(not(webgl))]
+std::thread_local! {
+    /// SoftPresenter: whether this thread, unwinding, once waited in vain for the context.
+    static GAVE_UP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// SoftPresenter: the context's lock for a thread that is unwinding, taken by `lock` within the
+/// time it is given: `most`, and once that was in vain no time at all, so a painter's thirty
+/// pipelines don't each wait. The thread may hold the context itself, so the wait must end.
+#[cfg(not(webgl))]
+fn lock_while_unwinding<T>(
+    most: core::time::Duration,
+    lock: impl FnOnce(core::time::Duration) -> Option<T>,
+) -> Option<T> {
+    let gave_up = GAVE_UP.try_with(core::cell::Cell::get).unwrap_or(true);
+    let locked = lock(if gave_up { core::time::Duration::ZERO } else { most });
+    if locked.is_none() {
+        let _ = GAVE_UP.try_with(|gave_up| gave_up.set(true));
+    }
+    locked
+}
+
 impl Drop for Device {
     fn drop(&mut self) {
-        let gl = &self.shared.context.lock();
-        unsafe { gl.delete_vertex_array(self.main_vao) };
+        if let Some(gl) = &self.shared.context.lock_to_destroy() {
+            unsafe { gl.delete_vertex_array(self.main_vao) };
+        }
     }
 }
 
@@ -381,10 +415,11 @@ pub struct Queue {
 
 impl Drop for Queue {
     fn drop(&mut self) {
-        let gl = &self.shared.context.lock();
-        unsafe { gl.delete_framebuffer(self.draw_fbo) };
-        unsafe { gl.delete_framebuffer(self.copy_fbo) };
-        unsafe { gl.delete_buffer(self.zero_buffer) };
+        if let Some(gl) = &self.shared.context.lock_to_destroy() {
+            unsafe { gl.delete_framebuffer(self.draw_fbo) };
+            unsafe { gl.delete_framebuffer(self.copy_fbo) };
+            unsafe { gl.delete_buffer(self.zero_buffer) };
+        }
     }
 }
 

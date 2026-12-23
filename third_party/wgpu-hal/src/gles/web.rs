@@ -25,6 +25,11 @@ impl AdapterContext {
     pub fn lock(&self) -> &glow::Context {
         &self.glow_context
     }
+
+    /// SoftPresenter: as the other layers' (`egl.rs`, `wgl.rs`); there is no lock here to wait for.
+    pub fn lock_to_destroy(&self) -> Option<&glow::Context> {
+        Some(&self.glow_context)
+    }
 }
 
 #[derive(Debug)]

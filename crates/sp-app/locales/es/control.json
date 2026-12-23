@@ -201,7 +201,7 @@
   "control.plan.object.unlock": "desbloquear {object}.",
   "control.plan.object.next_slide": "Hay una diapositiva en las pantallas: muestran el cambio a partir de la próxima que se muestre.",
   "control.plan.view.words": "Abrir Editar letra en {song}.",
-  "control.plan.view.words_replacing": "Su propia letra sustituye a la que se está escribiendo para ella.",
+  "control.plan.view.words_typing": "Se queda lo que se está escribiendo para ella.",
   "control.plan.view.words_left": "Vuelve lo que se dejó escrito para ella.",
   "control.plan.settings.set": "Ajustar: {settings}.",
   "control.plan.settings.one": "{setting} a {value} (ahora {now})",

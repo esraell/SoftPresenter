@@ -76,6 +76,10 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// A message to a page must be written within this, or the page is let go (it reconnects and
 /// catches up).
 pub const WRITE_WITHIN: Duration = Duration::from_secs(10);
+/// A page that is disconnected is given this long to hear why.
+const CLOSE_WITHIN: Duration = Duration::from_secs(2);
+/// A page that has never answered a ping is given this long to ([`Seen`]).
+const SEEN_WITHIN: Duration = Duration::from_secs(10);
 /// Commands from one page waiting for the app at once; and how many a second it may send,
 /// with a burst of twice that.
 pub const MOST_WAITING_COMMANDS: usize = 4;
@@ -311,6 +315,8 @@ pub struct Caller {
     pub role: Role,
     /// Signed in with the password, or paired (`policy::admin_refusal`).
     pub via: policy::Via,
+    /// The version of the state its page had when it sent this command, as far as is known.
+    pub seen: Option<u64>,
 }
 
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
@@ -2673,6 +2679,7 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
         // chosen at the computer for a program that paired.
         role,
         via: gate.via,
+        seen: None,
     };
     let response = upgrade
         .max_message_size(MOST_MESSAGE_BYTES)
@@ -2859,9 +2866,20 @@ async fn say(socket: &mut WebSocket, message: Message) -> bool {
     matches!(tokio::time::timeout(WRITE_WITHIN, socket.send(message)).await, Ok(Ok(())))
 }
 
+/// Closes a page's connection, saying why, and waits a moment for the page to have heard it.
+///
+/// What the page still sends (its answer to a ping, mostly) is read and dropped until then: a
+/// connection let go with something unread is cut off, not closed, and the page may lose the
+/// reason with it. It would take that for a lost connection, and connect again by itself after
+/// Disconnect at the computer.
 async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let frame = CloseFrame { code, reason: reason.into() };
-    let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(Some(frame)))).await;
+    let _ = tokio::time::timeout(CLOSE_WITHIN, async {
+        if socket.send(Message::Close(Some(frame))).await.is_ok() {
+            while let Some(Ok(_)) = socket.recv().await {}
+        }
+    })
+    .await;
 }
 
 /// A rolling second of commands requiring a full state publish for one page.
@@ -2881,6 +2899,61 @@ impl ExpectLimit {
     }
 }
 
+/// Which version of the state a page has received, not only been sent: after each change of what
+/// is on screen it is sent a WebSocket ping, which every browser and WebSocket library answers by
+/// itself, in its turn. A command that comes before the answer was sent before the page had the
+/// change, or as good as. So pages need send nothing for it, and an older one has it too.
+///
+/// The ping is always empty. Older Chrome (133, of early 2025, still does) writes a ping's bytes
+/// over the end of the message before it when the two reach it cut apart there, and the page
+/// can't read that message. So the version isn't in the ping: one ping at a time is on its way,
+/// and what was sent before it is noted here.
+#[derive(Default)]
+struct Seen {
+    version: Option<u64>,
+    /// The ping on its way, by the version sent before it.
+    asked: Option<u64>,
+    /// Since when an answer has been waited for.
+    waiting: Option<Instant>,
+    /// It has answered on this connection.
+    answers: bool,
+    /// Ask what it has: a change of what is on screen went out, or a heartbeat is due. It stays
+    /// until the ping on its way is answered.
+    ask: bool,
+}
+
+impl Seen {
+    /// The ping to send after `version`, if one is called for and none is on its way.
+    fn ping(&mut self, version: Option<u64>) -> Option<Message> {
+        let version = version.filter(|_| self.ask)?;
+        self.waiting.get_or_insert_with(Instant::now);
+        if self.asked.is_some() {
+            return None;
+        }
+        self.ask = false;
+        self.asked = Some(version);
+        Some(Message::Ping(Bytes::new()))
+    }
+
+    /// An answer. One with bytes in it answers no ping of ours.
+    fn pong(&mut self, said: &[u8]) {
+        if !said.is_empty() {
+            return;
+        }
+        let Some(version) = self.asked.take() else { return };
+        self.version = Some(version);
+        self.answers = true;
+        self.waiting = self.ask.then(Instant::now);
+    }
+
+    /// The version the page has now; `None` when it has never answered, and what it has is
+    /// anyone's guess. One that has, and leaves a ping unanswered however long, is behind: a phone
+    /// that slept, or lost its signal for a while (it is let go after [`SILENT_FOR`]).
+    fn now(&self) -> Option<u64> {
+        self.version.filter(|_| self.answers || self.waiting.is_none_or(|since| since.elapsed() < SEEN_WITHIN))
+    }
+}
+
 /// What a page has said it wants, between its messages.
 struct PageState {
     epoch: String,
@@ -2892,11 +2965,12 @@ struct PageState {
     seq: u64,
     /// Events after `seq` are to be sent now (it resumed, or subscribed).
     events_due: bool,
+    seen: Seen,
     bucket: Bucket,
     expects: ExpectLimit,
     waiting: Arc<Semaphore>,
     /// When its device was last noted as seen ([`SEEN_EVERY`]).
-    seen: Instant,
+    noted: Instant,
 }
 
 /// One page's connection: its messages in, the state's changes, replies and preview pictures
@@ -2924,11 +2998,12 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         events: crate::showstate::Patterns::default(),
         seq: shared.engine.seq(),
         events_due: false,
+        seen: Seen::default(),
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
         // Seen as it connected (the WebSocket's own request).
-        seen: Instant::now(),
+        noted: Instant::now(),
     };
     let started = Instant::now();
     let mut heard = Instant::now();
@@ -2980,6 +3055,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         {
                             break;
                         }
+                        if let Some(ping) = state.seen.ping(state.version)
+                            && !say(&mut socket, ping).await
+                        {
+                            break;
+                        }
                         // A page that starts watching is sent the picture there is now (another
                         // page may have been watching a still slide, so none new is coming).
                         if !watched && registered.watching {
@@ -2998,7 +3078,16 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         }
                     }
                     Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Pong(said) => {
+                        state.seen.pong(&said);
+                        // What went out while that one was on its way.
+                        if let Some(ping) = state.seen.ping(state.version)
+                            && !say(&mut socket, ping).await
+                        {
+                            break;
+                        }
+                    }
+                    Message::Ping(_) => {}
                 }
             }
             Some(reply) = replies.recv() => {
@@ -3021,8 +3110,12 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     let had = state.version.unwrap_or(0);
                     let out = match hub.since(&state.epoch, had).map(|parts| only_wanted(parts, state.parts.as_deref(), caller.role)) {
                         Some(parts) if parts.is_empty() => None,
-                        Some(parts) => Some(change_message(hub.version(), &parts)),
+                        Some(parts) => {
+                            state.seen.ask |= parts.iter().any(|(name, _)| name == "live");
+                            Some(change_message(hub.version(), &parts))
+                        }
                         None => {
+                            state.seen.ask = true;
                             state.seq = seq;
                             Some(snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq))
                         }
@@ -3033,6 +3126,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 };
                 if let Some(out) = out
                     && !say(&mut socket, Message::text(out)).await
+                {
+                    break;
+                }
+                if let Some(ping) = state.seen.ping(state.version)
+                    && !say(&mut socket, ping).await
                 {
                     break;
                 }
@@ -3068,6 +3166,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         let seq = shared.engine.seq();
                         let hub = shared.engine.hub();
                         state.seq = seq;
+                        state.seen.ask = true;
                         state.version = Some(hub.version());
                         state.epoch = hub.epoch().to_owned();
                         vec![snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq)]
@@ -3081,6 +3180,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     }
                 }
                 if gone {
+                    break;
+                }
+                if let Some(ping) = state.seen.ping(state.version)
+                    && !say(&mut socket, ping).await
+                {
                     break;
                 }
             }
@@ -3109,7 +3213,13 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
                 let beat = format!("{{\"type\":\"beat\",\"now\":{}}}", now_ms());
-                if !say(&mut socket, Message::Ping(Bytes::new())).await || !say(&mut socket, Message::text(beat)).await {
+                if !say(&mut socket, Message::text(beat)).await {
+                    break;
+                }
+                state.seen.ask = true;
+                if let Some(ping) = state.seen.ping(state.version)
+                    && !say(&mut socket, ping).await
+                {
                     break;
                 }
             }
@@ -3249,6 +3359,7 @@ async fn take_message(
             let hub = shared.engine.hub();
             // Its parts since the version it had; and the events since the seq it had, when it
             // says one, if they are all still kept (else it starts again from a snapshot).
+            let has = resume.as_ref().map(|(_, version, _)| *version);
             let since = resume.and_then(|(epoch, version, had)| {
                 let parts = hub.since(&epoch, version)?;
                 match had {
@@ -3258,15 +3369,19 @@ async fn take_message(
             });
             let out = match since {
                 Some((parts, had)) => {
+                    // It says itself what it has: a press sent again at once counts from there.
+                    state.seen.version = has;
                     state.seq = had;
                     state.events_due = had < seq;
                     change_message(hub.version(), &only_wanted(parts, state.parts.as_deref(), caller.role))
                 }
                 None => {
+                    state.seen.version = None;
                     state.seq = seq;
                     snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq)
                 }
             };
+            state.seen.ask = true;
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();
             Some(out)
@@ -3330,8 +3445,8 @@ async fn take_message(
             }
             // A device sending commands is in use: noted as seen, at most once a minute a page,
             // so the room phone running the room is never forgotten as unused.
-            if state.seen.elapsed() >= SEEN_EVERY {
-                state.seen = Instant::now();
+            if state.noted.elapsed() >= SEEN_EVERY {
+                state.noted = Instant::now();
                 shared.seen(&caller.device, caller.ip);
             }
             if let Some((code, refusal)) = shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args)) {
@@ -3409,7 +3524,8 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args, expect, if_rev, ask, dry_run);
+            let caller = Caller { seen: state.seen.now(), ..caller.clone() };
+            let answer = shared.backend.command(caller, args, expect, if_rev, ask, dry_run);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

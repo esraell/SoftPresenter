@@ -1,4 +1,6 @@
 {
+  "remote.not_opened": "No se ha abierto: en el ordenador hay algo sin terminar.",
+  "remote.not_opened.reference": "No se ha abierto: en el ordenador se está escribiendo una referencia en la página de la Biblia ({typed}).",
   "remote.song.made": "Se creó la canción {title}.",
   "remote.song.made_in": "Se creó la canción {title} en la biblioteca {library}.",
   "remote.presentation.made": "Se creó la presentación {title}.",
@@ -192,7 +194,6 @@
   "remote.pair.read": "El dispositivo solo podrá leer lo que hay en las pantallas; no podrá cambiar nada.",
   "remote.pair.main_open": ["La conexión está abierta durante {n} minuto: en la computadora principal, escribe el código {code} y la comprobación de clave {check}.", "La conexión está abierta durante {n} minutos: en la computadora principal, escribe el código {code} y la comprobación de clave {check}."],
   "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos.",
-  "remote.refused.undo_editing": "Se está editando una canción en el ordenador. Deshaz el cambio allí o cuando se cierre la vista de edición.",
   "remote.at_computer.deck_picture": "Poner una imagen en una tecla del Stream Deck se hace en el ordenador, no desde la página remota.",
   "remote.overlays.title": "Superposiciones",
   "remote.overlays.card.about": "Para la fuente de navegador de un programa de emisión",
@@ -256,5 +257,7 @@
   "remote.overlays.index.options": "Opciones",
   "remote.overlays.index.options.about": "Se añaden a una dirección tras un ?, con & entre ellas: {example}",
   "remote.overlays.index.custom": "Propias",
-  "remote.overlays.index.custom.about": "Páginas hechas por ti: cada una es una carpeta con un index.html, en la carpeta overlays de la carpeta de datos de SoftPresenter. Reciben los mismos datos en vivo y solo se sirven en este equipo. sp remote overlays custom dice dónde está la carpeta."
+  "remote.overlays.index.custom.about": "Páginas hechas por ti: cada una es una carpeta con un index.html, en la carpeta overlays de la carpeta de datos de SoftPresenter. Reciben los mismos datos en vivo y solo se sirven en este equipo. sp remote overlays custom dice dónde está la carpeta.",
+  "remote.refused.passage_editing": "En el ordenador hay una diapositiva de la Biblia abierta en la vista Editar. Inténtalo de nuevo cuando se cierre la vista Editar.",
+  "remote.refused.undo_editing": "Se está editando una canción en el ordenador. Deshaz el cambio allí o cuando se cierre la vista Editar."
 }

@@ -27,6 +27,9 @@ cd "$(dirname "$0")/.."
 version=${SOFTPRESENTER_RELEASE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 target=x86_64-pc-windows-gnu
 root=target/windows-package
+# The commit it is built from, which its reports say.
+SOFTPRESENTER_GIT_COMMIT=$(scripts/source-commit.sh)
+export SOFTPRESENTER_GIT_COMMIT
 folder=$root/SoftPresenter-Windows
 
 # FFmpeg first, so a zip that can't be had stops the build in seconds, not after the program.
@@ -171,6 +174,21 @@ for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe WebView2Loader.dll; do
         exit 1
     fi
 done
+
+# Windows' "N" editions have no Media Foundation until its Media Feature Pack is added, and a
+# program that names a missing library in its imports never starts there. The app looks its
+# functions up when a camera is asked for (crates/sp-capture/src/windows/media_foundation.rs); one
+# call to the `windows` crate's own would link the library again, so the package stops here.
+imports=$(x86_64-w64-mingw32-objdump -p "$folder/SoftPresenter.exe" | sed -n 's/^[[:space:]]*DLL Name: //p')
+if [ -z "$imports" ]; then
+    echo "error: the libraries SoftPresenter.exe needs couldn't be read (x86_64-w64-mingw32-objdump)" >&2
+    exit 1
+fi
+if printf '%s\n' "$imports" | grep -i '^mf'; then
+    echo "error: SoftPresenter.exe needs the libraries above to start, which Windows' N editions don't have" >&2
+    exit 1
+fi
+echo "Media Foundation in SoftPresenter.exe's imports: none"
 
 # The FFmpeg beside the program must be the app's own, or the app never uses it (above).
 src=crates/sp-app/src/ffmpeg_fetch.rs

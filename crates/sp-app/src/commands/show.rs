@@ -48,12 +48,15 @@ enum Change {
         forward: bool,
         aim: Option<usize>,
         decided: Option<Do>,
+        /// A page aimed it at an item the show has left since the state it had
+        /// (`App::aim_as_seen`): it goes on from the one on screen now.
+        on_from_now: bool,
     },
     /// First, or Last.
     Edge {
         last: bool,
     },
-    /// The song at `song` shown in the window, its slide `slide` on screen; `word` is the slide
+    /// The slide `slide` of the song at `song` on screen, the window as it is; `word` is the slide
     /// as typed, found again in the song if its file is read again first.
     Go {
         song: usize,
@@ -83,68 +86,45 @@ enum Change {
 }
 
 /// What a plan was found against.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Against {
     /// Nothing: the switches, and the clears, do the same whatever the show is doing.
     Nothing,
     /// Where the show stands, and the window as the keys read it.
-    Position(Position),
+    Position(Option<Box<Position>>),
     /// The song named, by its place among the presentations and its id, and its title.
     Song { at: usize, id: Uuid, title: String },
 }
 
 /// Where the show stands, and what the keys that run it read from the window: a step decided
 /// from it is decided again the same from it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Position {
-    live: Option<SlideRef>,
-    cursor: Option<SlideRef>,
+    /// Everything what Next does is worked out from, as the line that says it is kept by
+    /// (`NextLineFrom`): the show, the songs, the window's view, open item and pick, the playlist
+    /// in front, and what a command put up.
+    next: crate::NextLineFrom,
+    /// The place in the song's order, and the song `first`, `last` and `group` go by when a
+    /// command put one up.
     step: Option<usize>,
-    build_step: usize,
-    words_hidden: bool,
-    selected: usize,
-    live_media: Option<usize>,
-    /// The songs as they are (`Show::version`).
-    version: u64,
-    window: Option<Window>,
+    put_up: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Window {
-    /// The playlist in front, by its place, and its items, by their ids.
-    playlist: usize,
-    items: Vec<Uuid>,
-    /// The open item, whether the playlist is listed, the Bible page, Continuous, an editor.
-    open: Option<usize>,
-    listed: bool,
-    bible: bool,
-    continuous: bool,
-    editing: bool,
-    picked: Option<SlideRef>,
+impl Against {
+    fn position(show: &Show, state: Option<&HomeState>) -> Against {
+        Against::Position(Position::of(show, state).map(Box::new))
+    }
 }
 
 impl Position {
-    fn of(show: &Show, state: Option<&HomeState>) -> Position {
-        Position {
-            live: show.live(),
-            cursor: show.cursor(),
+    /// `None` before the app is ready: no step is decided then.
+    fn of(show: &Show, state: Option<&HomeState>) -> Option<Position> {
+        let state = state?;
+        Some(Position {
+            next: crate::NextLineFrom::of(show, state),
             step: show.step(),
-            build_step: show.build_step(),
-            words_hidden: show.words_hidden(),
-            selected: show.selected(),
-            live_media: show.live_media(),
-            version: show.version(),
-            window: state.map(|state| Window {
-                playlist: state.services.current,
-                items: if state.services.list.is_empty() { Vec::new() } else { state.services.front().uids() },
-                open: state.services.chosen,
-                listed: state.playlist_open,
-                bible: state.bible_open,
-                continuous: state.continuous,
-                editing: state.edit_kind().is_some(),
-                picked: state.pick(show),
-            }),
-        }
+            put_up: state.put_up_by_command(show),
+        })
     }
 }
 
@@ -429,21 +409,19 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
             if !words.is_empty() {
                 return Err(refuse(format!("{word} [--aim ITEM [--rev REV]]")));
             }
-            let aim = aim.map(|aim| app.aimed_item(&aim)).transpose().map_err(refuse)?;
+            let aimed = aim.map(|aim| app.aimed_item(&aim)).transpose().map_err(refuse)?;
+            let aim = aimed.and_then(|item| app.aim_as_seen(item));
             let decided = app.decide_step(forward, aim);
             let (does, after) = foreseen_step(app, decided.as_ref());
-            let against = Against::Position(Position::of(&app.show, state(app)));
-            Planned { change: Change::Step { forward, aim, decided }, against, does, after }
+            let against = Against::position(&app.show, state(app));
+            Planned { change: Change::Step { forward, aim, decided, on_from_now: aim != aimed }, against, does, after }
         }
         "first" | "last" => {
             let last = id == "last";
-            let (does, after) = foreseen(app, if last { Command::Last } else { Command::First });
-            Planned {
-                change: Change::Edge { last },
-                against: Against::Position(Position::of(&app.show, state(app))),
-                does,
-                after,
-            }
+            let plain = if last { Command::Last } else { Command::First };
+            let command = state(app).map_or(plain, |state| state.end_command(&app.show, last));
+            let (does, after) = foreseen(app, command);
+            Planned { change: Change::Edge { last }, against: Against::position(&app.show, state(app)), does, after }
         }
         "go" => go_plan(app, parsed, refuse)?,
         "select" => select_plan(app, parsed, refuse)?,
@@ -458,7 +436,7 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
                 (Some(shown), false) => Does::HideWords(shown.clone()),
                 _ => Does::HiddenAlready,
             };
-            let against = Against::Position(Position::of(&app.show, state(app)));
+            let against = Against::position(&app.show, state(app));
             Planned { change: Change::HideWords { already }, against, does, after: After::Known(shown) }
         }
         "clear" => {
@@ -533,7 +511,7 @@ fn select_plan(app: &crate::App, parsed: &Parsed, refuse: impl Fn(String) -> Ref
 fn hotkey_plan(app: &crate::App, parsed: &Parsed, refuse: impl Fn(String) -> Refusal) -> Result<Planned, Refusal> {
     let at = app.hotkey_slide(&parsed.words).map_err(refuse)?;
     let (does, after) = foreseen(app, Command::GoTo(at));
-    let against = Against::Position(Position::of(&app.show, state(app)));
+    let against = Against::position(&app.show, state(app));
     Ok(Planned { change: Change::HotKey { at }, against, does, after })
 }
 
@@ -561,7 +539,7 @@ fn foreseen_step(app: &crate::App, decided: Option<&Do>) -> (Does, After) {
             // steps as ever.
             Some((item, stops))
                 if match stops.get(item) {
-                    Some(Stop::Song { at, .. }) => crate::start_step(&app.show, *at, false).is_some(),
+                    Some(Stop::Song { at, .. }) => start_step(app, *at, false).is_some(),
                     Some(Stop::Passage | Stop::Media(Some(_))) => true,
                     _ => false,
                 } =>
@@ -622,6 +600,21 @@ fn moves(show: &Show, command: Command) -> Moves {
     }
 }
 
+/// The step a song started from the playlist begins at (`running::edge_step`).
+fn start_step(app: &crate::App, at: usize, last: bool) -> Option<usize> {
+    crate::running::edge_step(app.show.presentations().get(at)?, last)
+}
+
+/// Why a picture, video or media playlist started from a playlist can't play now, in the words
+/// its start is then refused with (`App::start_item_as`); `None` when it can.
+fn start_refused(app: &crate::App, list: usize, item: usize, stops: &[Stop]) -> Option<String> {
+    if let Some((what, from)) = app.announced_item_of(list, item, stops) {
+        return app.place_to_announce(what, from).err();
+    }
+    let Some(Stop::Media(Some(at))) = stops.get(item) else { return None };
+    crate::media_refusal(state(app)?, app.show.media().get(*at)?)
+}
+
 /// The playlist in front, by its place.
 fn front_at(app: &crate::App) -> usize {
     state(app).map_or(0, |state| state.services.front_at())
@@ -646,12 +639,16 @@ fn started(app: &crate::App, list: usize, item: usize, last: bool, stops: &[Stop
         slide,
         otherwise: None,
     };
+    // It is refused, and nothing changes: the window says why.
+    if whole && let Some(why) = start_refused(app, list, item, stops) {
+        return (Does::Say(why), live());
+    }
     if whole && app.announced_item_of(list, item, stops).is_some() {
         return (start(true, None), live());
     }
     match stops.get(item) {
         Some(Stop::Song { at, .. }) => {
-            let slide = crate::start_step(&app.show, *at, last).and_then(|step| {
+            let slide = start_step(app, *at, last).and_then(|step| {
                 let slide = app.show.presentations().get(*at)?.order().get(step).copied()?;
                 Shown::of(app, SlideRef { presentation: *at, slide })
             });
@@ -692,7 +689,7 @@ fn moved(show: &Show, state: Option<&HomeState>, against: &Against) -> Option<Re
     let (part, what) = match against {
         Against::Nothing => return None,
         Against::Position(was) => {
-            if Position::of(show, state) == *was {
+            if Position::of(show, state).as_ref() == was.as_deref() {
                 return None;
             }
             ("show", t("control.plan.show.on_screen", "What is on screen").to_owned())
@@ -722,21 +719,29 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         return Err(refused);
     }
     Ok(match planned.change {
-        Change::Step { aim, decided, .. } => {
-            let said = decided.and_then(|decided| app.carry_out_step(decided, aim));
+        Change::Step { forward, aim, decided, on_from_now } => {
+            app.note_page_step(on_from_now);
+            let said = match decided {
+                Some(decided) => app
+                    .carry_out_step(decided, aim)
+                    .map_err(|text| Refusal::of(text, if forward { "next" } else { "previous" }))?,
+                None => None,
+            };
             // Staying at an end is marked in the data, so a page can leave it unsaid as the
             // window does.
             match said {
                 Some(said) if said.at_end => {
-                    Reply::with(format!("{} {}", said.words, app.live_words()), json!({ "at_end": true }))
+                    Reply::with(format!("{} {}", said.words, app.up_words()), json!({ "at_end": true }))
                 }
-                Some(said) => Reply::done(format!("{} {}", said.words, app.live_words())),
-                None => Reply::done(app.live_words()),
+                Some(said) => Reply::done(format!("{} {}", said.words, app.up_words())),
+                None => Reply::done(app.up_words()),
             }
         }
         Change::Edge { last } => {
-            app.apply(vec![if last { Command::Last } else { Command::First }]);
-            Reply::done(app.live_words())
+            let before = app.show.live();
+            app.go_to_end(last);
+            app.moved_slide_leads(before);
+            Reply::done(app.up_words())
         }
         Change::Go { song, word, slide } => {
             // Its file read again first if it changed outside, as finding it by name always did;
@@ -854,6 +859,10 @@ pub(crate) fn foresee(app: &crate::App, parsed: &Parsed) -> Option<Result<Forese
             });
             match read {
                 Ok((list, item, None)) => {
+                    // Left unopened, something being unfinished in the window: refused.
+                    if let Some((_, refusal)) = app.item_kept_unopened(&services.list[list].items[item]) {
+                        return Some(Err(refuse(refusal)));
+                    }
                     let title = services.list[list].items[item].title().to_owned();
                     Ok(of((Does::Select(title), After::Unknown)))
                 }
@@ -1062,7 +1071,7 @@ impl Foreseen {
     /// The reply when it would change nothing: a step at an end of what it steps through, or
     /// words hidden or on screen already. The command isn't carried out, and nobody is asked.
     pub fn nothing(&self, app: &crate::App) -> Option<Reply> {
-        let now = app.live_words();
+        let now = if STEPS.contains(&self.id) { app.up_words() } else { app.live_words() };
         match &self.does {
             Does::Stay(end) => Some(Reply::with(format!("{} {now}", end.words()), json!({ "at_end": true }))),
             Does::Say(words) => Some(Reply::done(format!("{words} {now}"))),
@@ -1108,10 +1117,10 @@ mod tests {
         let mut show = a_show();
         show.apply(Command::GoTo(at(0, 1)));
         let mut state = HomeState::default();
-        let against = Against::Position(Position::of(&show, Some(&state)));
+        let against = Against::position(&show, Some(&state));
         assert!(moved(&show, Some(&state), &against).is_none(), "nothing moved");
         type Moves = fn(&mut Show, &mut HomeState);
-        let changes: [(&str, Moves); 9] = [
+        let changes: [(&str, Moves); 10] = [
             ("the next slide", |show, _| _ = show.apply(Command::Next)),
             ("a clear", |show, _| _ = show.apply(Command::Clear(sp_engine::Layer::Slides))),
             ("the words hidden", |show, _| _ = show.apply(Command::HideWords)),
@@ -1121,11 +1130,12 @@ mod tests {
             ("the playlist listed", |_, state| state.playlist_open = !state.playlist_open),
             ("the Bible page", |_, state| state.bible_open = !state.bible_open),
             ("Continuous", |_, state| state.continuous = !state.continuous),
+            ("a song a command put up", |_, state| state.show_by_command(1)),
         ];
         for (what, change) in changes {
             let (mut show, mut state) = (a_show(), HomeState::default());
             show.apply(Command::GoTo(at(0, 1)));
-            let against = Against::Position(Position::of(&show, Some(&state)));
+            let against = Against::position(&show, Some(&state));
             change(&mut show, &mut state);
             let Some(Refusal(refused)) = moved(&show, Some(&state), &against) else { panic!("{what}: not refused") };
             assert_eq!(refused.code.as_deref(), Some("changed"), "{what}");

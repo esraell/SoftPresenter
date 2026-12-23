@@ -91,6 +91,29 @@ pub(crate) fn announcement_end_said(end: sp_model::VideoEnd) -> String {
     }
 }
 
+/// The first slide that is on of the group a name typed on the command line means in this song: by
+/// the group's name, else, for one letter, by the group that letter's key goes to (a group named in
+/// the church's own language answers its English key, as with the key itself).
+fn group_slide(song: &sp_model::Presentation, typed: &str) -> Option<usize> {
+    let first = |is_it: &dyn Fn(&str) -> bool| {
+        let mut before = 0;
+        for group in &song.groups {
+            if is_it(&group.name)
+                && let Some(skip) = group.slides.iter().position(|slide| slide.enabled)
+            {
+                return Some(before + skip);
+            }
+            before += group.slides.len();
+        }
+        None
+    };
+    first(&|name| same_name(name, typed)).or_else(|| {
+        let mut letters = typed.trim().chars();
+        let names = letters.next().filter(|_| letters.next().is_none()).map(sp_model::groups_for_key)?;
+        first(&|name| names.contains(&sp_model::group_name_in_english(name).as_str()))
+    })
+}
+
 impl crate::App {
     /// `playlist go ITEM [SLIDE] [in PLAYLIST]`: opens an item as a click on it does (so the
     /// continuous playlist follows on from it), and with a slide number puts that slide on screen.
@@ -111,11 +134,19 @@ impl crate::App {
             | crate::service::Item::MediaPlaylist { .. }
             | crate::service::Item::Placeholder { .. } => None,
         };
+        // Never opened over something the operator has begun: a slide asked for still goes up.
+        if let Some((why, refusal)) = self.item_kept_unopened(&chosen) {
+            let Some(number) = slide else { return Err(refusal) };
+            let shown = self.show_item_unopened((list, at), &chosen, song, number)?;
+            return Ok(Reply::done(format!("{shown} {why}")));
+        }
         let live = self.show.live().map(|at| at.presentation);
         self.with_state(|state| {
             state.services.show(list);
             state.services.chosen = Some(at);
             state.playlist_open = true;
+            // As a click on it does, also when it is the open one already: Next goes by it.
+            state.opened_here();
             if let crate::service::Item::Passage(saved) = &chosen {
                 state.bible_open = true;
                 state.bible.open_saved(saved, live, crate::home::SlidesOf::Passage);
@@ -130,7 +161,7 @@ impl crate::App {
             if slide == Some(1)
                 && let Some((what, from)) = self.announced_item(at, &self.playlist_stops().0)
             {
-                self.announce_clicked(what, from);
+                self.announce_clicked(what, from)?;
                 return Ok(Reply::done(format!("Playing {title} on the Announcements layer.")));
             }
             // A picture, video or media playlist has one thing to show: 1 shows it (or plays it).
@@ -146,15 +177,18 @@ impl crate::App {
                         .iter()
                         .position(|media| media.id == *id)
                         .ok_or_else(|| format!("{title} is no longer in the media bin."))?;
+                    let state = self.running.as_ref().map(|running| &running.home_state);
+                    let refused = state.and_then(|state| crate::media_refusal(state, &self.show.media()[at]));
+                    // `apply` leaves out what is refused, and says why in the window.
                     self.apply(vec![Command::ShowMedia(at)]);
-                    Ok(Reply::done(format!("Showing {title}.")))
+                    refused.map_or_else(|| Ok(Reply::done(format!("Showing {title}."))), Err)
                 }
                 (crate::service::Item::MediaPlaylist { id, .. }, Some(1)) => {
                     let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                     if !state.media_playlists.iter().any(|playlist| playlist.id == *id) {
                         return Err(format!("The media playlist {title} has been deleted."));
                     }
-                    self.play_media_playlist(*id);
+                    self.play_media_playlist(*id)?;
                     Ok(Reply::done(format!("Playing the media playlist {title}, round and round.")))
                 }
                 (crate::service::Item::Placeholder { .. }, Some(_)) => Err(format!(
@@ -185,6 +219,71 @@ impl crate::App {
         Ok(Reply::done(format!("Opened {}.", chosen.title())))
     }
 
+    /// A slide of a playlist's item on screen for `playlist go`, the window staying on what it has
+    /// open: of the playlist in front as `go --aim` shows it, the item then the one Next goes on
+    /// from; of another, as `go SONG` shows a song. Returns what is said.
+    fn show_item_unopened(
+        &mut self,
+        (list, at): (usize, usize),
+        item: &crate::service::Item,
+        song: Option<usize>,
+        number: usize,
+    ) -> Result<String, String> {
+        use crate::service::Item;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let title = item.title().to_owned();
+        if list == state.services.front_at() {
+            return Ok(self.go_aimed(at, &[number.to_string()])?.text);
+        }
+        let (presentation, count) = match item {
+            Item::Song { .. } => {
+                let song = song.ok_or("That song is gone.")?;
+                (song, self.show.presentations().get(song).map_or(0, |song| song.slide_count()))
+            }
+            Item::Passage(saved) => {
+                let at = crate::item_slide_for_a_command(&mut self.show, state, saved, &title, number)?.presentation;
+                (at, self.show.presentations().get(at).map_or(0, |passage| passage.slide_count()))
+            }
+            Item::Media { .. } | Item::MediaPlaylist { .. } if number != 1 => {
+                return Err(format!("{title} has one thing to show: say 1 to show it."));
+            }
+            Item::Media { id, .. } => {
+                let media = self.show.media();
+                let place = media.iter().position(|media| media.id == *id);
+                let place = place.ok_or_else(|| format!("{title} is no longer in the media bin."))?;
+                if let Some((what, from)) = crate::announcements::for_media(state, &media[place]) {
+                    self.announce_clicked(what, from)?;
+                    return Ok(format!("Playing {title} on the Announcements layer."));
+                }
+                let refused = crate::media_refusal(state, &media[place]);
+                // `apply` leaves out what is refused, and says why in the window.
+                self.apply(vec![Command::ShowMedia(place)]);
+                return refused.map_or_else(|| Ok(format!("Showing {title}.")), Err);
+            }
+            Item::MediaPlaylist { id, .. } => {
+                if !state.media_playlists.iter().any(|playlist| playlist.id == *id) {
+                    return Err(format!("The media playlist {title} has been deleted."));
+                }
+                if let Some((what, from)) = crate::announcements::for_media_playlist(state, *id) {
+                    self.announce_clicked(what, from)?;
+                    return Ok(format!("Playing {title} on the Announcements layer."));
+                }
+                self.play_media_playlist(*id)?;
+                return Ok(format!("Playing the media playlist {title}, round and round."));
+            }
+            Item::Placeholder { .. } | Item::Header { .. } => return Err(format!("{title} has nothing to show.")),
+        };
+        if !(1..=count).contains(&number) {
+            return Err(crate::control::no_such_slide(&title, count, &number.to_string()));
+        }
+        self.with_state(|state| {
+            state.show_from_item(None);
+            state.show_by_command(presentation);
+        });
+        self.apply(vec![Command::GoTo(SlideRef { presentation, slide: number - 1 })]);
+        Ok(self.live_words())
+    }
+
     /// A slide of the passage just opened on the Bible page, on screen, as a click on it there
     /// does. The passage takes its place among the show's at once, not when the window next
     /// draws.
@@ -213,38 +312,40 @@ impl crate::App {
             None => self.group_song(),
         };
         let found = self.group_slide(&name, at)?;
-        self.apply(vec![Command::Select(at), Command::GoTo(found)]);
+        // The window stays on the song and item it has open.
+        self.with_state(|state| state.show_by_command(at));
+        self.apply(vec![Command::GoTo(found)]);
         Ok(Reply::done(self.live_words()))
     }
 
-    /// The song `group NAME` looks in when none is named: the one on screen, or else shown.
+    /// The song `group NAME` looks in when none is named: the one on screen; cleared, the one a
+    /// command put up; else the one chosen.
     pub(crate) fn group_song(&self) -> usize {
-        self.show.live().map_or(self.show.selected(), |at| at.presentation)
+        let theirs = self.running.as_ref().and_then(|r| r.home_state.put_up_by_command(&self.show));
+        self.show.live().map(|at| at.presentation).or(theirs).unwrap_or(self.show.selected())
+    }
+
+    /// Why `playlist go` leaves this item unopened now ([`HomeState::keeps_item_unopened`]), and
+    /// what it is refused with when no slide of it is asked for.
+    ///
+    /// [`HomeState::keeps_item_unopened`]: crate::home::HomeState::keeps_item_unopened
+    pub(crate) fn item_kept_unopened(&self, item: &crate::service::Item) -> Option<(String, String)> {
+        let state = &self.running.as_ref()?.home_state;
+        if !state.keeps_item_unopened(item) {
+            return None;
+        }
+        let why = crate::home::not_opened(self.remote_call, state.reference_in_the_way());
+        // A passage waits for a Bible slide in the editor: said as `bible REFERENCE` says it.
+        let passage = matches!(item, crate::service::Item::Passage(_));
+        let refusal = state.passage_refused(self.remote_call).filter(|_| passage).unwrap_or_else(|| why.clone());
+        Some((why, refusal))
     }
 
     /// The slide `group NAME` puts on screen from the song at `at`; nothing is changed.
     pub(crate) fn group_slide(&self, name: &str, at: usize) -> Result<SlideRef, String> {
         let presentation = self.show.presentations().get(at).ok_or("That song is gone.")?;
         // By the group's name, else by its letter.
-        let mut index = 0;
-        let mut found = None;
-        for group in &presentation.groups {
-            if same_name(&group.name, name)
-                && let Some(skip) = group.slides.iter().position(|slide| slide.enabled)
-            {
-                found = Some(index + skip);
-                break;
-            }
-            index += group.slides.len();
-        }
-        let found = match found {
-            Some(slide) => Some(SlideRef { presentation: at, slide }),
-            None if name.trim().chars().count() == 1 => {
-                let letter = name.trim().chars().next().unwrap_or(' ');
-                self.show.group_start_with(sp_model::groups_for_key(letter), at)
-            }
-            None => None,
-        };
+        let found = group_slide(presentation, name).map(|slide| SlideRef { presentation: at, slide });
         let mut groups: Vec<&str> = Vec::new();
         for group in &presentation.groups {
             if !groups.contains(&group.name.as_str()) {
@@ -698,7 +799,7 @@ impl crate::App {
 
 #[cfg(test)]
 mod tests {
-    use super::{RowVideo, announcement_end_said, same_name, video_layer};
+    use super::{RowVideo, announcement_end_said, group_slide, same_name, video_layer};
 
     #[test]
     fn names_match_in_any_case_in_any_alphabet() {
@@ -747,5 +848,24 @@ mod tests {
         use sp_model::VideoEnd;
         assert_eq!(announcement_end_said(VideoEnd::Loop), "At the end: loop, kept with the item.");
         assert!(announcement_end_said(VideoEnd::Next).ends_with("it stops, as stop does."));
+    }
+
+    #[test]
+    fn a_group_is_found_by_its_name_or_its_key_in_the_song_asked_for() {
+        let mut song =
+            sp_model::parse_song_text("Song", "[Verse 1]\nOne\n\nOne more\n\n[Припев]\nTwo\n\n[Verse 2]\nThree\n");
+        for (typed, slide) in
+            [("verse 1", Some(0)), ("ПРИПЕВ", Some(2)), ("c", Some(2)), (" C ", Some(2)), ("verse 2", Some(3))]
+        {
+            assert_eq!(group_slide(&song, typed), slide, "{typed}");
+        }
+        for typed in ["bridge", "zz", "", "ab"] {
+            assert_eq!(group_slide(&song, typed), None, "{typed}");
+        }
+        // Its first slide that is on.
+        song.groups[0].slides[0].enabled = false;
+        assert_eq!(group_slide(&song, "Verse 1"), Some(1));
+        song.groups[1].slides[0].enabled = false;
+        assert_eq!(group_slide(&song, "c"), None);
     }
 }

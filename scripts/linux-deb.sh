@@ -70,7 +70,9 @@ arch=$(dpkg --print-architecture)
 # Dates in the package are the commit's, so a package built twice from it is the same.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
 export SOURCE_DATE_EPOCH
-commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+# The commit it is built from, which its reports and the package's copyright file say.
+commit=$(scripts/source-commit.sh)
+export SOFTPRESENTER_GIT_COMMIT="$commit"
 day=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)
 
 # The programs. SOFTPRESENTER_RELEASE_VERSION, when set, is read by the build as it is.

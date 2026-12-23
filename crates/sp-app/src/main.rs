@@ -132,6 +132,7 @@ mod show_cli;
 mod showstate;
 mod slide_cli;
 mod song_ids;
+mod song_pack;
 mod song_report;
 mod songbooks;
 mod sources;
@@ -139,6 +140,7 @@ mod stage;
 mod stage_editor;
 mod stall;
 mod start_at_login;
+mod starting;
 mod streamdeck;
 mod studio;
 mod studio_cards;
@@ -155,6 +157,7 @@ mod timelychurch;
 mod timers;
 mod trash;
 mod type_on_slide;
+mod unfinished_start;
 mod updates;
 mod upkeep_cli;
 mod versions;
@@ -410,15 +413,6 @@ type AdvanceAt = (sp_engine::SlideRef, usize, Option<(usize, usize)>);
 /// How many slides in a row can set each other going through their actions.
 const MAX_ACTION_CHAIN: u8 = 3;
 
-/// The step of its play order a song of the playlist starts at: its first slide that isn't
-/// switched off, or its last when `last` (Previous going back into it).
-pub(crate) fn start_step(show: &Show, at: usize, last: bool) -> Option<usize> {
-    let song = show.presentations().get(at)?;
-    let order = song.order();
-    let enabled = |step: &usize| song.slide(order[*step]).is_some_and(|(_, slide)| slide.enabled);
-    if last { (0..order.len()).rev().find(enabled) } else { (0..order.len()).find(enabled) }
-}
-
 /// The slide on screen as the screens are sent it (`Frame::slide`): as it is, words and all,
 /// for the stage screens keep them while they are hidden. The audience screens and the Program
 /// preview draw it without them then (`Frame::words_hidden`, `output::drawn_slide`).
@@ -563,6 +557,23 @@ fn overlay_update(
         test_pattern: state.test_pattern,
         live_values: Default::default(),
     })
+}
+
+/// What an action set going by a command asks the show for: as [`action_commands`] says, but the
+/// song it goes to is not chosen in the window; and that song, when it goes on screen.
+fn beside_the_window(mut commands: Vec<Command>) -> (Vec<Command>, Option<usize>) {
+    commands.retain(|command| !matches!(command, Command::Select(_)));
+    let song = commands.iter().find_map(|command| match command {
+        Command::GoTo(at) => Some(at.presentation),
+        _ => None,
+    });
+    (commands, song)
+}
+
+/// Whether what a slide does as it goes on screen counts as set going by a command: a command is
+/// being carried out, or the slide went on by itself from one a command put up (`theirs`).
+fn set_going_by_command(commanding: bool, by_itself: bool, theirs: bool) -> bool {
+    commanding || (by_itself && theirs)
 }
 
 /// The show commands an action stands for, or `None` for an action that changes the window's
@@ -1682,6 +1693,9 @@ pub struct SongsTo {
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
+    /// Asked for by a page or `sp`: nothing is opened over something unfinished in the window
+    /// ([`home::HomeState::unfinished`]).
+    pub by_command: bool,
     /// Dropped on the playlist: the drop's number, by which its songs are counted together
     /// however they come in; more than [`file_drop::ASK_OVER`] wait for the operator's word
     /// ([`put_dropped_in_playlist`]).
@@ -2534,8 +2548,8 @@ fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
 }
 
 /// Puts a Bible passage just made into its place among the show's presentations (one of the Bible
-/// view's two, never the one on screen), `asked` the slides of the passage asked for among those
-/// made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
+/// view's two or of the commands', never the one on screen), `asked` the slides of the passage
+/// asked for among those made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
 /// after a clear (the show's cursor), may be a verse of what the place held before:
 /// - the same passage made again, or made longer (the same chapter's slides, the same title and
 ///   as many, with the verse cleared among the verses now asked for: a verse longer at either
@@ -2561,6 +2575,88 @@ fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, 
     } else {
         show.replace_presentation_following(slot, Arc::new(passage));
     }
+}
+
+/// The presentations no passage may take the place of: on screen, or open in the editor.
+fn in_use_by(show: &Show, state: &HomeState) -> Vec<usize> {
+    let edited = state.editing.as_ref().map(|draft| draft.at.presentation);
+    show.live().map(|at| at.presentation).into_iter().chain(edited).collect()
+}
+
+/// Puts a passage of the playlist in one of the commands' places, for a command that puts the item
+/// on screen without opening it (`BiblePage::item_for_a_command`). Returns the place and how many
+/// slides it has.
+fn item_place_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+) -> Option<(usize, usize)> {
+    let (slot, passage) = state.bible.item_for_a_command(saved, &in_use_by(show, state))?;
+    let count = passage.slide_count();
+    state.place_taken(slot);
+    // It is the item's now, not what a command showed there by its name before.
+    state.shown_by_command = state.shown_by_command.filter(|by| by.presentation != slot);
+    place_passage(show, slot, passage, Some(0..count));
+    Some((slot, count))
+}
+
+/// The slide a command asks for (`number`, from 1) of a passage of the playlist (`title`), in one
+/// of the commands' places. Whether the passage has it is asked before it takes the place: a
+/// command refused changes nothing, not even what Show Again brings back.
+fn item_slide_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+    title: &str,
+    number: usize,
+) -> Result<sp_engine::SlideRef, String> {
+    let could_not = || format!("Could not open {title}.");
+    let count = state.bible.passage_of(saved).map_err(|_| could_not())?.slide_count();
+    if !(1..=count).contains(&number) {
+        return Err(control::no_such_slide(title, count, &number.to_string()));
+    }
+    let (presentation, _) = item_place_for_a_command(show, state, saved).ok_or_else(could_not)?;
+    Ok(sp_engine::SlideRef { presentation, slide: number - 1 })
+}
+
+/// Puts the passage a command asks for in one of the places kept for them, never the one on
+/// screen, nor one whose slide is open in the editor, and returns its first verse, for the
+/// screens. The Bible page and the window stay as they are. Refused (for a page, `remote`, in the
+/// app's language) while the editor has the only place free.
+fn place_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    reference: &str,
+    remote: bool,
+) -> Result<sp_engine::SlideRef, String> {
+    let made = state.bible.passage_for_a_command(reference, &in_use_by(show, state))?;
+    let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
+    state.place_taken(first.presentation);
+    state.show_by_command(first.presentation);
+    place_passage(show, first.presentation, passage, None);
+    Ok(first)
+}
+
+/// Puts the passage a command asks for on the Bible page (`bible REFERENCE` alone), as if looked
+/// up there, in the page's place that is not on screen nor has a slide lined up for Enter in the
+/// Service view (`HomeState::place_to_leave`).
+fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference: &str) -> Result<(), String> {
+    let leave = state.place_to_leave(show);
+    let page = &mut state.bible;
+    let field = std::mem::replace(&mut page.lookup, reference.to_owned());
+    let (typed_at, message) = (page.typed_at, page.message.take());
+    page.look_up_from_control(leave);
+    let Some((slot, passage)) = page.pending.take() else {
+        // The page stays as the operator had it, the field and what is said under it.
+        page.lookup = field;
+        page.typed_at = typed_at;
+        let why = std::mem::replace(&mut page.message, message);
+        return Err(why.unwrap_or_else(|| format!("Could not look up {reference}.")));
+    };
+    state.place_taken(slot);
+    let asked = state.bible.asked_slides(slot);
+    place_passage(show, slot, passage, asked);
+    Ok(())
 }
 
 /// What a key does to a slide picked (`running::pick_key`) while it is set to `action`, as the
@@ -3732,6 +3828,8 @@ struct Running {
     /// What the line under the preview saying what Next will put on screen was last worked out
     /// from (see `refresh_next_line`).
     next_line_from: Option<NextLineFrom>,
+    /// What remote pages were last told Next will do (see `App::page_next`).
+    page_next: Option<PageNextKept>,
     frames: u32,
     /// The GPU instance, which outlives its surfaces and makes the surfaces of new screens,
     /// and which of its devices is in use.
@@ -3802,8 +3900,9 @@ fn live_slide_ndi_sources(slide: &Slide, layout: Option<&Slide>, capture_visible
 /// item and pick (`at`), the songs taken out, the media playlists, the playlist in front and
 /// the passages the Bible page's places hold (which tell whether a reading on screen is a
 /// playlist's passage; a passage looked up in a chapter already made changes no song).
-/// Compared with what they are now on each frame without copying anything.
-#[derive(Clone, PartialEq)]
+/// Compared with what they are now on each frame without copying anything. A step planned is
+/// decided again the same while it holds, too (`commands::show`).
+#[derive(Clone, Debug, PartialEq)]
 struct NextLineFrom {
     at: NextLineAt,
     held: [home::Held; 2],
@@ -3812,14 +3911,25 @@ struct NextLineFrom {
     items: Vec<service::Item>,
 }
 
+/// What remote pages were last told Next will do (`App::page_next`), and what it was worked out
+/// from: with which item aimed at, and, when a passage is next, what its slides were made with.
+struct PageNextKept {
+    from: NextLineFrom,
+    aim: Option<usize>,
+    passage: Option<String>,
+    next: running::PageNext,
+}
+
 /// The plain values of [`NextLineFrom`].
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct NextLineAt {
     songs: u64,
     live: Option<sp_engine::SlideRef>,
     cursor: Option<sp_engine::SlideRef>,
     place: Option<(usize, usize)>,
     build: usize,
+    // The slide on screen may be taken up again as edited, with other builds.
+    builds_left: bool,
     // What Next puts on screen depends on it too (`Show::next_on_screen`).
     words_hidden: bool,
     selected: usize,
@@ -3831,9 +3941,24 @@ struct NextLineAt {
     playlist: usize,
     chosen: Option<usize>,
     live_item: Option<usize>,
+    by_command: Option<home::FromCommand>,
     continuous: bool,
     keys: usize,
     media: usize,
+    // An open picture, video or media playlist that is on screen already is gone on from
+    // (`App::item_is_up`).
+    live_media: Option<usize>,
+    media_playing: Option<Uuid>,
+    words_cleared_over: Option<Uuid>,
+    gone_on_from: Option<Uuid>,
+    announced_last: Option<announcements::Announce>,
+    // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
+    // media playlist plays past those of its own: the files and the inputs that can't be shown
+    // now, each as the sum of their ids (which another in place of one changes, as a count
+    // wouldn't), and whether the open item is refused.
+    unavailable: u128,
+    inputs_out: u128,
+    open_refused: bool,
     language: i18n::Language,
 }
 
@@ -3872,6 +3997,7 @@ impl NextLineAt {
             cursor: show.cursor(),
             place: show.position(),
             build: show.build_step(),
+            builds_left: show.builds_left(),
             words_hidden: show.words_hidden(),
             selected: show.selected(),
             picked: state.pick(show),
@@ -3882,12 +4008,52 @@ impl NextLineAt {
             playlist: state.services.current,
             chosen: state.services.chosen,
             live_item: state.live_item,
+            by_command: state.shown_by_command,
             continuous: state.continuous,
             keys: state.song_keys.len(),
             media: show.media().len(),
+            live_media: show.live_media(),
+            media_playing: state.media_playing,
+            words_cleared_over: state.words_cleared_over,
+            gone_on_from: state.gone_on_from,
+            announced_last: state.announced_last,
+            unavailable: ids_sum(state.media_unavailable.keys().copied()),
+            inputs_out: ids_sum(
+                show.media().iter().filter(|item| state.ndi.media_reason(item).is_some()).map(|item| item.id),
+            ),
+            open_refused: open_media_refused(show, state),
             language: i18n::current(),
         }
     }
+}
+
+/// The sum of some ids, whatever their order: to tell a set that has changed from what it was.
+fn ids_sum(ids: impl Iterator<Item = Uuid>) -> u128 {
+    ids.fold(0, |sum, id| sum.wrapping_add(id.as_u128()))
+}
+
+/// Why a picture, video or video input can't be shown now, in words: missing, unreadable, or an
+/// input that isn't there. `None` when it can, and for an NDI source kept until NDI is ready.
+fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
+    if state.ndi.keeps_show_of(item) {
+        return None;
+    }
+    let unavailable = state.media_unavailable.get(&item.id).map(|why| why.refusal(&item.name));
+    unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
+}
+
+/// Whether the open item of the playlist in front is a picture or video that can't be shown now.
+fn open_media_refused(show: &Show, state: &HomeState) -> bool {
+    let open = state.services.chosen.and_then(|at| state.services.front().items.get(at));
+    let Some(service::Item::Media { id, .. }) = open else { return false };
+    show.media().iter().find(|item| item.id == *id).is_some_and(|item| media_refusal(state, item).is_some())
+}
+
+/// What is on the Media layer: the media playlist going round there, else the picture or video.
+fn media_up(show: &Show, cycle: Option<&MediaCycle>) -> Option<Uuid> {
+    let live = show.live_media()?;
+    let playing = cycle.filter(|cycle| cycle.shown == live).map(|cycle| cycle.playlist);
+    playing.or_else(|| show.media().get(live).map(|item| item.id))
 }
 
 /// Clear the layers the screens took off and the operator has not since replaced.
@@ -4057,13 +4223,17 @@ struct App {
     remote_admin: bool,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
+    /// The same while any command from outside the window is carried out (a page's, a button's, an
+    /// assistant's, `sp`'s), but for `menu`, which is the window's own menu.
+    commanding: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
     mcp_jobs: mcp::Jobs,
     show: Show,
     /// The file each song came from, in the show's order; `None` for the bundled sample.
     sources: Vec<Option<PathBuf>>,
-    /// The presentations kept for Bible passages.
-    bible_slots: [usize; 2],
+    /// The presentations kept for Bible passages: the Bible page's two, then the two for those
+    /// commands put on screen (`BiblePage::places`).
+    bible_slots: [usize; 4],
     /// Where the VoxLive item is among the presentations (see `voxlive::item`).
     voxlive_slot: usize,
     /// The two presentations kept for a song of the song catalog being looked at (see
@@ -4081,6 +4251,8 @@ struct App {
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
+    /// The files being made into slides that a page or `sp` asked for (`SongsTo::by_command`).
+    decks_by_command: std::collections::HashSet<PathBuf>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
@@ -4321,6 +4493,11 @@ struct App {
     /// the graphics refused the painter's shaders. Said in the graphics' own words; any other
     /// failed start is said in what went wrong (`no_graphics::start_failed`).
     no_graphics: Option<no_graphics::Failure>,
+    /// How many starts in a row before this one ended before the window was up
+    /// (`applog::last_run`): said as this one starts (`unfinished_start`).
+    unfinished_starts: u32,
+    /// This start tries software graphics, because of those (`unfinished_start::tries_software`).
+    software_first: bool,
     /// The start opened the home window: a problem the window system has after that isn't a
     /// start that failed.
     opened: bool,
@@ -4378,6 +4555,27 @@ impl App {
         };
         let Some(el) = el.windows() else { return };
         self.window_told(el, id, WindowEvent::RedrawRequested);
+        // In place of the starting window it comes up at once, not white and fading in.
+        #[cfg(windows)]
+        if starting::is_up()
+            && let Some(handle) = self
+                .running
+                .as_ref()
+                .and_then(|running| running.home_window.window())
+                .and_then(|window| win32_handle(window))
+        {
+            let comes_up = sp_winapi::ComesUpAtOnce::new(handle);
+            if let Some(window) = self.running.as_ref().and_then(|running| running.home_window.window()) {
+                window.set_visible(true);
+            }
+            comes_up.ground(starting::GROUND);
+            self.window_told(el, id, WindowEvent::RedrawRequested);
+            drop(comes_up);
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         if let Some(running) = self.running.as_ref()
             && let Some(window) = running.home_window.window()
         {
@@ -4548,7 +4746,8 @@ impl App {
         // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
         #[cfg(windows)]
         wgpu::hal::gles::tell_long_context_waits(long_context_wait);
-        let mut context = RenderContext::new();
+        let software_first = self.software_first;
+        let mut context = if software_first { RenderContext::software_first() } else { RenderContext::new() };
         start_steps::mark("graphics instance made");
         context.memory_hints_for = Some(Box::new(gpu_memory_hints()));
         let making = Instant::now();
@@ -4645,11 +4844,27 @@ impl App {
                 && (info.name.as_str(), info.backend, info.device_type, info.vendor, info.device)
                     == (chosen.name.as_str(), chosen.backend, chosen.device_type, chosen.vendor, chosen.device)
         });
-        let all = cfg!(windows) && !sp_render::vello::util::asked_by_env();
+        let drawn_in_software = surface_setup::software_graphics(&chosen.name, chosen.device_type);
+        let all = (software_first && drawn_in_software) || (cfg!(windows) && !sp_render::vello::util::asked_by_env());
         applog::event("gpu", &surface_setup::adapters_words(&listed, chosen_at, all));
-        if surface_setup::software_graphics(&chosen.name, chosen.device_type) {
-            let why = surface_setup::why_software(&listed, &context.refused, all);
+        if drawn_in_software {
+            let why = if software_first {
+                Some(unfinished_start::count_words(self.unfinished_starts))
+            } else {
+                surface_setup::why_software(&listed, &context.refused, all)
+            };
             applog::event("gpu", &surface_setup::software_words(&chosen.name, why.as_deref()));
+        } else if software_first {
+            let why = if context.refused.is_empty() { "none listed".to_owned() } else { context.refused.join("; ") };
+            applog::event("graphics", &format!("no software graphics here made a device ({why}): the usual ones draw"));
+        }
+        // For the next starts, once this one's window is up: only what the person didn't choose.
+        if unfinished_start::may_try_here() {
+            applog::last_run::drawn_with(if software_first && drawn_in_software {
+                applog::last_run::DrawnWith::Software
+            } else {
+                applog::last_run::DrawnWith::Usual
+            });
         }
         reports::gpu_chosen(&chosen);
         // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
@@ -4894,7 +5109,8 @@ impl App {
                 ),
                 theme_for_bible: self.bible_theme,
                 bible: home::BiblePage {
-                    slots: Some(self.bible_slots),
+                    slots: Some([self.bible_slots[0], self.bible_slots[1]]),
+                    command_slots: Some([self.bible_slots[2], self.bible_slots[3]]),
                     shelf: bible::Shelf::with_installed(),
                     boxes: home::layout_boxes(&self.theme_for_bible, self.bible_layout),
                     box_labels: home::layout_labels(&self.theme_for_bible, self.bible_layout),
@@ -4910,6 +5126,7 @@ impl App {
             canvas_for: None,
             canvas_look: None,
             next_line_from: None,
+            page_next: None,
             frames: 0,
             context,
             device_id,
@@ -4970,7 +5187,18 @@ impl App {
                 }
                 _ => {}
             }
+            if matches!(command, Command::Select(_)) {
+                running.home_state.song_chosen();
+            }
+            let clears_words = self.show.live().is_some() && command == Command::Clear(sp_engine::Layer::Slides);
+            let shows_media = matches!(command, Command::ShowMedia(_));
             let changes = self.show.apply(command);
+            let (up, over) =
+                (media_up(&self.show, self.media_cycle.as_ref()), &mut running.home_state.words_cleared_over);
+            *over = if clears_words { up } else { over.filter(|over| Some(*over) == up && self.show.live().is_none()) };
+            // Asked for again, it does at its end what it is set to.
+            let gone_on_from = &mut running.home_state.gone_on_from;
+            *gone_on_from = gone_on_from.filter(|from| Some(*from) == up && !shows_media);
             reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
 
@@ -5032,6 +5260,11 @@ impl App {
             });
             applog::event("live", &what.unwrap_or_else(|| "cleared".to_owned()));
         }
+        if self.show.live() != live_before
+            && let (Some(at), Some(running)) = (self.show.live(), self.running.as_mut())
+        {
+            running.home_state.went_up(at.presentation, self.commanding);
+        }
         // A Bible passage that has just gone on screen goes in the Bible page's history.
         if self.show.live() != live_before
             && let Some(at) = self.show.live()
@@ -5041,6 +5274,7 @@ impl App {
         {
             // The passage asked for, as it is kept, not the chapter its slides were made from.
             let bible = &mut running.home_state.bible;
+            bible.used(at.presentation, &title);
             let (passage, numbering) = bible.passage_held(at.presentation, &title);
             bible.note_shown(&passage, numbering, jiff::ZonedDateTime::now().datetime());
         }
@@ -5050,9 +5284,11 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             let (state, now) = (&running.home_state, Instant::now());
+            let theirs = self.show.live().is_some_and(|at| state.up_by_command == Some(at.presentation));
+            let by_command = set_going_by_command(self.commanding, self.by_itself, theirs);
             let finished = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.finished(now));
             let does = macros::slide_does(slide, &state.macros, self.by_itself, finished);
-            running.home_state.actions_to_run.extend(does);
+            running.home_state.run_later(does, by_command);
             running.home_state.actions_depth = depth;
         }
         if any && let Some(running) = self.running.as_ref() {
@@ -5085,6 +5321,19 @@ impl App {
             ));
             running.home_window.request_redraw();
         }
+    }
+
+    /// Testing aid: SOFTPRESENTER_OPEN_ITEM_WHEN=<file> opens the item of the playlist in front
+    /// whose place (from 0) the file holds, as a click on its row does, once the file is there,
+    /// and takes the file away.
+    fn open_item_asked_by_a_test(&mut self) {
+        let Some(file) = testing_aids::var_os("SOFTPRESENTER_OPEN_ITEM_WHEN") else { return };
+        let Some(item) = std::fs::read_to_string(&file).ok().and_then(|said| said.trim().parse().ok()) else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let mut commands = Vec::new();
+        studio::carry_out_item_ask(&self.show, &mut running.home_state, &mut commands, studio::ItemAsk::Open(item));
+        self.apply(commands);
+        let _ = std::fs::remove_file(&file);
     }
 
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
@@ -5120,17 +5369,16 @@ impl App {
     }
 
     /// Plays a media playlist item after item on the media layer, starting with its first.
-    fn play_media_playlist(&mut self, id: Uuid) {
+    fn play_media_playlist(&mut self, id: Uuid) -> Result<(), String> {
         self.check_folders(true);
         let Some(first) = self.playlist_media(id).first().copied() else {
+            let why =
+                i18n::t("notices.media_playlist.empty", "That media playlist has nothing in it to play.").to_owned();
             if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.refuse(crate::i18n::t(
-                    "notices.media_playlist.empty",
-                    "That media playlist has nothing in it to play.",
-                ));
+                running.home_state.notices.refuse(why.clone());
                 running.home_window.request_redraw();
             }
-            return;
+            return Err(why);
         };
         self.media_cycle = Some(MediaCycle {
             playlist: id,
@@ -5148,6 +5396,7 @@ impl App {
         applog::event("media", &format!("playing media playlist {id}"));
         self.apply(vec![Command::ShowMedia(first)]);
         self.read_ahead_in_cycle();
+        Ok(())
     }
 
     /// The next item in a playing media playlist, in the same order as the next advance.
@@ -5275,12 +5524,7 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
-                let reason = state
-                    .media_unavailable
-                    .get(&item.id)
-                    .map(|why| why.refusal(&item.name))
-                    .or_else(|| state.ndi.media_reason(item).map(str::to_owned));
-                match reason {
+                match media_refusal(state, item) {
                     Some(why) => {
                         refused = Some(why);
                         false
@@ -5827,15 +6071,17 @@ impl App {
 
     /// Does what the video `id` on `layer` was set to do at its end, now that it has played to
     /// it. CLEAR takes it off. NEXT, on the media layer, does what the Next key would do at this
-    /// moment, then takes the video off if that left it on: with the video's own item of the
-    /// playlist open, the key would only show that video again, so it isn't played again. On the
+    /// moment, then takes the video off if that left it on. With the video's own item of the playlist
+    /// open, or gone on from already, nothing comes on after it by itself: it is only taken off. On the
     /// Announcements layer NEXT stops, as STOP does: the show behind it isn't moved.
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
         match (end, layer) {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             (VideoEnd::Next, sp_engine::Layer::Media) => {
-                self.step_keys(true);
+                if !self.end_only_takes_off() {
+                    self.step_keys(true);
+                }
                 let still_on =
                     self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
                 if still_on {
@@ -5844,6 +6090,14 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Whether a video on screen set to go on at its end is only taken off then: its item is the
+    /// open one, whatever leads Next, or Next went on from the video before its end.
+    fn end_only_takes_off(&self) -> bool {
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        let open_is_up = || state.open_item().is_some_and(|open| self.item_is_up(open, &self.playlist_stops().0));
+        state.gone_on_from.is_some() || open_is_up()
     }
 
     /// How the media on screen fills the screen.
@@ -7617,35 +7871,51 @@ impl App {
         }
     }
 
-    /// Carries out the actions waiting to be done: a macro's, or a slide's.
-    fn run_actions(&mut self) {
-        let Some(running) = self.running.as_mut() else { return };
+    /// Carries out the actions waiting to be done: a macro's, or a slide's. False when they were
+    /// dropped instead, at the end of a chain of slides setting each other going.
+    fn run_actions(&mut self) -> bool {
+        let Some(running) = self.running.as_mut() else { return false };
         let actions = std::mem::take(&mut running.home_state.actions_to_run);
         let depth = std::mem::take(&mut running.home_state.actions_depth);
         // Two slides whose actions go to each other's songs would send the show back and forth
         // for ever; a chain of slides' actions stops after a few steps.
         if actions.is_empty() {
-            return;
+            return true;
         }
-        if depth >= MAX_ACTION_CHAIN {
+        // Testing aid: SOFTPRESENTER_CHAIN_LIMIT=<n> stops a chain after that many slides (0: whatever
+        // is asked for is dropped, as what meets a chain at its limit is).
+        let limit = testing_aids::var("SOFTPRESENTER_CHAIN_LIMIT").and_then(|limit| limit.parse().ok());
+        if depth >= limit.unwrap_or(MAX_ACTION_CHAIN) {
             // Said once for the chain: what waited is dropped here, and nothing follows it.
             applog::event("actions", &macros::chain_stopped(depth, actions.len()));
-            return;
+            return false;
         }
         self.action_depth = Some(depth);
+        let commanding = self.commanding;
         // Each action is done in its turn, so a later one sees what an earlier one did:
         // Clear All, then Show Prop, leaves the prop on screen.
-        for action in actions {
+        for home::ToRun { action, by_command } in actions {
+            self.commanding = by_command;
             let Some(running) = self.running.as_mut() else { break };
             match action_commands(&self.show, &running.home_state, &action) {
-                Some(commands) => self.apply(commands),
+                // Started in the window, it chooses the song it goes to there.
+                Some(commands) if !by_command => self.apply(commands),
+                Some(commands) => {
+                    let (commands, song) = beside_the_window(commands);
+                    if let Some(song) = song {
+                        running.home_state.show_by_command(song);
+                    }
+                    self.apply(commands);
+                }
                 None => do_state_action(&mut running.home_state, &action, Instant::now()),
             }
         }
         self.action_depth = None;
+        self.commanding = commanding;
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }
+        true
     }
 
     /// With Continuous Playlist on, Next on the last slide of a song or Bible passage of the
@@ -7656,9 +7926,53 @@ impl App {
             return vec![command];
         }
         match self.goes_on_into() {
-            Some((item, stops)) => self.start_commands(item, false, &stops, true).unwrap_or_else(|| vec![command]),
+            Some((item, stops)) => {
+                let leads = self.goes_on_beside_the_window(&stops);
+                let beside = leads || self.goes_on_by_itself_beside_the_window(&stops);
+                let Some(commands) = self.start_commands(item, false, &stops, !beside) else { return vec![command] };
+                if let (true, Some(running)) = (beside, self.running.as_mut())
+                    && let Some(
+                        Command::GoTo(sp_engine::SlideRef { presentation, .. })
+                        | Command::GoToStep { presentation, .. },
+                    ) = commands.first()
+                {
+                    // An item opened since is still what Next starts at the computer.
+                    if leads {
+                        running.home_state.show_by_command(*presentation);
+                    } else {
+                        running.home_state.goes_on_by_itself(*presentation);
+                    }
+                }
+                commands
+            }
             None => vec![command],
         }
+    }
+
+    /// The item of the playlist in front that what a command put on screen is from, while Next
+    /// goes on from it as though it were the open one (`HomeState::command_leads`).
+    fn item_a_command_leads_from(&self, stops: &[running::Stop]) -> Option<usize> {
+        let state = &self.running.as_ref()?.home_state;
+        let at = self.show.cursor()?.presentation;
+        let holds = if state.command_leads(at) { self.items_holding(at, stops) } else { Vec::new() };
+        state.item_on_screen(&holds)
+    }
+
+    /// Whether the show goes on from an item a command put on screen while the window has another
+    /// open (or a library): the item Next goes on into isn't opened in the window either.
+    fn goes_on_beside_the_window(&self, stops: &[running::Stop]) -> bool {
+        let open = self.running.as_ref().and_then(|running| running.home_state.open_item());
+        self.item_a_command_leads_from(stops).is_some_and(|item| Some(item) != open)
+    }
+
+    /// Whether a slide going on by itself is from an item a command put on screen while the window
+    /// has another open, one the operator opened since included: the window stays there.
+    fn goes_on_by_itself_beside_the_window(&self, stops: &[running::Stop]) -> bool {
+        let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live()) else { return false };
+        let state = &running.home_state;
+        let from = state.item_on_screen(&self.items_holding(live.presentation, stops));
+        let theirs = self.by_itself && state.up_by_command == Some(live.presentation);
+        theirs && from.is_some() && from != state.open_item()
     }
 
     /// The item of the playlist in front that the show's own Next goes on into with Continuous
@@ -7723,10 +8037,12 @@ impl App {
 
     /// The items of the playlist in front that show this presentation: the items of its song,
     /// or, for one of the Bible page's places, of the passage it holds (more than one when the
-    /// playlist has it twice).
+    /// playlist has it twice). For a passage a command put up, see `HomeState::reading_item`.
     fn items_holding(&self, presentation: usize, stops: &[running::Stop]) -> Vec<usize> {
         let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return Vec::new() };
-        if self.bible_slots.contains(&presentation) {
+        if state.bible.for_commands(presentation) {
+            state.reading_item(presentation, state.open_item()).into_iter().collect()
+        } else if self.bible_slots.contains(&presentation) {
             let title = self.show.presentations().get(presentation).map(|p| p.title.as_str());
             let items = &state.services.front().items;
             (0..items.len())
@@ -7742,40 +8058,97 @@ impl App {
         }
     }
 
+    /// Home and End, `first` and `last` (see `HomeState::end_command`).
+    pub(crate) fn go_to_end(&mut self, last: bool) {
+        let Some(running) = self.running.as_ref() else { return };
+        self.apply(vec![running.home_state.end_command(&self.show, last)]);
+    }
+
     /// Next (`forward`) or Previous, from a key, the menu or the command line: the keys act on
     /// the open item, and leave a slide picked for Enter (see `running`). Returns what was said
     /// instead, if anything was.
-    fn step_keys(&mut self, forward: bool) -> Option<running::Said> {
-        self.step_aimed(forward, None)
+    fn step_keys(&mut self, forward: bool) {
+        // A refusal is said in the window.
+        let _ = self.step_aimed(forward, None);
     }
 
     /// Next or Previous as `step_keys` does them, or, with `aim`, as if that item of the
     /// playlist in front were the open one and nothing were picked: for a remote page, which
     /// keeps its own open item and picks and must not move the window's. An item it starts goes
     /// on screen without becoming the window's open item.
-    pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Option<running::Said> {
-        let decided = self.decide_step(forward, aim)?;
+    pub(crate) fn step_aimed(&mut self, forward: bool, aim: Option<usize>) -> Result<Option<running::Said>, String> {
+        let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
         self.carry_out_step(decided, aim)
     }
 
     /// A step `decide_step` decided (with `aim`, for a remote page), carried out: the one place
     /// Next and Previous are, for the keys (`step_aimed`) and for a plan of `next` or `previous`
-    /// carried out (`commands::show`). What was said instead, if anything was.
-    pub(crate) fn carry_out_step(&mut self, decided: running::Do, aim: Option<usize>) -> Option<running::Said> {
+    /// carried out (`commands::show`). What was said instead, if anything was; or why the item it
+    /// goes on into can't go up.
+    pub(crate) fn carry_out_step(
+        &mut self,
+        decided: running::Do,
+        aim: Option<usize>,
+    ) -> Result<Option<running::Said>, String> {
         match decided {
-            running::Do::Show(command) => self.apply(vec![command]),
-            running::Do::Start { item, last } => self.start_item_as(item, last, aim.is_none()),
+            running::Do::Show(command) => {
+                let before = self.show.live();
+                self.apply(vec![command]);
+                // A page's step within a song or passage leads too, as its tap on a slide does.
+                if aim.is_some() {
+                    self.moved_slide_leads(before);
+                }
+            }
+            running::Do::Start { item, last } => {
+                let stops = self.playlist_stops().0;
+                let beside = aim.is_none() && self.goes_on_beside_the_window(&stops);
+                let before = self.show.live();
+                // The opened picture or video this goes on from, on screen already.
+                let from = aim
+                    .or_else(|| self.item_a_command_leads_from(&stops))
+                    .or_else(|| self.running.as_ref()?.home_state.open_item())
+                    .filter(|open| *open != item && self.item_is_up(*open, &stops))
+                    .and_then(|_| media_up(&self.show, self.media_cycle.as_ref()));
+                let started = self.start_item_as(item, last, aim.is_none() && !beside);
+                // An item a page aims at leads Next at the computer too, as what any command puts
+                // up does: it is never left halfway. (A picture started leaves the song on screen,
+                // and what leads, as they are.)
+                let live = self.show.live();
+                let went_up = stops.get(item).is_some_and(|stop| stop.went_up(before, live));
+                if let Some(running) = self.running.as_mut().filter(|_| went_up) {
+                    running.home_state.shown_by_command = None;
+                    if let Some(live) = live.filter(|_| beside || aim.is_some()) {
+                        running.home_state.show_by_command(live.presentation);
+                    }
+                }
+                started?;
+                if from.is_some()
+                    && from == media_up(&self.show, self.media_cycle.as_ref())
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.gone_on_from = from;
+                }
+            }
             running::Do::Say(words) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.refuse(words.clone());
                     running.home_window.request_redraw();
                 }
-                return Some(running::Said { words, at_end: false });
+                return Ok(Some(running::Said { words, at_end: false }));
             }
             // At an end: nothing in the window, only words for a command's reply.
-            running::Do::Stay(end) => return Some(running::Said { words: end.words(), at_end: true }),
+            running::Do::Stay(end) => return Ok(Some(running::Said { words: end.words(), at_end: true })),
         }
-        None
+        Ok(None)
+    }
+
+    /// A command moved the slide on screen from `before`, if it is another now: Next at the computer
+    /// goes on from it, whatever item was opened there before (`HomeState::show_by_command`).
+    pub(crate) fn moved_slide_leads(&mut self, before: Option<sp_engine::SlideRef>) {
+        let Some(live) = self.show.live().filter(|live| Some(*live) != before) else { return };
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.show_by_command(live.presentation);
+        }
     }
 
     /// What Next (`forward`) or Previous would do now, as `step_aimed` (with `aim`, for a remote
@@ -7794,10 +8167,26 @@ impl App {
         } else if aim.is_none() && state.bible_open {
             state.bible_step(&self.show, forward)
         } else {
-            let open = aim.or(if state.playlist_open { state.services.chosen } else { None });
             let continuous = state.continuous;
-            let (stops, titles) = self.playlist_stops();
-            let here = self.cursor_item(&stops);
+            let (mut stops, titles) = self.playlist_stops();
+            let open = aim.or_else(|| self.item_a_command_leads_from(&stops)).or_else(|| state.open_item());
+            // A passage a command put up is from the open item (or the one aimed at) or from none.
+            let reading = self.show.cursor().filter(|at| state.bible.for_commands(at.presentation));
+            let here = match reading {
+                Some(at) => {
+                    state.reading_item(at.presentation, open).map_or(running::Here::Elsewhere, running::Here::Item)
+                }
+                None => self.cursor_item(&stops),
+            };
+            // The keys never stick on an item that would be refused. A video input that isn't
+            // there may be back in a moment: it is asked for all the same, and says why.
+            let refused =
+                open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops));
+            // A media playlist with nothing to play is one too: started, it says so.
+            let empty = open.filter(|item| stops.get(*item) == Some(&running::Stop::MediaPlaylist(false)));
+            if let Some(item) = empty {
+                stops[item] = running::Stop::MediaPlaylist(true);
+            }
             let builds_back = self.show.live().is_some() && self.show.build_step() > 0;
             let situation = running::Situation {
                 stops: &stops,
@@ -7809,8 +8198,21 @@ impl App {
                 continuous,
                 picked,
                 showing,
+                words_cleared: state.words_cleared_over.is_some(),
             };
-            running::step(&situation, forward)
+            let decided = if refused || empty.is_some() {
+                running::step_past(&situation, running::words_on(&self.show), forward)
+            } else if open.is_some_and(|item| self.item_is_up(item, &stops)) {
+                running::step_from_up(&situation, running::words_on(&self.show), forward)
+            } else {
+                running::step(&situation, forward)
+            };
+            match decided {
+                running::Do::Start { item, .. } if Some(item) == empty => {
+                    running::Do::Say(announcements::nothing_to_play().to_owned())
+                }
+                decided => decided,
+            }
         })
     }
 
@@ -7819,18 +8221,7 @@ impl App {
     /// Continuous takes it (`goes_on_into`, as `apply` does), and the slide the show would put
     /// on (`Show::next_on_screen`). So they never say other than the key does.
     pub(crate) fn next_up(&self) -> running::NextUp {
-        let Some(decided) = self.decide_step(true, None) else { return running::NextUp::Nothing };
-        let decided = match decided {
-            running::Do::Show(Command::Next) => match self.goes_on_into() {
-                Some((item, _)) => running::Do::Start { item, last: false },
-                None => decided,
-            },
-            decided => decided,
-        };
-        let (stops, titles) = match decided {
-            running::Do::Start { .. } => self.playlist_stops(),
-            _ => (Vec::new(), Vec::new()),
-        };
+        let Some((decided, stops, titles)) = self.next_decided(None) else { return running::NextUp::Nothing };
         running::next_up(&decided, &stops, &titles, |aimed| {
             // The slide Next goes to: the one it was aimed at (a Bible passage's verse looked up),
             // else the one the show would step to.
@@ -7846,6 +8237,78 @@ impl App {
         })
     }
 
+    /// What Next does now, with the item aimed at if one is (`decide_step`), and going on into
+    /// the next item where the show's own Next would with Continuous on; with the playlist as the
+    /// keys see it when an item is started. `None` when it would only be refused.
+    fn next_decided(&self, aim: Option<usize>) -> Option<(running::Do, Vec<running::Stop>, Vec<String>)> {
+        let decided = match self.decide_step(true, aim)? {
+            running::Do::Show(Command::Next) => match self.goes_on_into() {
+                Some((item, _)) => running::Do::Start { item, last: false },
+                None => running::Do::Show(Command::Next),
+            },
+            decided => decided,
+        };
+        let (stops, titles) = match decided {
+            running::Do::Start { .. } => self.playlist_stops(),
+            _ => (Vec::new(), Vec::new()),
+        };
+        // It would only be refused: the key says why, and nothing goes on screen.
+        if let running::Do::Start { item, .. } = decided
+            && self.item_refused(item, &stops)
+        {
+            return None;
+        }
+        Some((decided, stops, titles))
+    }
+
+    /// What Next does for a remote page with nothing lined up on it, for its Next key: aimed at
+    /// the item on screen (`live_item`, counted from 1), or a bare Next with something from
+    /// outside the playlist on screen, or nothing. Worked out again only when something it
+    /// depends on has changed, as the line under the preview is (`refresh_next_line`).
+    pub(crate) fn page_next(&mut self, live_item: Option<usize>) -> running::PageNext {
+        let aim = live_item.and_then(|number| number.checked_sub(1));
+        let Some(running) = self.running.as_ref() else { return running::PageNext::Unknown };
+        let state = &running.home_state;
+        // A passage just made still waits to go into its place: what a bare Next does is known
+        // once it has.
+        if aim.is_none() && state.bible.pending.is_some() {
+            return running::PageNext::Unknown;
+        }
+        if let Some(kept) = &running.page_next
+            && kept.aim == aim
+            && kept.from.holds(&self.show, state)
+            && kept.passage.as_ref().is_none_or(|made_with| *made_with == state.bible.passages_made_with())
+        {
+            return kept.next.clone();
+        }
+        let from = NextLineFrom::of(&self.show, state);
+        let (next, passage) = self.work_out_page_next(aim);
+        if let Some(running) = self.running.as_mut() {
+            running.page_next = Some(PageNextKept { from, aim, passage, next: next.clone() });
+        }
+        next
+    }
+
+    /// [`Self::page_next`], worked out: with what a passage's slides are made with, when one is
+    /// next.
+    fn work_out_page_next(&mut self, aim: Option<usize>) -> (running::PageNext, Option<String>) {
+        let Some((decided, stops, _)) = self.next_decided(aim) else { return (running::PageNext::Unknown, None) };
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else {
+            return (running::PageNext::Unknown, None);
+        };
+        let mut made_with = None;
+        let next = running::page_next(&self.show, &decided, &stops, |item| {
+            let Some(service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
+                return running::PageNext::Unknown;
+            };
+            made_with = Some(state.bible.passages_made_with());
+            // As going into it makes it; not known while a Bible it takes hasn't been read.
+            let passage = state.bible.passage_if_read(&saved);
+            passage.map_or(running::PageNext::Unknown, |passage| running::PageNext::slide(&passage, 0))
+        });
+        (next, made_with)
+    }
+
     /// Works out again the line under the preview that says what Next will put on screen
     /// (`next_up`), when anything it is worked out from has changed since: not on every frame a
     /// video or a fade draws, as working it out goes through the playlist and the library.
@@ -7856,8 +8319,10 @@ impl App {
         }
         let from = NextLineFrom::of(&self.show, &running.home_state);
         let line = self.next_up().words();
+        let end_only_takes_off = self.end_only_takes_off();
         if let Some(running) = self.running.as_mut() {
             running.home_state.next_line = line;
+            running.home_state.end_only_takes_off = end_only_takes_off;
             running.next_line_from = Some(from);
         }
     }
@@ -7906,6 +8371,7 @@ impl App {
                     } else if !state.bible_open && !state.playlist_open {
                         state.show_from_item(None);
                     }
+                    state.chosen_here();
                 }
                 self.apply(vec![command]);
                 Some(running::Do::Show(command))
@@ -8022,7 +8488,7 @@ impl App {
         let page = self.remote_call;
         let mut published = false;
         self.history.by = by;
-        let mut reply = self.control(el, args);
+        let mut reply = self.command_from_outside(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         self.history.by = By::Computer;
@@ -8121,12 +8587,15 @@ impl App {
     /// slide (its last when `last`), a picture or video shown, a media playlist played. It
     /// becomes the open item.
     fn start_item(&mut self, item: usize, last: bool) {
-        self.start_item_as(item, last, true);
+        // A refusal is said in the window.
+        let _ = self.start_item_as(item, last, true);
     }
 
     /// Puts an item of the playlist in front on screen as `start_item` does; it becomes the
     /// open item only when `open_it` (not when a remote page, which keeps its own, started it).
-    fn start_item_as(&mut self, item: usize, last: bool, open_it: bool) {
+    /// A picture, video or media playlist that can't be shown now changes nothing on the screens:
+    /// why is said in the window, and returned.
+    fn start_item_as(&mut self, item: usize, last: bool, open_it: bool) -> Result<(), String> {
         let (stops, _) = self.playlist_stops();
         // A picture, video or media playlist that belongs to the announcements plays there.
         if let Some((what, from)) = self.announced_item(item, &stops) {
@@ -8135,8 +8604,7 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            self.announce_clicked(what, from);
-            return;
+            return self.announce_clicked(what, from);
         }
         if let Some(running::Stop::MediaPlaylist(true)) = stops.get(item) {
             let id = self.running.as_ref().and_then(|r| match r.home_state.services.front().items.get(item) {
@@ -8148,14 +8616,55 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            if let Some(id) = id {
-                self.play_media_playlist(id);
-            }
-            return;
+            return id.map_or(Ok(()), |id| self.play_media_playlist(id));
         }
+        let refused = match (stops.get(item), self.running.as_ref()) {
+            (Some(running::Stop::Media(Some(at))), Some(running)) => {
+                self.show.media().get(*at).and_then(|item| media_refusal(&running.home_state, item))
+            }
+            _ => None,
+        };
+        // `apply` leaves out what is refused, and says why in the window.
         if let Some(commands) = self.start_commands(item, last, &stops, open_it) {
             self.apply(commands);
         }
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Whether an item of the playlist in front is a picture, video or media playlist that would
+    /// be refused if it were started now.
+    fn item_refused(&self, item: usize, stops: &[running::Stop]) -> bool {
+        if let Some((what, from)) = self.announced_item(item, stops) {
+            return self.place_to_announce(what, from).is_err();
+        }
+        let (Some(running), Some(running::Stop::Media(Some(at)))) = (self.running.as_ref(), stops.get(item)) else {
+            return false;
+        };
+        self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+    }
+
+    /// Whether an item of the playlist in front is a picture or video on the Media layer now, or
+    /// the media playlist going round there. One of the announcements isn't: it plays on its own
+    /// layer, over the slides.
+    fn item_is_up(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let (Some(running), Some(live)) = (self.running.as_ref(), self.show.live_media()) else { return false };
+        // One going round until just now, with other media put on since, is stopped at the next tick.
+        let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == live).map(|cycle| cycle.playlist);
+        let up = match (stops.get(item), running.home_state.services.front().items.get(item)) {
+            (Some(running::Stop::Media(Some(at))), _) => *at == live && playing.is_none(),
+            (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {
+                playing == Some(*id)
+            }
+            _ => false,
+        };
+        up && self.announced_item(item, stops).is_none()
+    }
+
+    /// Whether an item of the playlist in front is a video input for the Media layer, which may
+    /// come back by itself.
+    fn waits_for_input(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let Some(running::Stop::Media(Some(at))) = stops.get(item) else { return false };
+        self.show.media().get(*at).is_some_and(|item| item.ndi.is_some()) && self.announced_item(item, stops).is_none()
     }
 
     /// What an item of the playlist in front plays on the Announcements layer when it is
@@ -8196,15 +8705,20 @@ impl App {
     ) -> Option<Vec<Command>> {
         let commands = match stops.get(item)? {
             running::Stop::Song { at, .. } => {
-                vec![Command::GoToStep { presentation: *at, step: start_step(&self.show, *at, last)? }]
+                let step = running::edge_step(self.show.presentations().get(*at)?, last)?;
+                vec![Command::GoToStep { presentation: *at, step }]
             }
-            running::Stop::Passage => vec![Command::GoTo(self.open_passage_now(item, last)?)],
+            running::Stop::Passage => vec![Command::GoTo(self.open_passage_now(item, last, open_it)?)],
             running::Stop::Media(Some(at)) => vec![Command::ShowMedia(*at)],
             _ => return None,
         };
         let running = self.running.as_mut()?;
         if open_it {
             running.home_state.services.chosen = Some(item);
+            // A song opened is chosen.
+            if matches!(stops.get(item), Some(running::Stop::Song { .. })) {
+                running.home_state.song_chosen();
+            }
         }
         if !matches!(stops.get(item), Some(running::Stop::Media(_))) {
             running.home_state.show_from_item(Some(item));
@@ -8214,12 +8728,18 @@ impl App {
 
     /// Makes a Bible passage the playlist in front keeps into slides now, as a click on one of
     /// its tiles does (with the translations and choices it was kept with), and puts it on the
-    /// Bible page's place that is not on screen. Returns its first slide (its last when `last`).
-    fn open_passage_now(&mut self, item: usize, last: bool) -> Option<sp_engine::SlideRef> {
+    /// Bible page's place that is not on screen. Started from a page or `sp`, the item not opened
+    /// in the window (`open_it` false), it goes in one of the commands' places, and the Bible page
+    /// and a verse lined up there stay. Returns its first slide (its last when `last`).
+    fn open_passage_now(&mut self, item: usize, last: bool, open_it: bool) -> Option<sp_engine::SlideRef> {
         let live = self.show.live().map(|at| at.presentation);
         let running = self.running.as_mut()?;
         let state = &mut running.home_state;
         let service::Item::Passage(saved) = state.services.front().items.get(item)?.clone() else { return None };
+        if !open_it {
+            let (slot, count) = item_place_for_a_command(&mut self.show, state, &saved)?;
+            return Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } });
+        }
         state.bible.open_saved(&saved, live, home::SlidesOf::Passage);
         state.bible.go_live = None;
         let (slot, passage) = state.bible.pending.take()?;
@@ -9214,7 +9734,7 @@ impl App {
                             }
                             refresh |= self.remove_bin_item(index);
                             if let Some(playlist) = playing {
-                                self.play_media_playlist(playlist);
+                                let _ = self.play_media_playlist(playlist);
                             }
                         }
                         continue;
@@ -9237,7 +9757,7 @@ impl App {
                             self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
                         }
                         if let Some(playlist) = playing {
-                            self.play_media_playlist(playlist);
+                            let _ = self.play_media_playlist(playlist);
                         }
                     }
                 }
@@ -9512,7 +10032,7 @@ impl App {
     fn undo_show(&mut self, redo: bool) {
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
-        if let Some(Err(why)) = self.step_show(redo)
+        if let Some(Err(why)) = self.step_show(redo, false)
             && let Some(running) = self.running.as_mut()
         {
             running.home_state.notices.refuse(why);
@@ -9521,12 +10041,19 @@ impl App {
 
     /// Takes the next undo (or redo) step of the history: `None` when none was taken, else
     /// whether it could be (a deletion whose things have changed since can't be put back; the
-    /// step is taken all the same).
-    fn step_show(&mut self, redo: bool) -> Option<Result<(), String>> {
+    /// step is taken all the same). `by_command`: asked for from outside the window
+    /// ([`Self::undo_removed`]).
+    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), String>> {
         self.keep_removed();
         if self.history.removed_next(redo) {
-            let done = self.undo_removed(redo);
+            let done = self.undo_removed(redo, by_command);
             if let Some(running) = self.running.as_mut() {
+                // Songs of an import undone that stayed. (Why it couldn't be is the caller's to say.)
+                if let Some(Ok((_, stayed))) = &done
+                    && !stayed.is_empty()
+                {
+                    running.home_state.notices.refuse(removed::stayed_words(stayed));
+                }
                 running.home_window.request_redraw();
             }
             return done.map(|done| done.map(|_| ()));
@@ -9565,8 +10092,14 @@ impl App {
     }
 
     /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
-    /// or why it couldn't be taken back; `None` when the next step isn't a delete.
-    fn undo_removed(&mut self, redo: bool) -> Option<Result<removed::Removed, String>> {
+    /// (with the titles of an import's songs that stayed, words typed for them waiting in Edit
+    /// Words) or why it couldn't be taken back; `None` when the next step isn't a delete.
+    /// `by_command`: asked for by a page or `sp`, so what is put back isn't opened in the window.
+    fn undo_removed(
+        &mut self,
+        redo: bool,
+        by_command: bool,
+    ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
@@ -9574,6 +10107,19 @@ impl App {
             && let Some(why) = self.import_undo_refused(added, redo)
         {
             return Some(Err(why));
+        }
+        let mut stayed = Vec::new();
+        if let removed::Removed::Import(added) = &removed {
+            let songs = self.show.presentations();
+            stayed = self
+                .import_songs_staying(added, redo)
+                .into_iter()
+                .filter_map(|at| songs.get(at).map(|song| song.title.clone()))
+                .collect();
+            // All of them stay: nothing is undone, which is said as any refused step is.
+            if matches!(&**added, file_import::Added::AllSongs(all) if !all.is_empty() && all.len() == stayed.len()) {
+                return Some(Err(removed::stayed_words(&stayed)));
+            }
         }
         let done = if removed.in_a_theme() {
             self.redo_theme_removed(&removed, !redo)
@@ -9583,9 +10129,10 @@ impl App {
             // An add: Undo takes it away, Redo puts it back.
             self.redo_samples(added, redo)
         } else {
-            removed.redo(&mut self.running.as_mut()?.home_state, !redo)
+            let state = &mut self.running.as_mut()?.home_state;
+            if by_command { removed.redo_by_command(state, !redo) } else { removed.redo(state, !redo) }
         };
-        Some(if done { Ok(removed) } else { Err(removed.changed_since()) })
+        Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -9737,21 +10284,50 @@ impl App {
     }
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
-    /// at quit (`HomeState::words_to_keep`). Words left there for a song whose words were
-    /// changed some other way since are not, as they would undo that; the log says so.
-    fn keep_words(&mut self, words: home::WordsLeft) {
+    /// at quit (`HomeState::words_to_keep`). Words typed over a song whose words were
+    /// changed some other way since would undo that: they are given back, to go in a copy beside
+    /// it instead (`keep_words_in_a_copy`).
+    fn keep_words(&mut self, words: home::WordsLeft) -> Option<home::WordsLeft> {
         let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
         if now.as_deref().is_some_and(|now| !words.fits(now)) {
-            applog::event(
-                "words",
-                "words typed in Edit Words and left there were not put in their song: its words were changed since",
-            );
-            return;
+            return Some(words);
         }
         if let Some(running) = self.running.as_mut() {
             running.home_state.reflow_done = Some((words.song, words.typed));
         }
         self.handle_reflow();
+        None
+    }
+
+    /// Puts words typed in Edit Words in a copy of their song, beside it as Duplicate puts one and
+    /// named as Duplicate names it; the song stays as it is. No copy is made of words that are
+    /// the song's own now, nor of those Edit Words opened with (with blank lines typed, say). The
+    /// copy is the operator's: a song from TimelyChurch or the catalog has one with no mark of
+    /// where it came from, so no update or song use takes it for theirs.
+    fn keep_words_in_a_copy(&mut self, words: &home::WordsLeft) {
+        let Some(song) = self.show.presentations().get(words.song) else { return };
+        let made = |words: &str| sp_model::to_song_text(&song.reflowed(words));
+        let typed = made(&words.typed);
+        if typed == sp_model::to_song_text(song) || words.from.as_deref().is_some_and(|from| made(from) == typed) {
+            return;
+        }
+        let state = self.running.as_mut().map(|running| &mut running.home_state);
+        let Some((at, _)) = duplicate_song(&mut self.show, state, words.song, None) else { return };
+        let copy = &self.show.presentations()[at];
+        let mut typed = copy.reflowed(&words.typed);
+        typed.follow_parts_as_text(&home::chorus_after_name());
+        typed.catalog = None;
+        let (id, title) = (typed.id, typed.title.clone());
+        self.show.replace_presentation(at, Arc::new(typed));
+        self.sources.push(song_ids::library_path(id));
+        self.unsaved.push(at);
+        applog::event(
+            "words",
+            &format!(
+                "words typed in Edit Words and never finished are in the song {title}, a copy: \
+                 their song's own words were changed since"
+            ),
+        );
     }
 
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
@@ -9813,7 +10389,8 @@ impl App {
         use home::MediaRequest;
         let Some(request) = self.running.as_mut().and_then(|r| r.home_state.media_request.take()) else { return };
         match request {
-            MediaRequest::PlayPlaylist(Some(id)) => self.play_media_playlist(id),
+            // A refusal is said in the window.
+            MediaRequest::PlayPlaylist(Some(id)) => drop(self.play_media_playlist(id)),
             MediaRequest::PlayPlaylist(None) => self.stop_media_playlist(),
             MediaRequest::WatchFolder(id, true) => {
                 let window = dialogs::Files::new(
@@ -10066,7 +10643,7 @@ impl App {
                     self.stamps.writing(file, seq);
                 }
                 if let Some(old) = old {
-                    self.writer.then(move || {
+                    self.writer.then(vec![old.clone()], move || {
                         if !whole_file::refuses(&old) {
                             let _ = std::fs::remove_file(&old);
                         }
@@ -10356,6 +10933,7 @@ impl App {
                             && source.as_ref().is_some_and(|source| load::song_file_for(source) == path)
                     });
                     if let Some(index) = song {
+                        self.note_own_song(index);
                         self.hold_song(index);
                     }
                     // A theme, found by its file (the places in the list may have moved since).
@@ -10554,21 +11132,18 @@ impl App {
             return false;
         }
         let Some(Some(path)) = self.sources.get(index) else { return false };
-        let now = self.stamps.check(&load::song_file_for(path));
+        let file = load::song_file_for(path);
+        let now = self.stamps.check(&file);
         if now == outside::Now::Same {
             return false;
         }
         let waiting = outside::Waiting::Song(index);
-        if now == outside::Now::Gone
-            || self.song_in_use(index, !opening_editor)
-            || self.unsaved.contains(&index)
-            || self.held_songs.contains(&index)
-        {
+        if now == outside::Now::Gone || self.song_in_use(index, !opening_editor) || self.holds_changes(index, &file) {
             self.wait_on(waiting);
             return false;
         }
         match self.reload_song(index) {
-            Ok(title) => {
+            Ok((title, _)) => {
                 applog::event("outside", &format!("read {title} again: its file changed outside SoftPresenter"));
                 true
             }
@@ -10582,21 +11157,41 @@ impl App {
         }
     }
 
-    /// Takes a song's file's version in place of the app's: what was not saved goes, as does
-    /// its undo history, and the editor on it starts again from the file. Returns its title.
-    fn reload_song(&mut self, index: usize) -> Result<String, String> {
+    /// Whether a song has a change that isn't in its file: not saved yet, held as the file changed
+    /// outside the app, or one whose save failed.
+    fn holds_changes(&self, index: usize, file: &std::path::Path) -> bool {
+        self.unsaved.contains(&index) || self.held_songs.contains(&index) || self.retries.waits(file)
+    }
+
+    /// Takes a song's file's version in place of the app's: its undo history goes, and the editor
+    /// on it starts again from the file. A change not saved yet is saved first, so it is in the
+    /// file read. One that can't be, as the file changed outside the app, goes in the library's
+    /// "Not saved" folder. Returns its title, and the name of the file there.
+    fn reload_song(&mut self, index: usize) -> Result<(String, Option<String>), String> {
         let title = self.show.presentations().get(index).map(|song| song.title.clone()).unwrap_or_default();
         let path = self.sources.get(index).cloned().flatten().ok_or_else(|| {
             crate::i18n::tf("notices.reload.no_file", "{title} has no file to read.", &[("title", &title)])
         })?;
+        if self.unsaved.contains(&index) {
+            self.save_unsaved();
+        }
         let target = load::song_file_for(&path);
         // A save still on its way to the file (the app's own, or a song pack's version written
         // over it) is written first, so what is read is the file as it will be (that file alone,
-        // ahead of anything else waiting). One that failed is no longer tried: the file's version
-        // is taken.
+        // ahead of anything else waiting). With one that failed, the change is only in the app:
+        // the song isn't read again, unless its file changed outside the app.
         self.writer.flush(&target);
         self.finish_saves();
-        self.retries.done(&target);
+        let not_saved = || {
+            crate::i18n::tf(
+                "notices.reload.not_saved",
+                "{title} has a change that couldn't be saved yet, so it wasn't read again.",
+                &[("title", &title)],
+            )
+        };
+        if self.retries.waits(&target) && self.stamps.check(&target) == outside::Now::Same {
+            return Err(not_saved());
+        }
         if !target.is_file() {
             return Err(crate::i18n::tf(
                 "notices.reload.file_gone",
@@ -10605,7 +11200,7 @@ impl App {
             ));
         }
         let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&target));
-        let song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
+        let mut song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
             let why = problems.join(" ").replace(&target.display().to_string(), &file_name(&target));
             crate::i18n::tf(
                 "notices.reload.unreadable",
@@ -10613,8 +11208,38 @@ impl App {
                 &[("title", &title), ("why", &why)],
             )
         })?;
+        // One kept as the church's own when its free songbook was removed stays so: its file, not
+        // written then as it had changed, still marks it as the songbook's. (Before the two are
+        // compared: the mark alone is no change to keep.)
+        let own = free_songbooks::songbook_of(&song).is_some()
+            && self.show.presentations().get(index).is_some_and(|have| have.catalog.is_none());
+        if own {
+            song.catalog = None;
+        }
+        let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
+        let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
+            Some(mine) => {
+                let kept = keep_in_not_saved(&mine.title, load::SONG_EXTENSION, sp_model::to_json(mine).as_bytes());
+                let kept = kept.map_err(|e| {
+                    applog::problem("saving", &format!("{title}: not read again, its change can't be kept ({e})"));
+                    not_saved()
+                })?;
+                let kept = file_name(&kept);
+                applog::event("outside", &format!("{title}: SoftPresenter's version is kept in Not saved/{kept}"));
+                Some(kept)
+            }
+            None => None,
+        };
+        // Only now: while the file can't be read, the app has the only version, and goes on
+        // trying to save it.
+        self.retries.done(&target);
         self.stamps.note(&target);
-        Ok(self.take_version(index, Arc::new(song), target))
+        let title = self.take_version(index, Arc::new(song), target);
+        if own {
+            self.unsaved.push(index);
+            self.unsaved_since.get_or_insert_with(Instant::now);
+        }
+        Ok((title, kept))
     }
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
@@ -10781,7 +11406,7 @@ impl App {
             return;
         }
         let result = match (what, reload) {
-            (outside::Waiting::Song(index), true) => self.reload_song(index),
+            (outside::Waiting::Song(index), true) => self.reload_song(index).map(|(title, _)| title),
             (outside::Waiting::Song(index), false) => self.keep_song(index),
             (outside::Waiting::Theme(index), true) => self.reload_theme(index),
             (outside::Waiting::Theme(index), false) => self.keep_theme(index),
@@ -11410,7 +12035,7 @@ impl App {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
         };
         let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-        let existing = |show: &sp_engine::Show, id: Uuid, bible: &[usize; 2]| {
+        let existing = |show: &sp_engine::Show, id: Uuid, bible: &[usize; 4]| {
             show.presentations()
                 .iter()
                 .enumerate()
@@ -11861,7 +12486,7 @@ impl App {
             return;
         };
         let song = Self::make_presentation(&asked, &self.theme, &self.themes);
-        self.add_new_song(song, asked.playlist.as_ref());
+        self.add_new_song(song, asked.playlist.as_ref(), asked.by_command);
     }
 
     /// Builds the presentation requested by the New sheet or the command line.
@@ -11939,8 +12564,16 @@ impl App {
     /// shows its slides with its title ready to type over. Made from the New Song sheet with a
     /// playlist listed (`playlist`), it goes into that playlist too, as slides made from a file
     /// dropped on it do, and opens there.
-    fn add_new_song(&mut self, song: sp_model::Presentation, playlist: Option<&PlaylistSpot>) {
-        self.add_song_to(song, true, playlist);
+    fn add_new_song(&mut self, song: sp_model::Presentation, playlist: Option<&PlaylistSpot>, by_command: bool) {
+        self.add_song_to(song, true, playlist, by_command);
+    }
+
+    /// What the reply to a command that made or brought in this song adds when the song wasn't
+    /// opened as it would have been, something being unfinished in the window.
+    pub(crate) fn said_not_opened(&self, song: usize) -> Option<String> {
+        let state = &self.running.as_ref()?.home_state;
+        let begun = state.reference_in_the_way().filter(|_| state.bible_open);
+        (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call, begun))
     }
 
     /// Imports songs from files and folders, as the File menu and the import button do (see
@@ -12292,8 +12925,10 @@ impl App {
         }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
-        // in it now, and the notice says so.
-        if to.quiet || !shown {
+        // in it now, and the notice says so. Songs a page or `sp` asked for aren't opened over
+        // something unfinished in the window; the reply says so.
+        let kept = to.by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
+        if to.quiet || !shown || kept {
             return;
         }
         if let Some(at) = done.first {
@@ -12884,6 +13519,11 @@ impl App {
                 Some(spot) => self.decks_to.insert(key.clone(), spot.clone()),
                 None => self.decks_to.remove(&key),
             };
+            if to.by_command {
+                self.decks_by_command.insert(key.clone());
+            } else {
+                self.decks_by_command.remove(&key);
+            }
             match &to.deck_name {
                 Some(name) => self.decks_named.insert(key, name.clone()),
                 None => self.decks_named.remove(&key),
@@ -12972,6 +13612,7 @@ impl App {
             // The playlist it was dropped on, if it was.
             let spot = self.decks_to.remove(&path);
             let named = self.decks_named.remove(&path);
+            let by_command = self.decks_by_command.remove(&path);
             let said = match made {
                 Ok(mut made) => {
                     if let Some(named) = named {
@@ -12981,7 +13622,7 @@ impl App {
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.extend(made.waiting.iter().copied());
                     }
-                    let placed = self.add_song_to(made.presentation, false, spot.as_ref());
+                    let placed = self.add_song_to(made.presentation, false, spot.as_ref(), by_command);
                     let into = placed.as_ref().map_or_else(String::new, |list| format!(", into the playlist {list}"));
                     applog::event("slides", &format!("made {count} slides from {name}{into}"));
                     let said = made.said.unwrap_or_else(|| {
@@ -13135,7 +13776,7 @@ impl App {
     /// Puts a song into the library and gives it a file in the Songs folder; `rename` leaves
     /// its title ready to type over, as for a song just made.
     fn add_song(&mut self, song: sp_model::Presentation, rename: bool) {
-        self.add_song_to(song, rename, None);
+        self.add_song_to(song, rename, None, false);
     }
 
     /// As [`App::add_song`], and into the playlist `playlist` names too, if any (slides made
@@ -13144,13 +13785,15 @@ impl App {
     /// made from a file dropped on a playlist that isn't the one open in the left column go into
     /// it, and the window stays as the operator has it ([`shown_where_dropped`]), as it does when
     /// the song has no playlist to go into (`sp song new`) and the list in the left column isn't
-    /// a library that shows it ([`home::HomeState::opens_made_song`]). Returns the
+    /// a library that shows it ([`home::HomeState::opens_made_song`]), and as it does for a song a
+    /// page or `sp` asked for (`by_command`) while something is unfinished there. Returns the
     /// playlist's name if it went in.
     fn add_song_to(
         &mut self,
         song: sp_model::Presentation,
         rename: bool,
         playlist: Option<&PlaylistSpot>,
+        by_command: bool,
     ) -> Option<String> {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
@@ -13169,6 +13812,8 @@ impl App {
         } else {
             (None, self.running.as_ref().is_none_or(|running| running.home_state.opens_made_song(index)))
         };
+        let kept = by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
+        let shown = shown && !kept;
         if shown {
             self.apply(vec![Command::Select(index)]);
         }
@@ -13501,7 +14146,9 @@ impl App {
                 self.save_unsaved();
                 let gone = self.themes.remove(index);
                 // Its file goes after its last save is written, never before.
-                self.writer.then(move || theme_store::delete(&gone));
+                let files =
+                    [theme_store::file_of(&gone), theme_store::old_file_of(&gone)].into_iter().flatten().collect();
+                self.writer.then(files, move || theme_store::delete(&gone));
                 // Whatever used it falls back to the built-in theme; later themes move up one.
                 let moved = |at: usize| match at.cmp(&index) {
                     std::cmp::Ordering::Less => at,
@@ -16226,7 +16873,7 @@ impl App {
                 && path.starts_with(own)
             {
                 let path = path.clone();
-                self.writer.then(move || {
+                self.writer.then(vec![path.clone()], move || {
                     if !path.exists() {
                         return Ok(());
                     }
@@ -16240,17 +16887,32 @@ impl App {
                 });
             }
         }
-        if self.show.live().is_some_and(|live| gone.contains(&live.presentation)) {
-            self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
-        }
+        self.take_off_screens(&gone);
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
-        for &index in &gone {
-            running.home_state.notices.settle(outside::Waiting::Song(index));
-        }
         running.home_window.request_redraw();
         if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
             self.apply(vec![opens]);
+        }
+    }
+
+    /// Takes songs about to go from the song list (`gone`) off the screens: the slide, when it is
+    /// one of theirs, and the Announcements layer, when it plays one. Done before they are let go
+    /// of ([`home::HomeState::take_songs_away`]), so Next has none of their slides to go on from.
+    /// A question waiting about one of them (its file changed outside the app) goes too: neither
+    /// answer could do anything for a song that is gone.
+    fn take_off_screens(&mut self, gone: &[usize]) {
+        if let Some(running) = self.running.as_mut() {
+            for &index in gone {
+                running.home_state.notices.settle(outside::Waiting::Song(index));
+            }
+        }
+        let slide = self.show.live().is_some_and(|live| gone.contains(&live.presentation));
+        let announced = self.announcing.as_ref().and_then(|on| on.song()).is_some_and(|song| gone.contains(&song));
+        let off = [(slide, sp_engine::Layer::Slides), (announced, sp_engine::Layer::Announcements)];
+        let off: Vec<Command> = off.into_iter().filter(|(on, _)| *on).map(|(_, layer)| Command::Clear(layer)).collect();
+        if !off.is_empty() {
+            self.apply(off);
         }
     }
 
@@ -16595,8 +17257,11 @@ impl App {
             A::AudioTab => state.live_tab = 5,
             A::MediaBin => state.media_hidden = !state.media_hidden,
             A::ShowLiveSong => {
-                // The song on screen, chosen in the Service view.
-                if let Some(live) = self.show.live() {
+                // The song on screen, chosen in the Service view; a passage a command put up, on
+                // the Bible page.
+                if !state.go_to_commands_passage(&self.show)
+                    && let Some(live) = self.show.live()
+                {
                     commands.push(Command::Select(live.presentation));
                     state.editing = None;
                     state.bible_open = false;
@@ -16729,13 +17394,13 @@ impl App {
             | KeyAction::ClearAudio
             | KeyAction::ClearMessages
             | KeyAction::HideWords
-            | KeyAction::ShowAgain
-            | KeyAction::First
-            | KeyAction::Last => {
+            | KeyAction::ShowAgain => {
                 if let Some(command) = action_command(action) {
                     self.apply(vec![command]);
                 }
             }
+            KeyAction::First => self.go_to_end(false),
+            KeyAction::Last => self.go_to_end(true),
             // What Enter puts on screen: the slide picked, else the open item from its first slide.
             KeyAction::ShowSelected => self.enter_key(),
             // The window's own, each as the control it stands for (`window_key_action`).
@@ -16910,14 +17575,7 @@ impl App {
                 self.prefs_saved = Some(prefs);
             }
         }
-        let playlist_at =
-            self.playlist_save.tick(&mut state.services, now, quitting, |services| match service::to_save(services) {
-                Ok(save) => {
-                    let seq = self.writer.write(save);
-                    self.playlists_handed = Some((seq, services.for_log()));
-                }
-                Err(problem) => state.notices.trouble(problem),
-            });
+        let playlist_at = self.hand_over_playlists(now, quitting);
         prefs_at.into_iter().chain(playlist_at).min()
     }
 
@@ -16978,6 +17636,28 @@ impl App {
             }
         }
         refresh.wake
+    }
+
+    /// Hands over changed playlists once the changes pause, or now (`at_once`), and returns when
+    /// to look again.
+    fn hand_over_playlists(&mut self, now: Instant, at_once: bool) -> Option<Instant> {
+        let state = &mut self.running.as_mut()?.home_state;
+        self.playlist_save.tick(&mut state.services, now, at_once, |services| match service::to_save(services) {
+            Ok(save) => {
+                let seq = self.writer.write(save);
+                self.playlists_handed = Some((seq, services.for_log()));
+            }
+            Err(problem) => state.notices.trouble(problem),
+        })
+    }
+
+    /// Writes changed playlists now and waits for it: before something saved elsewhere counts on
+    /// their being in the file.
+    fn write_playlists(&mut self) {
+        self.hand_over_playlists(Instant::now(), true);
+        if let Some(Ok(save)) = self.current_save(writer::Kind::Playlists) {
+            self.writer.flush(&save.path);
+        }
     }
 
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the
@@ -17142,10 +17822,16 @@ impl App {
             running.home_state.finish_renames();
             running.home_state.words_to_keep()
         });
-        for words in kept.unwrap_or_default() {
-            self.keep_words(words);
-        }
+        let for_copies: Vec<home::WordsLeft> =
+            kept.unwrap_or_default().into_iter().filter_map(|words| self.keep_words(words)).collect();
         self.hand_over_all();
+        // Then the songs made as copies for words that can't go in their own, and the libraries
+        // that name them: the computer may be shutting down, and everything else comes first.
+        if !for_copies.is_empty() {
+            for_copies.iter().for_each(|words| self.keep_words_in_a_copy(words));
+            self.save_unsaved();
+            self.hand_over_lists(true);
+        }
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of
         // the audience.
@@ -17222,6 +17908,7 @@ impl App {
         self.remove_replaced_canva_videos();
         self.mirror.quit();
         self.remote.stop_announcing();
+        reports::wait_saved();
         wait_for_videos_let_go();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
@@ -17588,6 +18275,23 @@ impl App {
         if self.running.is_some() {
             return;
         }
+        // The last start never finished: said before this one tries. Nothing is open yet, and the
+        // window system is up, which a message window needs.
+        if self.unfinished_starts > 0 {
+            // Only in the log where nobody is at a window to read it (`screens_only`).
+            let nobody = self.quiet() || screens_only::on();
+            let left_open = unfinished_start::say(self.unfinished_starts, self.software_first, nobody);
+            // Every other start has had it up since its log opened (`main`). Not over a message
+            // still open: it would cover its keys, and the message says that it is starting.
+            if !left_open {
+                starting::up(nobody);
+            }
+        }
+        // The language a start that fails says why in: what goes on starting learns it again.
+        #[cfg(windows)]
+        if !self.quiet() {
+            one_copy::learn_language();
+        }
         // The step is let go before the work (locals drop last first), so it is counted in it.
         let _stall = stall::busy();
         let _starting = stall::inside(stall::Doing::Starting);
@@ -17621,6 +18325,7 @@ impl App {
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                self.settle_own_songs(&mut running.home_state.own_songs);
                 // The copies of pictures that are the backdrop no longer (changed, removed, or
                 // not kept past the last quit) are deleted.
                 backdrop::sweep(running.home_state.backdrop.as_ref());
@@ -17773,7 +18478,7 @@ impl App {
                     .filter(|m| m.on_startup)
                     .flat_map(|m| m.actions.iter().cloned())
                     .collect();
-                running.home_state.actions_to_run.extend(startup);
+                running.home_state.run_later(startup, false);
                 // A display asked for on the command line takes the first screen, this run only.
                 if let Some(index) = self.options.output_display
                     && let Some(display) = {
@@ -17887,6 +18592,8 @@ impl App {
                 {
                     running.home_window.request_redraw();
                 }
+                applog::last_run::opened();
+                starting::window_is_up();
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -18685,6 +19392,7 @@ impl App {
         // macOS stops drawing a window that is minimised or covered, and a timed slide, a
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
+        self.open_item_asked_by_a_test();
         self.tick_advance();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
@@ -19328,7 +20036,21 @@ fn main() -> ExitCode {
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.
-    let _last_run = (!options.list_displays).then(applog::last_run::begin);
+    let last_run = (!options.list_displays).then(|| {
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        // A screens-only copy keeps to its own graphics: what draws a box's screens needs them.
+        applog::last_run::begin(quiet, unfinished_start::may_try_here() && !options.screens_only)
+    });
+    let (unfinished_starts, software_first) =
+        last_run.as_ref().map_or((0, false), |last_run| (last_run.unfinished, last_run.software));
+    // On Windows a small window says that SoftPresenter is starting, from here, before the songs
+    // are read (5 s with 9,900 of them), until its own window is up. What comes before
+    // takes some 10 ms, and this copy now has the folder. Not yet when the last start never finished: that is
+    // said first (`resumed`).
+    if !options.list_displays && unfinished_starts == 0 {
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        starting::up(quiet || options.screens_only);
+    }
     start_steps::mark("log opened");
     if hold.is_some() {
         applog::event("start", &one_copy::held_words(&held_at.1, held_at.0.elapsed()));
@@ -19353,7 +20075,11 @@ fn main() -> ExitCode {
         bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default()
     };
     start_steps::mark("song ids settled");
-    reports::start(options.capture_home.is_some());
+    // Not for a list of the displays, which may run beside the copy running on this folder: what
+    // that copy keeps of its run would be taken for a run that is over.
+    if !options.list_displays {
+        reports::start(options.capture_home.is_some(), hold.is_some());
+    }
     // Whether this copy keeps the videos' FFmpeg in a folder of its own (Windows), worked out
     // before anything looks for FFmpeg.
     ffmpeg_fetch::prepare(options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some());
@@ -19422,17 +20148,16 @@ fn main() -> ExitCode {
     };
     let (mut songs, mut sources): (Vec<_>, Vec<_>) = songs.into_iter().unzip();
     // The songs made in the app are kept in its Songs folder; they are always loaded.
-    let own: Vec<PathBuf> = bible_store::data_dir()
-        .and_then(|dir| std::fs::read_dir(dir.join("Songs")).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| load::is_song_file(path))
-        .collect();
+    // Of a large library, the text of each file not changed since comes from one packed copy.
+    // (A list of the displays leaves that copy alone.)
+    let pack = if options.list_displays { None } else { song_pack::place() };
+    let own = bible_store::data_dir().map(|dir| song_pack::load(&dir.join("Songs"), pack.as_deref()));
+    let song_pack::Start { songs: mut made_here, unreadable: unreadable_songs, next } = own.unwrap_or_default();
+    if let Some(next) = next {
+        next.write_soon();
+    }
     // A song file that can't be read is never left out unsaid: logged here, then listed in the
     // library ("can't be read") and told in the notices once the window opens.
-    let (mut made_here, unreadable_songs) = load::load_library(&own);
     for unreadable in &unreadable_songs {
         applog::event(
             "library",
@@ -19471,8 +20196,9 @@ fn main() -> ExitCode {
             repaired_lyrics.push((at, loaded.path));
         }
     }
-    // Two empty presentations after the songs hold Bible passages. They have no file.
-    let bible_slots = [songs.len(), songs.len() + 1];
+    // Four empty presentations after the songs hold Bible passages: the Bible page's two, and two
+    // for those commands put on screen. They have no file.
+    let bible_slots = [0, 1, 2, 3].map(|place| songs.len() + place);
     for _ in bible_slots {
         songs.push(sp_model::Presentation {
             id: sp_model::Uuid::new_v4(),
@@ -19750,6 +20476,7 @@ fn main() -> ExitCode {
         remote_call: false,
         remote_admin: false,
         mcp_call: false,
+        commanding: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,
         show,
@@ -19765,6 +20492,7 @@ fn main() -> ExitCode {
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
         decks_named: HashMap::new(),
+        decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         backdrop_reader,
@@ -19878,6 +20606,8 @@ fn main() -> ExitCode {
         running: None,
         failed: false,
         no_graphics: None,
+        unfinished_starts,
+        software_first,
         opened: false,
         capture_done: false,
         moved_to: None,
@@ -21265,6 +21995,21 @@ mod tests {
         assert_eq!(action_commands(&show, &state, &missing), Some(Vec::new()));
     }
 
+    /// A macro started by a command goes to its song beside the window; one started in the window
+    /// chooses it there, as `action_commands` says. A slide's own macro is the command's when the
+    /// command put the slide up, or it came on by itself after one that was.
+    #[test]
+    fn a_macro_a_command_starts_never_chooses_its_song_in_the_window() {
+        let go = Command::GoTo(sp_engine::SlideRef { presentation: 3, slide: 1 });
+        assert_eq!(beside_the_window(vec![Command::Select(3), go]), (vec![go], Some(3)));
+        assert_eq!(beside_the_window(vec![Command::Select(3)]), (Vec::new(), None), "a song with nothing to show");
+        assert_eq!(beside_the_window(vec![Command::ClearAll]), (vec![Command::ClearAll], None));
+        assert!(set_going_by_command(true, false, false), "a command put the slide up");
+        assert!(set_going_by_command(false, true, true), "on by itself after a command's");
+        assert!(!set_going_by_command(false, true, false), "on by itself after the operator's");
+        assert!(!set_going_by_command(false, false, true), "the operator's own key, in a command's song");
+    }
+
     #[test]
     fn the_editor_drops_only_a_songs_steps_from_before_it_opened() {
         let song = Arc::new(sp_model::parse_song_text("A", "One\n"));
@@ -22179,7 +22924,7 @@ mod tests {
     }
 
     impl Keyboard {
-        /// Alpha and Beta, three slides each, then the Bible view's two places, with Alpha's first
+        /// Alpha and Beta, three slides each, then the Bible's four places, with Alpha's first
         /// slide on screen, as during a service; the window drawn once.
         fn new(state: home::HomeState) -> Keyboard {
             let words =
@@ -22188,7 +22933,7 @@ mod tests {
                 Arc::new(parse_song_text("Alpha", &words("Morning lines"))),
                 Arc::new(parse_song_text("Beta", &words("Evening lines"))),
             ];
-            for _ in 0..2 {
+            for _ in 0..4 {
                 all.push(Arc::new(sp_model::Presentation {
                     id: Uuid::new_v4(),
                     title: "Bible".to_owned(),
@@ -22200,6 +22945,7 @@ mod tests {
             show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
             let mut state = state;
             state.bible.slots = Some([2, 3]);
+            state.bible.command_slots = Some([4, 5]);
             state.song_keys = vec!["title:Alpha".to_owned(), "title:Beta".to_owned()];
             let mut keyboard = Keyboard {
                 ctx: egui::Context::default(),
@@ -22290,7 +23036,9 @@ mod tests {
                 }
                 return;
             }
-            if let Some(command) = action_command(action) {
+            if matches!(action, KeyAction::First | KeyAction::Last) {
+                self.show.apply(self.state.end_command(&self.show, action == KeyAction::Last));
+            } else if let Some(command) = action_command(action) {
                 self.show.apply(command);
             } else if action == KeyAction::ShowSelected {
                 self.enter();
@@ -22954,6 +23702,81 @@ mod tests {
         keyboard.state.bible.slots.map(|slots| slots[keyboard.state.bible.showing])
     }
 
+    /// A macro clicked and a command's slide wait together: each action keeps whose it is.
+    #[test]
+    fn actions_waiting_together_keep_who_set_them_going() {
+        let mut state = home::HomeState::default();
+        let song = |key: &str| sp_model::ShowAction::Song { key: key.to_owned() };
+        state.run_later([song("clicked")], false);
+        state.run_later([song("sent"), song("sent after")], true);
+        state.run_later([song("clicked again")], false);
+        let whose: Vec<bool> = state.actions_to_run.iter().map(|waiting| waiting.by_command).collect();
+        assert_eq!(whose, [false, true, true, false]);
+        assert_eq!(state.actions_to_run[1].action, song("sent"));
+    }
+
+    /// `group` with no song named, `first` and `last` (Home and End): a command's song, cleared too,
+    /// until a song is chosen or a slide shown in the window. An item that is no song, opened there
+    /// (were it the one open already), only ends what Next goes on from. 1.0.0 showed the command's
+    /// song too: `go` chose it in the window, and none of these items chooses another.
+    #[test]
+    fn a_commands_song_is_meant_until_a_song_is_chosen_whatever_is_opened() {
+        use crate::service::Item;
+        let passage = crate::service::SavedPassage {
+            lookup: "Psalm 117".to_owned(),
+            ..home::HomeState::default().bible.settings()
+        };
+        let ends = |keyboard: &Keyboard| [false, true].map(|last| keyboard.state.end_command(&keyboard.show, last));
+        for (item, fresh) in [
+            (None, false),
+            (Some(Item::Header { name: "Welcome".to_owned() }), true),
+            (Some(Item::Placeholder { name: "Later".to_owned() }), true),
+            (Some(Item::Passage(passage)), true),
+            (Some(Item::Media { id: Uuid::new_v4(), name: "Picture".to_owned() }), true),
+            (Some(Item::MediaPlaylist { id: Uuid::new_v4(), name: "Loop".to_owned() }), true),
+        ] {
+            let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+            let open = item.map_or(0, |item| {
+                keyboard.state.services.add(item);
+                2
+            });
+            keyboard.state.services.chosen = Some(open);
+            keyboard.state.show_by_command(1);
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1));
+            keyboard.show.apply(Command::ClearAll);
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1), "cleared");
+            assert!(keyboard.state.command_leads(1));
+            if fresh {
+                let ask = studio::ItemAsk::Open(open);
+                studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut Vec::new(), ask);
+                assert!(!keyboard.state.command_leads(1));
+                assert_eq!(keyboard.state.up_by_command, Some(1), "its slides still move nothing in the window");
+            }
+            let of_beta = |command: &Command| matches!(command, Command::GoToStep { presentation: 1, .. });
+            assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), Some(1), "{open} opened, cleared");
+            assert!(ends(&keyboard).iter().all(of_beta), "{open}: {:?}", ends(&keyboard));
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
+            assert!(ends(&keyboard).iter().all(of_beta), "{open}, on screen: {:?}", ends(&keyboard));
+            // Its song goes on by itself into another: that one, then.
+            keyboard.state.goes_on_by_itself(0);
+            assert_eq!((keyboard.state.song_by_command, keyboard.state.command_leads(0)), (Some(0), false));
+            // A song chosen in the window, or a slide shown there: the window's own.
+            for shown in [false, true] {
+                keyboard.state.show_by_command(1);
+                if shown {
+                    keyboard.state.chosen_here()
+                } else {
+                    keyboard.state.song_chosen()
+                }
+                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None);
+                assert_eq!(ends(&keyboard), [Command::First, Command::Last]);
+                keyboard.state.goes_on_by_itself(1);
+                assert_eq!(keyboard.state.put_up_by_command(&keyboard.show), None, "not a command's again");
+            }
+        }
+    }
+
     /// Alpha and Beta in the playlist in front, listed.
     fn alpha_and_beta_listed() -> home::HomeState {
         let mut state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
@@ -23266,6 +24089,7 @@ mod tests {
             assert_eq!((state.selected_slide, state.spotlight, &state.renaming_song), (None, None, &None));
             assert!(state.editing.is_none() && state.pending_edit.is_none(), "{picking:?}");
             assert_eq!(state.pick(&keyboard.show), None);
+            assert!(state.update_waits(alpha) && !state.update_waits(beta), "{picking:?}: updates from outside");
             assert_eq!(state.words_to_keep(), [left(alpha)], "{picking:?}: at a quit");
             keyboard.state.picked_slides.clear();
             keyboard.draw();
@@ -23671,10 +24495,11 @@ mod tests {
             state.services.add(crate::service::Item::song(format!("title:{title}"), title.to_owned()));
         }
         let mut keyboard = Keyboard::new(state);
-        // Gamma after the Bible view's two places, its key at its own place.
+        // Gamma after the Bible's four places, its key at its own place.
         let gamma = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nGamma lines\n")));
-        keyboard.state.song_keys.extend([String::new(), String::new(), "title:Gamma".to_owned()]);
-        assert_eq!((gamma, keyboard.state.song_keys.len()), (4, 5));
+        keyboard.state.song_keys.resize(gamma, String::new());
+        keyboard.state.song_keys.push("title:Gamma".to_owned());
+        assert_eq!((gamma, keyboard.state.song_keys.len()), (6, 7));
         // Gamma's item on screen, as during a service.
         keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: gamma, slide: 0 }));
         keyboard.draw();
@@ -24856,6 +25681,19 @@ mod tests {
     }
 
     #[test]
+    fn the_next_line_is_worked_out_again_when_another_file_goes_missing_in_place_of_one() {
+        let show = Show::new(vec![Arc::new(parse_song_text("Song", "One\n\nTwo\n"))]);
+        let mut state = home::HomeState::default();
+        let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
+        state.media_unavailable.insert(one, media::Unavailable::Missing);
+        let from = NextLineFrom::of(&show, &state);
+        assert!(from.holds(&show, &state));
+        state.media_unavailable.remove(&one);
+        state.media_unavailable.insert(other, media::Unavailable::Missing);
+        assert!(!from.holds(&show, &state), "as many as before, but not the same ones");
+    }
+
+    #[test]
     fn keys_go_by_position_so_period_works_on_a_russian_layout() {
         use key_table::KeyStyle;
         use winit::keyboard::KeyCode;
@@ -25246,6 +26084,496 @@ mod tests {
         keyboard
     }
 
+    /// The Service view with a playlist listed, and the second slide of one of its passages
+    /// (John 3:1-3) lined up for Enter by a click, slides being shown with a double-click
+    /// (`pick_passage_slide` in `home/slides.rs`); and that slide.
+    fn a_playlists_verse_lined_up() -> (Keyboard, Uuid) {
+        let state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
+        let mut keyboard = Keyboard::new(state);
+        keyboard.state.bible.lookup = "John 3:1-3".to_owned();
+        keyboard.state.bible.look_up(Some(0));
+        let saved = keyboard.state.bible.saved().expect("a passage to keep");
+        keyboard.state.bible.open_saved(&saved, Some(0), home::SlidesOf::Passage);
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
+        super::place_passage(&mut keyboard.show, slot, passage, None);
+        keyboard.show.apply(Command::Select(slot));
+        keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 1 }, false);
+        let slide = keyboard.show.presentations()[slot].slide(1).expect("a second verse").1.id;
+        (keyboard, slide)
+    }
+
+    /// `bible REFERENCE --show` as `ctl_bible` puts it up.
+    fn a_command_shows(keyboard: &mut Keyboard, reference: &str) -> sp_engine::SlideRef {
+        let first =
+            super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, reference, false).expect(reference);
+        keyboard.show.apply(Command::GoTo(first));
+        first
+    }
+
+    #[test]
+    fn a_verse_lined_up_for_enter_outlasts_every_passage_a_command_shows() {
+        for editing in [false, true] {
+            let (mut keyboard, verse) = a_playlists_verse_lined_up();
+            if editing {
+                let at = sp_engine::SlideRef { presentation: 0, slide: 0 };
+                keyboard.state.editing = super::EditDraft::of(&keyboard.show, at);
+            }
+            for reference in ["John 3:16", "Psalm 117", "Romans 8:28"] {
+                a_command_shows(&mut keyboard, reference);
+            }
+            keyboard.state.editing = None;
+            keyboard.press(Key::Named(NamedKey::Enter));
+            let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+            assert_eq!(shown, Some(verse), "editing {editing}: {:?}", live_name(&keyboard));
+        }
+    }
+
+    /// A passage looked up on the Bible page, as the field's Return does.
+    fn look_up(keyboard: &mut Keyboard, reference: &str) {
+        keyboard.state.bible.lookup = reference.to_owned();
+        keyboard.state.bible.look_up(None);
+        assert!(keyboard.state.pick_passage(&keyboard.show), "its first verse is picked");
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
+        let asked = keyboard.state.bible.asked_slides(slot);
+        super::place_passage(&mut keyboard.show, slot, passage, asked);
+    }
+
+    /// `bible REFERENCE` alone puts the passage on the Bible page in the place that has no slide
+    /// lined up for Enter, however many are looked up; Enter puts up the verse lined up.
+    #[test]
+    fn a_verse_lined_up_for_enter_outlasts_a_passage_a_command_looks_up() {
+        for references in [&["Psalm 117"][..], &["John 3:16", "Psalm 117", "Romans 8:28"]] {
+            let (mut keyboard, verse) = a_playlists_verse_lined_up();
+            let picked = keyboard.state.pick(&keyboard.show);
+            assert!(picked.is_some(), "a verse is lined up over the song on screen");
+            for reference in references {
+                super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, reference).expect(reference);
+                assert_eq!(keyboard.state.pick(&keyboard.show), picked, "{reference}");
+                let place = keyboard.state.bible.slots.expect("its places")[keyboard.state.bible.showing];
+                let there = &keyboard.show.presentations()[place].title;
+                assert_eq!(*there, keyboard.state.bible.held[keyboard.state.bible.showing].deck, "{reference}");
+            }
+            keyboard.press(Key::Named(NamedKey::Enter));
+            let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+            assert_eq!(shown, Some(verse), "{references:?}: {:?}", live_name(&keyboard));
+        }
+    }
+
+    /// A passage of the playlist a page or `sp` puts on screen without opening it (`go --aim`) goes
+    /// in the commands' places: the Bible page and a verse lined up for Enter stay.
+    #[test]
+    fn a_verse_lined_up_for_enter_outlasts_an_item_a_command_starts() {
+        let (mut keyboard, verse) = a_playlists_verse_lined_up();
+        let (before, picked) = (the_bible_page(&keyboard), keyboard.state.pick(&keyboard.show));
+        assert!(picked.is_some());
+        for reference in ["John 3:1-3", "Psalm 117", "Romans 8:28"] {
+            let (_, saved, _) = keyboard.state.bible.passage_typed(reference).expect(reference);
+            let (slot, count) =
+                super::item_place_for_a_command(&mut keyboard.show, &mut keyboard.state, &saved).expect(reference);
+            assert!(keyboard.state.bible.for_commands(slot) && keyboard.live().is_none_or(|(live, _)| live != slot));
+            assert_eq!(keyboard.show.presentations()[slot].slide_count(), count, "{reference}");
+            keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: slot, slide: 0 }));
+            assert_eq!((the_bible_page(&keyboard), keyboard.state.pick(&keyboard.show)), (before.clone(), picked));
+        }
+        keyboard.press(Key::Named(NamedKey::Enter));
+        let shown = keyboard.show.live_slide().map(|(_, slide)| slide.id);
+        assert_eq!(shown, Some(verse), "{:?}", live_name(&keyboard));
+    }
+
+    /// Put up as an item, a passage is that item, whichever is open and though the playlist has it
+    /// twice; put up by its name, only the open one's.
+    #[test]
+    fn a_passage_started_as_an_item_is_that_item() {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        let (_, saved, _) = keyboard.state.bible.passage_typed("Psalm 117").expect("a passage");
+        for _ in 0..3 {
+            keyboard.state.services.add(crate::service::Item::Passage(saved.clone()));
+        }
+        let (slot, _) = super::item_place_for_a_command(&mut keyboard.show, &mut keyboard.state, &saved).expect("made");
+        keyboard.state.show_from_item(Some(1));
+        for open in [None, Some(0), Some(1), Some(2)] {
+            assert_eq!(keyboard.state.reading_item(slot, open), Some(1), "{open:?} open");
+        }
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: slot, slide: 0 }));
+        for _ in 0..2 {
+            let up = a_command_shows(&mut keyboard, "Psalm 117").presentation;
+            assert_eq!(keyboard.state.reading_item(up, None), None, "by its name");
+            assert_eq!(keyboard.state.reading_item(up, Some(2)), Some(2));
+        }
+    }
+
+    /// Go to the Slide on Screen with a passage a command put up opens it on the Bible page, in a
+    /// place no later command takes, and never chooses the commands' own place in the window.
+    #[test]
+    fn going_to_a_commands_passage_opens_it_where_no_later_one_replaces_it() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        assert!(!keyboard.state.go_to_commands_passage(&keyboard.show), "a song is on screen");
+        let chosen = keyboard.show.selected();
+        let up = a_command_shows(&mut keyboard, "John 3:16");
+        assert!(keyboard.state.go_to_commands_passage(&keyboard.show));
+        let (slot, passage) = keyboard.state.bible.pending.take().expect("made for the page");
+        let asked = keyboard.state.bible.asked_slides(slot);
+        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        assert!(keyboard.state.bible_open);
+        assert!(!keyboard.state.bible.for_commands(slot));
+        assert_eq!(keyboard.state.bible.search_centre.map(|centre| centre.slide), Some(up.slide), "the verse up");
+        let before = keyboard.show.presentations()[slot].clone();
+        for reference in ["Psalm 117", "Romans 8:28", "John 3:17"] {
+            a_command_shows(&mut keyboard, reference);
+            assert_eq!(keyboard.show.presentations()[slot].id, before.id, "{reference}");
+        }
+        assert_eq!(keyboard.show.selected(), chosen, "the song chosen");
+    }
+
+    /// What the Bible page holds and shows, and what of it the operator is in the middle of.
+    fn the_bible_page(keyboard: &Keyboard) -> String {
+        let page = &keyboard.state.bible;
+        let songs = keyboard.show.presentations();
+        let held = page.slots.expect("its places").map(|at| songs[at].id);
+        format!(
+            "{:?}",
+            (
+                (&page.lookup, &page.shown, &page.reading, &page.message, page.showing, &page.held, held),
+                (page.list_book, page.list_chapter, page.session_language(), page.found.len(), page.typed_at),
+                (page.pending.is_some(), &keyboard.state.picked, keyboard.show.selected()),
+            )
+        )
+    }
+
+    /// A passage a command shows leaves the Bible page as it was, whatever the operator is doing
+    /// there: a reference half typed, or a verse picked for Enter. So does one that can't be read.
+    #[test]
+    fn a_passage_a_command_shows_leaves_the_bible_page_as_it_is() {
+        for doing in ["nothing", "typing", "a verse picked"] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            if doing != "nothing" {
+                look_up(&mut keyboard, "Psalm 23:4");
+            }
+            if doing == "typing" {
+                keyboard.state.bible.lookup = "ps 2".to_owned();
+            }
+            let before = the_bible_page(&keyboard);
+            let picked = keyboard.state.pick(&keyboard.show);
+            assert_eq!(picked.is_some(), doing != "nothing", "{doing}");
+            for reference in ["John 3:16", "Ин 3:16", "John 3:36-4:2"] {
+                let up = a_command_shows(&mut keyboard, reference);
+                assert_eq!(keyboard.live(), Some((up.presentation, up.slide)), "{doing}: {reference}");
+                assert_eq!(the_bible_page(&keyboard), before, "{doing}: {reference}");
+            }
+            let live = keyboard.live();
+            for wrong in ["", "Hezekiah 3:16", "nothing at all"] {
+                assert!(
+                    super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, wrong, false).is_err(),
+                    "{wrong}"
+                );
+                assert_eq!((the_bible_page(&keyboard), keyboard.live()), (before.clone(), live), "{doing}: {wrong}");
+            }
+            if let Some(picked) = picked {
+                keyboard.press(Key::Named(NamedKey::Enter));
+                assert_eq!(keyboard.live(), Some((picked.presentation, picked.slide)), "{doing}: Enter");
+            }
+        }
+    }
+
+    /// A passage a command put up and the operator opened in the Edit view is never taken from
+    /// under the draft: the next one goes in the other place, and the one after waits.
+    #[test]
+    fn a_passage_open_in_the_editor_keeps_its_place() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let edited = a_command_shows(&mut keyboard, "John 3:16");
+        keyboard.state.editing = super::EditDraft::of(&keyboard.show, edited);
+        let was = keyboard.show.presentations()[edited.presentation].id;
+        assert_ne!(a_command_shows(&mut keyboard, "Psalm 117").presentation, edited.presentation);
+        let live = keyboard.live();
+        let refused = super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, "Romans 8:28", false);
+        assert!(refused.is_err_and(|why| why.contains("open in the Edit view")));
+        assert_eq!((keyboard.show.presentations()[edited.presentation].id, keyboard.live()), (was, live));
+        keyboard.state.editing = None;
+        assert_eq!(a_command_shows(&mut keyboard, "Romans 8:28").presentation, edited.presentation);
+    }
+
+    /// The slides are the ones the page makes: with two versions side by side, and over a
+    /// chapter's end; a version that isn't installed is said, and nothing changes.
+    #[test]
+    fn a_passage_a_command_shows_is_made_as_the_bible_page_makes_it() {
+        let words = |passage: &sp_model::Presentation| {
+            passage
+                .slides()
+                .map(|(_, slide)| slide.texts().into_iter().map(|(_, text)| text.to_string()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        for two in [false, true] {
+            for reference in ["John 3:16", "John 3:36-4:2", "Psalm 117"] {
+                let mut keyboard = Keyboard::new(home::HomeState::default());
+                if two {
+                    let page = &mut keyboard.state.bible;
+                    let other = (0..page.shelf.bibles.len()).find(|at| Some(*at) != page.lead()).expect("a second one");
+                    page.rows =
+                        vec![page.rows[0].clone(), home::BibleRow { bible: Some(other), ..page.rows[0].clone() }];
+                }
+                let page = &mut keyboard.state.bible;
+                page.lookup = reference.to_owned();
+                page.look_up(None);
+                let (_, made) = page.pending.take().expect("the page makes it");
+                let first = page.passage_slides().start;
+                let up = a_command_shows(&mut keyboard, reference);
+                assert_eq!(up.slide, first, "two {two}: {reference}");
+                assert_eq!(
+                    words(&keyboard.show.presentations()[up.presentation]),
+                    words(&made),
+                    "two {two}: {reference}"
+                );
+            }
+        }
+    }
+
+    /// With the page's version not installed any more, a command says so, and neither the page nor
+    /// what is on screen changes.
+    #[test]
+    fn a_passage_a_command_shows_in_a_bible_that_is_gone_changes_nothing() {
+        for gone in [None, Some(usize::MAX)] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            look_up(&mut keyboard, "Psalm 23:4");
+            a_command_shows(&mut keyboard, "John 3:16");
+            for row in &mut keyboard.state.bible.rows {
+                row.bible = gone;
+            }
+            let before = (the_bible_page(&keyboard), keyboard.live());
+            let refused = super::place_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117", false);
+            assert!(refused.as_ref().is_err_and(|why| why.contains("Choose a Bible")), "{gone:?}: {refused:?}");
+            assert_eq!((the_bible_page(&keyboard), keyboard.live()), before, "{gone:?}");
+        }
+    }
+
+    /// A passage a command shows is taken for the open item only when it is that very passage in
+    /// the same translations.
+    #[test]
+    fn a_passage_a_command_shows_is_the_open_items_only_when_it_is_the_same() {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        for reference in ["John 3:16", "Psalm 117"] {
+            let (_, saved, _) = keyboard.state.bible.passage_typed(reference).expect(reference);
+            keyboard.state.services.add(crate::service::Item::Passage(saved));
+        }
+        let up = a_command_shows(&mut keyboard, "john 3 16").presentation;
+        assert_eq!(keyboard.state.reading_item(up, Some(0)), Some(0));
+        assert_eq!(keyboard.state.reading_item(up, Some(1)), None, "another item open, though the playlist has it");
+        assert_eq!(keyboard.state.reading_item(up, None), None);
+        assert_eq!(keyboard.state.reading_item(0, Some(0)), None, "a song");
+        let up = a_command_shows(&mut keyboard, "John 3:17").presentation;
+        assert_eq!(keyboard.state.reading_item(up, Some(0)), None, "another verse of the chapter");
+    }
+
+    /// Home and End stay in a reading a command put up, in the Service and Bible views, until a
+    /// song is chosen; with none, they are the song chosen's as ever.
+    #[test]
+    fn home_and_end_stay_in_a_reading_a_command_put_up() {
+        for bible_open in [false, true] {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open, ..home::HomeState::default() });
+            keyboard.show.apply(Command::Select(1));
+            let slot = a_command_shows(&mut keyboard, "John 3:16").presentation;
+            keyboard.press(Key::Named(NamedKey::Home));
+            assert_eq!(keyboard.live(), Some((slot, 0)), "bible view {bible_open}");
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((slot, 35)), "bible view {bible_open}");
+            keyboard.state.song_chosen();
+            keyboard.press(Key::Named(NamedKey::Home));
+            assert_eq!(keyboard.live(), Some((1, 0)), "the song chosen since");
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((1, 2)));
+        }
+    }
+
+    /// Home and End are a song's a command put up, on screen or cleared, in its slides that are on,
+    /// until a song is chosen in the window.
+    #[test]
+    fn home_and_end_stay_in_a_song_a_command_put_up() {
+        for cleared in [false, true] {
+            let mut keyboard = Keyboard::new(home::HomeState::default());
+            let mut beta = (*keyboard.show.presentations()[1]).clone();
+            beta.groups[2].slides[0].enabled = false;
+            keyboard.show.replace_presentation(1, Arc::new(beta));
+            for (key, slide) in [(NamedKey::End, 1), (NamedKey::Home, 0)] {
+                keyboard.state.show_by_command(1);
+                keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 1 }));
+                if cleared {
+                    keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+                }
+                keyboard.press(Key::Named(key));
+                assert_eq!(keyboard.live(), Some((1, slide)), "cleared {cleared}: {key:?}");
+            }
+            assert_eq!(keyboard.show.selected(), 0, "the song chosen in the window");
+            keyboard.state.song_chosen();
+            keyboard.press(Key::Named(NamedKey::End));
+            assert_eq!(keyboard.live(), Some((0, 2)), "the song chosen since");
+        }
+    }
+
+    /// What a command that opens something in the window looks at first: whether that would take
+    /// away something the operator has begun.
+    #[test]
+    fn what_is_unfinished_keeps_a_command_from_opening_over_it() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let song = crate::service::Item::song("title:Alpha".to_owned(), "Alpha".to_owned());
+        let (_, saved, _) = keyboard.state.bible.passage_typed("Psalm 117").expect("a passage");
+        let passage = crate::service::Item::Passage(saved);
+        let state = &mut keyboard.state;
+        let says = |state: &HomeState| {
+            (state.unfinished(), state.keeps_item_unopened(&song), state.keeps_item_unopened(&passage))
+        };
+        assert_eq!(says(state), (false, false, false), "nothing begun");
+        // A reference begun: under the Service view only another passage would overwrite it.
+        state.bible.lookup = "ps 11".to_owned();
+        assert_eq!(says(state), (false, false, false), "text left there, not typed lately");
+        state.bible.begun_at = Some(Instant::now());
+        assert_eq!(says(state), (false, false, true));
+        state.bible_open = true;
+        assert_eq!(says(state), (true, true, true));
+        // The passage shown, named in the field, is nothing begun.
+        state.bible.reading = "Psalm 11".to_owned();
+        state.bible.lookup = "Psalm 11".to_owned();
+        assert_eq!(says(state), (false, false, false));
+        state.bible_open = false;
+        state.reflow = Some((0, "Words".to_owned()));
+        assert_eq!(says(state), (true, false, false), "words being typed");
+        state.reflow = None;
+        state.renaming_song = Some("A new na".to_owned());
+        assert_eq!(says(state), (true, false, false), "a title being typed");
+        state.renaming_song = None;
+        // A song's slide in the editor, then one of the Bible page's.
+        let slots = state.bible.slots.expect("its places");
+        state.editing = Some(EditDraft::of_slide(Slide::new(Vec::new()), 0));
+        for (at, bible) in [(0, false), (slots[0], true), (slots[1], true)] {
+            state.editing.as_mut().expect("open").at.presentation = at;
+            assert_eq!(says(state), (true, false, bible), "a slide of {at} in the editor");
+        }
+    }
+
+    /// A reference typed in Scripture Lookup is begun until it is looked up, its passage goes on
+    /// screen (from the page or by a command, in whatever language it was asked for), or a minute
+    /// has gone by; another passage going on screen leaves it begun.
+    #[test]
+    fn a_reference_is_begun_until_it_is_used_or_left_for_a_minute() {
+        let typed = || {
+            let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+            keyboard.state.bible.focus_lookup = true;
+            keyboard.draw();
+            assert!(!keyboard.state.reference_begun(), "nothing typed");
+            keyboard.waiting.push(egui::Event::Text("jn 3:16".to_owned()));
+            keyboard.draw();
+            assert_eq!(keyboard.state.bible.lookup, "jn 3:16");
+            assert!(keyboard.state.reference_begun(), "typed");
+            keyboard
+        };
+        // Left: the keyboard still in the field, and nothing looked up.
+        let keyboard = typed();
+        let at = keyboard.state.bible.begun_at.expect("typed");
+        assert!(keyboard.state.bible.begun(at + home::BEGUN_FOR - Duration::from_secs(1)));
+        assert!(!keyboard.state.bible.begun(at + home::BEGUN_FOR), "left for a minute");
+        // Return looks it up.
+        let mut keyboard = typed();
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert!(!keyboard.state.reference_begun(), "looked up");
+        // It shows itself on the page after the typing pause, still begun, then a click puts it up.
+        let mut keyboard = typed();
+        for _ in 0..10 {
+            keyboard.draw();
+        }
+        assert!(keyboard.state.reference_begun(), "only shown on the page");
+        let place = bible_place(&keyboard).expect("on the page");
+        let on_screen = |keyboard: &mut Keyboard, place: usize| {
+            let title = keyboard.show.presentations()[place].title.clone();
+            keyboard.state.bible.used(place, &title);
+        };
+        on_screen(&mut keyboard, place);
+        assert_eq!(keyboard.state.bible.lookup, "jn 3:16", "the field keeps what was typed");
+        assert!(!keyboard.state.reference_begun(), "its verse was put on screen");
+        // A command puts up another passage, then the one typed, named in Russian.
+        let mut keyboard = typed();
+        for (reference, begun) in [("Psalm 117", true), ("Ин 3:16", false)] {
+            let place = a_command_shows(&mut keyboard, reference).presentation;
+            on_screen(&mut keyboard, place);
+            assert_eq!(keyboard.state.reference_begun(), begun, "{reference} on screen");
+        }
+        // Typed in again, it is begun again.
+        keyboard.waiting.push(egui::Event::Text("-18".to_owned()));
+        keyboard.draw();
+        assert!(keyboard.state.reference_begun(), "{}", keyboard.state.bible.lookup);
+    }
+
+    /// Words searched for are begun until Return, which finishes the search.
+    #[test]
+    fn a_search_for_words_finished_with_return_is_not_begun() {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        keyboard.state.bible.focus_lookup = true;
+        keyboard.draw();
+        keyboard.waiting.push(egui::Event::Text("valley of the shadow".to_owned()));
+        keyboard.draw();
+        assert!(keyboard.state.reference_begun(), "being typed");
+        keyboard.press(Key::Named(NamedKey::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.bible.lookup, "valley of the shadow", "the words stay");
+        assert!(!keyboard.state.reference_begun(), "searched for");
+    }
+
+    /// A lookup by a command that fails leaves the field and what is said under it as they were.
+    #[test]
+    fn a_command_whose_lookup_fails_leaves_the_bible_page_as_it_is() {
+        let mut keyboard = Keyboard::new(home::HomeState { bible_open: true, ..home::HomeState::default() });
+        look_up(&mut keyboard, "John 3:16");
+        keyboard.state.bible.lookup = "left there".to_owned();
+        keyboard.state.bible.typed_at = Some(1.0);
+        keyboard.state.bible.message = Some("Said before.".to_owned());
+        let before = the_bible_page(&keyboard);
+        let refused = super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, "Nowhere 3:16");
+        assert!(refused.as_ref().is_err_and(|why| why != "Said before."), "{refused:?}");
+        assert_eq!(the_bible_page(&keyboard), before);
+        super::page_passage_for_a_command(&mut keyboard.show, &mut keyboard.state, "Psalm 117").expect("looked up");
+        assert_ne!(the_bible_page(&keyboard), before);
+    }
+
+    /// A slide the playlist's passage doesn't have, asked for by a command after a clear: refused,
+    /// and Show Again still brings back the slide cleared.
+    #[test]
+    fn a_slide_refused_of_a_playlists_passage_leaves_what_show_again_brings_back() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let (_, saved, _) = keyboard.state.bible.passage_typed("John 3:16").expect("a passage");
+        let up = a_command_shows(&mut keyboard, "Psalm 117");
+        keyboard.show.apply(Command::ClearAll);
+        let ask = |keyboard: &mut Keyboard, number| {
+            super::item_slide_for_a_command(&mut keyboard.show, &mut keyboard.state, &saved, "John 3:16", number)
+        };
+        for number in [0, 99] {
+            assert!(ask(&mut keyboard, number).is_err_and(|why| why.contains("no slide")), "{number}");
+        }
+        keyboard.show.apply(Command::ShowAgain);
+        assert_eq!(keyboard.show.live(), Some(up));
+        assert_eq!(ask(&mut keyboard, 1).map(|at| at.slide), Ok(0));
+    }
+
+    /// What a command put up leads Next only while the window has open what it had then.
+    #[test]
+    fn a_song_a_command_put_up_leads_until_another_item_is_opened() {
+        let mut state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
+        for title in ["Alpha", "Beta", "Alpha"] {
+            state.services.add(crate::service::Item::song(format!("title:{title}"), title.to_owned()));
+        }
+        state.services.chosen = Some(0);
+        assert!(!state.command_leads(1), "nothing was put up");
+        state.show_by_command(1);
+        assert!(state.command_leads(1) && !state.command_leads(0));
+        // The open item moved down by one put in over it is still the same item.
+        state.services.list[0].items.insert(0, crate::service::Item::Header { name: "Opening".to_owned() });
+        state.services.chosen = Some(1);
+        assert!(state.command_leads(1), "the open item only moved");
+        // The same song further down is another item.
+        state.services.chosen = Some(3);
+        assert!(!state.command_leads(1), "another item opened");
+        state.services.chosen = Some(1);
+        state.playlist_open = false;
+        assert!(!state.command_leads(1), "a library listed");
+    }
+
     #[test]
     fn after_another_passage_is_looked_up_the_step_keys_show_it_not_a_verse_never_shown() {
         // Space and Page Down (a clicker's forward) put Romans 8:28 on, the verse asked for; before,
@@ -25604,8 +26932,8 @@ mod tests {
     /// it, so no item is open.
     fn long_playlist_listed() -> Keyboard {
         let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
-        // The Bible view's two places come after Alpha and Beta.
-        keyboard.state.song_keys.extend(["bible-a".to_owned(), "bible-b".to_owned()]);
+        // The Bible's four places come after Alpha and Beta.
+        keyboard.state.song_keys.extend(["bible-a", "bible-b", "bible-c", "bible-d"].map(str::to_owned));
         for (title, slides) in [("Gamma", 14), ("Delta", 14), ("Epsilon", 4)] {
             let parts: Vec<String> = (1..=slides).map(|n| format!("[Verse {n}]\n{title} line {n}\n")).collect();
             keyboard.show.add_presentation(Arc::new(parse_song_text(title, &parts.join("\n"))));

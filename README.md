@@ -8,7 +8,7 @@ Website: [softpresenter.com](https://softpresenter.com)
 [![Checks](https://github.com/esraell/SoftPresenter/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/esraell/SoftPresenter/actions/workflows/ci.yml)
 ![macOS, Windows and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
-![The Service view: the Sunday Morning playlist open on Showers of Blessing, its slides in English with the Russian under each, the verse on screen over a background picture, two timers and the media bin](docs/images/home.png)
+![The Service view: the Sunday Morning playlist open on Showers of Blessing, its slides in English with the Russian under each, the second verse on screen over a background picture, two timers and the media bin](docs/images/home.png)
 
 > **Version 1.** Churches run their Sunday services with SoftPresenter on Mac and Windows; the Linux version is newer and has had less use. Bug reports and ideas are welcome in [Issues](https://github.com/esraell/SoftPresenter/issues).
 
@@ -28,7 +28,7 @@ Website: [softpresenter.com](https://softpresenter.com)
 <table>
   <tr>
     <td width="50%"><img src="docs/images/bible.png" alt="The Bible page: Psalm 23 in the King James Version with the Russian Synodal under each verse, numbered Psalm 22 there, verse 1 highlighted and on screen, beside the list of books, chapters and verses"></td>
-    <td width="50%"><img src="docs/images/stage.png" alt="A stage screen: the words on screen in English and Russian, the next slide below them in smaller type, a sermon timer at the top left and the clock at the top right"></td>
+    <td width="50%"><img src="docs/images/stage.png" alt="A stage screen: the words on screen in English and Russian, the next slide below them in smaller, yellow type, a sermon timer at the top left and the clock at the top right"></td>
   </tr>
   <tr>
     <td align="center">The Bible in two translations, lined up verse by verse even where the numbering differs</td>
@@ -36,11 +36,11 @@ Website: [softpresenter.com](https://softpresenter.com)
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/lower-third.jpg" alt="A stream screen laid out as a lower third: two lines of English in white with the Russian under them in grey, low on a blurred picture of a room with soft lights that stands in for the camera"></td>
-    <td width="50%"><img src="docs/images/styled-words.png" alt="The slide editor with one box holding a bold reference, an italic line and one word in gold"></td>
+    <td width="50%"><img src="docs/images/powerpoint.png" alt="A PowerPoint file brought in as five slides, under a Message header in the Sunday Morning playlist, with its second slide on screen"></td>
   </tr>
   <tr>
     <td align="center">A livestream lower third, from a screen of its own (here over a stand-in for the camera picture)</td>
-    <td align="center">Words styled inside one box</td>
+    <td align="center">Sermon slides from a PowerPoint file, brought in as slides you can edit</td>
   </tr>
 </table>
 
@@ -440,6 +440,7 @@ Not able to give? Telling another church about it, reporting a problem or transl
 
 ## Contributing, security and conduct
 
+Questions go in [Discussions](https://github.com/esraell/SoftPresenter/discussions).
 Bug reports, ideas and Bible requests go in [Issues](https://github.com/esraell/SoftPresenter/issues/new/choose);
 changes are welcome as pull requests, as [CONTRIBUTING.md](CONTRIBUTING.md) describes. Report
 security problems privately, as [SECURITY.md](SECURITY.md) says. What the app sends, and what it

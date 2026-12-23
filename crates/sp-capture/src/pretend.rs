@@ -163,6 +163,7 @@ mod scripted {
     struct Script {
         devices: Vec<Device>,
         fail_open: Option<Problem>,
+        lacks: Option<Problem>,
         asked: usize,
         opened: usize,
         closed: usize,
@@ -202,6 +203,11 @@ mod scripted {
             self.0.lock().unwrap().fail_open = problem;
         }
 
+        /// The computer lacks what its devices are read through.
+        pub(crate) fn lack(&self, problem: Option<Problem>) {
+            self.0.lock().unwrap().lacks = problem;
+        }
+
         /// The open device hands on one picture.
         pub(crate) fn picture(&self) {
             let script = self.0.lock().unwrap();
@@ -234,6 +240,10 @@ mod scripted {
     }
 
     impl System for Scripted {
+        fn lacks(&self) -> Option<Problem> {
+            self.0.lock().unwrap().lacks.clone()
+        }
+
         fn devices(&self) -> Vec<Device> {
             let mut script = self.0.lock().unwrap();
             script.asked += 1;

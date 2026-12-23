@@ -287,7 +287,7 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     }
     match (&planned.change, planned.id) {
         (Change::Show(show), Some(id)) => {
-            app.run_action(ShowAction::Prop { id, show: *show });
+            app.run_action(ShowAction::Prop { id, show: *show }).map_err(|text| Refusal::of(text, "prop"))?;
             Ok(Reply::done(format!("{} the prop {}.", if *show { "Showing" } else { "Hid" }, planned.name)))
         }
         _ => carry_out(&mut running.home_state, &planned).map_err(|text| Refusal::of(text, "prop")),

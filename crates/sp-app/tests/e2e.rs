@@ -997,6 +997,79 @@ fn a_run_that_was_closed_from_outside_is_said_once_at_the_next_start() {
     );
 }
 
+/// After two starts in a row that ended before the window was up, the next says so in the log
+/// (and in a message window, in a run that isn't quiet) and tries software graphics, except on a
+/// Mac, which has none; once it has started, the start after it is an ordinary one again.
+#[test]
+fn after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_take_turns() {
+    let name = "after_two_starts_that_never_finished_software_graphics_and_the_usual_ones_take_turns";
+    let Some(run) = Run::new(name) else { return };
+    // What the second of two starts that crashed leaves.
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let left = "SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\nunfinished 1\nstarting\ncrashed\n";
+    std::fs::write(run.data.join("running"), left).expect("the note of the start before");
+    let this_start = |log: &str| log.rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+    // A copy answers before its window is up: what it notes and lets go of then is waited for.
+    let finished = || {
+        let note = || std::fs::read_to_string(run.data.join("running")).unwrap_or_default();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !(note().contains("\nstarting\n") && note().contains("\nopened\n")) {
+            assert!(Instant::now() < end, "the start finished: {:?}{}", note(), run.context());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let copy = run.start(&[]);
+    let log = this_start(&run.log());
+    assert!(log.contains("[start] unfinished starts: the last 2 times, "), "it says so{}", run.context());
+    assert_eq!(log.contains("This start tries software graphics first"), !cfg!(target_os = "macos"));
+    if !cfg!(target_os = "macos") {
+        let none = log.contains("[graphics] no software graphics here made a device");
+        // Windows always has its own (WARP); a Linux computer may have none.
+        assert!(!(none && cfg!(windows)), "Windows' software graphics made a device{}", run.context());
+        assert!(none || draws_in_software(&copy), "it draws with software graphics{}", run.context());
+        assert!(none || log.contains("Why: the last 2 starts ended before the window was up"), "{log}");
+    }
+    finished();
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    finished();
+    let log = this_start(&run.log());
+    assert!(!log.contains("unfinished start") && !log.contains("software graphics first"), "{log}");
+    copy.quit().assert_clean(&run);
+    // Software graphics got the last start through, and one more never finishes: they are tried
+    // at once. Where they end the start as well, the usual ones get their turn.
+    let crashed_after = |lines: &str| {
+        let left = format!("SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\n{lines}starting\ncrashed\n");
+        std::fs::write(run.data.join("running"), left).expect("the note of the start before");
+    };
+    let worked = run.data.join("software-graphics");
+    assert!(!worked.exists(), "the start with the usual graphics finished");
+    for (lines, worked_before, software) in
+        [("", true, true), ("", false, false), ("unfinished 2\nsoftware\n", true, false)]
+    {
+        crashed_after(lines);
+        // Software graphics that got the start before through left theirs.
+        let _ = std::fs::remove_file(&worked);
+        if worked_before {
+            std::fs::write(&worked, "").expect("the note that they worked");
+        }
+        let copy = run.start(&[]);
+        let log = this_start(&run.log());
+        let tries = software && !cfg!(target_os = "macos");
+        assert_eq!(log.contains("This start tries software graphics first"), tries, "{lines:?} {worked_before}: {log}");
+        finished();
+        // Drawn by them, that is kept for the next start; by the usual ones, it goes. A Mac never
+        // tries them, and leaves the note alone.
+        let kept = if cfg!(target_os = "macos") { worked.exists() } else { software && draws_in_software(&copy) };
+        let end = Instant::now() + Duration::from_secs(10);
+        while worked.exists() != kept && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(worked.exists(), kept, "{lines:?} {worked_before}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
 #[test]
 fn a_damaged_screens_file_is_kept_aside_and_said_at_the_start() {
     let Some(run) = Run::new("a_damaged_screens_file_is_kept_aside_and_said_at_the_start") else { return };
@@ -1848,6 +1921,31 @@ fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
     quitted.assert_clean(&run);
 }
 
+/// The start that crashed on 18 December 2026, as its three reports tell it: the window's thread
+/// asked for the OpenGL context to make its thumbnails' painter, waited its second in vain and
+/// panicked, waited another second in vain to let go of what it had made and panicked again, and
+/// the program ended, 4 s after it began. So the screens' thread held the context for more than a
+/// second twice over: here its first two compute pipelines take 2.5 s each. The start must be
+/// 5 s longer and nothing else: no thread asks for the context meanwhile, and nothing panics.
+#[cfg(windows)]
+#[test]
+fn the_opengl_start_that_crashed_on_18_december_only_takes_longer() {
+    let name = "the_opengl_start_that_crashed_on_18_december_only_takes_longer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "2500:2@output")]) else {
+        return;
+    };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "2500");
+    let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
+    assert_eq!((held.len(), screens), (2, 2), "the context was held twice, by the screens: {held:#?}{}", run.context());
+    let waited = painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    assert!(waited >= 5.0, "the window's thread waited out both holds before it asked for the context: {waited} s");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
 /// The same driver with the two painters made at the same moment, as before (testing aid:
 /// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines of the painters 1.5 s each,
 /// on both threads: each thread waits for the other's holds, longer than a second but under the
@@ -1892,17 +1990,37 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
     quitted.assert_clean(&run);
 }
 
+/// The two painters made at the same moment, with the window's first pipeline holding the context
+/// for 8 s: the screens' thread waits its 6 s in vain and panics with some of its pipelines made.
+/// They are let go as it unwinds, and each asked for the same context again: a second panic, which
+/// ended the whole program with nothing on the screen. Now the thread unwinds, and the painter is
+/// made again once the context is free.
+#[cfg(windows)]
+#[test]
+fn a_wait_for_opengl_that_runs_out_does_not_end_the_program() {
+    let name = "a_wait_for_opengl_that_runs_out_does_not_end_the_program";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_PAINTERS_TOGETHER", "1"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "8000:1@main")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    assert!(quitted.log.contains("Could not lock adapter context"), "the wait ran out{}", run.context());
+    assert!(quitted.log.contains("The painter of the screens stopped on an error; it is made again"), "it says so");
+    assert!(!quitted.log.contains("The screens could not be started"), "the second try made it{}", run.context());
+    assert!(quitted.log.contains("The screens' painter was made in"), "the screens draw{}", run.context());
+}
+
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
-/// what each said, unpacked. (Only the failed-start test, not run on Windows yet, uses it.)
-#[cfg(not(windows))]
+/// what each said, unpacked.
 struct ReportsStandIn {
     port: u16,
     reports: std::sync::Arc<Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// While true, a report that has come isn't answered: its sending goes on.
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(not(windows))]
 impl ReportsStandIn {
     fn serve() -> ReportsStandIn {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
@@ -1910,7 +2028,8 @@ impl ReportsStandIn {
         let port = listener.local_addr().expect("its port").port();
         let reports = std::sync::Arc::new(Mutex::new(Vec::new()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (kept, stopping) = (reports.clone(), stop.clone());
+        let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, stopping, holding) = (reports.clone(), stop.clone(), slow.clone());
         let thread = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -1939,10 +2058,13 @@ impl ReportsStandIn {
                         reports.push(text);
                     }
                 }
+                while holding.load(Ordering::Relaxed) && !stopping.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let _ = write!(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
             }
         });
-        ReportsStandIn { port, reports, stop, thread: Some(thread) }
+        ReportsStandIn { port, reports, stop, slow, thread: Some(thread) }
     }
 
     fn reports(&self) -> Vec<String> {
@@ -1950,7 +2072,6 @@ impl ReportsStandIn {
     }
 }
 
-#[cfg(not(windows))]
 impl Drop for ReportsStandIn {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -1960,38 +2081,192 @@ impl Drop for ReportsStandIn {
     }
 }
 
+/// A copy whose reports go to a stand-in for their server, with reports on and the person told in an
+/// earlier run, and two crashes of that run waiting, which go as soon as it starts.
+struct Choosing {
+    run: Run,
+    server: ReportsStandIn,
+    address: String,
+    kept: PathBuf,
+}
+
+impl Choosing {
+    fn new(name: &'static str) -> Option<Choosing> {
+        let run = Run::new(name)?;
+        let kept = run.data.join("anonymous-reports");
+        std::fs::create_dir_all(&kept).expect("the reports' folder");
+        let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+        std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+        for at in [1, 2] {
+            let crash = r#"{"message": "", "location": "crates/sp-app/src/deck.rs:1:1", "thread": "main",
+                "backtrace": "", "uptime_s": 1}"#;
+            std::fs::write(kept.join(format!("crash-{at}.json")), crash).expect("a crash that waits");
+        }
+        let server = ReportsStandIn::serve();
+        let address = format!("http://127.0.0.1:{}", server.port);
+        Some(Choosing { run, server, address, kept })
+    }
+
+    fn start(&self) -> Copy<'_> {
+        self.run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", self.address.as_str())])
+    }
+
+    /// A copy whose first report has reached the server and isn't answered.
+    fn start_sending(&self) -> Copy<'_> {
+        self.server.slow.store(true, Ordering::Relaxed);
+        let copy = self.start();
+        self.wait("the first report is on its way", || self.server.reports().len() == 1);
+        copy
+    }
+
+    fn wait(&self, what: &str, so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !so() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}, within 20 s{}", self.run.context());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The choice as the file holds it.
+    fn on_disk(&self) -> Option<bool> {
+        let text = std::fs::read_to_string(self.kept.join("settings.json")).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?["enabled"].as_bool()
+    }
+
+    fn waits(&self) -> usize {
+        let files = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().count();
+        let crashes = std::fs::read_dir(&self.kept).into_iter().flatten().flatten();
+        let crashes = crashes.filter(|entry| entry.file_name().to_string_lossy().starts_with("crash-")).count();
+        files(&self.kept.join("queue")) + crashes
+    }
+
+    /// The next start has reports off, and it sends nothing more than the `came` that had come.
+    fn assert_off_at_the_next_start(&self, came: usize) {
+        self.server.slow.store(false, Ordering::Relaxed);
+        let copy = self.start();
+        assert_eq!(copy.ok(&["reports"]).data["on"], false, "off at the next start{}", self.run.context());
+        std::thread::sleep(Duration::from_secs(1));
+        copy.quit().assert_clean(&self.run);
+        assert_eq!(self.server.reports().len(), came, "nothing more came");
+        assert_eq!(self.waits(), 0, "nothing waits{}", self.run.context());
+    }
+}
+
+/// Off while a report is being sent, then Quit at once: the quit waits for the choice and not for
+/// the report, what waited is deleted, and the next start has reports off and sends nothing.
+#[test]
+fn reports_turned_off_while_one_is_sent_stay_off_after_a_quit() {
+    let Some(it) = Choosing::new("reports_turned_off_while_one_is_sent_stay_off_after_a_quit") else { return };
+    let copy = it.start_sending();
+    assert_eq!(copy.ok(&["reports", "off"]).data["on"], false);
+    copy.quit().assert_clean(&it.run);
+    assert_eq!((it.on_disk(), it.waits()), (Some(false), 0), "{}", it.run.context());
+    it.assert_off_at_the_next_start(1);
+}
+
+/// The same, with the app killed once Off is saved, while the report is still being sent.
+#[test]
+fn reports_turned_off_while_one_is_sent_stay_off_after_a_kill() {
+    let Some(it) = Choosing::new("reports_turned_off_while_one_is_sent_stay_off_after_a_kill") else { return };
+    let mut copy = it.start_sending();
+    copy.ok(&["reports", "off"]);
+    it.wait("the choice is saved", || it.on_disk() == Some(false));
+    copy.kill();
+    it.assert_off_at_the_next_start(1);
+}
+
+/// Off and On again while a report is being sent: the other report that waited never goes, and the
+/// app counts and reports on, as its report at quit shows.
+#[test]
+fn reports_turned_off_and_on_while_one_is_sent_drop_what_waited_and_go_on() {
+    let name = "reports_turned_off_and_on_while_one_is_sent_drop_what_waited_and_go_on";
+    let Some(it) = Choosing::new(name) else { return };
+    let copy = it.start_sending();
+    copy.ok(&["reports", "off"]);
+    copy.ok(&["reports", "on"]);
+    it.wait("what waited is deleted", || it.waits() == 0);
+    it.server.slow.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    copy.quit().assert_clean(&it.run);
+    let kinds: Vec<String> = it
+        .server
+        .reports()
+        .iter()
+        .map(|text| serde_json::from_str::<Value>(text).expect("JSON")["kind"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(kinds, ["crash", "report"], "{}", it.run.context());
+}
+
+/// Off where the settings can't be written: reports are off, the reply says that it couldn't be
+/// saved, and it is saved once it can be.
+#[test]
+fn reports_turned_off_where_nothing_can_be_saved_say_so_and_are_saved_later() {
+    let name = "reports_turned_off_where_nothing_can_be_saved_say_so_and_are_saved_later";
+    let Some(it) = Choosing::new(name) else { return };
+    let copy = it.start_sending();
+    // Neither a new file nor the old one can be written: a folder has the new one's name, and the
+    // old one is for reading only.
+    let (settings, part) = (it.kept.join("settings.json"), it.kept.join("settings.json.part"));
+    std::fs::create_dir(&part).expect("a folder in the way");
+    let writable = std::fs::metadata(&settings).expect("the settings").permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&settings, readonly).expect("for reading only");
+    let reply = copy.ok(&["reports", "off"]);
+    assert!(reply.text.contains("couldn\u{2019}t be saved") && reply.data["saved"] == false, "{reply:?}");
+    assert_eq!(it.on_disk(), Some(true), "it couldn't be written");
+    it.server.slow.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(it.server.reports().len(), 1, "off all the same");
+    std::fs::set_permissions(&settings, writable).expect("writable again");
+    std::fs::remove_dir(&part).expect("out of the way");
+    it.wait("the choice is saved", || it.on_disk() == Some(false));
+    assert_eq!(copy.ok(&["reports"]).data["saved"], true);
+    copy.quit().assert_clean(&it.run);
+    it.assert_off_at_the_next_start(1);
+}
+
+/// Off where no new file can be made (a full disk) holds at the next start all the same.
+#[test]
+fn reports_turned_off_with_no_room_for_a_new_file_stay_off() {
+    let Some(it) = Choosing::new("reports_turned_off_with_no_room_for_a_new_file_stay_off") else { return };
+    let copy = it.start_sending();
+    std::fs::create_dir(it.kept.join("settings.json.part")).expect("a folder in the way");
+    copy.ok(&["reports", "off"]);
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(it.on_disk(), Some(false), "written over the old choice{}", it.run.context());
+    it.assert_off_at_the_next_start(1);
+}
+
 /// A start that fails is sent as an anonymous report where reports are on and the person was
-/// told in an earlier run, before the program ends: an event with its code, and its line from
-/// the log. (Testing aids: SOFTPRESENTER_SHADER_FAILS, and SOFTPRESENTER_REPORTS_TEST_URL for a
-/// stand-in for the reports server.)
-// Not on Windows yet: there no report came (GitHub's runner, 37843453), most likely because the
-// failure there comes before the reporter has started (`reports::start_failed` finds no `SHARED`).
-#[cfg(not(windows))]
+/// told in an earlier run, once: before the program ends, or where the computer takes longer to say what
+/// it is (Windows), from the next start. It has an event with its code, and its line from the log.
+/// (Testing aids: SOFTPRESENTER_SHADER_FAILS, and SOFTPRESENTER_REPORTS_TEST_URL for a stand-in for
+/// the reports server.)
 #[test]
 fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
-    let Some(run) = Run::new("a_start_that_fails_is_sent_in_a_report_where_reports_are_on") else { return };
-    // Reports on, and the person told in an earlier run, as the reporter keeps it beside the log.
-    let kept = run.data.join("anonymous-reports");
-    std::fs::create_dir_all(&kept).expect("the reports' folder");
-    let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
-    std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
-    let server = ReportsStandIn::serve();
-    let address = format!("http://127.0.0.1:{}", server.port);
+    let Some(it) = Reporting::new("a_start_that_fails_is_sent_in_a_report_where_reports_are_on", true) else { return };
+    let run = &it.run;
     let mut start =
-        run.launch(&[("SOFTPRESENTER_SHADER_FAILS", "1"), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
+        run.launch(&[("SOFTPRESENTER_SHADER_FAILS", "1"), ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
     let status = start
         .ended_within(Duration::from_secs(30))
         .unwrap_or_else(|| panic!("the start was still running 30 s later{}", run.context()));
     assert!(!status.success(), "a start that couldn't draw ended with {status}{}", run.context());
-    let reports = server.reports();
+    assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
+    println!("reports sent as the start failed: {}", it.server.reports().len());
+    let copy = it.start();
+    let said = |it: &Reporting| it.events().iter().filter(|kind| *kind == "start_failed_shader").count();
+    it.wait("the failed start's report comes", || said(&it) > 0);
+    copy.quit().assert_clean(run);
+    assert_eq!((said(&it), it.ends()), (1, Vec::new()), "said once, and not as an end too{}", run.context());
+    let reports = it.server.reports();
     let report = reports
         .iter()
         .filter_map(|text| serde_json::from_str::<Value>(text).ok())
-        .find(|report| report["kind"] == "report")
-        .unwrap_or_else(|| panic!("no report came: {reports:?}{}", run.context()));
-    let events: Vec<&str> =
-        report["events"].as_array().into_iter().flatten().filter_map(|event| event["kind"].as_str()).collect();
-    assert!(events.contains(&"start_failed_shader"), "its event: {events:?}");
+        .find(|report| report["events"].to_string().contains("start_failed_shader"))
+        .expect("counted above");
+    assert_eq!(report["kind"], "report");
     let problems: Vec<&str> = report["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     assert!(
         problems.contains(
@@ -1999,7 +2274,243 @@ fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
         ),
         "its line: {problems:?}"
     );
-    assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
+}
+
+/// The reports of a copy that is killed and started again, against the stand-in for their server.
+struct Reporting {
+    run: Run,
+    server: ReportsStandIn,
+    address: String,
+    /// What the reporter keeps of the run that is going (`reports::this_run`).
+    this_run: PathBuf,
+}
+
+impl Reporting {
+    /// Reports on or off, as chosen in an earlier run.
+    fn new(name: &'static str, on: bool) -> Option<Reporting> {
+        let run = Run::new(name)?;
+        let kept = run.data.join("anonymous-reports");
+        std::fs::create_dir_all(&kept).expect("the reports' folder");
+        let settings =
+            format!(r#"{{"enabled": {on}, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}}"#);
+        std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+        let server = ReportsStandIn::serve();
+        let address = format!("http://127.0.0.1:{}", server.port);
+        Some(Reporting { this_run: kept.join("this-run"), run, server, address })
+    }
+
+    fn start(&self) -> Copy<'_> {
+        self.run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", self.address.as_str())])
+    }
+
+    /// The codes of every event in every report that has come, each report checked for its kind.
+    fn events(&self) -> Vec<String> {
+        let reports = self.server.reports();
+        let reports = reports.iter().map(|text| serde_json::from_str::<Value>(text).expect("a report is JSON"));
+        reports
+            .flat_map(|report| report["events"].as_array().cloned().unwrap_or_default())
+            .filter_map(|event| event["kind"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// The codes that say a run ended without quitting.
+    fn ends(&self) -> Vec<String> {
+        self.events().into_iter().filter(|kind| kind.starts_with("ended_")).collect()
+    }
+
+    /// Waits until `so`, or fails after a minute.
+    fn wait(&self, what: &str, so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !so() {
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}, within a minute{}", self.run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A frozen window ended with Force Quit: the next start's report has the freeze, and says once that
+/// the run ended frozen. (Testing aid: SOFTPRESENTER_SLOW_DRAWING holds each drawing 10 s.)
+#[test]
+fn a_freeze_ended_from_outside_is_in_the_next_starts_report() {
+    let Some(it) = Reporting::new("a_freeze_ended_from_outside_is_in_the_next_starts_report", true) else { return };
+    let frozen = it
+        .run
+        .launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_SLOW_DRAWING", "10000")]);
+    // Killed while a drawing holds the window: the mark is there from the freeze's third second.
+    it.wait("the freeze is on disk", || {
+        it.this_run.join("frozen").exists()
+            && it.this_run.join("report.json.gz").exists()
+            && !it.this_run.join("starting").exists()
+    });
+    drop(frozen);
+    assert!(it.server.reports().is_empty(), "nothing had gone yet");
+    let copy = it.start();
+    it.wait("the frozen run's report comes", || !it.ends().is_empty());
+    assert!(it.events().iter().any(|kind| kind == "freeze_window"), "its freeze: {:?}", it.events());
+    assert_eq!(it.ends(), ["ended_frozen"], "{}", it.run.context());
+    copy.quit().assert_clean(&it.run);
+    // Said once: neither that run's own last report nor the next run says it again.
+    it.start().quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_frozen"], "{}", it.run.context());
+    assert!(!it.this_run.exists(), "quitting leaves nothing of the run");
+}
+
+/// Killed with nothing wrong: a report says a run ended without quitting, and no more than that.
+#[test]
+fn a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash() {
+    let name = "a_run_killed_with_nothing_wrong_is_reported_as_ended_and_not_as_a_crash";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let mut copy = it.start();
+    it.wait("its window is up and nothing is frozen", || {
+        it.this_run.is_dir() && !it.this_run.join("starting").exists() && !it.this_run.join("frozen").exists()
+    });
+    copy.kill();
+    let copy = it.start();
+    it.wait("the killed run's report comes", || !it.ends().is_empty());
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_unknown"], "{}", it.run.context());
+}
+
+#[test]
+fn a_run_that_quits_is_never_reported_as_ended_without_quitting() {
+    let Some(it) = Reporting::new("a_run_that_quits_is_never_reported_as_ended_without_quitting", true) else { return };
+    for _ in 0..2 {
+        let copy = it.start();
+        it.wait("this run is kept", || it.this_run.is_dir());
+        // A list of the displays beside it takes nothing of the run that is going.
+        let mut displays = it.run.program();
+        displays.arg("--list-displays").env("SOFTPRESENTER_REPORTS_TEST_URL", &it.address);
+        run_to_end(displays, None, COMMAND_WITHIN);
+        assert!(it.this_run.is_dir(), "the list of displays left it alone{}", it.run.context());
+        copy.quit().assert_clean(&it.run);
+        assert!(!it.this_run.exists(), "quitting leaves nothing of the run{}", it.run.context());
+    }
+    assert!(!it.server.reports().is_empty(), "each quit sent its report");
+    assert_eq!(it.ends(), [""; 0], "{}", it.run.context());
+}
+
+/// A run of a few seconds, which on Windows ends before the computer has said what it is: its report
+/// comes by the next start, once, with what the computer is.
+#[test]
+fn a_run_of_a_few_seconds_is_reported_once_by_the_next_start() {
+    let Some(it) = Reporting::new("a_run_of_a_few_seconds_is_reported_once_by_the_next_start", true) else { return };
+    it.start().quit().assert_clean(&it.run);
+    println!("reports sent as the short run quit: {}", it.server.reports().len());
+    let copy = it.start();
+    it.wait("the short run's report comes", || !it.server.reports().is_empty());
+    let first: Value = serde_json::from_str(&it.server.reports()[0]).expect("a report is JSON");
+    assert!(first["os"]["version"].is_string() && first["session"].is_string(), "{first:#}");
+    copy.quit().assert_clean(&it.run);
+    it.start().quit().assert_clean(&it.run);
+    let session = first["session"].as_str().expect("its run's number");
+    assert_eq!(it.server.reports().iter().filter(|text| text.contains(session)).count(), 1, "sent once");
+    assert_eq!(it.ends(), [""; 0], "it quit{}", it.run.context());
+}
+
+/// Killed while it is starting, by the mark its reporter makes before the window is up.
+#[test]
+fn a_run_killed_while_it_starts_is_reported_as_ended_while_starting() {
+    let Some(it) = Reporting::new("a_run_killed_while_it_starts_is_reported_as_ended_while_starting", true) else {
+        return;
+    };
+    let starting = it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
+    let began = Instant::now();
+    while !it.this_run.join("starting").exists() {
+        assert!(began.elapsed() < START_WITHIN, "it said that it is starting{}", it.run.context());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(starting);
+    let copy = it.start();
+    it.wait("the report of the start that ended comes", || !it.ends().is_empty());
+    copy.quit().assert_clean(&it.run);
+    assert_eq!(it.ends(), ["ended_starting"], "{}", it.run.context());
+}
+
+/// A start that never finished is noted twice, for the person (`running`) and for the reports
+/// (`this-run`): the next start says it once and reports it once. After two in a row, the start
+/// that tries software graphics (where there are any) says so once and each end is reported once;
+/// an ordinary start then says and reports nothing more.
+#[test]
+fn starts_that_never_finished_are_each_said_once_and_reported_once() {
+    let Some(it) = Reporting::new("starts_that_never_finished_are_each_said_once_and_reported_once", true) else {
+        return;
+    };
+    let running = it.run.data.join("running");
+    let queue = it.this_run.with_file_name("queue");
+    let waits = || std::fs::read_dir(&queue).is_ok_and(|mut waiting| waiting.next().is_some());
+    // Ended while its reporter says it is starting, and once the ends before it (`ended`) are in the
+    // queue or have come.
+    let dies_starting = |ended: usize| {
+        let starting = it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())]);
+        let began = Instant::now();
+        while !(it.this_run.join("starting").exists() && (it.ends().len() >= ended || waits())) {
+            assert!(began.elapsed() < START_WITHIN, "it said that it is starting{}", it.run.context());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(starting);
+        assert!(it.this_run.join("starting").exists(), "it ended before its window was up{}", it.run.context());
+        // A quiet copy that is killed counts as no crash, so the crash is noted here; and the window
+        // may have come up just before the reporter knew of it.
+        let note = std::fs::read_to_string(&running).expect("the note that it was running");
+        assert!(note.contains("\nstarting\n"), "{note:?}");
+        std::fs::write(&running, note.replace("opened\n", "") + "crashed\n").expect("the note of a crash");
+    };
+    let said = |words: &str| it.run.log().matches(words).count();
+    let (once, again) =
+        ("[start] an unfinished start: the last time, ", "[start] unfinished starts: the last 2 times, ");
+    // The start after some that ended: every end so far is reported by the time it has quit.
+    let finishes = |ends: usize| {
+        let copy = it.start();
+        it.wait("every end is reported", || it.ends().len() >= ends);
+        copy.quit().assert_clean(&it.run);
+        assert_eq!(it.ends(), vec!["ended_starting"; ends], "{}", it.run.context());
+    };
+    dies_starting(0);
+    finishes(1);
+    assert_eq!((said(once), said(again)), (1, 0), "{}", it.run.context());
+    dies_starting(1);
+    dies_starting(2);
+    finishes(3);
+    // (The one before may have ended before it came to saying that the first of the two had.)
+    let one = said(once);
+    assert!(one <= 2 && said(again) == 1, "{}", it.run.context());
+    let software = said("This start tries software graphics first");
+    assert_eq!(software, usize::from(!cfg!(target_os = "macos")), "{}", it.run.context());
+    finishes(3);
+    assert_eq!((said(once), said(again)), (one, 1), "said once each{}", it.run.context());
+}
+
+/// Two runs killed and one that quits leave only the choice on disk, and send nothing.
+fn nothing_is_kept_or_sent(it: &Reporting, more: &[(&str, &str)]) {
+    let mut switches = vec![("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str())];
+    switches.extend_from_slice(more);
+    for _ in 0..2 {
+        let mut copy = it.run.start(&switches);
+        std::thread::sleep(Duration::from_secs(3));
+        copy.kill();
+        let kept = std::fs::read_dir(it.this_run.parent().expect("the reports' folder")).expect("it is there");
+        let kept: Vec<_> = kept.flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(kept, ["settings.json"], "only the choice is kept");
+    }
+    it.run.start(&switches).quit().assert_clean(&it.run);
+    assert!(it.server.reports().is_empty());
+}
+
+#[test]
+fn with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing() {
+    let name = "with_reports_off_a_killed_run_leaves_nothing_and_sends_nothing";
+    let Some(it) = Reporting::new(name, false) else { return };
+    nothing_is_kept_or_sent(&it, &[]);
+}
+
+/// Where reports start off and no choice was made. (Testing aid: SOFTPRESENTER_REGION.)
+#[test]
+fn where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing() {
+    let name = "where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let settings = r#"{"seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+    std::fs::write(it.this_run.with_file_name("settings.json"), settings).expect("the reports' settings");
+    nothing_is_kept_or_sent(&it, &[("SOFTPRESENTER_REGION", "DE")]);
 }
 
 #[test]
@@ -2255,6 +2766,9 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
         .expect("the lock file");
     hold.try_lock().expect("the folder held");
     std::fs::write(run.data.join("SoftPresenter.log"), "").expect("a log");
+    // Its note says it is still starting, as a copy's does until its window is up.
+    let note = "SoftPresenter 1.0.1\nstarted 2026-12-22T10:00:00+01:00\nstarting\n";
+    std::fs::write(run.data.join("running"), note).expect("that copy's note");
     let began = Instant::now();
     let mut start = run.launch(&[]);
     let status = turned_away(&run, &mut start, "the start");
@@ -2264,6 +2778,12 @@ fn a_start_held_off_by_a_copy_that_never_answers_ends_and_says_so() {
     let log = run.log();
     assert_eq!(log.matches(NO_ANSWER).count(), 1, "said once in the log: {log:?}");
     assert_eq!(starts_logged(&log), 0, "it opened nothing{}", run.context());
+    for said in [&start.stderr(), &log] {
+        assert!(
+            said.contains("The copy running has been starting for"),
+            "it says that one is still starting: {said:?}"
+        );
+    }
     drop(hold);
 }
 
@@ -2455,14 +2975,40 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     copy.ok(&["video", "play"]);
     copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
     copy.assert_live("Over", 4);
-    // With the video's own item open, the Next key would only show the same video again: NEXT
-    // takes it off, and it isn't played again.
+    // With the video's own item open, NEXT only takes it off: nothing comes on by itself after it,
+    // though the Next key would go on to the song.
     copy.ok(&["clear", "slide"]);
+    copy.ok(&["continuous", "on"]);
     copy.ok(&["playlist", "go", "Trim", "1"]);
     copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
     std::thread::sleep(Duration::from_millis(2500));
     let after = copy.status();
     assert!(after["media"].is_null() && after["live"].is_null(), "nothing came on after it: {after}{}", run.context());
+    // Gone on from by hand before its end, it is only taken off too: the song stays on the slide
+    // that Next put up, from `sp` or the menu.
+    for next in [&["next"][..], &["menu", "NextSlide"]] {
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", "Trim", "1"]);
+        copy.ok(&["video", "pause"]);
+        copy.ok(next);
+        copy.assert_live("Over", 1);
+        assert!(copy.status()["media"].is_string(), "still on behind the song{}", run.context());
+        copy.ok(&["video", "play"]);
+        copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+        std::thread::sleep(Duration::from_millis(2500));
+        copy.assert_live("Over", 1);
+    }
+    // So it is with its own item open behind the words of a song that a command moved, which leads
+    // Next meanwhile.
+    copy.ok(&["playlist", "go", "Over", "2"]);
+    copy.ok(&["playlist", "go", "Trim", "1"]);
+    copy.ok(&["video", "pause"]);
+    copy.ok(&["first"]);
+    copy.assert_live("Over", 1);
+    copy.ok(&["video", "play"]);
+    copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+    std::thread::sleep(Duration::from_millis(2500));
+    copy.assert_live("Over", 1);
     // On the Announcements layer NEXT stops there, as STOP does: the show behind the layer
     // isn't moved, and the video stays on its last picture (it plays from 4 to 6 seconds).
     copy.ok(&["playlist", "go", "Over", "2"]);
@@ -4266,6 +4812,39 @@ fn an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video input can't play on the Announcements layer: asked for by `sp` or a macro's step, the
+/// refusal names it and says so (`[refused]` in the log is the cue in the window), and what plays
+/// there goes on.
+#[test]
+fn a_video_input_refused_on_the_announcements_layer_is_said_to_be() {
+    let Some(run) = Run::new("a_video_input_refused_on_the_announcements_layer_is_said_to_be") else { return };
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up device's folder");
+    std::fs::write(devices.join("Quiet Camera.no-signal"), "").expect("the camera sends no pictures");
+    let source = sp_model::capture_source("usb", "Quiet Camera", "pretend:Quiet Camera");
+    let saved = serde_json::json!({
+        "entries": [],
+        "ndi": [{"id": sp_model::Uuid::new_v4(), "position": 0, "source": source}]
+    });
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_CAPTURE", "Quiet Camera")]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    copy.ok(&["announce", "Notices"]);
+    copy.ok(&["macro", "new", "Camera"]);
+    copy.ok(&["macro", "add", "Camera", "announce", "media", "Quiet Camera"]);
+    copy.ok(&["macro", "run", "Camera"]);
+    let why = "Quiet Camera is a video input; it can\u{2019}t play on the Announcements layer.";
+    let said = || run.log().matches(&format!("[refused] {why}")).count();
+    // The step is carried out as the window's loop comes round.
+    wait_until(&run, "the macro's refusal said", Duration::from_secs(10), || {
+        copy.status();
+        said() == 1
+    });
+    copy.refused(&["announce", "media", "Quiet Camera"], why);
+    assert_eq!(copy.status()["announcements"], "Notices, slide 1");
+    copy.quit().assert_clean(&run);
+}
+
 /// Something that can't play on the Announcements layer is refused and changes nothing there: what
 /// plays goes on, `sp status` says it, and each clear takes it off the screens (`cleared` in the
 /// log is the screens being told). The same asked for by `sp` and by a macro's step.
@@ -4283,6 +4862,10 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
     copy.ok(&["macro", "new", "Opening"]);
     copy.ok(&["macro", "add", "Opening", "announce", "Silent"]);
+    // A macro plays the picture there, so its item in a playlist plays there too.
+    copy.ok(&["macro", "new", "Picture"]);
+    copy.ok(&["macro", "add", "Picture", "announce", "media", "Gone.png"]);
+    copy.ok(&["playlist", "media", "Gone.png"]);
     copy.quit().assert_clean(&run);
     std::fs::remove_file(&picture).expect("the picture goes");
     let copy = run.start(&[]);
@@ -4300,6 +4883,8 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         playing("a song with every slide off");
         copy.refused(&["announce", "media", "Gone.png"], "isn't on this computer");
         playing("a picture that is missing");
+        copy.refused(&["playlist", "go", "1", "1"], "isn't on this computer");
+        playing("a missing picture's item in a playlist");
         copy.ok(&["macro", "run", "Opening"]);
         // The step is carried out as the window's loop comes round.
         std::thread::sleep(Duration::from_millis(500));
@@ -4316,6 +4901,746 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
     quitted.assert_clean(&run);
     let cleared = quitted.log.matches("[announcements] cleared").count();
     assert_eq!(cleared, 4, "each clear reached the screens: {}", quitted.log);
+}
+
+/// A picture of a playlist that has gone missing is refused where it is asked for, and nothing on
+/// the screens changes: one of the announcements (another of its media playlist doesn't play in its
+/// place), an ordinary one, and a media playlist with nothing else in it. The command, `sp`'s or a
+/// remote page's, is told why. Next goes past it, on in what is on screen. One that is there plays
+/// on the Announcements layer.
+#[test]
+fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_past_it() {
+    let name = "a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_past_it";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    let pictures = ["Here.png", "Gone.png", "Plain.png"].map(|name| run.file(name));
+    for picture in &pictures {
+        write_png(picture, [200, 40, 30]);
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    for (name, holds) in [("Loop", &["Here.png", "Gone.png"][..]), ("Lost", &["Plain.png"])] {
+        copy.ok(&["media-playlist", "new", name]);
+        copy.ok(&[&["media-playlist", "add"], holds, &["to", name]].concat());
+    }
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "media-playlist", "Loop"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    for picture in ["Gone.png", "Here.png", "Plain.png"] {
+        copy.ok(&["playlist", "media", picture]);
+    }
+    copy.ok(&["playlist", "media-playlist", "Lost"]);
+    copy.quit().assert_clean(&run);
+    for picture in &pictures[1..] {
+        std::fs::remove_file(picture).expect("the picture goes");
+    }
+    let copy = run.start(&[]);
+    wait_until(&run, "the two pictures found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    // Alpha's first slide on screen, and Notices going round over it.
+    let start = || {
+        copy.ok(&["playlist", "go", "1", "1"]);
+        copy.ok(&["announce", "Notices"]);
+    };
+    let up = || {
+        let status = copy.status();
+        (status["live"]["slide"].clone(), status["announcements"].clone(), status["media"].clone())
+    };
+    start();
+    let before = (Value::from(1), Value::from("Notices, slide 1"), Value::Null);
+    assert_eq!(up(), before);
+    let missing = "isn't on this computer";
+    for (id, item, why) in [(1, "2", missing), (2, "4", missing), (3, "5", "nothing in it to play")] {
+        copy.refused(&["playlist", "go", item, "1"], why);
+        assert_eq!(up(), before, "sp playlist go {item} 1");
+        let why = if item == "5" { "nothing to show" } else { why };
+        copy.refused(&["go", "--aim", item, "1"], why);
+        let said = page.command(&mut socket, id, &["go", "--aim", item]);
+        assert_eq!(said["ok"], false, "{said}");
+        assert!(said["text"].as_str().is_some_and(|text| text.contains(why)), "{said}");
+        assert_eq!(up(), before, "a page's go --aim {item}");
+    }
+    // Next with such an item open, the window's and the page's own, goes on in the song on screen.
+    for (id, item) in [(10, "2"), (20, "4"), (30, "5")] {
+        start();
+        copy.ok(&["playlist", "go", item]);
+        let said = copy.ok(&["status"]).text;
+        assert!(said.contains("Next: Verse 2") || said.contains("Next: slide 2"), "with {item} open: {said}");
+        copy.ok(&["next"]);
+        assert_eq!(up().0, 2, "Next with {item} open");
+        let said = page.command(&mut socket, id, &["next", "--aim", item]);
+        assert_eq!((&said["ok"], up().0), (&Value::Bool(true), Value::from(3)), "{said}");
+    }
+    // One that is there plays, in its media playlist.
+    start();
+    assert_eq!(copy.ok(&["playlist", "go", "3", "1"]).text, "Playing Here.png on the Announcements layer.");
+    assert_eq!(up(), (1.into(), "Loop (Here.png)".into(), Value::Null));
+    start();
+    let said = page.command(&mut socket, 40, &["go", "--aim", "3", "1"]);
+    assert_eq!(said["ok"], true, "{said}");
+    assert_eq!(up(), (1.into(), "Loop (Here.png)".into(), Value::Null));
+    copy.quit().assert_clean(&run);
+}
+
+/// The same of a playlist that isn't in front, with a reference begun at the computer, so it isn't
+/// opened there: what is missing, or has nothing to play, is refused with why, not said to show, and
+/// nothing on the screens or in the window changes. One that is there plays.
+#[test]
+fn a_missing_picture_of_a_playlist_not_in_front_is_refused_too() {
+    let Some(run) = Run::new("a_missing_picture_of_a_playlist_not_in_front_is_refused_too") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two"]);
+    copy.ok(&["song", "new", "Notices", "--words", "Some words"]);
+    let pictures = ["Here.png", "Gone.png", "Plain.png"].map(|name| run.file(name));
+    for picture in &pictures {
+        write_png(picture, [200, 40, 30]);
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    for (name, holds) in [("Loop", &["Here.png", "Gone.png"][..]), ("Lost", &["Plain.png"])] {
+        copy.ok(&["media-playlist", "new", name]);
+        copy.ok(&[&["media-playlist", "add"], holds, &["to", name]].concat());
+    }
+    copy.ok(&["media-playlist", "new", "Empty"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "announce", "media-playlist", "Loop"]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for picture in ["Gone.png", "Here.png", "Plain.png"] {
+        copy.ok(&["playlist", "media", picture, "in", "Sunday"]);
+    }
+    for name in ["Lost", "Empty"] {
+        copy.ok(&["playlist", "media-playlist", name, "in", "Sunday"]);
+    }
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.quit().assert_clean(&run);
+    for picture in &pictures[1..] {
+        std::fs::remove_file(picture).expect("the picture goes");
+    }
+    let copy = run.start(&[("SOFTPRESENTER_REFERENCE_TYPED", "ps 11")]);
+    wait_until(&run, "the two pictures found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["announce", "Notices"]);
+    // The reference is begun for a minute from here.
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    let up = || {
+        let status = copy.status();
+        ["live", "announcements", "media", "playlist"].map(|part| status[part].clone())
+    };
+    let before = up();
+    assert_eq!((&before[0]["slide"], &before[1], &before[2]), (&1.into(), &"Notices, slide 1".into(), &Value::Null));
+    let (missing, empty) = ("isn't on this computer", "nothing in it to play");
+    for (item, why) in [("1", missing), ("3", missing), ("4", empty), ("5", empty)] {
+        copy.refused(&["playlist", "go", item, "1", "in", "Sunday"], why);
+        assert_eq!(up(), before, "playlist go {item} 1 in Sunday");
+    }
+    let said = copy.ok(&["playlist", "go", "2", "1", "in", "Sunday"]).text;
+    let not_opened = "Not opened: a reference is being typed on the Bible page at the computer (ps 11).";
+    assert_eq!(said, format!("Playing Here.png on the Announcements layer. {not_opened}"));
+    let after = up();
+    assert_eq!(after[1], "Loop (Here.png)");
+    assert_eq!([&after[0], &after[2], &after[3]], [&before[0], &before[2], &before[3]]);
+    copy.quit().assert_clean(&run);
+}
+
+/// Next and Previous with a missing picture or video open, or a media playlist whose files are all
+/// missing, from sp, a phone's page and the
+/// operator's window (its menu's Next Slide does what the Space and arrow keys do): they go on in
+/// the words on screen, and with none on, or at their end, the item is refused, saying why, and
+/// the screens stay as they are. The "Next:" line says what Next does each time. Next by itself
+/// goes from a song to the next one, past them; one that is there is still started.
+#[test]
+fn next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_are_on_screen() {
+    let name = "next_and_previous_go_past_an_open_missing_picture_or_video_only_while_words_are_on_screen";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let copy = run.start(&[]);
+    // Another song comes first in the library: the one a bare Next would start with.
+    for song in ["Aaa first", "Alpha", "Beta"] {
+        copy.ok(&["song", "new", song, "--words", "Line one\n\nLine two\n\nLine three"]);
+    }
+    let [here, gone] = ["Here.png", "Gone.png"].map(|name| run.file(name));
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    for picture in [&here, &gone] {
+        write_png(picture, [200, 40, 30]);
+    }
+    for file in [&gone, &video, &here] {
+        copy.ok(&["media", "add", &file.to_string_lossy()]);
+        copy.ok(&["playlist", "media", &file.file_name().expect("a name").to_string_lossy()]);
+    }
+    copy.ok(&["playlist", "add", "Beta"]);
+    copy.ok(&["media-playlist", "new", "Lost"]);
+    copy.ok(&["media-playlist", "add", "Gone.png", "to", "Lost"]);
+    copy.ok(&["playlist", "media-playlist", "Lost"]);
+    copy.quit().assert_clean(&run);
+    for file in [&gone, &video] {
+        std::fs::remove_file(file).expect("the file goes");
+    }
+    let copy = run.start(&[]);
+    wait_until(&run, "the two files found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("2 pictures or videos in the media bin")
+    });
+    let (page, socket, _, _) = page_for_confirmation_test(&copy);
+    let socket = std::cell::RefCell::new((socket, 0));
+    let next_line = || {
+        let said = copy.ok(&["status"]).text;
+        said.lines().find(|line| line.starts_with("Next:")).map(str::to_owned)
+    };
+    // Next or Previous pressed: whether it was refused as missing, by the cue in the window (kept
+    // in the log) and by the reply.
+    let press = |by: &str, word: &str, item: &str| {
+        let empty = item == "6";
+        let why = if empty { "nothing in it to play" } else { "isn't on this computer" };
+        let cues = || run.log().matches(why).count();
+        let before = cues();
+        let reply = match by {
+            "sp" => {
+                let said = copy.sp(&[word]);
+                Some((said.ok, said.text))
+            }
+            "the window" => {
+                copy.ok(&["menu", if word == "next" { "NextSlide" } else { "PreviousSlide" }]);
+                None
+            }
+            _ => {
+                let (socket, id) = &mut *socket.borrow_mut();
+                *id += 1;
+                let said = page.command(socket, *id, &[word, "--aim", item]);
+                Some((said["ok"] == true, said["text"].as_str().unwrap_or_default().to_owned()))
+            }
+        };
+        let refused = cues() > before;
+        if let Some((ok, text)) = reply {
+            assert_eq!(text.contains(why), refused, "{word} from {by}: {text}");
+            assert_eq!(ok, !refused || empty, "{word} from {by}: {text}");
+        }
+        refused
+    };
+    let continuous = |on: bool| copy.ok(&["continuous", if on { "on" } else { "off" }]);
+    let ways = ["2", "3", "6"].into_iter().flat_map(|item| ["sp", "the window", "a page"].map(|by| (item, by)));
+    // Nothing shown yet: nothing goes on, least of all a song nobody asked for.
+    for (item, by) in ways.clone() {
+        copy.ok(&["playlist", "go", item]);
+        assert_eq!(next_line(), None, "nothing shown yet, {item} open");
+        for word in ["next", "previous"] {
+            assert!(press(by, word, item), "{word} from {by} with nothing shown yet and {item} open");
+            assert_eq!(copy.live(), None, "{word} from {by} with nothing shown yet and {item} open");
+        }
+    }
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    let (psalm, _) = copy.live().expect("the reading on screen");
+    // What is put on screen first (a song's or the reading's slide, then maybe cleared, with
+    // Continuous on or off), then what the line says and what Next and Previous do: the slide
+    // then on screen, or `None` where the item is refused and nothing changes.
+    let (alpha, beta, psalm) = ("Alpha", "Beta", psalm.as_str());
+    type Goes<'a> = Option<(&'a str, u64)>;
+    type Case<'a> = (&'a str, (&'a str, u64), bool, bool, Option<&'a str>, Goes<'a>, Goes<'a>);
+    let cases: [Case; 11] = [
+        ("mid-song", (alpha, 2), false, false, Some("3"), Some((alpha, 3)), Some((alpha, 1))),
+        ("a song's end", (alpha, 3), false, false, None, None, Some((alpha, 2))),
+        ("a song's start", (alpha, 1), false, false, Some("2"), Some((alpha, 2)), None),
+        ("a song's end, Continuous", (alpha, 3), false, true, Some("Beta, slide 1"), Some((beta, 1)), Some((alpha, 2))),
+        ("the next song's start, Continuous", (beta, 1), false, true, Some("2"), Some((beta, 2)), Some((alpha, 3))),
+        ("the last item's end, Continuous", (beta, 3), false, true, None, None, Some((beta, 2))),
+        ("a song cleared", (alpha, 2), true, false, None, None, None),
+        ("a song cleared, Continuous", (alpha, 2), true, true, None, None, None),
+        // At its first slide Previous stays, as ever.
+        ("a reading", (psalm, 1), false, false, Some("2"), Some((psalm, 2)), Some((psalm, 1))),
+        ("a reading's end", (psalm, 2), false, false, None, None, Some((psalm, 1))),
+        ("a reading cleared", (psalm, 1), true, false, None, None, None),
+    ];
+    for (item, by) in ways {
+        for (what, (song, slide), cleared, on, line, next, previous) in cases {
+            for (word, goes) in [("next", next), ("previous", previous)] {
+                let what = format!("{what}: {word} from {by} with {item} open");
+                if song == psalm {
+                    copy.ok(&["bible", &format!("Psalm 117:{slide}"), "--show"]);
+                    copy.ok(&["view", "service"]);
+                } else {
+                    copy.ok(&["playlist", "go", song, &slide.to_string()]);
+                }
+                copy.assert_live(song, slide);
+                if cleared {
+                    copy.ok(&["clear", "slide"]);
+                }
+                continuous(on);
+                copy.ok(&["playlist", "go", item]);
+                let before = copy.live();
+                assert_eq!(before.is_none(), cleared, "{what}: opening it changes nothing");
+                let said = next_line();
+                match line {
+                    Some(line) => assert!(said.as_ref().is_some_and(|said| said.ends_with(line)), "{what}: {said:?}"),
+                    None => assert_eq!(said, None, "{what}"),
+                }
+                let refused = press(by, word, item);
+                let after = copy.live();
+                match goes {
+                    Some((song, slide)) => {
+                        assert_eq!((after, refused), (Some((song.to_owned(), slide)), false), "{what}")
+                    }
+                    None => assert_eq!((after, refused), (before, true), "{what}"),
+                }
+                assert_eq!(copy.status()["media"], Value::Null, "{what}");
+            }
+        }
+    }
+    // Next from the end of a song goes on into the next one by itself, never onto one of them.
+    continuous(true);
+    copy.ok(&["playlist", "go", "Alpha", "3"]);
+    copy.ok(&["next"]);
+    copy.assert_live("Beta", 1);
+    continuous(false);
+    // One that is there is started, though the song has more slides.
+    for by in ["sp", "the window", "a page"] {
+        copy.ok(&["playlist", "go", "Alpha", "1"]);
+        copy.ok(&["clear", "media"]);
+        assert_eq!(copy.status()["media"], Value::Null);
+        copy.ok(&["playlist", "go", "4"]);
+        assert_eq!(next_line().as_deref(), Some("Next: Here.png"));
+        assert!(!press(by, "next", "4"));
+        assert_eq!(copy.status()["media"], "Here.png", "Next from {by} starts the picture");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A service with a picture and a media playlist among its songs, to press Next and Previous in
+/// from `sp`, the window's menu and a remote page: 1 Morning Field (3 slides), 2 Harbour Lamp (2),
+/// 3 Psalm 117 (2 verses), 4 Garden.png, 5 Quiet River (2), 6 Welcome (a media playlist), 7 a
+/// placeholder, 8 Last Light (2).
+struct PicturesAmongSongs<'c, 'r> {
+    copy: &'c Copy<'r>,
+    page: remote::Page,
+    socket: std::cell::RefCell<(remote::Socket, u64)>,
+    token: String,
+}
+
+impl<'c, 'r> PicturesAmongSongs<'c, 'r> {
+    const WAYS: [&'static str; 3] = ["sp", "the window", "a page"];
+
+    fn new(run: &Run, copy: &'c Copy<'r>) -> Self {
+        for (song, words) in [
+            ("Morning Field", "One\n\nTwo\n\nThree"),
+            ("Harbour Lamp", "One\n\nTwo"),
+            ("Quiet River", "One\n\nTwo"),
+            ("Last Light", "One\n\nTwo"),
+        ] {
+            copy.ok(&["song", "new", song, "--words", words]);
+        }
+        for picture in ["Garden.png", "Loop one.png", "Loop two.png"] {
+            let file = run.file(picture);
+            write_png(&file, [200, 40, 30]);
+            copy.ok(&["media", "add", &file.to_string_lossy()]);
+        }
+        copy.ok(&["media-playlist", "new", "Welcome"]);
+        copy.ok(&["media-playlist", "add", "Loop one.png", "Loop two.png", "to", "Welcome"]);
+        copy.ok(&["media-playlist", "seconds", "Welcome", "3600"]);
+        copy.ok(&["bible", "rows", "KJV"]);
+        copy.ok(&["playlist", "new", "Sunday"]);
+        copy.ok(&["playlist", "open", "Sunday"]);
+        copy.ok(&["playlist", "add", "Morning Field"]);
+        copy.ok(&["playlist", "add", "Harbour Lamp"]);
+        copy.ok(&["playlist", "passage", "Psalm 117:1-2", "in", "Sunday"]);
+        copy.ok(&["playlist", "media", "Garden.png"]);
+        copy.ok(&["playlist", "add", "Quiet River"]);
+        copy.ok(&["playlist", "media-playlist", "Welcome"]);
+        copy.ok(&["playlist", "placeholder", "Sermon"]);
+        copy.ok(&["playlist", "add", "Last Light"]);
+        // Has the Bible read, as the page does when it is opened.
+        copy.ok(&["bible", "text", "Psalm 117:1"]);
+        let (page, socket, _, token) = page_for_confirmation_test(copy);
+        PicturesAmongSongs { copy, page, socket: std::cell::RefCell::new((socket, 0)), token }
+    }
+
+    /// Presses `next` or `previous` one of the `WAYS`, a page's aimed at `item`: what the reply
+    /// said, but for the window's menu.
+    fn press(&self, by: &str, word: &str, item: &str) -> Option<String> {
+        match by {
+            "sp" => Some(self.copy.ok(&[word]).text),
+            "the window" => {
+                self.copy.ok(&["menu", if word == "next" { "NextSlide" } else { "PreviousSlide" }]);
+                None
+            }
+            _ => {
+                let (socket, id) = &mut *self.socket.borrow_mut();
+                *id += 1;
+                let said = self.page.command(socket, *id, &[word, "--aim", item]);
+                assert_eq!(said["ok"], true, "{word} --aim {item}: {said}");
+                Some(said["text"].as_str().unwrap_or_default().to_owned())
+            }
+        }
+    }
+
+    /// The line that says what Next will do.
+    fn line(&self) -> Option<String> {
+        let said = self.copy.ok(&["status"]).text;
+        said.lines().find(|line| line.starts_with("Next:")).map(str::to_owned)
+    }
+
+    /// Asserts the slide on screen, and the picture or the media playlist's picture behind it.
+    fn assert_up(&self, slide: Option<(&str, u64)>, media: &str, what: &str) {
+        self.page.hear(&mut self.socket.borrow_mut().0);
+        let slide = slide.map(|(song, slide)| (song.to_owned(), slide));
+        assert_eq!((self.copy.live(), self.copy.status()["media"].clone()), (slide, media.into()), "{what}");
+    }
+}
+
+/// With words on screen, Next puts an opened picture or media playlist on behind them, once; from
+/// then on Next and Previous go on in the words, and with Continuous on into the items after and
+/// before, while it stays on. With Continuous off they stop at the song's end and say why. (Every
+/// Next used to put the same picture on again.)
+#[test]
+fn next_goes_on_with_the_words_once_an_opened_picture_is_on_behind_them() {
+    let Some(run) = Run::new("next_goes_on_with_the_words_once_an_opened_picture_is_on_behind_them") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let psalm = "Psalms 117:1-2";
+    for (item, media, title) in [("4", "Garden.png", "Garden.png"), ("6", "Loop one.png", "Welcome")] {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{title} open, {by}: {then}");
+            let picture_on = |slide: &str| {
+                copy.ok(&["clear", "media"]);
+                copy.ok(&["playlist", "go", "Harbour Lamp", slide]);
+                copy.ok(&["playlist", "go", item]);
+                assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("not on yet"));
+                service.press(by, "next", item);
+            };
+            copy.ok(&["continuous", "on"]);
+            picture_on("1");
+            service.assert_up(Some(("Harbour Lamp", 1)), media, &what("the first Next puts it on"));
+            let line = service.line();
+            assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
+            service.press(by, "next", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("the second goes on in the song"));
+            assert_eq!(service.line(), Some(format!("Next: {psalm}, slide 1")), "{}", what("the line at its end"));
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Harbour Lamp", 1)), media, &what("Previous goes back in it"));
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Morning Field", 3)), media, &what("and into the song before"));
+            picture_on("2");
+            service.press(by, "next", item);
+            service.assert_up(Some((psalm, 1)), media, &what("from the song's end into the reading"));
+            copy.ok(&["view", "service"]);
+
+            copy.ok(&["continuous", "off"]);
+            picture_on("2");
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            let said = service.press(by, "next", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("Continuous off, at the end"));
+            let why = "That is the last slide of Harbour Lamp, and Continuous is off.";
+            assert!(said.as_ref().is_none_or(|said| said.contains(why)), "{}: {said:?}", what("why"));
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// With no words on screen, Next puts an opened picture or media playlist on, and the next one goes
+/// on to the song after it, Previous to the end of the reading or song before it, with it still on
+/// behind. With Continuous off it stays, and a command's reply says why. Taken off again, it is
+/// what Next puts on. The "Next:" line and a page's `next` say so each time.
+#[test]
+fn next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words() {
+    let Some(run) = Run::new("next_goes_on_from_an_opened_picture_once_it_is_on_with_no_words") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    let cases = [
+        ("4", "Garden.png", "Garden.png", ("Quiet River", 1), ("Psalms 117:1-2", 2)),
+        ("6", "Loop one.png", "Welcome", ("Last Light", 1), ("Quiet River", 2)),
+    ];
+    for (item, media, title, after, before) in cases {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{title} open, {by}: {then}");
+            // What the reply says is on screen.
+            let of = if title == media { "" } else { ", of the media playlist Welcome" };
+            let up = format!("On screen: {media}{of}.");
+            let picture_on = || {
+                copy.ok(&["view", "service"]);
+                copy.ok(&["clear", "all"]);
+                // Another first: a song a page put up leads Next until another item is opened.
+                copy.ok(&["playlist", "go", "1"]);
+                copy.ok(&["playlist", "go", item]);
+                assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("not on yet"));
+                let said = service.press(by, "next", item);
+                service.assert_up(None, media, &what("the first Next puts it on"));
+                assert!(said.as_ref().is_none_or(|said| *said == up), "{}: {said:?}", what("the reply"));
+            };
+            copy.ok(&["continuous", "on"]);
+            picture_on();
+            assert_eq!(service.line(), Some(format!("Next: {}, slide 1", after.0)), "{}", what("the line"));
+            phone.until("what comes after it", |parts| parts["live"]["next"]["title"] == after.0);
+            service.press(by, "next", item);
+            service.assert_up(Some(after), media, &what("the second goes on to what follows"));
+            picture_on();
+            service.press(by, "previous", item);
+            service.assert_up(Some(before), media, &what("Previous goes to what comes before"));
+
+            copy.ok(&["continuous", "off"]);
+            picture_on();
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            let end = serde_json::json!({"kind": "end", "of": "item"});
+            phone.until("the end", |parts| parts["live"]["next"] == end);
+            for word in ["next", "previous"] {
+                let said = service.press(by, word, item);
+                service.assert_up(None, media, &what("Continuous off"));
+                let why = format!("Continuous is off. {up}");
+                assert!(said.as_ref().is_none_or(|said| *said == why), "{}: {said:?}", what(word));
+            }
+            copy.ok(&["clear", "media"]);
+            assert_eq!(service.line(), Some(format!("Next: {title}")), "{}", what("taken off"));
+            phone.until("it to be next again", |parts| parts["live"]["next"].is_null());
+            service.press(by, "next", item);
+            service.assert_up(None, media, &what("put on again"));
+        }
+    }
+    // One that plays on the Announcements layer is named too.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["announce", "media", "Garden.png"]);
+    copy.ok(&["playlist", "go", "1"]);
+    copy.ok(&["playlist", "go", "4"]);
+    for by in ["sp", "a page"] {
+        let said = service.press(by, "next", "4");
+        assert_eq!(said.as_deref(), Some("On the Announcements layer: Garden.png."), "{by}");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// Words cleared while an opened picture or media playlist is on behind them (for an instrumental):
+/// Next and Previous go on in their song, Continuous on or off, and the line and a page say so; from
+/// its last slide Next is on from the later of the song and the picture, and back from its first,
+/// Previous is on from the earlier. So it is where a macro cleared them, in a reading of the
+/// playlist, in the second of a song that is there twice, and after the media playlist went on to
+/// its next picture.
+#[test]
+fn next_goes_on_with_words_cleared_over_an_opened_picture() {
+    let Some(run) = Run::new("next_goes_on_with_words_cleared_over_an_opened_picture") else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    copy.ok(&["macro", "new", "Instrumental"]);
+    copy.ok(&["macro", "add", "Instrumental", "clear", "slide"]);
+    // The song's slide on, the picture opened and put on behind it, and the words cleared.
+    let cleared = |song: &str, slide: &str, item: &str, clear: &[&str]| {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["playlist", "go", song, slide]);
+        copy.ok(&["playlist", "go", item]);
+        copy.ok(&["next"]);
+        copy.ok(clear);
+        copy.wait_for("the words cleared", Duration::from_secs(10), |status| status["live"].is_null());
+    };
+    let (by_hand, by_macro): (&[&str], &[&str]) = (&["clear", "slide"], &["macro", "run", "Instrumental"]);
+    let field = |slide| Some(("Morning Field", slide));
+    // Moved to the top of the playlist, the picture has Quiet River after it, at `below`.
+    for (item, media, after, below) in
+        [("4", "Garden.png", ("Quiet River", 1), "5"), ("6", "Loop one.png", ("Last Light", 1), "6")]
+    {
+        for by in PicturesAmongSongs::WAYS {
+            let what = |then: &str| format!("{media} open, {by}: {then}");
+            for (continuous, clear) in [("on", by_hand), ("off", by_macro)] {
+                copy.ok(&["continuous", continuous]);
+                cleared("1", "1", item, clear);
+                service.assert_up(None, media, &what("the words cleared over it"));
+                let line = service.line();
+                assert!(line.as_ref().is_some_and(|line| line.ends_with('2')), "{}: {line:?}", what("the line"));
+                phone.until("the song's next slide", |parts| {
+                    let next = &parts["live"]["next"];
+                    next["title"] == "Morning Field" && next["words"] == "Two"
+                });
+                service.press(by, "next", item);
+                service.assert_up(field(2), media, &what("on in the song"));
+                copy.ok(clear);
+                copy.wait_for("cleared again", Duration::from_secs(10), |status| status["live"].is_null());
+                service.press(by, "previous", item);
+                service.assert_up(field(1), media, &what("back in it"));
+            }
+            cleared("1", "3", item, by_hand);
+            assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} Continuous is off"), "{}", what("off"));
+            service.press(by, "next", item);
+            service.assert_up(None, media, &what("its last slide, Continuous off"));
+            copy.ok(&["continuous", "on"]);
+            service.press(by, "next", item);
+            service.assert_up(Some(after), media, &what("from its last slide, on from the picture"));
+            cleared("3", "1", item, by_hand);
+            service.press(by, "previous", item);
+            service.assert_up(Some(("Harbour Lamp", 2)), media, &what("from its first, back to the song before it"));
+            copy.ok(&["playlist", "move", item, "to", "1"]);
+            for (continuous, then) in [("off", None), ("on", Some(("Last Light", 1)))] {
+                copy.ok(&["continuous", continuous]);
+                cleared(below, "2", "1", by_hand);
+                service.press(by, "next", "1");
+                service.assert_up(then, media, &what("above the song, never back to an earlier one"));
+            }
+            copy.ok(&["playlist", "move", "1", "to", item]);
+        }
+    }
+    cleared("3", "1", "4", by_hand);
+    copy.ok(&["next"]);
+    service.assert_up(Some(("Psalms 117:1-2", 2)), "Garden.png", "a reading of the playlist");
+    // The song a second time, at the end: it goes on there, and then ends the playlist.
+    copy.ok(&["playlist", "add", "Morning Field"]);
+    cleared("9", "2", "4", by_hand);
+    copy.ok(&["next"]);
+    service.assert_up(field(3), "Garden.png", "the second Morning Field");
+    assert_eq!(service.line().as_deref(), Some("Next: nothing \u{2014} end of the playlist"));
+    // The media playlist goes on to its next picture meanwhile.
+    cleared("1", "1", "6", by_hand);
+    copy.ok(&["media-playlist", "seconds", "Welcome", "1"]);
+    copy.wait_for("its next picture", Duration::from_secs(30), |status| status["media"] == "Loop two.png");
+    copy.ok(&["media-playlist", "seconds", "Welcome", "3600"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.live(), Some(("Morning Field".to_owned(), 2)), "after the media playlist went on");
+    copy.quit().assert_clean(&run);
+}
+
+/// The words cleared are forgotten, and Next is on from the picture, once everything has been
+/// cleared, the picture taken off or another put on in its place, and when the song is gone; so it
+/// is when they were cleared before the picture came on, or weren't the playlist's.
+#[test]
+fn next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it() {
+    let name = "next_goes_on_from_an_opened_picture_where_no_words_were_cleared_over_it";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    copy.ok(&["continuous", "on"]);
+    let garden = |step: &[&str]| {
+        copy.ok(&["view", "service"]);
+        copy.ok(&["clear", "all"]);
+        copy.ok(step);
+        copy.ok(&["playlist", "go", "4", "1"]);
+        copy.ok(&["clear", "slide"]);
+        service.assert_up(None, "Garden.png", &format!("{step:?}, its words cleared"));
+    };
+    let field: &[&str] = &["playlist", "go", "1", "1"];
+    let goes_on_to = |after: &str, media: &str, what: &str| {
+        copy.ok(&["next"]);
+        service.assert_up(Some((after, 1)), media, what);
+    };
+    for clear in ["all", "media"] {
+        garden(field);
+        copy.ok(&["clear", clear]);
+        copy.ok(&["next"]);
+        service.assert_up(None, "Garden.png", &format!("clear {clear}, put on again"));
+        goes_on_to("Quiet River", "Garden.png", &format!("clear {clear}"));
+    }
+    garden(field);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    goes_on_to("Last Light", "Loop one.png", "a media playlist put on in its place");
+    garden(field);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    goes_on_to("Quiet River", "Garden.png", "and the picture again");
+    copy.ok(&["clear", "all"]);
+    copy.ok(field);
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["playlist", "go", "4", "1"]);
+    goes_on_to("Quiet River", "Garden.png", "cleared before the picture came on");
+    garden(&["bible", "John 3:16-17", "--show"]);
+    goes_on_to("Quiet River", "Garden.png", "a reading from outside the playlist");
+    garden(field);
+    copy.ok(&["song", "delete", "Morning Field", "--yes"]);
+    copy.ok(&["next"]);
+    service.assert_up(Some(("Quiet River", 1)), "Garden.png", "the song deleted");
+    copy.quit().assert_clean(&run);
+}
+
+/// Presses from a page that hasn't yet heard what the one before did, all aimed at the picture,
+/// media playlist or video opened on it: the first puts it on, and the others go on from there, with
+/// words on screen or none. It isn't started again.
+#[test]
+fn next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture() {
+    let name = "next_pressed_again_before_the_page_hears_goes_on_from_an_opened_picture";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let service = PicturesAmongSongs::new(&run, &copy);
+    let mut items = vec![
+        (4, "Garden.png", [("Quiet River", 1), ("Quiet River", 2)]),
+        (6, "Loop one.png", [("Last Light", 1), ("Last Light", 2)]),
+    ];
+    if let Some(video) = video_of_length(&run, name, "Walk-in.mkv", 24) {
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["playlist", "media", "Walk-in.mkv"]);
+        copy.ok(&["song", "new", "Closing", "--words", "One\n\nTwo"]);
+        copy.ok(&["playlist", "add", "Closing"]);
+        items.push((9, "Walk-in.mkv", [("Closing", 1), ("Closing", 2)]));
+    }
+    copy.ok(&["continuous", "on"]);
+    let mut phone = AimingPage::new(&service.page, &service.token);
+    // A picture put on in place of a media playlist going round.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "6", "1"]);
+    phone.catch_up();
+    phone.press("next", 4);
+    phone.press("next", 4);
+    phone.catch_up();
+    service.assert_up(Some(("Quiet River", 1)), "Garden.png", "a picture in place of a media playlist, Next twice");
+    for (item, media, after) in items {
+        for (presses, then) in [(1, None), (2, Some(after[0])), (3, Some(after[1]))] {
+            copy.ok(&["clear", "all"]);
+            phone.catch_up();
+            for _ in 0..presses {
+                phone.press("next", item);
+            }
+            phone.catch_up();
+            service.assert_up(then, media, &format!("{media}, no words, Next {presses} times"));
+        }
+        for (presses, slide) in [(1, 1), (2, 2), (3, 3)] {
+            copy.ok(&["clear", "all"]);
+            copy.ok(&["playlist", "go", "Morning Field", "1"]);
+            phone.catch_up();
+            for _ in 0..presses {
+                phone.press("next", item);
+            }
+            phone.catch_up();
+            service.assert_up(
+                Some(("Morning Field", slide)),
+                media,
+                &format!("{media}, words on, Next {presses} times"),
+            );
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A video input opened that isn't there is asked for all the same, words on screen or not: it may
+/// be back in a moment, and Next must not move the words in its place. One that is there starts.
+#[test]
+fn next_asks_for_an_open_video_input_that_isnt_there_rather_than_going_past_it() {
+    let Some(run) = Run::new("next_asks_for_an_open_video_input_that_isnt_there_rather_than_going_past_it") else {
+        return;
+    };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let input = |position: usize, source: &str| serde_json::json!({"id": sp_model::Uuid::new_v4(), "position": position, "source": source});
+    let saved = serde_json::json!({"entries": [], "ndi": [input(0, "PC (Lectern)"), input(1, "PC (Wide)")]});
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Line one\n\nLine two\n\nLine three"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha"]);
+    copy.ok(&["playlist", "media", "Wide"]);
+    copy.ok(&["playlist", "media", "Lectern"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    copy.ok(&["playlist", "go", "2"]);
+    assert!(!copy.ok(&["status"]).text.contains("Next:"), "it would be refused");
+    for word in ["next", "previous"] {
+        copy.refused(&[word], "Not found on the network");
+        copy.assert_live("Alpha", 1);
+    }
+    copy.ok(&["playlist", "go", "3"]);
+    assert!(copy.ok(&["status"]).text.contains("\nNext: Lectern\n"));
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["media"], "Lectern");
+    copy.quit().assert_clean(&run);
 }
 
 /// A media playlist whose videos all can't play (their files written over with junk) never
@@ -9091,6 +10416,848 @@ fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// An import undone and redone while its songs' files are still being written, and one of them read
+/// again at once: every song has its file afterwards, and is there after a restart.
+#[test]
+fn an_import_redone_keeps_the_file_of_a_song_read_again_at_once() {
+    let Some(run) = Run::new("an_import_redone_keeps_the_file_of_a_song_read_again_at_once") else { return };
+    let imported = ["Amber", "Birch", "Cedar", "Dawn", "Ember"];
+    let files = imported.map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy =
+        run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()), ("SOFTPRESENTER_SLOW_WRITES", "1000")]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Amber");
+    copy.ok(&["undo"]);
+    copy.ok(&["redo"]);
+    copy.ok(&["song", "reload", "Ember", "--now"]);
+    copy.quit().assert_clean(&run);
+    let written = || {
+        let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+        imported.map(|title| texts.iter().filter(|text| text.contains(&format!("{title} words"))).count())
+    };
+    assert_eq!(written(), [1; 5], "a file each{}", run.context());
+    let copy = run.start(&[]);
+    let have = titles(&copy);
+    assert!(imported.iter().all(|title| have.iter().any(|have| have == title)), "after a restart: {have:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// An import undone while its songs are up takes them off, as deleting them does: the slide, and
+/// the song on the Announcements layer. No show key brings one back. What isn't the import's
+/// stays on screen.
+#[test]
+fn undo_of_an_import_takes_its_songs_off_the_screens() {
+    let Some(run) = Run::new("undo_of_an_import_takes_its_songs_off_the_screens") else { return };
+    let files = ["Harbour", "Notices"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["announce", "Notices"]);
+    let status = copy.status();
+    assert_eq!(status["live"]["song"], "Harbour", "{status}");
+    assert_eq!(status["announcements"], "Notices, slide 1", "{status}");
+    copy.ok(&["undo"]);
+    let status = copy.status();
+    assert!(status["live"].is_null(), "its slide came off: {status}");
+    assert!(status["announcements"].is_null(), "and so did its announcement: {status}");
+    copy.ok(&["clear"]);
+    for key in ["next", "previous", "first", "last"] {
+        run.sp(&[key]);
+        let status = copy.status();
+        assert!(status["live"].is_null(), "{key} brought nothing back: {status}");
+    }
+    // Done again with nothing on screen, its songs are back in the library, and only there.
+    copy.ok(&["redo"]);
+    let status = copy.status();
+    assert!(status["live"].is_null() && status["announcements"].is_null(), "{status}");
+    let songs = copy.ok(&["songs"]).text;
+    assert!(songs.contains("Harbour") && songs.contains("Notices"), "{songs}");
+    // Another song on both layers is no business of the import's.
+    copy.ok(&["go", "Alpha"]);
+    copy.ok(&["announce", "Alpha"]);
+    copy.ok(&["undo"]);
+    let status = copy.status();
+    assert_eq!(status["live"]["song"], "Alpha", "{status}");
+    assert_eq!(status["announcements"], "Alpha, slide 1", "{status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// An import undone leaves a song of it that words are typed for in Edit Words, open or left
+/// there: in the library, on the screens, and with its words, which are in it after a quit. The
+/// others go. Done again, those come back, and the one that stayed is there once.
+#[test]
+fn undo_of_an_import_leaves_a_song_with_words_typed_in_edit_words() {
+    for left in [true, false] {
+        let name = "undo_of_an_import_leaves_a_song_with_words_typed_in_edit_words";
+        let Some(run) = Run::new(name) else { return };
+        let paths = ["Harbour", "Lantern"].map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+            file
+        });
+        let paths = std::env::join_paths(paths).unwrap();
+        let copy = run.start(&[
+            ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
+            ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+        ]);
+        copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["menu", "Import"]);
+        copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+        copy.ok(&["go", "Harbour"]);
+        copy.ok(&["view", "words", "Harbour"]);
+        if left {
+            // Left there for another song's.
+            copy.ok(&["view", "words", "Alpha"]);
+        }
+        let count = |title: &str| titles(&copy).iter().filter(|have| *have == title).count();
+        let undone = copy.ok(&["undo"]).text;
+        assert!(
+            undone.contains("Undid the import.") && undone.contains("Harbour\u{201d} has changed since"),
+            "{undone}"
+        );
+        copy.assert_live("Harbour", 1);
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 0));
+        copy.ok(&["redo"]);
+        copy.assert_live("Harbour", 1);
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 1), "each once");
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[]);
+        let have = titles(&copy);
+        let count = |title: &str| have.iter().filter(|have| *have == title).count();
+        assert_eq!((count("Harbour"), count("Lantern")), (1, 1), "each once after a restart: {have:?}");
+        let words = copy.ok(&["song", "text", "Harbour"]).text;
+        assert!(words.contains("Harbour words") && words.contains(TYPED), "{words}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// When every song of an import has words typed for it, Undo says it can't take it back, and what
+/// came before the import can still be undone.
+#[test]
+fn undo_of_an_import_is_refused_when_all_its_songs_have_words_typed() {
+    let name = "undo_of_an_import_is_refused_when_all_its_songs_have_words_typed";
+    let Some(run) = Run::new(name) else { return };
+    let file = run.file("Harbour.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Harbour words")])).expect("the song's file");
+    let copy = run
+        .start(&[("SOFTPRESENTER_IMPORT_FILES", file.to_str().unwrap()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    copy.ok(&["playlist", "new", "Earlier"]);
+    copy.ok(&["playlist", "delete", "Earlier"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    copy.ok(&["view", "words", "Harbour"]);
+    copy.refused(&["undo"], "has changed since, so that can't be undone.");
+    assert!(titles(&copy).iter().any(|have| have == "Harbour"));
+    copy.ok(&["undo"]);
+    assert!(copy.ok(&["playlists"]).text.contains("Earlier"), "the playlist deleted before is back");
+    copy.quit().assert_clean(&run);
+}
+
+/// A song as a free songbook brings it, nobody having changed it, in the Songs folder of a copy yet
+/// to start: its mark holds the fingerprint of the song with its ids numbered in order
+/// (`catalog::fingerprint`). Its file.
+fn songbook_song(run: &Run, key: &str, title: &str, words: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use sp_model::Uuid;
+    let mut song = sp_model::parse_song_text(title, words);
+    song.id = Uuid::nil();
+    let mut next = 0;
+    let mut fresh = || {
+        next += 1;
+        Uuid::from_u128(next)
+    };
+    for group in &mut song.groups {
+        group.id = fresh();
+        for slide in &mut group.slides {
+            slide.id = fresh();
+            slide.objects.iter_mut().for_each(|object| object.id = fresh());
+        }
+    }
+    let made: String =
+        Sha256::digest(sp_model::to_json(&song).as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    song.id = Uuid::new_v4();
+    let origin = serde_json::json!({
+        "source": "free-songbooks", "key": key, "language": "cs", "text_hash": "", "made_hash": made,
+        "added": "2026-12-01"
+    });
+    song.catalog = Some(serde_json::from_value(origin).expect("the songbook's mark"));
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let file = songs.join(format!("{}.sppres", song.id));
+    std::fs::write(&file, sp_model::to_json(&song)).expect("the song's file");
+    file
+}
+
+/// A free songbook removed takes its songs off the screens, slide and Announcements layer alike,
+/// `sp` having said so first, and Next doesn't bring them back. A song of it that stays (a
+/// playlist has it) stays up.
+#[test]
+fn a_free_songbook_removed_comes_off_the_screens() {
+    let Some(run) = Run::new("a_free_songbook_removed_comes_off_the_screens") else { return };
+    for (key, title) in [
+        ("kancionaly-cb/1", "One"),
+        ("kancionaly-cb/2", "Two"),
+        ("laudate/1", "Three"),
+        ("vanoce/1", "Four"),
+        ("vanoce/2", "Five"),
+    ] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}"));
+    }
+
+    let copy = run.start(&[]);
+    let titles = || -> Vec<String> {
+        let songs = copy.ok(&["songs"]).data;
+        let songs = songs.as_array().expect("the songs").clone();
+        songs.iter().map(|song| song["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let has = |title: &str| titles().iter().any(|have| have == title);
+    let up = || {
+        let status = copy.status();
+        (status["live"]["song"].clone(), status["announcements"].clone())
+    };
+
+    // Both of the songbook's songs that go are up, a slide and an announcement.
+    copy.ok(&["go", "Three"]);
+    copy.ok(&["announce", "Three"]);
+    let both = (Value::from("Three"), Value::from("Three, slide 1"));
+    copy.refused(
+        &["songbook", "remove", "laudate"],
+        "One of them is on the screens now; it comes off. One of them is playing on the Announcements layer; that stops.",
+    );
+    assert_eq!(up(), both, "asking changes nothing");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert_eq!(up(), (Value::Null, Value::Null));
+    assert!(!has("Three"), "it left the library");
+    copy.sp(&["next"]);
+    assert_ne!(up().0, "Three", "Next doesn't bring it back");
+
+    // Two is in a playlist, so it stays the church's own, and on the screens.
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Two"]);
+    copy.ok(&["go", "Two"]);
+    copy.ok(&["announce", "One"]);
+    copy.refused(
+        &["songbook", "remove", "kancionaly-cb"],
+        "library uses. One of them is playing on the Announcements layer; that stops. Add --yes",
+    );
+    copy.ok(&["songbook", "remove", "kancionaly-cb", "--yes"]);
+    assert_eq!(up(), (Value::from("Two"), Value::Null));
+    assert!(has("Two") && !has("One"));
+
+    // One open in the editor stays, and on the screens; nothing is said of it.
+    // (Chosen first: `go` leaves the song the window has chosen, which the editor opens.)
+    copy.ok(&["select", "Four"]);
+    copy.ok(&["go", "Four"]);
+    copy.ok(&["menu", "EditView"]);
+    copy.refused(&["songbook", "remove", "vanoce"], "library uses. Add --yes");
+    copy.ok(&["songbook", "remove", "vanoce", "--yes"]);
+    assert_eq!(up().0, "Four");
+    assert!(has("Four") && !has("Five"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A large library's second start takes the songs from the packed copy the first one wrote; one
+/// changed by the app since, one changed by another program that kept its size and date, and one
+/// another program has written and still holds open, reached by Next in a playlist, show their new
+/// words; one deleted is gone; and no song is taken for one changed outside.
+#[test]
+fn a_large_library_starts_from_its_packed_copy_and_shows_every_change() {
+    const SONGS: usize = 300;
+    /// Kept on Windows without it.
+    const ON: [(&str, &str); 1] = [("SOFTPRESENTER_SONG_PACK", "on")];
+    const WRITTEN: Duration = Duration::from_secs(60);
+    let Some(run) = Run::new("a_large_library_starts_from_its_packed_copy_and_shows_every_change") else { return };
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the Songs folder");
+    let files: Vec<PathBuf> = (0..SONGS)
+        .map(|n| {
+            let title = format!("Field {n:03}");
+            let song = sp_model::parse_song_text(&title, &format!("[Verse 1]\nThe morning of field {n:03}"));
+            let file = songs.join(format!("{}.sppres", song.id));
+            std::fs::write(&file, sp_model::to_json(&song)).expect("a song");
+            file
+        })
+        .collect();
+    let packed_said = |run: &Run| {
+        let log = run.log();
+        let line = log.lines().rev().find(|line| line.contains("[start] songs: ")).unwrap_or_default().to_owned();
+        line.split_once("[start] ").map(|(_, said)| said.to_owned()).unwrap_or_default()
+    };
+    let written = |run: &Run| run.log().matches("the packed copy of ").count();
+
+    let copy = run.start(&ON);
+    assert!(packed_said(&run).starts_with("songs: 0 of 300 files taken from the packed copy (not used"));
+    wait_until(&run, "the copy written", WRITTEN, || written(&run) == 1);
+    copy.ok(&["slide", "text", "Field 001", "1", "The evening the app wrote"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Field 004", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Field 005", "to", "Sunday"]);
+    copy.quit().assert_clean(&run);
+
+    let meta = std::fs::metadata(&files[2]).expect("a song's file");
+    let words = std::fs::read_to_string(&files[2]).expect("a song's file");
+    std::fs::write(&files[2], words.replace("The morning of", "The evening of")).expect("changed outside");
+    let file = std::fs::File::options().write(true).open(&files[2]).expect("a song's file");
+    file.set_modified(meta.modified().expect("its date")).expect("its date put back");
+    drop(file);
+    assert_eq!(std::fs::metadata(&files[2]).expect("a song's file").len(), meta.len());
+    std::fs::remove_file(&files[3]).expect("a song deleted");
+    let words = std::fs::read_to_string(&files[5]).expect("a song's file");
+    let mut held = std::fs::File::options().write(true).open(&files[5]).expect("a song's file");
+    held.write_all(words.replace("The morning of", "The evening of").as_bytes()).expect("changed, still open");
+
+    let copy = run.start(&ON);
+    assert!(packed_said(&run).starts_with("songs: 296 of 299 files"), "{}", packed_said(&run));
+    // From one playlist song into the next, which nobody has opened.
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["live"]["words"], "The evening of field 005");
+    drop(held);
+    let live = |copy: &Copy<'_>, song: &str| {
+        copy.ok(&["go", song]);
+        copy.status()["live"]["words"].clone()
+    };
+    assert_eq!(live(&copy, "Field 001"), "The evening the app wrote");
+    assert_eq!(live(&copy, "Field 002"), "The evening of field 002");
+    assert_eq!(live(&copy, "Field 004"), "The morning of field 004");
+    assert!(!titles(&copy).iter().any(|title| title == "Field 003"));
+    // A song from the copy is as its file is to the app: it is changed and saved, unasked.
+    copy.ok(&["slide", "text", "Field 004", "1", "The evening of a packed song"]);
+    assert_eq!(asked_about_files(&copy), 0);
+    wait_until(&run, "the copy written again", WRITTEN, || written(&run) == 2);
+    copy.quit().assert_clean(&run);
+    let cache = std::fs::read(run.data.join("songs-at-start.cache")).expect("the packed copy");
+    assert!(!String::from_utf8_lossy(&cache).contains("field 003"), "a deleted song's words leave the copy");
+
+    // Switched off: every file is opened, and the copy is let alone.
+    let copy = run.start(&[("SOFTPRESENTER_SONG_PACK", "off")]);
+    assert!(packed_said(&run).starts_with("songs: all 299 files opened"), "{}", packed_said(&run));
+    assert_eq!(live(&copy, "Field 004"), "The evening of a packed song");
+    copy.quit().assert_clean(&run);
+    assert_eq!(std::fs::read(run.data.join("songs-at-start.cache")).expect("the packed copy"), cache);
+}
+
+/// The question whether to read a song again, its file changed outside the app while it was on
+/// screen, goes with the song when its import is undone: neither answer could do anything then.
+#[test]
+fn a_question_about_a_songs_file_goes_when_the_song_does() {
+    let Some(run) = Run::new("a_question_about_a_songs_file_goes_when_the_song_does") else { return };
+    let text = run.file("Harbour.txt");
+    std::fs::write(&text, song_text(&[("Verse 1", "Harbour words")])).expect("the song's file");
+    let paths = std::env::join_paths([&text]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song brought in", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+    let songs = run.data.join("Songs");
+    let imported = || {
+        std::fs::read_dir(&songs).expect("the Songs folder").flatten().map(|entry| entry.path()).find(|path| {
+            path.extension().is_some_and(|kind| kind == "sppres")
+                && std::fs::read_to_string(path).is_ok_and(|song| song.contains("Harbour words"))
+        })
+    };
+    wait_until(&run, "the song's file", Duration::from_secs(10), || imported().is_some());
+    let imported = imported().expect("the song's file");
+    copy.ok(&["go", "Harbour"]);
+    change_outside(&imported, "Harbour words");
+    // Its file is looked at when it is opened: on screen, it is asked about, not read again.
+    copy.ok(&["select", "Harbour"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    copy.ok(&["undo"]);
+    assert!(copy.status()["live"].is_null(), "it came off");
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.quit().assert_clean(&run);
+}
+
+/// Changes a song's file as another program would.
+fn change_outside(file: &Path, words: &str) {
+    let was = std::fs::read_to_string(file).expect("the song's file");
+    assert!(was.contains(words), "{was}");
+    std::fs::write(file, was.replace(words, "Words from elsewhere")).expect("changed outside");
+}
+
+/// How many songs the notices ask about, their files changed outside the app.
+fn asked_about_files(copy: &Copy<'_>) -> usize {
+    copy.ok(&["notices"]).data.to_string().matches("was changed outside SoftPresenter").count()
+}
+
+/// The titles of the songs in the library.
+fn titles(copy: &Copy<'_>) -> Vec<String> {
+    let songs = copy.ok(&["songs"]).data;
+    let songs = songs.as_array().expect("the songs");
+    songs.iter().map(|song| song["title"].as_str().unwrap_or_default().to_owned()).collect()
+}
+
+/// Whether the app counts a free songbook as installed.
+fn songbook_installed(copy: &Copy<'_>, id: &str) -> bool {
+    let books = copy.ok(&["songbooks"]).data;
+    let books = books["songbooks"].as_array().expect("the songbooks");
+    books.iter().any(|book| book["id"] == id && book["installed"] == true)
+}
+
+/// Removes a free songbook from a copy started with SOFTPRESENTER_SONGBOOK_LOOK_UNTIL=`until`,
+/// and does `meanwhile` once its songs are looked through and before any goes, however long that
+/// takes: it ends the look itself.
+fn remove_songbook_while(run: &Run, id: &str, until: &Path, meanwhile: impl FnOnce()) {
+    let from = run.log().len();
+    let mut command = run.program();
+    command.args(["songbook", "remove", id, "--yes"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let removing = command.spawn().expect("the remove asked for");
+    wait_for_log(run, from, "looked through them; waiting for", Duration::from_secs(60));
+    meanwhile();
+    std::fs::write(until, "").expect("the look's end");
+    let removed = removing.wait_with_output().expect("the songbook removed");
+    assert!(removed.status.success(), "{}{}", String::from_utf8_lossy(&removed.stderr), run.context());
+}
+
+/// A free songbook's song whose file was changed outside the app stays when the songbook is
+/// removed, as one changed in the app does: on the screens, with the question about it, or, when
+/// nobody has opened it since, read again as it is opened. Either is the church's own from then
+/// on, in its file too. So does one whose file was deleted, while the question about it waits.
+#[test]
+fn a_song_changed_outside_the_app_stays_when_its_songbook_is_removed() {
+    let name = "a_song_changed_outside_the_app_stays_when_its_songbook_is_removed";
+    let Some(run) = Run::new(name) else { return };
+    let songs = [("laudate/1", "Three"), ("laudate/2", "Four"), ("laudate/3", "Five"), ("laudate/4", "Six")];
+    let [asked, unseen, gone, deleted] =
+        songs.map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Three"]);
+    change_outside(&asked, "Words of Three");
+    copy.ok(&["select", "Three"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    change_outside(&unseen, "Words of Four");
+    std::fs::remove_file(&deleted).expect("a file deleted outside");
+    copy.ok(&["select", "Six"]);
+    assert_eq!(asked_about_files(&copy), 2, "{}", copy.ok(&["notices"]).text);
+
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    copy.assert_live("Three", 1);
+    assert_eq!(asked_about_files(&copy), 2, "their questions stay: {}", copy.ok(&["notices"]).text);
+    // They never left the list, to be brought back into it.
+    assert!(run.log().contains("removed laudate: 1 songs gone, 3 kept"), "{}", run.context());
+    wait_until(&run, "the unchanged song's file gone", Duration::from_secs(20), || !gone.exists());
+    let have = titles(&copy);
+    let has = |title: &str| have.iter().any(|have| have == title);
+    assert!(has("Three") && has("Four") && has("Six") && !has("Five"), "{have:?}");
+    for file in [&asked, &unseen] {
+        let song = std::fs::read_to_string(file).expect("a changed song's file stays");
+        assert!(song.contains("Words from elsewhere"), "not written over: {song}");
+    }
+    assert!(!songbook_installed(&copy, "laudate"));
+
+    // Read again, by the answer to the question and by opening it, they are the church's own.
+    copy.ok(&["song", "reload", "Three", "--now"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    copy.ok(&["select", "Four"]);
+    for title in ["Three", "Four"] {
+        assert!(song_says(&copy, title, "Words from elsewhere"), "{title}{}", run.context());
+    }
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!songbook_installed(&copy, "laudate"), "nor after a restart");
+    assert!(song_says(&copy, "Three", "Words from elsewhere") && song_says(&copy, "Four", "Words from elsewhere"));
+    copy.quit().assert_clean(&run);
+}
+
+/// One changed outside the app that nobody has read again before the app quits, whether it was
+/// asked about or not, is the church's own at the next start too: the songbook isn't installed
+/// again, and the file keeps the words it was given.
+#[test]
+fn a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart() {
+    let name = "a_song_changed_outside_and_not_read_again_is_the_churchs_own_after_a_restart";
+    let Some(run) = Run::new(name) else { return };
+    let files = [("laudate/1", "Three"), ("laudate/2", "Four")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Three"]);
+    change_outside(&files[0], "Words of Three");
+    copy.ok(&["select", "Three"]);
+    assert_eq!(asked_about_files(&copy), 1, "{}", copy.ok(&["notices"]).text);
+    change_outside(&files[1], "Words of Four");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit().assert_clean(&run);
+    let read = |file: &Path| std::fs::read_to_string(file).expect("the song's file");
+    for file in &files {
+        let song = read(file);
+        assert!(song.contains("Words from elsewhere") && song.contains("free-songbooks"), "as it was left: {song}");
+    }
+
+    // The second start has their files saved without the mark, and the third needs no note.
+    for start in ["next", "one after"] {
+        let copy = run.start(&[]);
+        assert!(!songbook_installed(&copy, "laudate"), "the {start}{}", run.context());
+        for title in ["Three", "Four"] {
+            assert!(song_says(&copy, title, "Words from elsewhere"), "{title}, the {start}{}", run.context());
+        }
+        copy.quit().assert_clean(&run);
+        for file in &files {
+            let song = read(file);
+            assert!(song.contains("Words from elsewhere") && !song.contains("free-songbooks"), "{song}");
+        }
+    }
+    let settings = read(&run.data.join("preferences.json"));
+    assert!(!settings.contains("own_songs"), "{settings}");
+}
+
+/// A song's file changed outside the app after it was looked at, and before it goes, isn't moved
+/// to the Trash: the song comes back into the list, with the file's words, and one that a
+/// playlist uses isn't written over. Both are the church's own, after a restart too.
+#[test]
+fn a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash() {
+    let name = "a_song_changed_outside_after_it_was_looked_at_isnt_moved_to_the_trash";
+    let Some(run) = Run::new(name) else { return };
+    let [changed, gone, listed] = [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let until = run.file("looked at");
+    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy())]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Three", "to", "Sunday"]);
+    remove_songbook_while(&run, "laudate", &until, || {
+        change_outside(&changed, "Words of One");
+        change_outside(&listed, "Words of Three");
+    });
+    let within = Duration::from_secs(60);
+    wait_until(&run, "the unchanged song's file gone", within, || !gone.exists());
+    wait_until(&run, "the changed song back in the list", within, || titles(&copy).iter().any(|have| have == "One"));
+    wait_until(&run, "the listed song asked about", within, || asked_about_files(&copy) == 1);
+    assert!(song_says(&copy, "One", "Words from elsewhere"), "{}", run.context());
+    assert!(!titles(&copy).iter().any(|have| have == "Two"));
+    assert!(std::fs::read_to_string(&listed).expect("its file").contains("Words from elsewhere"));
+    assert!(!songbook_installed(&copy, "laudate"));
+    copy.quit();
+    let copy = run.start(&[]);
+    assert!(!songbook_installed(&copy, "laudate"), "nor after a restart{}", run.context());
+    assert!(song_says(&copy, "One", "Words from elsewhere") && song_says(&copy, "Three", "Words from elsewhere"));
+    assert!(!titles(&copy).iter().any(|have| have == "Two"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A songbook whose songs are still being looked through as the app quits isn't removed: its songs
+/// keep their files, and are in its library at the next start, where it can be removed.
+#[test]
+fn a_songbook_isnt_removed_once_the_app_is_quitting() {
+    let Some(run) = Run::new("a_songbook_isnt_removed_once_the_app_is_quitting") else { return };
+    let files = [("laudate/1", "One"), ("laudate/2", "Two")]
+        .map(|(key, title)| songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}")));
+    let until = run.file("looked at");
+    // Slow to write, so the quit is still waiting for the new songs' files as the look ends.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy()),
+        ("SOFTPRESENTER_SLOW_WRITES", "1500"),
+    ]);
+    let from = run.log().len();
+    let mut command = run.program();
+    command.args(["songbook", "remove", "laudate", "--yes"]).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut removing = command.spawn().expect("the remove asked for");
+    wait_for_log(&run, from, "looked through them; waiting for", Duration::from_secs(60));
+    for title in ["Amber", "Birch", "Cedar"] {
+        copy.ok(&["song", "new", title, "--words", "New words"]);
+    }
+    copy.sp(&["menu", "Quit"]);
+    wait_for_log(&run, from, "files to be written before quitting", Duration::from_secs(30));
+    std::fs::write(&until, "").expect("the look's end");
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    let _ = removing.wait();
+    assert!(run.log()[from..].contains("laudate stays: SoftPresenter is quitting"), "{}", run.context());
+    assert!(files.iter().all(|file| file.exists()), "its songs' files are where they were{}", run.context());
+    let copy = run.start(&[]);
+    assert!(songbook_installed(&copy, "laudate"));
+    let have = titles(&copy);
+    assert!(["One", "Two", "Amber"].iter().all(|title| have.iter().any(|have| have == title)), "{have:?}");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(!songbook_installed(&copy, "laudate"), "removed when asked again");
+    copy.quit().assert_clean(&run);
+}
+
+/// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
+/// when the songbook is removed, and the words are in it after a quit.
+#[test]
+fn a_songbook_removed_leaves_the_songs_with_words_typed_in_edit_words() {
+    let name = "a_songbook_removed_leaves_the_songs_with_words_typed_in_edit_words";
+    let Some(run) = Run::new(name) else { return };
+    for (key, title) in [("laudate/1", "Left"), ("laudate/2", "Open"), ("laudate/3", "Plain")] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}"));
+    }
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    copy.ok(&["view", "words", "Left"]);
+    copy.ok(&["view", "words", "Open"]);
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    assert!(song_says(&copy, "Left", "Words of Left") && song_says(&copy, "Open", "Words of Open"));
+    assert!(!song_says(&copy, "Plain", "Words of Plain"), "nothing typed, it went");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    for title in ["Left", "Open"] {
+        let words = copy.ok(&["song", "text", title]).text;
+        assert!(words.contains(TYPED) && words.contains(&format!("Words of {title}")), "{words}{}", run.context());
+    }
+    assert!(!songbook_installed(&copy, "laudate"), "they are the church's own");
+    copy.quit().assert_clean(&run);
+}
+
+/// The words of a song and of its copy after a quit that kept words typed over it, the song having
+/// been changed another way since: the song has the change alone (`changed`), and its one copy the
+/// words typed.
+fn assert_words_in_a_copy(run: &Run, copy: &Copy<'_>, title: &str, changed: &str) {
+    let song = copy.ok(&["song", "text", title]).text;
+    assert!(song.contains(changed) && !song.contains(TYPED), "{title}: {song}{}", run.context());
+    let beside = format!("{title} copy");
+    let have = titles(copy);
+    assert_eq!(have.iter().filter(|have| **have == beside).count(), 1, "{have:?}{}", run.context());
+    let words = copy.ok(&["song", "text", &beside]).text;
+    assert!(words.contains(TYPED) && !words.contains(changed), "{beside}: {words}{}", run.context());
+}
+
+/// A free songbook's songs with words typed in Edit Words, changed another way since (in the app, or
+/// in their files), when the songbook is removed: they stay, and after a quit the change is in the
+/// song and the words in its copy, neither of them the songbook's. One whose file nobody read
+/// again keeps the file's words, and SoftPresenter's version, with those typed, is in Not saved.
+#[test]
+fn a_songbook_removed_keeps_words_typed_over_songs_changed_since() {
+    let name = "a_songbook_removed_keeps_words_typed_over_songs_changed_since";
+    let Some(run) = Run::new(name) else { return };
+    let [_, _, read_again, unread, plain] = ["Left", "Open", "Reread", "Unread", "Plain"]
+        .map(|title| songbook_song(&run, &format!("laudate/{title}"), title, &format!("[Verse 1]\nWords of {title}")));
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    for title in ["Left", "Reread", "Unread", "Open"] {
+        copy.ok(&["view", "words", title]);
+    }
+    for title in ["Left", "Open"] {
+        copy.ok(&["slide", "text", title, "1", "Changed in the app"]);
+    }
+    change_outside(&read_again, "Words of Reread");
+    change_outside(&unread, "Words of Unread");
+    copy.ok(&["songbook", "remove", "laudate", "--yes"]);
+    wait_until(&run, "the unchanged song's file gone", Duration::from_secs(20), || !plain.exists());
+    copy.ok(&["song", "reload", "Reread", "--now"]);
+    let mut have = titles(&copy);
+    have.retain(|title| ["Left", "Open", "Reread", "Unread", "Plain"].contains(&title.as_str()));
+    have.sort();
+    assert_eq!(have, ["Left", "Open", "Reread", "Unread"]);
+    // (The reply to Quit says that Unread was not saved over its file, so it is refused.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    // A second quit makes no other copy.
+    for _ in 1..=2 {
+        let copy = run.start(&[]);
+        for (title, changed) in
+            [("Left", "Changed in the app"), ("Open", "Changed in the app"), ("Reread", "Words from elsewhere")]
+        {
+            assert_words_in_a_copy(&run, &copy, title, changed);
+        }
+        let unread = copy.ok(&["song", "text", "Unread"]).text;
+        assert!(unread.contains("Words from elsewhere") && !unread.contains(TYPED), "{unread}{}", run.context());
+        assert!(kept_not_saved(&run, TYPED), "{}", run.context());
+        assert!(!songbook_installed(&copy, "laudate"), "they are the church's own{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// An import undone with words typed over one of its songs, whose file was changed outside the app
+/// since and read again: the song stays, and after a quit it has the file's words and its copy the
+/// words typed. The import's other song is gone for good.
+#[test]
+fn undo_of_an_import_keeps_words_typed_over_a_song_changed_since() {
+    for left in [true, false] {
+        let name = "undo_of_an_import_keeps_words_typed_over_a_song_changed_since";
+        let Some(run) = Run::new(name) else { return };
+        let paths = ["Harbour", "Lantern"].map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+            file
+        });
+        let paths = std::env::join_paths(paths).unwrap();
+        let copy = run.start(&[
+            ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
+            ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+        ]);
+        copy.ok(&["song", "new", "Alpha", "--words", "Alpha words"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["menu", "Import"]);
+        copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
+        // Read again once, so its file is written.
+        copy.ok(&["song", "reload", "Harbour", "--now"]);
+        let file = std::fs::read_dir(run.data.join("Songs"))
+            .expect("the songs")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour words")))
+            .expect("the song's file");
+        copy.ok(&["view", "words", "Harbour"]);
+        if left {
+            copy.ok(&["view", "words", "Alpha"]);
+        }
+        change_outside(&file, "Harbour words");
+        copy.ok(&["song", "reload", "Harbour", "--now"]);
+        let undone = copy.ok(&["undo"]).text;
+        assert!(undone.contains("Harbour\u{201d} has changed since"), "{undone}");
+        copy.quit().assert_clean(&run);
+        for _ in 1..=2 {
+            let copy = run.start(&[]);
+            assert_words_in_a_copy(&run, &copy, "Harbour", "Words from elsewhere");
+            assert!(!titles(&copy).iter().any(|have| have == "Lantern"), "{}", run.context());
+            copy.quit().assert_clean(&run);
+        }
+    }
+}
+
+/// While a songbook being removed is looked through, nothing has gone yet: its song stays on the
+/// screens, Next goes on in it, and a second Remove is refused. A song edited or opened in Edit
+/// Words meanwhile stays; the rest go, and come off the screens, together, and Next doesn't bring
+/// them back.
+#[test]
+fn a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go() {
+    let name = "a_songbook_being_looked_through_stays_on_the_screens_until_its_songs_go";
+    let Some(run) = Run::new(name) else { return };
+    for (key, title) in [("laudate/1", "One"), ("laudate/2", "Two"), ("laudate/3", "Three"), ("laudate/4", "Four")] {
+        songbook_song(&run, key, title, &format!("[Verse 1]\nWords of {title}\n\n[Verse 2]\nMore of {title}"));
+    }
+    let until = run.file("looked at");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SONGBOOK_LOOK_UNTIL", &until.to_string_lossy()),
+        ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED),
+    ]);
+    copy.ok(&["go", "One"]);
+    remove_songbook_while(&run, "laudate", &until, || {
+        copy.assert_live("One", 1);
+        copy.ok(&["next"]);
+        copy.assert_live("One", 2);
+        copy.ok(&["slide", "text", "Two", "1", "Changed meanwhile"]);
+        copy.ok(&["view", "words", "Three"]);
+        copy.refused(&["songbook", "remove", "laudate", "--yes"], "is being removed already");
+        copy.assert_live("One", 2);
+    });
+    assert!(copy.status()["live"].is_null(), "it came off as it went: {}", copy.status());
+    let have = titles(&copy);
+    let has = |title: &str| have.iter().any(|have| have == title);
+    assert!(has("Two") && has("Three"), "changed meanwhile, they stay: {have:?}");
+    assert!(!has("One") && !has("Four"), "{have:?}");
+    assert!(song_says(&copy, "Two", "Changed meanwhile"));
+    copy.sp(&["next"]);
+    assert_ne!(copy.status()["live"]["song"], "One", "Next doesn't bring it back");
+    copy.refused(&["songbook", "remove", "laudate", "--yes"], "isn't installed");
+    copy.quit().assert_clean(&run);
+}
+
+/// Measures how long removing a songbook of 3,300 songs holds the app's main thread, a video
+/// looping meanwhile: the app's own figure (its log's `removed` line), and the longest `sp status`
+/// waited. Once with all of them going, and twice with all of them staying, another library naming
+/// them: with a pause before it quits, and quitting at once, with how long it takes to close. SOFTPRESENTER_KEEP_SONGBOOK=<folder> copies the songs made there, for another computer.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn how_long_removing_a_big_songbook_holds_the_app() {
+    for (listed, pause) in [(false, true), (true, true), (true, false)] {
+        measure_removing_a_big_songbook(listed, pause);
+    }
+}
+
+/// The measurement, with the songs in another library too (`listed`) or not, and a pause before
+/// it quits or not.
+fn measure_removing_a_big_songbook(listed: bool, pause: bool) {
+    let name = "how_long_removing_a_big_songbook_holds_the_app";
+    let Some(run) = Run::new(name) else { return };
+    // As long as most hymns: four verses of four lines and a chorus.
+    let part = |name: &str| format!("[{name}]\n{}", "A line of a made-up hymn, sung slowly\n".repeat(4));
+    let words = ["Verse 1", "Chorus", "Verse 2", "Verse 3", "Verse 4"].map(part).join("\n");
+    let keys: Vec<String> = (1..=3300)
+        .map(|n| songbook_song(&run, &format!("pv3300/{n}"), &format!("{n}. A song made up"), &words))
+        .map(|file| file.file_stem().expect("the song's id").to_string_lossy().into_owned())
+        .collect();
+    if listed {
+        let library = serde_json::json!({ "id": sp_model::Uuid::new_v4(), "name": "Ours", "songs": keys });
+        let file = serde_json::json!({ "format": "softpresenter-libraries", "version": 2, "libraries": [library] });
+        std::fs::write(run.data.join("libraries.json"), file.to_string()).expect("the libraries' file");
+    }
+    if let Some(folder) = std::env::var_os("SOFTPRESENTER_KEEP_SONGBOOK").map(PathBuf::from) {
+        std::fs::create_dir_all(&folder).expect("the folder to keep them in");
+        for entry in std::fs::read_dir(run.data.join("Songs")).expect("the Songs folder").flatten() {
+            std::fs::copy(entry.path(), folder.join(entry.file_name())).expect("a song kept");
+        }
+    }
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let media = copy.ok(&["media"]).data[0].as_str().expect("the video").to_owned();
+    copy.ok(&["media", "show", &media]);
+    copy.ok(&["go", "1. A song made up"]);
+    std::thread::sleep(Duration::from_secs(5));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let longest = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let mut longest = Duration::ZERO;
+            while !done.load(Ordering::Relaxed) {
+                longest = longest.max(copy.ok(&["status"]).took);
+            }
+            longest
+        });
+        let removed = copy.ok(&["songbook", "remove", "pv3300", "--yes"]);
+        say(&format!("{} after {:?}", removed.text, removed.took));
+        if pause {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        done.store(true, Ordering::Relaxed);
+        asking.join().expect("the status asked for")
+    });
+    // The songs that stay are all written before it quits.
+    let quitting = Instant::now();
+    let quitted = copy.quit_within(Duration::from_secs(600));
+    say(&format!("quit after {:?}, with a pause before it: {pause}", quitting.elapsed()));
+    let line = quitted.log.lines().find(|line| line.contains("removed pv3300")).unwrap_or("no line in the log");
+    say(&format!("in another library too: {listed}; {line}; the longest sp status took {longest:?}"));
+}
+
+/// A song deleted while it plays on the Announcements layer comes off it, `sp` having said so
+/// first; the slide on screen, another song's, stays. Another song deleted leaves the layer on.
+#[test]
+fn a_song_deleted_comes_off_the_announcements_layer() {
+    let Some(run) = Run::new("a_song_deleted_comes_off_the_announcements_layer") else { return };
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Notices", "Spare"] {
+        copy.ok(&["song", "new", title, "--words", "Some words"]);
+    }
+    copy.ok(&["go", "Alpha"]);
+    copy.ok(&["announce", "Notices"]);
+    let up = || {
+        let status = copy.status();
+        (status["live"]["song"].clone(), status["announcements"].clone())
+    };
+    let both = (Value::from("Alpha"), Value::from("Notices, slide 1"));
+    assert_eq!(up(), both);
+    copy.ok(&["song", "delete", "Spare", "--yes"]);
+    assert_eq!(up(), both, "another song's delete leaves both up");
+    copy.refused(&["song", "delete", "Notices"], "playing on the Announcements layer; that stops.");
+    copy.refused(&["song", "delete", "Alpha"], "on the screens now; it comes off.");
+    assert_eq!(up(), both, "asking changes nothing");
+    // Nor does something refused there hide what plays from the delete.
+    copy.ok(&["song", "new", "Silent", "--words", "Some words"]);
+    copy.ok(&["slide", "disable", "Silent", "1"]);
+    copy.refused(&["announce", "Silent"], "has no slide that is on");
+    assert_eq!(up(), both, "refused, it changes nothing");
+    copy.ok(&["song", "delete", "Notices", "--yes"]);
+    assert_eq!(up(), (Value::from("Alpha"), Value::Null));
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song() {
     let Some(run) = Run::new("undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song") else {
@@ -10729,24 +12896,71 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     let usual = copy.ok(&["status"]).took;
     let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
     // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
-    // many times `status` was answered while it waited, and the slowest of those.
+    // many times `status` was answered while it waited, and the slowest of those. And whether any
+    // said the sound output was waited for (as it is for a few milliseconds where the output
+    // starts at once), and how long after the play one first said that it no longer was.
+    let (output_waited, output_ran) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
     let play = |track: &str| {
         std::thread::scope(|scope| {
             let playing = scope.spawn(|| copy.sp(&["audio", "play", track]));
             let (mut asked, mut longest) = (0, Duration::ZERO);
+            let began = Instant::now();
             while !playing.is_finished() {
                 let status = copy.ok(&["status"]);
                 asked += 1;
                 longest = longest.max(status.took);
+                if status.data["audio"]["waiting_for_sound_output"] == true {
+                    output_waited.set(true);
+                } else if output_waited.get() && output_ran.get().is_none() {
+                    output_ran.set(Some(began.elapsed()));
+                }
             }
             (playing.join().expect("audio play"), asked, longest)
         })
     };
-    let (played, asked, longest) = play("tone");
+    let (mut played, mut asked, mut longest) = play("tone");
     if !played.ok && played.text.contains("sound output") {
         say_skipped(name, &format!("this computer has no sound output ({})", played.text));
         copy.quit().assert_clean(&run);
         return;
+    }
+    // Where the computer's sound output itself is slow to start (GitHub's Macs, now and then),
+    // the first play says that, in these words, once it has waited for it half a second
+    // (`audio::REPLY_WAITING_AFTER`). That is taken only where the output was waited for, and
+    // is no word on the track: it is played again once the output runs, and all below holds.
+    let output_slow =
+        played.ok && played.text == "Tone is waiting for the sound output to start. It plays once the output starts.";
+    if output_slow {
+        say(&format!("{name}: the sound output was slow to start; audio play said so in {:?}", played.took));
+        // Every status answered in that half second agrees; a slow computer answers few, or none.
+        assert!(
+            output_waited.get() || asked < 4,
+            "said, but none of {asked} statuses says the sound output was waited for{}",
+            run.context()
+        );
+        assert!(
+            output_ran.get().is_none_or(|ran| ran >= Duration::from_millis(500)),
+            "said, but the sound output ran already after {:?}{}",
+            output_ran.get(),
+            run.context()
+        );
+        assert!(played.took >= Duration::from_millis(500), "said after only {:?}{}", played.took, run.context());
+        assert!(longest < held_up, "a status waited {longest:?} while the output started{}", run.context());
+        let began = Instant::now();
+        while copy.status()["audio"]["waiting_for_sound_output"] == true {
+            if began.elapsed() > Duration::from_secs(30) {
+                say_skipped(name, "this computer's sound output didn't start within 30 s");
+                copy.quit().assert_clean(&run);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // It plays, as it was said to: heard for a second, not only named (a track is as soon as
+        // it is asked for).
+        copy.wait_for("the track plays once the output runs", Duration::from_secs(20), |status| {
+            status["audio"]["track"] == "Tone" && status["audio"]["seconds"].as_u64() >= Some(1)
+        });
+        (played, asked, longest) = play("tone");
     }
     say(&format!(
         "{name}: audio play answered in {:?}; status answered {asked} times meanwhile, the slowest in {longest:?}",
@@ -10805,8 +13019,10 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     // read and when its held reply was written, the hold apart from the main thread's own work.
     let timed: Vec<&str> =
         log.lines().filter(|line| line.contains(r#"[control] timing of ["audio", "play", "#)).collect();
-    assert_eq!(timed.len(), 2, "the log times both plays: {timed:?}{}", run.context());
-    for line in timed {
+    // One more where the output was slow: its reply waited for the output, not for the track.
+    let output_slow = usize::from(output_slow);
+    assert_eq!(timed.len(), 2 + output_slow, "the log times every play: {timed:?}{}", run.context());
+    for line in &timed[output_slow..] {
         assert!(line.contains("its reply, held to hear whether the track plays, was handed back"), "{line}");
         let whole = ms_before(line, "from the request read to the reply written").unwrap_or_default();
         assert!(whole >= (SLOW - Duration::from_millis(100)).as_secs_f64() * 1000.0, "{line}");
@@ -11157,6 +13373,28 @@ mod remote {
                         Err(_) => panic!("the server sent nothing for 20 s"),
                     }
                 }
+            })
+        }
+
+        /// Reads and drops what has come already, as a browser does by itself all the time: that
+        /// answers the server's pings, and a page that answers none for 45 s is let go.
+        pub fn hear(&self, socket: &mut Socket) {
+            self.runtime.block_on(async {
+                while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_millis(5), socket.next()).await {}
+            });
+        }
+
+        /// Every JSON message until none has come for a while, so that the server has had this
+        /// page's answers to its pings too.
+        pub fn receive_all(&self, socket: &mut Socket) -> Vec<Value> {
+            self.runtime.block_on(async {
+                let mut all = Vec::new();
+                while let Ok(next) = tokio::time::timeout(Duration::from_millis(400), socket.next()).await {
+                    if let Message::Text(text) = next.expect("open").expect("a message") {
+                        all.push(serde_json::from_str(&text).expect("JSON from the server"));
+                    }
+                }
+                all
             })
         }
 
@@ -11528,6 +13766,559 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
     copy.ok(&["playlist", "go", "3", "1"]);
     let late = AimingPage::new(&page, &token);
     assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
+}
+
+impl AimingPage<'_> {
+    /// Reads on until the page's parts satisfy `ready`.
+    fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(20) {
+            if ready(&self.parts) {
+                return;
+            }
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+        }
+        panic!("{what} never came: {}", self.parts["live"]);
+    }
+
+    /// Presses Next as the page does (aimed at the item on screen, bare with none), and checks that
+    /// it does what the `live` part's `next` said it would. Gives what it said.
+    fn next_as_said(&mut self) -> Value {
+        let before = self.parts["live"].clone();
+        let said = before["next"].clone();
+        let mut args = vec!["next".to_owned()];
+        if let Some(item) = before["live_item"].as_u64() {
+            args.extend(["--aim".to_owned(), self.uid(item)]);
+        }
+        self.id += 1;
+        let id = self.id;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+        let mut reply = Value::Null;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(20) {
+            let live = &self.parts["live"];
+            let done = match said["kind"].as_str() {
+                Some("slide") => {
+                    let words = live["live"]["words"].as_str().unwrap_or_default();
+                    // A slide sung twice running looks the same: then only `next` differs.
+                    *live != before
+                        && live["live"]["song"] == said["title"]
+                        && words.split(" / ").next().map(str::trim) == said["words"].as_str()
+                }
+                Some("build") => {
+                    live["live"] == before["live"]
+                        && live["build"].as_u64() == before["build"].as_u64().map(|at| at + 1)
+                }
+                Some("end") => live["live"] == before["live"] && reply["data"]["at_end"] == true,
+                _ => panic!("Next said nothing of what it would do: {before}"),
+            };
+            if done && !reply.is_null() {
+                assert_eq!(reply["data"]["at_end"] == true, said["kind"] == "end", "{said}: {reply}");
+                return said;
+            }
+            let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+            if message["type"] == "reply" && message["id"] == id {
+                assert_eq!(message["reply"]["ok"], true, "{args:?}: {message}");
+                reply = message["reply"].clone();
+            } else if message["type"] == "change" {
+                for (part, value) in message["parts"].as_object().into_iter().flatten() {
+                    self.parts[part] = value.clone();
+                }
+            }
+        }
+        panic!("Next said {said}, and did otherwise: {}", self.parts["live"]);
+    }
+}
+
+/// A whole playlist gone through on a page: before each press the `live` part's `next` says what
+/// Next then does, over a missing picture, a click build, a chorus sung twice running, a Bible
+/// passage and a slide switched off, to the end; and it is sent again when Continuous, the
+/// playlist, an arrangement or a slide's switch changes what Next will do.
+#[test]
+fn a_page_is_told_what_next_will_do_and_next_does_it() {
+    let Some(run) = Run::new("a_page_is_told_what_next_will_do_and_next_does_it") else { return };
+    let copy = run.start(&[]);
+    let words = "Verse 1\nLight on the river\nAnd on the hill\n\nChorus\nSing it home\n\nVerse 2\nEvening is come\n";
+    copy.ok(&["song", "new", "Alpha", "--words", words]);
+    let mut built = sp_model::parse_song_text(
+        "Harbour Lights",
+        "[Verse 1]\nBring the boats home\n\n[Chorus]\nSteady ground beneath us\n",
+    );
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    built.groups[0].slides[0].objects[0].build_in = Some(click);
+    let file = run.file("Harbour Lights.sppres");
+    std::fs::write(&file, sp_model::to_json(&built)).expect("the song");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["song", "arrangement", "Harbour Lights", "set", "Twice", "Verse 1", "Chorus", "Chorus"]);
+    copy.ok(&["song", "new", "Beta", "--words", "Beta one\n\nBeta two\n\nBeta three"]);
+    copy.ok(&["slide", "disable", "Beta", "1"]);
+    let gone = run.file("Gone.png");
+    write_png(&gone, [200, 40, 30]);
+    copy.ok(&["media", "add", &gone.to_string_lossy()]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["playlist", "media", "Gone.png"]);
+    copy.ok(&["playlist", "add", "Harbour Lights", "to", "Evening"]);
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Evening"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Evening"]);
+    copy.quit().assert_clean(&run);
+    std::fs::remove_file(&gone).expect("the picture goes");
+    let copy = run.start(&[]);
+    wait_until(&run, "the picture found missing", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("1 picture or video in the media bin")
+    });
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    // Has the Bible read, as the page does when it is opened.
+    copy.ok(&["bible", "text", "John 3:16"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+
+    let mut said: Vec<String> = Vec::new();
+    while said.last().is_none_or(|last| !last.starts_with("end")) {
+        assert!(said.len() < 20, "Next never came to the end: {said:?}");
+        let next = phone.next_as_said();
+        said.push(match next["kind"].as_str() {
+            Some("slide") if next["title"] == "Alpha" || next["title"] == "Harbour Lights" => format!(
+                "{}, {}: {}",
+                next["title"].as_str().unwrap_or("-"),
+                next["group"].as_str().unwrap_or("-"),
+                next["words"].as_str().unwrap_or("-")
+            ),
+            Some("slide") => next["words"].as_str().unwrap_or("-").chars().take(12).collect(),
+            Some("end") => format!("end of the {}", next["of"].as_str().unwrap_or("-")),
+            _ => next["kind"].as_str().unwrap_or("-").to_owned(),
+        });
+    }
+    assert_eq!(
+        said,
+        [
+            "Alpha, Chorus: Sing it home",
+            "Alpha, Verse 2: Evening is come",
+            "Alpha, Chorus: Sing it home",
+            "Harbour Lights, Verse 1: Bring the boats home",
+            "build",
+            "Harbour Lights, Chorus: Steady ground beneath us",
+            "Harbour Lights, Chorus: Steady ground beneath us",
+            "For God so l",
+            "For God sent",
+            "Beta two",
+            "Beta three",
+            "end of the service",
+        ]
+    );
+
+    // Sent again when something it depends on changes, with the same slide on screen.
+    copy.ok(&["playlist", "go", "3", "1"]);
+    phone.until("Harbour Lights' build", |parts| {
+        parts["live"]["live"]["song"] == "Harbour Lights" && parts["live"]["next"]["kind"] == "build"
+    });
+    let next_is = |words: &'static str| move |parts: &Value| parts["live"]["next"]["words"] == words;
+    copy.ok(&["song", "arrangement", "Alpha", "use", "none"]);
+    copy.ok(&["go", "--aim", "1", "2"]);
+    phone.until("the verse after the chorus", next_is("Evening is come"));
+    copy.ok(&["slide", "disable", "Alpha", "3"]);
+    phone.until("the next song, the verse switched off", next_is("Bring the boats home"));
+    copy.ok(&["continuous", "off"]);
+    let item = serde_json::json!({"kind": "end", "of": "item"});
+    phone.until("the end of the song", |parts| parts["live"]["next"] == item);
+    assert_eq!(phone.next_as_said(), item);
+    copy.ok(&["continuous", "on"]);
+    phone.until("the next song again", next_is("Bring the boats home"));
+    copy.ok(&["playlist", "remove", "3", "from", "Evening"]);
+    phone.until("the passage after it", |parts| {
+        parts["live"]["next"]["words"].as_str().is_some_and(|words| words.starts_with("For God so loved"))
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// With a song from outside the playlist on screen, and none of its items opened, `next` says what
+/// the page's bare Next does.
+#[test]
+fn a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist() {
+    let name = "a_page_is_told_what_next_will_do_with_a_song_from_outside_the_playlist";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Loose", "--words", "Loose one\n\nLoose two"]);
+    let mut looped = sp_model::parse_song_text("Notices", "First notice\n\nLast notice\n");
+    looped.loops = true;
+    let file = run.file("Notices.sppres");
+    std::fs::write(&file, sp_model::to_json(&looped)).expect("the song");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    copy.ok(&["go", "Loose", "1"]);
+    phone.until("Loose on screen", |parts| parts["live"]["live"]["song"] == "Loose");
+    assert_eq!(phone.parts["live"]["live_item"], Value::Null);
+    assert_eq!(phone.next_as_said()["words"], "Loose two");
+    assert_eq!(phone.next_as_said(), serde_json::json!({"kind": "end", "of": "item"}));
+    copy.ok(&["go", "Notices", "2"]);
+    phone.until("Notices on screen", |parts| parts["live"]["live"]["song"] == "Notices");
+    assert_eq!(phone.next_as_said()["words"], "First notice", "a loop goes round");
+    copy.quit().assert_clean(&run);
+}
+
+/// With an item open at the computer, `next` says what a bare Next does with a song or a passage a
+/// command put up that is none of the playlist's: in the middle of it, at its end, and once it is
+/// cleared. And with a song of the playlist put up and cleared, it says the song's next slide until
+/// the item open is clicked again, which changes nothing else: then that item's first.
+#[test]
+fn a_page_is_told_what_next_will_do_with_an_item_open_and_something_else_put_up() {
+    let name = "a_page_is_told_what_next_will_do_with_an_item_open_and_something_else_put_up";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let copy = run.start(&[("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Loose", "--words", "Loose one\n\nLoose two"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    let cleared = |phone: &mut AimingPage<'_>| {
+        copy.ok(&["clear", "slide"]);
+        phone.until("the slide cleared", |parts| parts["live"]["live"].is_null());
+    };
+    for (put_up, title) in [(&["go", "Loose", "1"][..], "Loose"), (&["bible", "Psalm 117", "--show"], "Psalms 117:1-2")]
+    {
+        for at_end in [true, false] {
+            copy.ok(&["playlist", "go", "Alpha"]);
+            phone.send(put_up);
+            copy.assert_live(title, 1);
+            assert_eq!(phone.parts["live"]["live_item"], Value::Null, "{title} is no item of the playlist");
+            assert_eq!(phone.next_as_said()["title"], title, "in the middle of {title}");
+            copy.assert_live(title, 2);
+            if !at_end {
+                cleared(&mut phone);
+            }
+            assert_eq!(phone.next_as_said()["words"], "Alpha one", "{title}, at its end: {at_end}");
+            copy.assert_live("Alpha", 1);
+        }
+    }
+    for clicked in [false, true] {
+        copy.ok(&["playlist", "go", "Alpha"]);
+        phone.send(&["go", "Beta", "1"]);
+        copy.assert_live("Beta", 1);
+        cleared(&mut phone);
+        assert_eq!(phone.parts["live"]["next"]["words"], "Beta two", "{}", phone.parts["live"]);
+        if clicked {
+            std::fs::write(&click, "0").expect("the click");
+            wait_until(&run, "Alpha to be clicked", Duration::from_secs(10), || {
+                copy.sp(&["status"]).ok && !click.exists()
+            });
+            phone.until("Alpha to be next", |parts| parts["live"]["next"]["words"] == "Alpha one");
+        }
+        let then = if clicked { ("Alpha", 1) } else { ("Beta", 2) };
+        phone.next_as_said();
+        copy.assert_live(then.0, then.1);
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// With a passage a phone put on screen, `next` says the next verse, though the playlist has the
+/// same passage and another item is open; at its end the item open; and, when the item open is that
+/// same passage, the item after it.
+#[test]
+fn a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up() {
+    let Some(run) = Run::new("a_page_is_told_what_next_will_do_in_a_passage_a_command_put_up") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    phone.send(&["bible", "Psalm 117", "--show"]);
+    copy.assert_live("Psalms 117:1-2", 1);
+    assert_eq!(phone.parts["live"]["live_item"], Value::Null, "it is no item of the playlist");
+    assert_eq!(phone.next_as_said()["title"], "Psalms 117:1-2");
+    copy.assert_live("Psalms 117:1-2", 2);
+    assert_eq!(phone.next_as_said()["words"], "Alpha one", "the item open, not the one after the playlist's copy");
+    copy.assert_live("Alpha", 1);
+
+    // Only a verse of the passage open: it is not that item. The window is on the Bible page, where
+    // Next stays at the end of a reading: the page is told so, and the computer's Next does the same.
+    copy.ok(&["playlist", "go", "2"]);
+    phone.send(&["bible", "Psalm 117:2", "--show"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    phone.until("the verse, from no item", |parts| {
+        parts["live"]["live"]["slide"] == 2 && parts["live"]["live_item"].is_null()
+    });
+    assert_eq!(phone.parts["live"]["next"], serde_json::json!({"kind": "end", "of": "item"}));
+    // (Not `next_as_said`: the Bible page's Next steps the show, and its reply has no `at_end`.)
+    let said = phone.page.command(&mut phone.socket, 900, &["next"]);
+    assert_eq!(said["ok"], true, "{said}");
+    copy.assert_live("Psalms 117:1-2", 2);
+    copy.sp(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    assert_eq!(copy.status()["live"]["item"], Value::Null);
+
+    phone.send(&["go", "--aim", &phone.uid(1), "1"]);
+    copy.assert_live("Alpha", 1);
+    copy.ok(&["playlist", "go", "2"]);
+    phone.send(&["bible", "Psalm 117", "--show"]);
+    phone.until("the passage taken as the item open", |parts| parts["live"]["live_item"] == 2);
+    phone.next_as_said();
+    copy.assert_live("Psalms 117:1-2", 2);
+    let next = phone.next_as_said();
+    assert!(next["title"].as_str().is_some_and(|title| title.starts_with("John 3:16")), "the item after it: {next}");
+    assert_eq!(copy.status()["live"]["item"], 3);
+    copy.quit().assert_clean(&run);
+}
+
+/// A phone puts up one verse of the passage open in the Service view: it is not that item, so at
+/// its end Next starts the item, from its first verse. The page is told so, and its Next and the
+/// computer's both do it. Off a Mac the window may be covered and never change its view
+/// (`settled_window`): then this isn't checked, and is said.
+#[test]
+fn at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_service_view() {
+    let name = "at_the_end_of_a_verse_of_the_passage_open_next_starts_the_passage_in_the_service_view";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    for by_page in [true, false] {
+        copy.ok(&["playlist", "go", "2"]);
+        copy.ok(&["view", "service"]);
+        let in_service = settled_window(&copy)["view"].as_str().is_some_and(|view| view.starts_with("(false, None"));
+        if !in_service && !cfg!(target_os = "macos") {
+            eprintln!("the window never went to the Service view: Next there is not checked");
+            break;
+        }
+        assert!(in_service, "{}", copy.status()["window"]);
+        assert_eq!(copy.status()["playlist"]["item"], 2, "the passage is still the item open");
+        phone.send(&["bible", "Psalm 117:2", "--show"]);
+        copy.assert_live("Psalms 117:1-2", 2);
+        phone.until("the item open, next", |parts| {
+            parts["live"]["live_item"].is_null() && parts["live"]["next"]["title"] == "Psalms 117:1-2"
+        });
+        if by_page {
+            phone.next_as_said();
+        } else {
+            copy.ok(&["menu", "NextSlide"]);
+        }
+        copy.assert_live("Psalms 117:1-2", 1);
+        assert_eq!(copy.status()["live"]["item"], 2, "by the page: {by_page}");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+impl AimingPage<'_> {
+    /// Reads everything sent to it, as a page does that has had the time.
+    fn catch_up(&mut self) {
+        // A slow computer takes longer over a press than any pause worth waiting for, so the page
+        // asks something and has the answer: what was sent before it is done by then. Twice, as
+        // its answer to a ping goes out with the second question.
+        for _ in 0..2 {
+            self.id += 1;
+            let asked = self.id;
+            self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": asked, "args": ["status"]}));
+            loop {
+                let message = self.page.receive(&mut self.socket).unwrap_or_else(|code| panic!("closed: {code:?}"));
+                self.take(&message);
+                if message["type"] == "reply" && message["id"] == asked {
+                    break;
+                }
+            }
+        }
+        for message in self.page.receive_all(&mut self.socket) {
+            self.take(&message);
+        }
+    }
+
+    fn take(&mut self, message: &serde_json::Value) {
+        if message["type"] == "reply" {
+            assert_eq!(message["reply"]["ok"], true, "{message}");
+        }
+        for (part, value) in message["parts"].as_object().into_iter().flatten() {
+            self.parts[part] = value.clone();
+        }
+    }
+
+    /// Next or Previous aimed at an item, and nothing read after it.
+    fn press(&mut self, key: &str, item: u64) {
+        let args = [key, "--aim", &self.uid(item)];
+        self.id += 1;
+        self.page.send(&mut self.socket, serde_json::json!({"type": "command", "id": self.id, "args": args}));
+    }
+}
+
+/// A page a moment behind (a slow connection, two presses at once, another phone's press, a
+/// connection lost under it) still aims at the item the show has just left. Its press goes on from
+/// what is on screen, never back into that item; an item really opened on it is started all the
+/// same, also when it was on screen before.
+#[test]
+fn a_press_from_a_page_that_is_behind_never_throws_the_show_back() {
+    let Some(run) = Run::new("a_press_from_a_page_that_is_behind_never_throws_the_show_back") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for (title, words) in [
+        ("Alpha", "Alpha one\n\nAlpha two"),
+        ("Beta", "Beta one\n\nBeta two"),
+        ("Solo", "Solo"),
+        ("Gamma", "Gamma one\n\nGamma two"),
+    ] {
+        copy.ok(&["song", "new", title, "--words", words]);
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["continuous", "on"]);
+    let (page, _socket, _, token) = page_for_confirmation_test(&copy);
+    let mut phone = AimingPage::new(&page, &token);
+    let mut other = AimingPage::new(&page, &token);
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, shown: String, wanted: &str| {
+        say(&format!("{what}: {shown}"));
+        if shown != wanted {
+            wrong.push(format!("{what}: {shown}, not {wanted}"));
+        }
+    };
+    macro_rules! start_at {
+        ($item:expr, $slide:expr) => {
+            copy.ok(&["playlist", "go", $item, $slide]);
+            phone.catch_up();
+            other.catch_up();
+        };
+    }
+
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.press("next", 1);
+    phone.catch_up();
+    check("Next twice across a song's end", phone.shown(), "Beta 2");
+
+    start_at!("2", "2");
+    for _ in 0..3 {
+        phone.press("next", 2);
+    }
+    phone.catch_up();
+    check("Next three times, over a song with one slide", phone.shown(), "Gamma 2");
+
+    start_at!("2", "1");
+    phone.press("previous", 2);
+    phone.press("previous", 2);
+    phone.catch_up();
+    check("Previous twice across a song's start", phone.shown(), "Alpha 1");
+
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.catch_up();
+    other.press("next", 1);
+    phone.catch_up();
+    check("two phones, the second not yet told", phone.shown(), "Beta 2");
+
+    // The song opened on the page is started, and gone past before it has heard.
+    start_at!("1", "1");
+    for _ in 0..3 {
+        phone.press("next", 3);
+    }
+    phone.catch_up();
+    check("a song of one slide opened, Next three times", phone.shown(), "Gamma 2");
+
+    // The connection goes under a press: the page connects again, and it is pressed again at once.
+    start_at!("1", "2");
+    let mut before = page.socket(&token);
+    page.send(&mut before, serde_json::json!({"type": "hello"}));
+    let had = page.receive_type(&mut before, "snapshot");
+    page.receive_all(&mut before);
+    let press = serde_json::json!({"type": "command", "id": 1, "args": ["next", "--aim", phone.uid(1)]});
+    page.send(&mut before, press.clone());
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1", "the press got through before the connection went");
+    drop(before);
+    let mut again = page.socket(&token);
+    let resume = serde_json::json!({"epoch": had["epoch"], "version": had["version"]});
+    page.send(&mut again, serde_json::json!({"type": "hello", "resume": resume}));
+    page.send(&mut again, press);
+    phone.catch_up();
+    check("the same press again after the connection dropped", phone.shown(), "Beta 2");
+    drop(again);
+
+    // Really opened on the page, with the song after it on screen: started again.
+    start_at!("1", "2");
+    phone.press("next", 1);
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1");
+    phone.press("next", 1);
+    phone.catch_up();
+    check("the song before opened again, and Next", phone.shown(), "Alpha 1");
+
+    // The same while another phone, unseen, takes the show on.
+    start_at!("2", "2");
+    other.press("next", 2);
+    other.catch_up();
+    phone.press("next", 1);
+    phone.catch_up();
+    check("the song before opened, the show gone on unseen", phone.shown(), "Alpha 1");
+
+    // A phone that slept, or was out of reach, for longer than an answer usually takes.
+    start_at!("1", "2");
+    other.press("next", 1);
+    std::thread::sleep(Duration::from_secs(12));
+    phone.press("next", 1);
+    phone.catch_up();
+    check("Next after 12 s out of reach", phone.shown(), "Beta 2");
+
+    // The show has gone into a reading of the playlist, unseen, and is at its only verse.
+    copy.ok(&["playlist", "passage", "John 3:16", "in", "Evening"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    start_at!("4", "2");
+    other.press("next", 4);
+    other.catch_up();
+    assert_eq!(other.shown(), "John 3:16 1");
+    phone.press("next", 4);
+    phone.catch_up();
+    check("Next at the end of a reading of the playlist", phone.shown(), "Alpha 1");
+
+    // A verse from outside the playlist, put up by name, with another item open at the computer:
+    // what the page does once it knows (a bare Next), it does before it knows as well. Within a
+    // chapter, and at a chapter's last verse.
+    for (verse, chapter, slide) in [("John 3:17", "John 3:1-36", 17), ("Psalm 117:2", "Psalms 117:1-2", 2)] {
+        let mut after = Vec::new();
+        for knows in [true, false] {
+            start_at!("3", "1");
+            phone.press("go", 1);
+            phone.catch_up();
+            other.catch_up();
+            assert_eq!(phone.shown(), "Alpha 1");
+            copy.ok(&["bible", verse, "--show"]);
+            copy.assert_live(chapter, slide);
+            if knows {
+                phone.catch_up();
+                phone.id += 1;
+                page.send(&mut phone.socket, serde_json::json!({"type": "command", "id": phone.id, "args": ["next"]}));
+            } else {
+                phone.press("next", 1);
+            }
+            phone.catch_up();
+            after.push(phone.shown());
+        }
+        let known = after[0].clone();
+        assert_ne!(known, "Alpha 1", "{verse}: Next goes elsewhere than the aim");
+        check(&format!("Next with {verse} on screen from outside the playlist"), after[1].clone(), &known);
+    }
+
+    // A program that never answers a ping (this one never reads): its aim stands, as in 1.0.0.
+    start_at!("1", "2");
+    let mut deaf = page.socket(&token);
+    page.send(&mut deaf, serde_json::json!({"type": "hello"}));
+    std::thread::sleep(Duration::from_millis(500));
+    phone.press("next", 1);
+    phone.catch_up();
+    assert_eq!(phone.shown(), "Beta 1");
+    let press = serde_json::json!({"type": "command", "id": 1, "args": ["next", "--aim", phone.uid(1)]});
+    page.send(&mut deaf, press);
+    phone.catch_up();
+    check("a program that never answers a ping", phone.shown(), "Alpha 1");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    copy.quit().assert_clean(&run);
 }
 
 #[test]
@@ -11981,6 +14772,8 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(copy.status()["live"]["item"], 2);
     for (id, command) in [(17, "next"), (18, "previous")] {
         copy.ok(&["playlist", "go", "1", "1"]);
+        // The page hears of it first: pressed before that, it would go on from item 1.
+        page.receive_all(&mut socket);
         let (stepped, _) = ask(&mut socket, id, &[command, "--aim", "2", "--rev", rev]);
         assert_eq!(stepped["reply"]["ok"], true, "{stepped}");
         assert_eq!(copy.status()["live"]["item"], 2, "{command}");
@@ -13281,6 +16074,911 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     assert_eq!(put_back["ok"], true, "{put_back}");
     assert_eq!(put_back["data"]["by"], "from the command line");
     assert!(copy.ok(&["timers"]).text.contains("Countdown"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A playlist in front with the song Alpha, John 3:16 and the song Beta, Alpha opened.
+fn a_reading_among_songs(run: &Run, copy: &Copy<'_>) {
+    for name in ["Alpha", "Beta"] {
+        let song = run.file(&format!("{name}.txt"));
+        let (one, two) = (format!("{name} one"), format!("{name} two"));
+        std::fs::write(&song, song_text(&[("Verse 1", &one), ("Verse 2", &two)])).expect(name);
+        copy.ok(&["song", "import", &song.to_string_lossy()]);
+    }
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Sunday"]);
+    copy.ok(&["playlist", "passage", "John 3:16", "in", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+}
+
+/// The owner's rule (2026-12-20): no command moves the operator elsewhere. A passage put on
+/// screen from a page, with a song open in the Edit view and a change made there, leaves the
+/// editor open with its change and its undo steps, and the song and playlist open as they were;
+/// Next and Previous step through the passage on the screens.
+#[test]
+fn a_passage_shown_from_a_page_leaves_the_song_being_edited_open() {
+    let Some(run) = Run::new("a_passage_shown_from_a_page_leaves_the_song_being_edited_open") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let objects = || copy.ok(&["slide", "Alpha", "1"]).data["objects"].as_array().map_or(0, Vec::len);
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let until = |what: &str, holds: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !holds() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let before = objects();
+    copy.ok(&["menu", "EditView"]);
+    until("the Edit view never opened", &editing);
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    until("the slide being edited never changed", &|| objects() > before);
+    let changed = objects();
+    let window = || {
+        let status = copy.status();
+        (status["playlist"].clone(), status["selected_song"].clone())
+    };
+    let open = window();
+
+    let shown = page.command(&mut socket, 101, &["bible", "John 3:16", "--show"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    copy.assert_live("John 3:1-36", 16);
+    assert!(editing(), "the Edit view is still open");
+    assert_eq!(objects(), changed, "with its change");
+    assert_eq!(window(), open, "the song and the playlist open are as they were");
+    for (id, step, verse) in [(102, "next", 17), (103, "next", 18), (104, "previous", 17)] {
+        let reply = page.command(&mut socket, id, &[step]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        copy.assert_live("John 3:1-36", verse);
+    }
+    assert!(editing(), "the Edit view is still open after stepping");
+    assert_eq!(window(), open);
+    // Its own undo steps are still there: the change made before the passage went up goes back.
+    copy.ok(&["undo"]);
+    until("the change could not be undone in the Edit view", &|| objects() == before);
+    copy.quit().assert_clean(&run);
+}
+
+/// The same with the Service view open on another item of the playlist, which has the same
+/// passage: Next goes on verse by verse, from `sp`, for the item lined up on a page, and at the
+/// computer, before the item opened starts; `first` and `last` are the reading's.
+#[test]
+fn a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_stays() {
+    let name = "a_passage_shown_by_a_command_steps_on_with_another_item_open_and_the_view_stays";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    let open = |status: &Value| (status["playlist"].clone(), status["selected_song"].clone());
+    let before = open(&copy.status());
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    copy.assert_live("John 3:1-36", 16);
+    assert_eq!(open(&copy.status()), before, "what the window has open");
+    let said = copy.ok(&["status"]).text;
+    assert!(said.contains("Next: John 3:17"), "{said}");
+    // It is not the playlist's copy: nothing is marked there. A page that has that item open aims
+    // Next at it, and it goes on verse by verse too.
+    assert!(copy.status()["live"]["item"].is_null(), "{}", copy.status()["live"]);
+    copy.ok(&["next", "--aim", "2"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["previous"]);
+    copy.assert_live("John 3:1-36", 16);
+    copy.ok(&["next"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["next", "--aim", "Beta"]);
+    copy.assert_live("John 3:1-36", 18);
+    copy.ok(&["previous", "--aim", "Beta"]);
+    copy.assert_live("John 3:1-36", 17);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("John 3:1-36", 18);
+    copy.ok(&["last"]);
+    copy.assert_live("John 3:1-36", 36);
+    copy.ok(&["first"]);
+    copy.assert_live("John 3:1-36", 1);
+    copy.ok(&["next"]);
+    copy.assert_live("John 3:1-36", 2);
+    copy.ok(&["last"]);
+    copy.assert_live("John 3:1-36", 36);
+    assert_eq!(open(&copy.status()), before, "still as it was");
+    // At its last verse, Next starts the item opened, as after any reading.
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.live().map(|(_, slide)| slide), Some(2));
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    // Cleared, Next starts the item opened: the Service view's Next, not the Bible view's, which
+    // would go on from the verse cleared.
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    // The passage started from the playlist is the playlist's again.
+    copy.ok(&["go", "--aim", "2", "1"]);
+    assert_eq!(copy.status()["live"]["item"], 2);
+    copy.ok(&["next", "--aim", "Beta"]);
+    copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// What the window has open and holds unfinished (`SOFTPRESENTER_STATUS_WINDOW`), once its own
+/// frames have settled: it has drawn what is on screen now (kept in view with
+/// `SOFTPRESENTER_HOME_ON_TOP`, as a window covered is not drawn), and said the same for a second.
+/// Only a Mac keeps it in view: elsewhere a window not drawn within five seconds is taken as covered,
+/// and said to be, and only what the commands themselves changed is checked. `drawn` is left out of
+/// what is returned.
+fn settled_window(copy: &Copy<'_>) -> Value {
+    let window = || copy.status()["window"].clone();
+    let (began, mut since, mut said) = (Instant::now(), Instant::now(), window());
+    assert!(!said.is_null(), "a copy started without SOFTPRESENTER_STATUS_WINDOW");
+    loop {
+        let covered = !cfg!(target_os = "macos") && began.elapsed() > Duration::from_secs(5);
+        if since.elapsed() >= Duration::from_secs(1) && (said["drawn"] == true || covered) {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "the window never settled: {said}{}", copy.run.context());
+        std::thread::sleep(Duration::from_millis(100));
+        let now = window();
+        if now != said {
+            (since, said) = (Instant::now(), now);
+        }
+    }
+    if said["drawn"] != true {
+        eprintln!("the window is covered: what drawing it would change is not checked");
+    }
+    said.as_object_mut().expect("what the window has open").remove("drawn");
+    said
+}
+
+/// A phone shows a passage and steps through it with bare `next` and `previous`, and the window at
+/// the computer stays exactly as it was: the view, the playlist and its open item, the Bible page
+/// and the reference begun there, the slide open in the editor with its change, and the words
+/// typed in Edit Words.
+#[test]
+fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_window() {
+    let name = "a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let typed = "\n\n[Verse 9]\nTyped and never finished\n";
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", typed),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let window = || copy.status()["window"].clone();
+    let says = |part: &str, words: &str| window()[part].as_str().is_some_and(|said| said.contains(words));
+    let settled = || settled_window(&copy);
+    let until = |what: &str, holds: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !holds() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}: {}{}", window(), run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut id = 100;
+    for view in ["service", "bible", "edit", "words"] {
+        // (`playlist go` opens nothing over a reference begun on the Bible page.)
+        copy.ok(&["view", "service"]);
+        copy.ok(&["playlist", "go", "Alpha"]);
+        match view {
+            "edit" => {
+                copy.ok(&["menu", "EditView"]);
+                until("the Edit view never opened", &|| says("editor", "Alpha one"));
+                let before = settled();
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                until("the slide being edited never changed", &|| window()["editor"] != before["editor"]);
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+                until("Edit Words never opened", &|| says("words", "Typed and never finished"));
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled();
+        // What is compared is there: the reference begun, over the passage the page shows.
+        assert!(says("bible", "ps 11") && says("bible", "Psalm 23"), "{view}: {before}");
+        let mut phone = |args: &[&str], passage: &str, slide: u64| {
+            id += 1;
+            let reply = page.command(&mut socket, id, args);
+            assert_eq!(reply["ok"], true, "{view}: {args:?}: {reply}");
+            copy.assert_live(passage, slide);
+            assert_eq!(settled(), before, "{view}: the window after {args:?}");
+        };
+        phone(&["bible", "John 3:16", "--show"], "John 3:1-36", 16);
+        phone(&["next"], "John 3:1-36", 17);
+        phone(&["next"], "John 3:1-36", 18);
+        phone(&["previous"], "John 3:1-36", 17);
+        phone(&["bible", "Psalm 117", "--show"], "Psalms 117:1-2", 1);
+        phone(&["next"], "Psalms 117:1-2", 2);
+        phone(&["previous"], "Psalms 117:1-2", 1);
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
+}
+
+/// The commands that put a song on screen leave the window exactly as it was, from a phone and from
+/// `sp`, in each view: its playlist and open item, the song chosen, the Bible page and the reference
+/// begun there, the slide open in the editor with its change, and the words typed in Edit Words.
+#[test]
+fn a_song_shown_by_a_command_changes_nothing_in_the_window() {
+    let Some(run) = Run::new("a_song_shown_by_a_command_changes_nothing_in_the_window") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    copy.ok(&["macro", "new", "To Beta"]);
+    copy.ok(&["macro", "add", "To Beta", "song", "Beta"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    for view in ["service", "bible", "edit", "words"] {
+        match view {
+            "edit" => {
+                copy.ok(&["view", "service"]);
+                copy.ok(&["menu", "EditView"]);
+                wait_until(&run, "the Edit view", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"].as_str().is_some_and(|said| said.contains("Alpha one"))
+                });
+                let before = settled_window(&copy);
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                wait_until(&run, "the slide being edited changed", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"] != before["editor"]
+                });
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled_window(&copy);
+        for (args, song, slide) in [
+            (&["go", "Beta"][..], "Beta", 1),
+            (&["go", "Delta", "2"], "Delta", 2),
+            (&["group", "verse 1"], "Delta", 1),
+            (&["group", "verse 2", "in", "Beta"], "Beta", 2),
+            // A group's letter in a song that isn't the one on screen.
+            (&["group", "a", "in", "Delta"], "Delta", 1),
+            (&["macro", "run", "To Beta"], "Beta", 1),
+            (&["next"], "Beta", 2),
+            (&["previous"], "Beta", 1),
+            (&["last"], "Beta", 2),
+            (&["first"], "Beta", 1),
+        ] {
+            for phone in [true, false] {
+                // `next` and `previous` step on from the call before: once each.
+                if !phone && matches!(args[0], "next" | "previous") {
+                    continue;
+                }
+                if phone {
+                    id += 1;
+                    let reply = page.command(&mut socket, id, args);
+                    assert_eq!(reply["ok"], true, "{view}: {args:?}: {reply}");
+                } else {
+                    copy.ok(args);
+                }
+                copy.assert_live(song, slide);
+                assert_eq!(settled_window(&copy), before, "{view}, from a phone {phone}: the window after {args:?}");
+            }
+        }
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
+}
+
+/// A page puts the playlist's items on screen one after another, a passage among them, and the
+/// window stays exactly as it was, the Bible page with the reference begun there included; so it
+/// does as Continuous goes on from a song a command put up into the passage after it.
+#[test]
+fn an_item_started_from_a_page_changes_nothing_in_the_window() {
+    let Some(run) = Run::new("an_item_started_from_a_page_changes_nothing_in_the_window") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    // (Next from the item open in the window opens the one after it, as at the computer.)
+    copy.ok(&["playlist", "go", "Beta"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["continuous", "on"]);
+    for view in ["service", "bible"] {
+        copy.ok(&["view", view]);
+        let before = settled_window(&copy);
+        for (args, item) in [
+            (&["go", "--aim", "2", "1"][..], 2),
+            (&["go", "--aim", "1"], 1),
+            (&["next", "--aim", "1"], 1),
+            (&["next", "--aim", "1"], 2),
+            (&["next", "--aim", "2"], 3),
+            (&["previous", "--aim", "3"], 2),
+            (&["go", "Alpha", "2"], 1),
+            (&["next"], 2),
+            (&["next"], 3),
+        ] {
+            copy.ok(args);
+            assert_eq!(copy.status()["live"]["item"], item, "{view}: {args:?}: {}", copy.status()["live"]);
+            assert_eq!(settled_window(&copy), before, "{view}: the window after {args:?}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// `playlist go` opens nothing over a reference begun on the Bible page, and says so: a slide asked
+/// for still goes on screen, of the playlist in front (Next going on from it) and of another.
+#[test]
+fn playlist_go_leaves_a_reference_begun_on_the_bible_page() {
+    let Some(run) = Run::new("playlist_go_leaves_a_reference_begun_on_the_bible_page") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Beta", "to", "Evening"]);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Evening"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    let why = "Not opened: a reference is being typed on the Bible page at the computer (ps 11).";
+    let before = settled_window(&copy);
+    // Nor is another passage looked up over it.
+    copy.refused(&["bible", "Psalm 117"], why);
+    assert_eq!(settled_window(&copy), before, "the window after a passage looked up");
+    for item in ["Beta", "2"] {
+        copy.refused(&["playlist", "go", item], why);
+        assert_eq!(settled_window(&copy), before, "the window after playlist go {item}");
+    }
+    for (args, song, slide, item) in [
+        (&["Beta", "2"][..], "Beta", 2, Some(3)),
+        (&["2", "1"], "John 3:16", 1, Some(2)),
+        (&["1", "1", "in", "Evening"], "Beta", 1, None),
+        (&["2", "2", "in", "Evening"], "Psalm", 2, None),
+    ] {
+        let said = copy.ok(&[&["playlist", "go"], args].concat()).text;
+        assert!(said.contains(why), "{args:?}: {said}");
+        let (title, on) = copy.live().expect("on screen");
+        assert!(title.starts_with(song) && on == slide, "{args:?}: {title}, slide {on}");
+        if let Some(item) = item {
+            assert_eq!(copy.status()["live"]["item"], item, "{args:?}");
+        }
+        assert_eq!(settled_window(&copy), before, "the window after playlist go {args:?}");
+    }
+    // From the Service view a song opens as ever, the reference still there; a passage doesn't.
+    // (Used, then begun again: a reference is begun for a minute only.)
+    copy.ok(&["bible", "Psalm 11", "--show"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "service"]);
+    copy.refused(&["playlist", "go", "2"], why);
+    let bible = settled_window(&copy)["bible"].clone();
+    let said = copy.ok(&["playlist", "go", "Beta", "1"]).text;
+    assert!(!said.contains(why), "{said}");
+    let status = copy.status();
+    assert_eq!((&status["playlist"]["item"], &status["selected_song"]), (&3.into(), &"Beta".into()), "{status}");
+    assert_eq!(settled_window(&copy)["bible"], bible);
+    // Once its passage has been on screen the reference left in the field holds nothing up.
+    copy.ok(&["bible", "Psalm 11", "--show"]);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    copy.ok(&["view", "bible"]);
+    copy.refused(&["playlist", "go", "Alpha"], why);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    copy.refused(&["playlist", "go", "Alpha"], why);
+    copy.ok(&["bible", "Psalm 11", "--show"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    assert_eq!(copy.status()["selected_song"], "Alpha");
+    copy.quit().assert_clean(&run);
+}
+
+/// A song made or brought in by a command isn't opened over a slide changed in the editor, words
+/// being typed or a reference begun, and the reply says so; a copy made and a placeholder filled
+/// open as documented, and take none of that away.
+#[test]
+fn a_song_made_by_a_command_is_not_opened_over_something_unfinished() {
+    let Some(run) = Run::new("a_song_made_by_a_command_is_not_opened_over_something_unfinished") else { return };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_REFERENCE_TYPED", "ps 11"),
+        ("SOFTPRESENTER_WORDS_TYPED", "\n\n[Verse 9]\nTyped and never finished\n"),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["bible", "Psalm 23:4"]);
+    for view in ["bible", "edit", "words"] {
+        let why = if view == "bible" {
+            "Not opened: a reference is being typed on the Bible page at the computer (ps 11)."
+        } else {
+            "Not opened: something is unfinished at the computer."
+        };
+        copy.ok(&["view", "service"]);
+        copy.ok(&["library", "open", "all"]);
+        copy.ok(&["select", "Alpha"]);
+        match view {
+            "edit" => {
+                copy.ok(&["menu", "EditView"]);
+                wait_until(&run, "the Edit view", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"].as_str().is_some_and(|said| said.contains("Alpha one"))
+                });
+                let before = settled_window(&copy);
+                copy.ok(&["menu", "SelectAll"]);
+                copy.ok(&["menu", "Duplicate"]);
+                wait_until(&run, "the slide being edited changed", Duration::from_secs(20), || {
+                    copy.status()["window"]["editor"] != before["editor"]
+                });
+            }
+            "words" => {
+                copy.ok(&["view", "words", "Alpha"]);
+            }
+            _ => {
+                copy.ok(&["view", view]);
+            }
+        }
+        let before = settled_window(&copy);
+        let file = run.file(&format!("Brought {view}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("Brought {view}"))])).expect("a song file");
+        for args in [
+            &["song", "new", &format!("New {view}"), "--words", "Some words"][..],
+            &["song", "import", &file.to_string_lossy()],
+        ] {
+            let said = copy.ok(args).text;
+            assert!(said.contains(why), "{view}: {args:?}: {said}");
+            assert_eq!(settled_window(&copy), before, "{view}: the window after {args:?}");
+        }
+        // The rest move the song or item chosen, and nothing that is unfinished.
+        let rest = |after: Value| ["view", "bible", "editor", "words"].map(|part| after[part].clone());
+        copy.ok(&["song", "duplicate", "Beta"]);
+        assert_eq!(rest(settled_window(&copy)), rest(before.clone()), "{view}: after a copy");
+        copy.ok(&["playlist", "placeholder", &format!("Later {view}"), "in", "Sunday"]);
+        copy.ok(&["playlist", "fill", &format!("Later {view}"), "with", "Beta", "in", "Sunday"]);
+        assert_eq!(rest(settled_window(&copy)), rest(before), "{view}: after a placeholder was filled");
+    }
+    // (The words typed are still unfinished, so Quit's reply may say they aren't kept.)
+    copy.sp(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN);
+}
+
+/// `undo` from a page or `sp` puts a playlist or library deleted back in its list, and the window
+/// stays on the playlist, item or library it has open.
+#[test]
+fn a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window() {
+    let Some(run) = Run::new("a_playlist_or_library_put_back_from_a_page_is_not_opened_in_the_window") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["library", "new", "Hymns"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    for listed in ["playlist", "library"] {
+        if listed == "library" {
+            copy.ok(&["library", "open", "all"]);
+        }
+        for (kind, name) in [("playlist", "Evening"), ("library", "Hymns")] {
+            copy.ok(&[kind, "delete", name]);
+            let before = settled_window(&copy);
+            for word in ["undo", "redo", "undo"] {
+                id += 1;
+                let reply = page.command(&mut socket, id, &[word]);
+                assert_eq!(reply["ok"], true, "{listed}: {word} {name}: {reply}");
+                assert_eq!(settled_window(&copy), before, "{listed} listed: the window after {word} of {name}");
+            }
+            let lists = copy.ok(&[if kind == "playlist" { "playlists" } else { "libraries" }]).text;
+            assert!(lists.contains(name), "{name} is back: {lists}");
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A song a phone put on screen goes on by itself, and with Continuous on into the item after it,
+/// while the operator has opened another item: the window stays on that one, and Next starts it.
+#[test]
+fn a_timed_slide_of_a_commands_song_leaves_the_item_opened_since() {
+    let Some(run) = Run::new("a_timed_slide_of_a_commands_song_leaves_the_item_opened_since") else { return };
+    const SOON: Duration = Duration::from_secs(20);
+    let click = run.file("Open this item");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STATUS_WINDOW", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["continuous", "on"]);
+    for slide in ["1", "2"] {
+        copy.ok(&["slide", "go-next", "Beta", slide, "6"]);
+    }
+    copy.ok(&["go", "Beta", "1"]);
+    std::fs::write(&click, "1").expect("the click");
+    copy.wait_for("the reading to be opened", SOON, |status| status["playlist"]["item"] == 2);
+    copy.assert_live("Beta", 1);
+    let opened = settled_window(&copy);
+    for (item, slide) in [(3, 2), (4, 1)] {
+        copy.wait_for("the slide to go on by itself", SOON, |status| {
+            status["live"]["item"] == item && status["live"]["slide"] == slide
+        });
+        assert_eq!(settled_window(&copy), opened, "the window once item {item} slide {slide} is on screen");
+    }
+    copy.ok(&["menu", "NextSlide"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &2.into()), "{status}");
+    // No song has been chosen since: still the command's.
+    copy.ok(&["first"]);
+    copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// A phone puts a song up, and the operator opens a picture, a media playlist, a passage, a
+/// placeholder or a header: `first`, `last` and `group` are still that song's, on screen or cleared
+/// (they put up the song chosen before it). 1.0.0 answered with the phone's song each time, as `go`
+/// chose it in the window and none of these items chooses another. A song opened is meant instead,
+/// there and here.
+#[test]
+fn first_last_and_group_are_the_commands_song_whatever_else_is_opened() {
+    let Some(run) = Run::new("first_last_and_group_are_the_commands_song_whatever_else_is_opened") else { return };
+    let click = run.file("Open this item");
+    let copy = run.start(&[("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    let picture = run.file("Picture.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Picture.png", "to", "Loop"]);
+    copy.ok(&["playlist", "media", "Picture.png", "in", "Sunday"]);
+    copy.ok(&["playlist", "media-playlist", "Loop", "in", "Sunday"]);
+    copy.ok(&["playlist", "placeholder", "Later", "in", "Sunday"]);
+    copy.ok(&["playlist", "header", "Close", "in", "Sunday"]);
+    let opened = |item: usize| {
+        std::fs::write(&click, (item - 1).to_string()).expect("the click");
+        copy.wait_for("the item to be opened", Duration::from_secs(20), |status| {
+            status["playlist"]["item"] == item && !click.exists()
+        });
+    };
+    for item in [2, 4, 5, 6, 7] {
+        for cleared in [false, true] {
+            for (args, slide) in [(&["first"][..], 1), (&["last"], 2), (&["group", "verse 2"], 2)] {
+                copy.ok(&["playlist", "go", "Alpha"]);
+                copy.ok(&["go", "Delta", if slide == 1 { "2" } else { "1" }]);
+                opened(item);
+                if cleared {
+                    copy.ok(&["clear", "slide"]);
+                }
+                copy.ok(args);
+                let now = copy.live();
+                assert!(
+                    now.as_ref().is_some_and(|(title, on)| title == "Delta" && *on == slide),
+                    "item {item} opened, cleared {cleared}, {args:?}: {now:?}{}",
+                    run.context()
+                );
+            }
+        }
+    }
+    copy.ok(&["go", "Delta"]);
+    opened(3);
+    copy.ok(&["last"]);
+    copy.assert_live("Beta", 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// What a command asks for just as a chain of slides setting each other going is stopped is dropped
+/// with the chain, and the answer says so: a macro, a message, a prop and a timer. (The chain's limit
+/// is 0 here, so each of them meets it.)
+#[test]
+fn what_is_dropped_with_a_chain_of_slides_is_not_said_to_be_done() {
+    let Some(run) = Run::new("what_is_dropped_with_a_chain_of_slides_is_not_said_to_be_done") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_CHAIN_LIMIT", "0")]);
+    copy.ok(&["timer", "new", "Walk", "countdown", "5:00"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "start", "timer", "Walk"]);
+    copy.ok(&["message", "new", "Parking", "Move the blue car"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    let stopped = || run.log().matches("stopped a chain of slides").count();
+    assert_eq!(stopped(), 0);
+    let why = "Slides were setting each other going, and were stopped just then; try again.";
+    for (dropped, (args, said)) in [
+        (&["macro", "run", "Opening"][..], "The macro Opening didn't run."),
+        (&["message", "show", "Parking"], "Not done."),
+        (&["prop", "show", "Banner"], "Not done."),
+        (&["prop", "hide", "Banner"], "Not done."),
+        (&["timer", "start", "Walk"], "Not done."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        copy.refused(args, &format!("{said} {why}"));
+        assert_eq!(stopped(), dropped + 1, "{args:?} was dropped{}", run.context());
+    }
+    assert!(!timer_runs(&copy.status(), "Walk"), "{}", copy.status());
+    copy.quit().assert_clean(&run);
+}
+
+/// A page aims at an item (`go --aim`), or steps on into one (`next --aim`), with another open in
+/// the window: Next at the computer goes on in it, a song or a passage, and never starts the open
+/// item halfway through.
+#[test]
+fn next_at_the_computer_goes_on_in_an_item_a_page_aimed_at() {
+    let Some(run) = Run::new("next_at_the_computer_goes_on_in_an_item_a_page_aimed_at") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["continuous", "on"]);
+    let before = settled_window(&copy);
+    for (sent, item) in [
+        (&[&["go", "--aim", "3", "1"][..]][..], 3),
+        (&[&["go", "--aim", "3"]], 3),
+        (&[&["go", "--aim", "4", "1"]], 4),
+        (&[&["go", "--aim", "4"]], 4),
+        (&[&["go", "--aim", "2", "1"], &["next", "--aim", "2"]], 3),
+        (&[&["go", "--aim", "3", "2"], &["next", "--aim", "3"]], 4),
+    ] {
+        for args in sent {
+            copy.ok(args);
+        }
+        for slide in [1, 2] {
+            if slide == 2 {
+                copy.ok(&["menu", "NextSlide"]);
+            }
+            let live = copy.status()["live"].clone();
+            assert_eq!((&live["item"], &live["slide"]), (&item.into(), &slide.into()), "{sent:?}: {live}");
+            assert_eq!(settled_window(&copy), before, "{sent:?}: the window at slide {slide}");
+        }
+    }
+    // With a picture opened at the computer since, a page's step within the song, or `first`, leads
+    // again: Next is the song's next slide, not the picture.
+    let picture = run.file("Garden.png");
+    write_png(&picture, [30, 90, 200]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Garden.png", "in", "Sunday"]);
+    let live = || {
+        let live = copy.status()["live"].clone();
+        (live["item"].as_u64(), live["slide"].as_u64())
+    };
+    for sent in [&["previous", "--aim", "3"][..], &["first"]] {
+        copy.ok(&["go", "--aim", "3", "2"]);
+        copy.ok(&["playlist", "go", "5"]);
+        copy.ok(sent);
+        assert_eq!(live(), (Some(3), Some(1)), "{sent:?}");
+        copy.ok(&["menu", "NextSlide"]);
+        assert_eq!(live(), (Some(3), Some(2)), "{sent:?}, then Next");
+        assert!(copy.status()["media"].is_null(), "{sent:?}: the picture stays off");
+    }
+    // Everything cleared, and the picture, open already, opened again with `playlist go`: Next puts
+    // it on, as after a click on it, and doesn't bring back the song a page put up.
+    copy.ok(&["go", "--aim", "3", "1"]);
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "go", "5"]);
+    copy.ok(&["menu", "NextSlide"]);
+    let status = copy.status();
+    assert!(status["live"].is_null() && status["media"].is_string(), "opened again, then Next: {status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Next after a song a command put on screen: on in that song and, with Continuous on, into the
+/// item after it in the playlist, the window's own open item staying open; after a song of the
+/// library, the window's open item starts. An item opened in the window since is what comes next.
+#[test]
+fn next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window() {
+    let Some(run) = Run::new("next_goes_on_from_a_song_a_command_put_on_screen_beside_the_window") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["song", "new", "Delta", "--words", "[Verse 1]\nDelta one\n\n[Verse 2]\nDelta two\n"]);
+    let step = |word: &str, song: &str, slide: u64, open: u64| {
+        copy.ok(&[word]);
+        copy.assert_live(song, slide);
+        // Drawn since: a window that followed the slide would have its item open now.
+        settled_window(&copy);
+        assert_eq!(copy.status()["playlist"]["item"], open, "the open item after {word} to {song} {slide}");
+    };
+    copy.ok(&["continuous", "off"]);
+    copy.ok(&["go", "Beta", "1"]);
+    assert_eq!(copy.status()["live"]["item"], 3);
+    settled_window(&copy);
+    step("next", "Beta", 2, 1);
+    // At the end of the playlist it stays, and never goes to the item open in the window.
+    step("next", "Beta", 2, 1);
+    step("previous", "Beta", 1, 1);
+    copy.ok(&["playlist", "go", "Beta"]);
+    copy.ok(&["go", "Alpha", "2"]);
+    step("next", "Alpha", 2, 3);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["next"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &3.into()), "{status}");
+    step("next", "Beta", 1, 3);
+    // A song of the library, then the item open.
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Delta", "1"]);
+    assert!(copy.status()["live"]["item"].is_null());
+    step("next", "Delta", 2, 1);
+    step("next", "Alpha", 1, 1);
+    // Another item opened while the song is on screen: it is what Next starts.
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["playlist", "go", "Beta"]);
+    step("next", "Beta", 1, 3);
+    // Cleared, `group` means the command's song still, not the one the window has chosen.
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Delta", "2"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["group", "a"]);
+    copy.assert_live("Delta", 1);
+    // A picture a page starts leaves the song on screen: Next at the computer goes on in it.
+    let lake = run.file("Lake.png");
+    write_png(&lake, [0, 0, 255]);
+    copy.ok(&["media", "add", &lake.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Lake"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "Beta", "1"]);
+    copy.ok(&["go", "--aim", "4"]);
+    assert!(copy.status()["media"].as_str().is_some_and(|up| up.contains("Lake")), "{}", copy.status());
+    copy.assert_live("Beta", 1);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("Beta", 2);
+    // Nor does it make the song on screen lead: the item opened since is still what Next starts.
+    copy.ok(&["playlist", "go", "Beta", "1"]);
+    copy.ok(&["playlist", "go", "Alpha"]);
+    copy.ok(&["go", "--aim", "4"]);
+    copy.ok(&["menu", "NextSlide"]);
+    copy.assert_live("Alpha", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// The one exception: the item open is that same passage. It is taken as the playlist's copy, so
+/// at its end Next never shows the reading again: it goes on into the item after it with
+/// Continuous on, and stays with it off.
+#[test]
+fn a_passage_shown_by_a_command_is_the_open_items_when_it_is_the_same() {
+    let Some(run) = Run::new("a_passage_shown_by_a_command_is_the_open_items_when_it_is_the_same") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "2", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "2"]);
+    copy.ok(&["clear"]);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    let status = copy.status();
+    assert_eq!((&status["live"]["item"], &status["playlist"]["item"]), (&2.into(), &2.into()), "{status}");
+    copy.ok(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    copy.sp(&["next"]);
+    copy.assert_live("Psalms 117:1-2", 2);
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["next"]);
+    assert_eq!(copy.status()["live"]["item"], 3, "the item after it: {}", copy.status()["live"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// `--add` keeps a passage in a playlist and changes nothing else, `undo` after it brings back what
+/// was removed before it, as after `playlist add`, and a playlist or a passage that isn't there is
+/// said before anything changes, on screen or off.
+#[test]
+fn a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing() {
+    let name = "a_passage_added_by_a_command_can_be_undone_and_a_wrong_playlist_changes_nothing";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STATUS_WINDOW", "1"), ("SOFTPRESENTER_HOME_ON_TOP", "1")]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    let now = || {
+        let status = copy.status();
+        let list = copy.ok(&["playlist", "Sunday"]).text;
+        (status["live"].clone(), status["playlist"].clone(), list, settled_window(&copy)["bible"].clone())
+    };
+    let before = now();
+    for wrong in [
+        &["bible", "Psalm 117", "--show", "--add", "to", "No Such List"][..],
+        &["bible", "Psalm 117", "--add", "to", "No Such List"],
+        &["bible", "Hezekiah 3:16", "--show"],
+        &["bible", "Hezekiah 3:16", "--add", "to", "Sunday"],
+    ] {
+        let refused = copy.sp(wrong);
+        assert!(!refused.ok, "{wrong:?}: {}", refused.text);
+        assert_eq!(now(), before, "{wrong:?}");
+    }
+    let items = || copy.ok(&["playlist", "Sunday"]).data.as_array().map_or(0, Vec::len);
+    copy.ok(&["playlist", "remove", "2", "from", "Sunday"]);
+    copy.ok(&["bible", "Psalm 117", "--add", "to", "Sunday"]);
+    let added = now();
+    assert!(added.2.contains("Psalm"), "{}", added.2);
+    assert_eq!((&added.0, &added.3), (&before.0, &before.3), "nothing on screen or the Bible page changed");
+    assert_eq!(items(), 3);
+    copy.ok(&["undo"]);
+    let back = now().2;
+    assert!(back.contains("John 3:16") && back.contains("Psalm"), "the reading is back beside the new one: {back}");
+    assert_eq!(items(), 4);
+    copy.quit().assert_clean(&run);
+}
+
+/// A reading put up by a command whose slides are the same as those of a passage of the playlist
+/// listed: the item open stays the open one, as the reading steps on.
+#[test]
+fn a_passage_shown_by_a_command_never_opens_its_item_of_the_playlist() {
+    let Some(run) = Run::new("a_passage_shown_by_a_command_never_opens_its_item_of_the_playlist") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "in", "Sunday"]);
+    let drawn = || std::thread::sleep(Duration::from_millis(700));
+    drawn();
+    copy.ok(&["bible", "Psalm 117:1", "--show"]);
+    drawn();
+    assert_eq!(copy.status()["playlist"]["item"], 1, "Alpha is still the open item");
+    copy.ok(&["next"]);
+    drawn();
+    assert_eq!(copy.live().map(|(_, slide)| slide), Some(2));
+    assert_eq!(copy.status()["playlist"]["item"], 1, "and after Next");
+    copy.quit().assert_clean(&run);
+}
+
+/// Continuous goes on into the next item only from the playlist: a reading put up by a command
+/// stays at its last verse, in the Edit and the Bible view, though the playlist has it too.
+#[test]
+fn continuous_never_goes_on_from_a_passage_shown_by_a_command() {
+    let Some(run) = Run::new("continuous_never_goes_on_from_a_passage_shown_by_a_command") else { return };
+    let copy = run.start(&[]);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["playlist", "passage", "Psalm 117", "at", "3", "in", "Sunday"]);
+    copy.ok(&["continuous", "on"]);
+    for view in ["bible", "edit"] {
+        copy.ok(&["view", view]);
+        std::thread::sleep(Duration::from_millis(700));
+        copy.ok(&["bible", "Psalm 117", "--show"]);
+        for _ in 0..2 {
+            copy.ok(&["next"]);
+            assert_eq!(copy.status()["live"]["kind"], "passage", "{view}: {}", copy.status()["live"]);
+            assert_eq!(copy.live().map(|(_, slide)| slide), Some(2), "{view}");
+        }
+        assert_eq!(copy.status()["playlist"]["item"], 1, "{view}: the item open is as it was");
+    }
+    // Aimed at the playlist's own item of it, as a page that has it open sends Next, it goes on.
+    copy.ok(&["view", "service"]);
+    copy.ok(&["bible", "Psalm 117", "--show"]);
+    copy.ok(&["last"]);
+    copy.ok(&["next", "--aim", "3"]);
+    copy.assert_live("Beta", 1);
+    // From the playlist, it goes on as ever.
+    copy.ok(&["playlist", "go", "3", "2"]);
+    copy.ok(&["next"]);
+    copy.assert_live("Beta", 1);
+    copy.quit().assert_clean(&run);
+}
+
+/// A passage looked up, or kept in a playlist, without `--show` leaves the Edit view open too.
+#[test]
+fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
+    let Some(run) = Run::new("a_passage_looked_up_leaves_the_operators_edit_view_open") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let looked = copy.ok(&["bible", "John 3:16"]);
+    assert!(looked.text.contains("on the Bible page"), "{}", looked.text);
+    copy.ok(&["bible", "John 3:17", "--add", "to", "Sunday"]);
+    assert!(editing(), "the Edit view is still open");
     copy.quit().assert_clean(&run);
 }
 
@@ -15756,4 +19454,597 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     assert!(main.ok(&["room"]).data["rooms"].as_array().is_some_and(Vec::is_empty));
     main.quit().assert_clean(&run);
     boxed.quit().assert_clean(&room_run);
+}
+
+/// What a stand-in source answers to a request's target, before or after its songs changed: the
+/// status line's end and the body.
+type SourceAnswer = fn(&str, bool) -> (&'static str, Vec<u8>);
+
+/// A stand-in for a source of songs (TimelyChurch, the song catalog) on a port of this computer,
+/// whose songs change when `change` is called. It notes what it was asked for.
+struct SourceStandIn {
+    port: u16,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SourceStandIn {
+    fn serve(answer: SourceAnswer) -> SourceStandIn {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let port = listener.local_addr().expect("its port").port();
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (new, stopping, noted) = (changed.clone(), stop.clone(), asked.clone());
+        let thread = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length = head
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                let _ = stream.read_exact(&mut vec![0u8; length.min(1 << 20)]);
+                let target = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let newer = new.load(Ordering::Relaxed);
+                let (mut status, mut body) = answer(&target, newer);
+                // A song pack asked for again and not changed since is answered so, with no body.
+                let mut tag = String::new();
+                if target.ends_with(".qsp") && status == "200 OK" {
+                    let version = if newer { "\"newer\"" } else { "\"first\"" };
+                    tag = format!("ETag: {version}\r\n");
+                    let has = |line: &str| line.to_lowercase().starts_with("if-none-match:") && line.contains(version);
+                    if head.lines().any(has) {
+                        (status, body) = ("304 Not Modified", Vec::new());
+                    }
+                }
+                if let Ok(mut noted) = noted.lock() {
+                    noted.push(target);
+                }
+                let length = body.len();
+                let _ =
+                    write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n{tag}Content-Length: {length}\r\n\r\n");
+                let _ = stream.write_all(&body);
+            }
+        });
+        SourceStandIn { port, changed, asked, stop, thread: Some(thread) }
+    }
+
+    fn change(&self) {
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// How many times something ending so was asked for.
+    fn asked_for(&self, ending: &str) -> usize {
+        self.asked.lock().map_or(0, |asked| asked.iter().filter(|target| target.ends_with(ending)).count())
+    }
+}
+
+impl Drop for SourceStandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A church with one service of two songs. Every word in it was written for these tests.
+fn church_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    let at = if changed { "2026-11-24T08:00:00Z" } else { "2026-11-20T08:00:00Z" };
+    let path = target.split('?').next().unwrap_or("");
+    let json = |status: &'static str, value: Value| (status, value.to_string().into_bytes());
+    if path.ends_with("/devices/pair") {
+        let token = format!("tcw_demo{:036}", 1);
+        return json(
+            "201 Created",
+            serde_json::json!({"token": token, "token_type": "Bearer", "device": {"id": 1, "label": "Test"},
+                "church": {"id": 7, "name": "Demo Church"}, "scopes": ["worship:read"], "expires_after_idle_days": 90}),
+        );
+    }
+    let songs = [(101, "Quiet Harbour"), (102, "Open Field")];
+    if path.ends_with("/services") {
+        let item = |(order, (id, title)): (usize, &(i32, &str))| {
+            serde_json::json!({"order": order + 1, "type": "song", "title": title, "song_id": id,
+                "arrangement_id": null, "arrangement": null, "key": "G", "capo": null, "notes": null,
+                "worship_spot": null, "reference": null, "song_updated_at": at})
+        };
+        let items: Vec<Value> = songs.iter().enumerate().map(item).collect();
+        // The app asks from today on.
+        let query = target.split_once('?').map_or("", |(_, query)| query);
+        let today = query.split('&').find_map(|part| part.strip_prefix("from=")).unwrap_or("");
+        let service = |id: &str, name: &str| {
+            serde_json::json!({"id": id, "type": "setlist", "name": name, "date": today, "time": "10:00",
+                "event_id": null, "updated_at": at, "items": items})
+        };
+        let mut services = vec![service("setlist-501", "Sunday (Demo)")];
+        if changed {
+            services.push(service("setlist-502", "Evening (Demo)"));
+        }
+        return json(
+            "200 OK",
+            serde_json::json!({"from": today, "to": today, "next_cursor": null, "services": services}),
+        );
+    }
+    let Some((id, title)) = songs.iter().find(|(id, _)| path.ends_with(&format!("/songs/{id}"))) else {
+        return json("404 Not Found", serde_json::json!({"error": "not_found", "message": "Not found."}));
+    };
+    let line = if changed { "The newer line" } else { "The first line" };
+    json(
+        "200 OK",
+        serde_json::json!({"id": id, "title": title, "artist": "Demo Writer", "composer": null,
+            "authors": ["Demo Writer"], "ccli_number": null, "copyright_info": null, "default_key": "G", "key": "G",
+            "bpm": null, "arrangement": {"id": id * 10, "name": "Default", "key": "G", "is_default": true},
+            "arrangements": [{"id": id * 10, "name": "Default", "key": "G", "is_default": true}],
+            "sections": [{"name": "Verse 1", "lines": [line]}], "sequence": ["Verse 1"], "translations": [],
+            "updated_at": at}),
+    )
+}
+
+/// The song catalog's pack of the same two songs (a zip of song files).
+fn catalog_answer(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    if !target.ends_with("/uk.qsp") {
+        return ("404 Not Found", Vec::new());
+    }
+    let line = if changed { "The newer line" } else { "The first line" };
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for title in ["Quiet Harbour", "Open Field"] {
+        let section = |name: &str, words: &str| {
+            format!("<section title=\"{name}\" capitalise=\"true\"><lyrics>{words}\n</lyrics></section>")
+        };
+        let words = section("Verse 1", &format!("{title} opens")) + &section("Verse 2", line);
+        let song = format!("<song><title>{title}</title><author>Demo Writer</author><lyrics>{words}</lyrics></song>");
+        zip.start_file(format!("uk/{title}.xml"), zip::write::SimpleFileOptions::default()).expect("a song file");
+        zip.write_all(song.as_bytes()).expect("its words");
+    }
+    ("200 OK", zip.finish().expect("the pack").into_inner())
+}
+
+/// Waits for something to hold, a minute and a half at the most.
+fn wait_for(run: &Run, what: &str, holds: &dyn Fn() -> bool) {
+    let began = Instant::now();
+    while !holds() {
+        assert!(began.elapsed() < Duration::from_secs(90), "{what}{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether a song's words hold these.
+fn song_says(copy: &Copy<'_>, song: &str, words: &str) -> bool {
+    copy.sp(&["song", "text", song]).text.contains(words)
+}
+
+/// A song of the person's own, whose Edit Words is opened to leave another song's.
+fn import_own_song(run: &Run, copy: &Copy<'_>) {
+    let own = run.file("Own Song.txt");
+    std::fs::write(&own, song_text(&[("Verse 1", "Words of its own")])).expect("a song");
+    copy.ok(&["song", "import", &own.to_string_lossy()]);
+}
+
+/// Pairs the copy with the stand-in church and waits for its two songs.
+fn pair_with_the_church(run: &Run, copy: &Copy<'_>) {
+    let mut pairing = run.program();
+    pairing.args(["timelychurch", "connect"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut pairing = pairing.spawn().expect("sp timelychurch connect");
+    pairing.stdin.take().expect("its input").write_all(b"DEMO-2026\n").expect("the code");
+    assert!(pairing.wait().expect("its end").success());
+    wait_for(run, "the church's songs never came", &|| {
+        ["Quiet Harbour", "Open Field"].iter().all(|song| song_says(copy, song, "The first line"))
+    });
+}
+
+const TYPED: &str = "Typed and never finished";
+const WORDS_TYPED: &str = "\n\n[Verse 9]\nTyped and never finished\n";
+
+/// An update from TimelyChurch leaves a song alone while words typed for it wait in Edit Words,
+/// open or left there without Done, as it does one open in the Edit view. After a quit they are
+/// in the song, which the church's version is then only offered for. (The update went in, and the
+/// quit then dropped the words left.) Checks meanwhile don't fetch the song again.
+#[test]
+fn a_timelychurch_update_waits_for_words_typed_in_edit_words() {
+    for left in [true, false] {
+        let Some(run) = Run::new("a_timelychurch_update_waits_for_words_typed_in_edit_words") else { return };
+        let church = SourceStandIn::serve(church_answer);
+        let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+        let church_at = ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str());
+        let copy = run.start(&[church_at, ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+        import_own_song(&run, &copy);
+        pair_with_the_church(&run, &copy);
+        copy.ok(&["view", "words", "Quiet Harbour"]);
+        if left {
+            copy.ok(&["view", "words", "Own Song"]);
+        }
+        church.change();
+        copy.ok(&["timelychurch", "check"]);
+        // The other song takes the update in the same pass.
+        wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+        assert!(song_says(&copy, "Quiet Harbour", "The first line"), "left {left}: updated{}", run.context());
+        // Two more checks while it waits.
+        for _ in 0..2 {
+            let lists = || church.asked.lock().map_or(0, |all| all.iter().filter(|t| t.contains("/services")).count());
+            let before = lists();
+            copy.ok(&["timelychurch", "check"]);
+            wait_for(&run, "no check", &|| lists() > before);
+        }
+        assert_eq!(church.asked_for("/songs/101"), 2, "fetched once before the change and once after");
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[church_at]);
+        let words = copy.ok(&["song", "text", "Quiet Harbour"]).text;
+        assert!(words.contains(TYPED) && words.contains("The first line"), "left {left}: {words}{}", run.context());
+        // Its own change: the church's version is offered, and the song stays as it is.
+        copy.ok(&["timelychurch", "check"]);
+        wait_for(&run, "never offered", &|| copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour"));
+        assert!(song_says(&copy, "Quiet Harbour", TYPED), "left {left}: {}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Once Edit Words lets go of a song with nothing changed, the update that waited comes in by
+/// itself, in the same run.
+#[test]
+fn a_timelychurch_update_that_waited_comes_once_the_words_are_let_go() {
+    let Some(run) = Run::new("a_timelychurch_update_that_waited_comes_once_the_words_are_let_go") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    import_own_song(&run, &copy);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under Edit Words{}", run.context());
+    // Another song's Edit Words opens: nothing was typed for this one, so nothing is left.
+    copy.ok(&["view", "words", "Own Song"]);
+    wait_for(&run, "the update that waited never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    assert!(copy.ok(&["timelychurch", "newer"]).text.contains("Nothing"), "taken, not offered");
+    copy.quit().assert_clean(&run);
+}
+
+/// A playlist that came with an update of which a song still waits, deleted, stays deleted: when
+/// what waits is looked at again, and after a restart. (It came back every 20 seconds.)
+#[test]
+fn a_timelychurch_playlist_deleted_while_an_update_waits_stays_deleted() {
+    let Some(run) = Run::new("a_timelychurch_playlist_deleted_while_an_update_waits_stays_deleted") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+    let copy = run.start(&church_at);
+    pair_with_the_church(&run, &copy);
+    let listed = |copy: &Copy<'_>| copy.ok(&["playlists"]).text.contains("Evening (Demo)");
+    // Its Edit Words open: this song's update waits.
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the new playlist never came", &|| listed(&copy));
+    copy.ok(&["playlist", "delete", "Evening (Demo)"]);
+    assert!(!listed(&copy));
+    // What waits is looked at every 20 seconds.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(25) {
+        assert!(!listed(&copy), "back after {:?}{}", began.elapsed(), run.context());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "the update still waits");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&church_at);
+    // This start's check is in once the song's update is.
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    assert!(!listed(&copy), "back after a restart{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The app ending without a quit straight after a new playlist came from TimelyChurch doesn't make
+/// the next start take it for one the church deleted.
+#[test]
+fn a_timelychurch_playlist_just_come_is_there_after_the_app_is_killed() {
+    let Some(run) = Run::new("a_timelychurch_playlist_just_come_is_there_after_the_app_is_killed") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
+    let listed = |copy: &Copy<'_>| copy.ok(&["playlists"]).text.contains("Evening (Demo)");
+    let mut copy = run.start(&church_at);
+    pair_with_the_church(&run, &copy);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the new playlist never came", &|| listed(&copy));
+    copy.kill();
+    let copy = run.start(&church_at);
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "the playlist is gone", &|| listed(&copy));
+    copy.quit().assert_clean(&run);
+}
+
+/// The song catalog's update waits the same way.
+#[test]
+fn a_catalog_update_waits_for_words_typed_in_edit_words() {
+    let Some(run) = Run::new("a_catalog_update_waits_for_words_typed_in_edit_words") else { return };
+    let source = SourceStandIn::serve(catalog_answer);
+    let address = format!("http://127.0.0.1:{}", source.port);
+    let copy =
+        run.start(&[("SOFTPRESENTER_CATALOG_URL", address.as_str()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    copy.ok(&["catalog", "download", "uk", "--wait"]);
+    let listed = copy.ok(&["catalog", "list", "uk"]);
+    let keys: Vec<&str> =
+        listed.data["hits"].as_array().expect("songs").iter().filter_map(|hit| hit["key"].as_str()).collect();
+    assert_eq!(keys.len(), 2, "{}", listed.text);
+    for key in keys {
+        copy.ok(&["catalog", "add", key]);
+    }
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    source.change();
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under the words left{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let words = copy.ok(&["song", "text", "Quiet Harbour"]).text;
+    assert!(words.contains(TYPED) && words.contains("The first line"), "{words}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Edit Words left open on a song, nothing typed in it, never puts its words back over a slide
+/// changed since in the Edit view: the change is there after a quit. By the window's own menu.
+#[test]
+fn edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since() {
+    let Some(run) = Run::new("edit_words_open_with_nothing_typed_never_undoes_a_slide_changed_since") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    copy.ok(&["select", "Own Song"]);
+    copy.ok(&["menu", "ReflowView"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "UpperCase"]);
+    wait_for(&run, "the slide never changed", &|| song_says(&copy, "Own Song", "WORDS OF ITS OWN"));
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let words = copy.ok(&["song", "text", "Own Song"]).text;
+    println!("{} app starts; after the restart: {words:?}", run.started.load(Ordering::SeqCst));
+    assert!(words.contains("WORDS OF ITS OWN"), "{words}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// `catalog check` finding nothing new looks at once at a song whose update waited, not some
+/// minutes later.
+#[test]
+fn a_catalog_check_asked_for_brings_in_an_update_that_waited() {
+    let Some(run) = Run::new("a_catalog_check_asked_for_brings_in_an_update_that_waited") else { return };
+    let source = SourceStandIn::serve(catalog_answer);
+    let address = format!("http://127.0.0.1:{}", source.port);
+    let copy = run.start(&[("SOFTPRESENTER_CATALOG_URL", address.as_str())]);
+    import_own_song(&run, &copy);
+    copy.ok(&["catalog", "download", "uk", "--wait"]);
+    let listed = copy.ok(&["catalog", "list", "uk"]);
+    for hit in listed.data["hits"].as_array().expect("songs") {
+        copy.ok(&["catalog", "add", hit["key"].as_str().expect("its key")]);
+    }
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    source.change();
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "updated under Edit Words{}", run.context());
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["catalog", "check"]);
+    wait_for(&run, "what waited was not looked at", &|| song_says(&copy, "Quiet Harbour", "The newer line"));
+    copy.quit().assert_clean(&run);
+}
+
+/// Words typed in Edit Words, still open at the quit, over a song changed since in the Edit view:
+/// both are kept, the change in the song and the words in its copy. With only blank lines typed
+/// there is nothing to keep beside it.
+#[test]
+fn words_open_for_a_song_changed_since_are_kept_in_a_copy() {
+    for (typed, kept) in [(WORDS_TYPED, true), ("\n\n\n", false)] {
+        let Some(run) = Run::new("words_open_for_a_song_changed_since_are_kept_in_a_copy") else { return };
+        let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", typed)]);
+        import_own_song(&run, &copy);
+        copy.ok(&["select", "Own Song"]);
+        copy.ok(&["view", "words", "Own Song"]);
+        copy.ok(&["menu", "EditView"]);
+        wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+        copy.ok(&["menu", "SelectAll"]);
+        copy.ok(&["menu", "UpperCase"]);
+        wait_for(&run, "the slide never changed", &|| song_says(&copy, "Own Song", "WORDS OF ITS OWN"));
+        copy.quit().assert_clean(&run);
+        let copy = run.start(&[]);
+        let song = copy.ok(&["song", "text", "Own Song"]).text;
+        assert!(song.contains("WORDS OF ITS OWN") && !song.contains(TYPED), "{typed:?}: {song}{}", run.context());
+        let beside = copy.ok(&["songs"]).text.contains("Own Song copy");
+        assert_eq!(beside, kept, "{typed:?}{}", run.context());
+        if kept {
+            let words = copy.ok(&["song", "text", "Own Song copy"]).text;
+            assert!(words.contains("Words of its own") && words.contains(TYPED), "{words}");
+        }
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Words left in Edit Words for a song whose words were changed since go in a copy beside it at
+/// quit, and the song keeps its own: one copy, in the song's library, however often the app
+/// quits after. (They were dropped.) Words that are the song's own by then make none.
+#[test]
+fn words_left_for_a_song_changed_since_are_kept_in_a_copy() {
+    let Some(run) = Run::new("words_left_for_a_song_changed_since_are_kept_in_a_copy") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    for title in ["Harbour", "Lantern"] {
+        let song = run.file(&format!("{title}.txt"));
+        std::fs::write(&song, song_text(&[("Verse 1", &format!("{title} one"))])).expect("a song");
+        copy.ok(&["song", "import", &song.to_string_lossy()]);
+    }
+    copy.ok(&["library", "new", "Hymns"]);
+    copy.ok(&["library", "add", "Harbour", "Lantern", "to", "Hymns"]);
+    copy.ok(&["view", "words", "Harbour"]);
+    copy.ok(&["view", "words", "Lantern"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["slide", "text", "Harbour", "1", "Harbour changed"]);
+    // Lantern gets the very words typed for it, another way.
+    let same = run.file("same words.txt");
+    std::fs::write(&same, song_text(&[("Verse 1", "Lantern one"), ("Verse 9", TYPED)])).expect("the words");
+    copy.ok(&["song", "text", "Lantern", &same.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    assert!(run.log().contains("are in the song Harbour copy"), "the log says where{}", run.context());
+    // A second quit makes no other.
+    for start in 1..=2 {
+        let copy = run.start(&[]);
+        let song = copy.ok(&["song", "text", "Harbour"]).text;
+        assert!(song.contains("Harbour changed") && !song.contains(TYPED), "start {start}: {song}");
+        let kept = copy.ok(&["song", "text", "Harbour copy"]).text;
+        assert!(kept.contains("Harbour one") && kept.contains(TYPED), "start {start}: {kept}");
+        let listed = copy.ok(&["library", "Hymns"]).text;
+        assert_eq!(listed.matches("Harbour copy").count(), 1, "start {start}: {listed}");
+        assert!(!copy.ok(&["songs"]).text.contains("Lantern copy"), "start {start}");
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// The copy of a song from TimelyChurch is the operator's own: nothing in it says it is the
+/// church's.
+#[test]
+fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
+    let Some(run) = Run::new("a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy =
+        run.start(&[("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str()), ("SOFTPRESENTER_WORDS_TYPED", WORDS_TYPED)]);
+    import_own_song(&run, &copy);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["view", "words", "Quiet Harbour"]);
+    copy.ok(&["view", "words", "Own Song"]);
+    copy.ok(&["slide", "text", "Quiet Harbour", "1", "Changed here"]);
+    copy.quit().assert_clean(&run);
+    let songs: Vec<Value> = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .filter_map(|entry| serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok())
+        .filter(|song: &Value| song["title"].as_str().is_some_and(|title| title.starts_with("Quiet Harbour")))
+        .collect();
+    assert_eq!(songs.len(), 2, "the song and its copy{}", run.context());
+    for song in songs {
+        assert_eq!(song["catalog"].is_null(), song["title"] == "Quiet Harbour copy", "{}", song["title"]);
+    }
+}
+
+/// `song reload SONG --now` straight after a change in the Edit view, before it is saved (a
+/// second later): the change is saved first and stays. (It was thrown away.) Over a file changed
+/// outside the app, `--now` takes the file's version, as it says.
+#[test]
+fn a_song_read_again_keeps_a_change_not_saved_yet() {
+    let Some(run) = Run::new("a_song_read_again_keeps_a_change_not_saved_yet") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    copy.ok(&["select", "Own Song"]);
+    let objects = || copy.ok(&["slide", "Own Song", "1"]).data["objects"].as_array().map_or(0, Vec::len);
+    let before = objects();
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "no change", &|| objects() > before);
+    let changed = objects();
+    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    assert_eq!(objects(), changed, "the change stays{}", run.context());
+    // The file changed outside the app: its version, though the app has another.
+    let file = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
+        .expect("its file");
+    let text = std::fs::read_to_string(&file).expect("its text").replace("Words of its own", "Written outside");
+    std::fs::write(&file, text).expect("written outside");
+    // And a change made in the app since, which can't go in the file now.
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "no second change", &|| objects() > changed);
+    let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
+    assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    // The app's version is kept, and the reply says where.
+    assert!(said.contains("in Not saved/"), "{said}");
+    assert!(kept_not_saved(&run, "Words of its own"), "{}", run.context());
+    assert_eq!(objects(), changed, "as the file has it");
+    copy.quit().assert_clean(&run);
+}
+
+/// Whether a song kept in the library's "Not saved" folder holds these words.
+fn kept_not_saved(run: &Run, words: &str) -> bool {
+    let files = std::fs::read_dir(run.data.join("Not saved")).into_iter().flatten().flatten();
+    files.map(|entry| entry.path()).any(|file| std::fs::read_to_string(file).is_ok_and(|text| text.contains(words)))
+}
+
+/// A change whose save failed is never dropped for a file changed outside meanwhile: neither when
+/// the file can't be read and `--now` asks for it, nor when the song is only opened before the
+/// next try. It is in Not saved after the quit.
+#[cfg(unix)]
+#[test]
+fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
+    use std::os::unix::fs::PermissionsExt;
+    for broken in [true, false] {
+        let Some(run) = Run::new("a_change_whose_save_failed_is_kept_when_the_file_changes_outside") else { return };
+        let copy = run.start(&[]);
+        import_own_song(&run, &copy);
+        copy.ok(&["song", "reload", "Own Song", "--now"]);
+        let folder = run.data.join("Songs");
+        let file = std::fs::read_dir(&folder)
+            .expect("the songs")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
+            .expect("its file");
+        let text = std::fs::read_to_string(&file).expect("its text");
+        let outside = if broken { "{".to_owned() } else { text.replace("Words of its own", "Written outside") };
+        let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+        may(0o555);
+        copy.sp(&["slide", "text", "Own Song", "1", "Only in the app"]);
+        std::fs::write(&file, outside).expect("written outside");
+        let mut ask = vec!["song", "reload", "Own Song"];
+        ask.extend(broken.then_some("--now"));
+        let asked = copy.sp(&ask);
+        let still = song_says(&copy, "Own Song", "Only in the app");
+        may(0o755);
+        assert!(!asked.ok && still, "broken {broken}: {}{}", asked.text, run.context());
+        // (The reply to Quit can end with "Not saved: …", and is then refused.)
+        copy.sp(&["menu", "Quit"]);
+        copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+        assert!(kept_not_saved(&run, "Only in the app"), "broken {broken}{}", run.context());
+    }
+}
+
+/// With the save failing too, the song isn't read again: the change is only in the app.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_change_cannot_be_saved_is_not_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(run) = Run::new("a_song_whose_change_cannot_be_saved_is_not_read_again") else { return };
+    let copy = run.start(&[]);
+    import_own_song(&run, &copy);
+    // The import is in its file before the folder is closed to new files.
+    copy.ok(&["song", "reload", "Own Song", "--now"]);
+    let folder = run.data.join("Songs");
+    let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+    may(0o555);
+    copy.sp(&["slide", "text", "Own Song", "1", "Only in the app"]);
+    let asked = copy.sp(&["song", "reload", "Own Song", "--now"]);
+    let kept = song_says(&copy, "Own Song", "Only in the app");
+    may(0o755);
+    assert!(kept && asked.text.contains("couldn't be saved"), "{}{}", asked.text, run.context());
+    copy.quit().assert_clean(&run);
 }

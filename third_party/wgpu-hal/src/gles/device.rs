@@ -844,8 +844,9 @@ impl crate::Device for super::Device {
     unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
         if buffer.drop_guard.is_none() {
             if let Some(raw) = buffer.raw {
-                let gl = &self.shared.context.lock();
-                unsafe { gl.delete_buffer(raw) };
+                if let Some(gl) = &self.shared.context.lock_to_destroy() {
+                    unsafe { gl.delete_buffer(raw) };
+                }
             }
         }
 
@@ -1196,19 +1197,20 @@ impl crate::Device for super::Device {
 
     unsafe fn destroy_texture(&self, texture: super::Texture) {
         if texture.drop_guard.is_none() {
-            let gl = &self.shared.context.lock();
-            match texture.inner {
-                super::TextureInner::Renderbuffer { raw, .. } => {
-                    unsafe { gl.delete_renderbuffer(raw) };
+            if let Some(gl) = &self.shared.context.lock_to_destroy() {
+                match texture.inner {
+                    super::TextureInner::Renderbuffer { raw, .. } => {
+                        unsafe { gl.delete_renderbuffer(raw) };
+                    }
+                    super::TextureInner::DefaultRenderbuffer => {}
+                    super::TextureInner::Texture { raw, .. } => {
+                        unsafe { gl.delete_texture(raw) };
+                    }
+                    #[cfg(webgl)]
+                    super::TextureInner::ExternalFramebuffer { .. } => {}
+                    #[cfg(native)]
+                    super::TextureInner::ExternalNativeFramebuffer { .. } => {}
                 }
-                super::TextureInner::DefaultRenderbuffer => {}
-                super::TextureInner::Texture { raw, .. } => {
-                    unsafe { gl.delete_texture(raw) };
-                }
-                #[cfg(webgl)]
-                super::TextureInner::ExternalFramebuffer { .. } => {}
-                #[cfg(native)]
-                super::TextureInner::ExternalNativeFramebuffer { .. } => {}
             }
         }
 
@@ -1341,8 +1343,9 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_sampler(&self, sampler: super::Sampler) {
-        let gl = &self.shared.context.lock();
-        unsafe { gl.delete_sampler(sampler.raw) };
+        if let Some(gl) = &self.shared.context.lock_to_destroy() {
+            unsafe { gl.delete_sampler(sampler.raw) };
+        }
         self.counters.samplers.sub(1);
     }
 
@@ -1690,13 +1693,16 @@ impl crate::Device for super::Device {
         // - `RenderPipeline` can't be cloned
         // - The only place that we can get a new reference is during `program_cache.lock()`
         if Arc::strong_count(&pipeline.inner) == 2 {
-            let gl = &self.shared.context.lock();
-            let mut program_cache = self.shared.program_cache.lock();
-            program_cache.retain(|_, v| match *v {
-                Ok(ref p) => p.program != pipeline.inner.program,
-                Err(_) => false,
-            });
-            unsafe { gl.delete_program(pipeline.inner.program) };
+            // SoftPresenter: without the context the program stays in the cache, whole, for the next
+            // pipeline of the same shaders.
+            if let Some(gl) = &self.shared.context.lock_to_destroy() {
+                let mut program_cache = self.shared.program_cache.lock();
+                program_cache.retain(|_, v| match *v {
+                    Ok(ref p) => p.program != pipeline.inner.program,
+                    Err(_) => false,
+                });
+                unsafe { gl.delete_program(pipeline.inner.program) };
+            }
         }
 
         self.counters.render_pipelines.sub(1);
@@ -1729,13 +1735,16 @@ impl crate::Device for super::Device {
         // - `ComputePipeline` can't be cloned
         // - The only place that we can get a new reference is during `program_cache.lock()`
         if Arc::strong_count(&pipeline.inner) == 2 {
-            let gl = &self.shared.context.lock();
-            let mut program_cache = self.shared.program_cache.lock();
-            program_cache.retain(|_, v| match *v {
-                Ok(ref p) => p.program != pipeline.inner.program,
-                Err(_) => false,
-            });
-            unsafe { gl.delete_program(pipeline.inner.program) };
+            // SoftPresenter: without the context the program stays in the cache, whole, for the next
+            // pipeline of the same shaders.
+            if let Some(gl) = &self.shared.context.lock_to_destroy() {
+                let mut program_cache = self.shared.program_cache.lock();
+                program_cache.retain(|_, v| match *v {
+                    Ok(ref p) => p.program != pipeline.inner.program,
+                    Err(_) => false,
+                });
+                unsafe { gl.delete_program(pipeline.inner.program) };
+            }
         }
 
         self.counters.compute_pipelines.sub(1);
@@ -1808,9 +1817,10 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_query_set(&self, set: super::QuerySet) {
-        let gl = &self.shared.context.lock();
-        for &query in set.queries.iter() {
-            unsafe { gl.delete_query(query) };
+        if let Some(gl) = &self.shared.context.lock_to_destroy() {
+            for &query in set.queries.iter() {
+                unsafe { gl.delete_query(query) };
+            }
         }
         self.counters.query_sets.sub(1);
     }
@@ -1821,8 +1831,9 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_fence(&self, fence: super::Fence) {
-        let gl = &self.shared.context.lock();
-        fence.destroy(gl);
+        if let Some(gl) = &self.shared.context.lock_to_destroy() {
+            fence.destroy(gl);
+        }
         self.counters.fences.sub(1);
     }
 

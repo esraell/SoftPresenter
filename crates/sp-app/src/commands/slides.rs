@@ -106,13 +106,9 @@ impl Desk for crate::App {
 }
 
 /// Edit Words opened on the song at `at`: words being typed for another song are left first
-/// (`leave_words`), and words left for this one come back; the song's own words (`text`) take the
-/// place of those being typed for this one. `typed` is put after them, as if typed there.
+/// (`leave_words`), and words left for this one come back; words being typed for this one stay.
+/// `typed` is put after them, as if typed there.
 fn opened_words(state: &mut HomeState, at: usize, text: String, typed: Option<String>) {
-    if state.reflow.as_ref().is_some_and(|(open, _)| *open == at) {
-        state.reflow = None;
-        state.reflow_from = None;
-    }
     state.open_words(at, || text);
     if let (Some(typed), Some((_, words))) = (typed, state.reflow.as_mut()) {
         words.push_str(&typed);
@@ -145,8 +141,8 @@ enum Change {
 enum Opens {
     /// Its own, as song text.
     Own,
-    /// Its own, in place of words being typed there for it.
-    Replacing,
+    /// Words being typed there for it now, which stay.
+    Typing,
     /// Words typed for it before and left there, which come back.
     Left,
 }
@@ -302,10 +298,9 @@ impl Planned {
                 let mut words = tf("control.plan.view.words", "Open Edit Words on {song}.", &[("song", title)]);
                 let more = match opens {
                     Opens::Own => None,
-                    Opens::Replacing => Some(crate::i18n::t(
-                        "control.plan.view.words_replacing",
-                        "Its own words take the place of those being typed for it.",
-                    )),
+                    Opens::Typing => {
+                        Some(crate::i18n::t("control.plan.view.words_typing", "The words being typed for it stay."))
+                    }
                     Opens::Left => {
                         Some(crate::i18n::t("control.plan.view.words_left", "The words left typed for it come back."))
                     }
@@ -337,7 +332,7 @@ impl Planned {
             Change::Words { opens, .. } => {
                 data["opens"] = json!(match opens {
                     Opens::Own => "own",
-                    Opens::Replacing => "own_replacing",
+                    Opens::Typing => "typing",
                     Opens::Left => "left",
                 });
             }
@@ -421,8 +416,8 @@ fn words_opened(desk: &impl Desk, typed: &str) -> Result<Planned, String> {
     let at = if named { desk.found(typed)? } else { desk.show().selected() };
     let song = desk.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
     let opens = match desk.state() {
-        Some(state) if state.reflow.as_ref().is_some_and(|(open, _)| *open == at) => Opens::Replacing,
         Some(state) if state.words_left.iter().any(|left| left.song == at) => Opens::Left,
+        Some(state) if state.words_wait(at) => Opens::Typing,
         _ => Opens::Own,
     };
     Ok(Planned { change: Change::Words { named, opens }, at, song })
@@ -2231,23 +2226,23 @@ mod tests {
         assert_eq!(planned.data()["on_screen"], "now");
     }
 
-    /// Edit Words opened again on a song whose words are being typed puts its own words in their
-    /// place; words left for it come back. The plan says which.
+    /// Edit Words opened again on a song whose words are being typed keeps them; words left for it
+    /// come back. The plan says which.
     #[test]
     fn edit_words_says_which_words_it_opens_with() {
         let mut bench = a_bench();
         bench.state.reflow = Some((RIVER, "Typed".to_owned()));
         let planned = plan_on(&bench, &parsed(&["view", "words", "River"])).expect("planned");
-        assert_eq!(planned.data()["opens"], "own_replacing");
+        assert_eq!(planned.data()["opens"], "typing");
         assert!(planned.changed().is_empty());
         apply_on(&mut bench, planned, "view").expect("carried out");
-        assert!(bench.state.reflow.as_ref().is_some_and(|(_, words)| words.contains("Three")));
+        assert_eq!(bench.state.reflow, Some((RIVER, "Typed".to_owned())));
         // Another song's words left typed, then this one's back.
         let mut bench = a_bench();
         bench.state.reflow = Some((AMAZING, "Typed for Amazing".to_owned()));
         let planned = plan_on(&bench, &parsed(&["view", "words"])).expect("planned");
         assert_eq!(planned.data()["song"]["title"], "Amazing Grace", "the song shown in the window");
-        assert_eq!(planned.data()["opens"], "own_replacing");
+        assert_eq!(planned.data()["opens"], "typing");
         let planned = plan_on(&bench, &parsed(&["view", "words", "River"])).expect("planned");
         assert_eq!(planned.data()["opens"], "own");
         apply_on(&mut bench, planned, "view").expect("carried out");

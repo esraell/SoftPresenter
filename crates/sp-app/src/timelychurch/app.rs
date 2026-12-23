@@ -167,8 +167,6 @@ impl crate::App {
     fn timelychurch_apply(&mut self) -> bool {
         let Some(fetched) = self.timelychurch.waiting.clone() else { return true };
         let full = !self.show.anything_live();
-        let editing =
-            self.running.as_ref().and_then(|r| r.home_state.editing.as_ref().map(|draft| draft.at.presentation));
         let church = self.timelychurch.church();
         let when = now();
         // Cleared only where something has to wait.
@@ -190,7 +188,7 @@ impl crate::App {
                     crate::applog::event("timelychurch", &said);
                 }
                 Some(at) => {
-                    if !full || editing == Some(at) {
+                    if !full || self.running.as_ref().is_some_and(|r| r.home_state.update_waits(at)) {
                         complete = false;
                         continue;
                     }
@@ -361,6 +359,12 @@ impl crate::App {
                     changed = true;
                 }
                 None => {
+                    // Followed from now on, also while the rest of the check waits: deleted
+                    // meanwhile, it isn't made again. When it last changed is noted once all of
+                    // it is in.
+                    let date = planned.date.clone();
+                    let seen = super::store::ServiceSeen { key: key.clone(), updated_at: None, date };
+                    self.timelychurch.settings.services.push(seen);
                     done.new_playlists.push(made.name.clone());
                     services.list.push(Service {
                         origin: Some(ServiceOrigin {
@@ -421,8 +425,10 @@ impl crate::App {
                 })
                 .collect();
             self.timelychurch.settings.let_go.retain(|key| keys.contains(key));
+            self.write_new_playlists(&done);
             self.timelychurch.applied(&fetched);
         } else if changed {
+            self.write_new_playlists(&done);
             self.timelychurch.save_settings();
         }
         self.timelychurch_say(&done);
@@ -432,6 +438,14 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         complete
+    }
+
+    /// A new playlist is in the playlists' file before the settings say its service is followed: if
+    /// the app ended between the two, the next start would take it for one the church deleted.
+    fn write_new_playlists(&mut self, done: &Done) {
+        if !done.new_playlists.is_empty() {
+            self.write_playlists();
+        }
     }
 
     /// Files a song made from TimelyChurch in the library, and in the library named
@@ -844,17 +858,53 @@ fn soonest(have: Option<Instant>, at: Instant) -> Option<Instant> {
 }
 
 impl super::sync::Connection {
-    /// The key a song was to be sung in at a service, as the services list gave it.
+    /// The key a song was to be sung in at a service, as the newest services list gave it: the
+    /// one of a check still waiting to be applied, where there is one with that service.
     pub fn key_sung(&self, kind: &str, service: &Id, song: &Id) -> Option<String> {
-        let found = self.list.services.iter().find(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))?;
-        let item = found.items.iter().find(|item| item.song_id.as_ref() == Some(song))?;
-        item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
+        key_in(self.waiting.iter().map(|waiting| &waiting.list).chain([&self.list]), kind, service, song)
     }
+}
+
+/// The key a song is to be sung in at a service, by the first of the lists that has the song in it
+/// (one shown from the playlist as it was may be gone from the newest).
+fn key_in<'a>(
+    lists: impl Iterator<Item = &'a super::wire::ServicesReply>,
+    kind: &str,
+    service: &Id,
+    song: &Id,
+) -> Option<String> {
+    let item = lists
+        .flat_map(|list| &list.services)
+        .filter(|s| s.id == *service && s.is_setlist() == (kind == "setlist"))
+        .find_map(|found| found.items.iter().find(|item| item.song_id.as_ref() == Some(song)))?;
+    item.key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned)
 }
 
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn a_song_is_sung_in_the_key_the_newest_list_gives() {
+        let list_with = |service: &str, song: u32, key: &str| {
+            let body = serde_json::json!({"services": [{
+                "id": service, "type": "setlist", "name": "Sunday", "date": "2026-12-27",
+                "items": [{"id": 1, "type": "song", "title": "Harbour", "song_id": song, "key": key}],
+            }]});
+            crate::timelychurch::wire::ServicesReply::read(&body.to_string()).expect("a list")
+        };
+        let list = |service: &str, key: &str| list_with(service, 9, key);
+        let (waiting, applied, other) = (list("setlist-5", "A"), list("setlist-5", "G"), list("setlist-6", "C"));
+        let key = |lists: &[&crate::timelychurch::wire::ServicesReply]| {
+            key_in(lists.iter().copied(), "setlist", &Id::new("setlist-5"), &Id::new("9"))
+        };
+        assert_eq!(key(&[&waiting, &applied]).as_deref(), Some("A"));
+        assert_eq!(key(&[&other, &applied]).as_deref(), Some("G"), "not in the one waiting");
+        assert_eq!(key(&[&other]), None);
+        let without = list_with("setlist-5", 8, "D");
+        assert_eq!(key(&[&without, &applied]).as_deref(), Some("G"), "taken out of the one waiting");
+        assert_eq!(key(&[&list("setlist-5", ""), &applied]), None, "its key taken away in the one waiting");
+    }
 
     #[test]
     fn a_playlists_key_names_its_service() {

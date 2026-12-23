@@ -122,6 +122,26 @@ impl AdapterContext {
         Ok(AdapterContextLock { inner })
     }
 
+    /// SoftPresenter: [`lock`](Self::lock) for deleting what is let go. The same, but on a thread
+    /// that is unwinding from a panic (it may have waited for this very lock in vain) `None` once
+    /// the context can't be had, instead of a second panic, which would abort the program: what
+    /// was to be deleted stays until the context goes.
+    #[track_caller]
+    pub fn lock_to_destroy(&self) -> Option<AdapterContextLock<'_>> {
+        if !super::unwinding() {
+            return Some(self.lock());
+        }
+        let most = Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS);
+        let inner = super::lock_while_unwinding(most, |wait| self.inner.try_lock_for(wait))?;
+        if let Some(wgl) = &inner.context {
+            if let Err(e) = wgl.make_current(inner.device.dc) {
+                log::error!("failed to make the WGL context current while unwinding: {e}");
+                return None;
+            }
+        }
+        Some(AdapterContextLock { inner })
+    }
+
     /// SoftPresenter: the lock both of the above take (the published crate has this in each),
     /// with a wait longer than `LONG_CONTEXT_WAIT` told (`tell_long_context_waits`). The clock
     /// is read only when the context is held by another thread.
@@ -165,7 +185,11 @@ impl<'a> core::ops::Deref for AdapterContextLock<'a> {
 impl<'a> Drop for AdapterContextLock<'a> {
     fn drop(&mut self) {
         if let Some(wgl) = &self.inner.context {
-            wgl.unmake_current().unwrap()
+            let unmade = wgl.unmake_current();
+            // SoftPresenter: a second panic while unwinding would abort the program.
+            if !thread::panicking() {
+                unmade.unwrap()
+            }
         }
     }
 }
@@ -915,8 +939,8 @@ impl crate::Surface for Surface {
     }
 
     unsafe fn unconfigure(&self, device: &super::Device) {
-        let gl = &device.shared.context.lock();
-        if let Some(sc) = self.swapchain.write().take() {
+        let gl = &device.shared.context.lock_to_destroy();
+        if let (Some(sc), Some(gl)) = (self.swapchain.write().take(), gl) {
             unsafe {
                 gl.delete_renderbuffer(sc.renderbuffer);
                 gl.delete_framebuffer(sc.framebuffer)

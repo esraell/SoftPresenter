@@ -40,6 +40,13 @@ so such a start can be placed beside them. Files named to
 open on such a start aren't opened (`sp song import`, `sp media add` add them). Copies with data
 folders of their own (`SOFTPRESENTER_DATA`) run side by side.
 
+On Windows, a small dark window with SoftPresenter's mark and "SoftPresenter is starting…" shows
+as soon as SoftPresenter is opened, and goes when its own window is up. It is drawn for the main
+display's scale (100 to 250 %), takes no keyboard focus and lets other windows go over it. If
+SoftPresenter can't start, only the message saying why shows. If the last start never finished, the
+message about it shows first, and the small window once it is answered; if it is left open, the
+start goes on after 30 seconds without the small window.
+
 No list, page or menu in the app shows a scroll bar: everything scrolls by the trackpad, the
 mouse wheel (with Shift for sideways) or the keys, and the whole width is the content's.
 
@@ -660,8 +667,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   twice. They come in once nothing is on screen, without choosing a song or closing anything; a
   notice says how many. Each song is marked with the songbook it came from, so an installed
   songbook isn't downloaded again (it says how to remove it first), and Remove takes back out, to
-  the Trash, the songs nobody has changed and no playlist or other library uses (the rest stay as
-  the church's own), and the songbook's library once empty. `sp songbooks`, `sp songbook install
+  the Trash, the songs nobody has changed (in the app, in their files, or with words still in Edit Words)
+  and no playlist or other library uses (the rest stay as the church's own), and the songbook's library once empty; one of those songs on a slide or the
+  Announcements layer comes off the screens, and the question says so first. `sp songbooks`, `sp songbook install
   NAME` and `sp songbook remove NAME --yes`; installing and removing are done at the computer, not
   from the remote page or by an AI assistant. See [cli.md](cli.md#free-songbooks) and
   [licences/free-songbooks.md](licences/free-songbooks.md).
@@ -833,8 +841,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   one (a file already in the bin, or one that is no picture or video, is refused). Pointing at
   it says why it can't be shown. It never goes on screen meanwhile: a click, a slide's media,
   `sp media show` (refused, saying why), the phone, a macro or an assistant leave the screens as
-  they are, with a cue saying why, and a media playlist plays past it. The Announcements layer
-  refuses it the same way (`sp announce media` says why), and one put there before its file was
+  they are, with a cue saying why, and a media playlist plays past it. A command (`sp playlist go`,
+  `go --aim`, the phone's) is refused with why. With such an item open, or a media playlist with
+  nothing to play, Next and Previous go on in the words on screen; with none on (or hidden), or
+  at their end, they say why and the screens stay as they are. For a video input that isn't there
+  they always say why, as it may come back. The Announcements layer
+  refuses it the same way (`sp announce media` says why; a video input, which can't play there, too),
+  and one put there before its file was
   found missing (a macro at the start) leaves the layer. One notice says how many
   items can't be shown, and is changed or taken back as that changes. A missing file is looked
   for every five seconds, on a thread of its own, and the item comes back by itself once the
@@ -864,10 +877,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   row has opened another item, the next Next or Previous starts that item at its first slide:
   a song or Bible passage goes on screen, a picture or video is shown, a media playlist plays.
   The same after a reading from the Bible page, or a song from a library, has been shown and
-  cleared; while one of those is still on screen, Next and Previous go on with it, so it can be
+  cleared; while one of those is still on screen (a reading put up by `sp`, a page or an assistant
+  too, with the window in any view), Next and Previous go on with it, so it can be
   finished while the next item waits (Enter starts it), and Next at its last slide starts the
   item opened (Previous at its first slide stays). Next always moves what the audience sees;
-  opening an item only lines it up.
+  opening an item only lines it up. A picture, video or media playlist opened that is on
+  screen already isn't started again: with words on screen, Next and Previous go on with them, and
+  with no slide on, to the song or passage after it or before it (with Continuous off they stay).
+  Words of the playlist cleared while it is up, for an instrumental, are gone on with first, until
+  their last slide (Previous: their first); then it is on from the later of the two in the playlist
+  (Previous: the earlier). Clear All forgets them.
+  It stays on behind the words. (With the words hidden, or for one on the Announcements layer, they
+  still start it, which changes nothing.)
   ↑ and ↓ open the item above or below (passing over headers), and say so at either end;
   Enter puts the open item on screen from its first slide (with a library listed, the song
   chosen). With Continuous on (Transitions › At the end of a song, Next: Goes On to the Next
@@ -1114,8 +1135,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
   slide over the video, the song goes on to its next slide; with the video's own item of the
-  playlist open, the key would only show the video again, so it is taken off and not played
-  again), done once as the video reaches its end, so one chosen after it has ended is for its
+  playlist open, or once Next or Previous went on from it to another item, it is only taken off,
+  and nothing comes on after it by itself), done once as the video reaches its end, so one chosen
+  after it has ended is for its
   next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for
   every video on the media and Announcements layers (dimmed while the video's sound is off, and
   it still moves), the same as the Video sound row of
@@ -1487,7 +1509,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with it when it is one of several picked; the rest of the menu acts on that song alone, and its
   last choice, after Remove from Playlist, is **Delete Song from Library…**, which deletes the
   song itself after asking. The question says "It's on the screens now; it comes off." when the
-  song is on screen ("One of them is on the screens now; it comes off." for several).
+  song is on screen ("One of them is on the screens now; it comes off." for several), and "It's
+  playing on the Announcements layer; that stops." when it plays there. An import undone takes its
+  songs off both the same way; one with words typed in Edit Words and not yet put in stays, in the
+  library and on the screens, and the app says so.
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in
   two rows (four, then three, each row as wide as the column): Timers, Messages, Props, Macros,
@@ -1757,8 +1782,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   audience and the stage screens on and off. **Show Keys on Buttons** (in the Help menu on a
   Mac, and a switch at the foot of the list of keys on every computer; kept with the
   preferences, off at first) writes each thing's key beside it in a small amber tag, all the
-  time: Command-1, 2 and 3 on the views, Option-1 to 7 on the tool tabs, and the rest; holding
-  Command or Option no longer shows them. Wherever the window writes a key (hover hints, the list of keys, notices) a Mac gets its symbols in its order, such as ⌘1 or ⇧⌘1 and ⌥1, and other computers get words ("Ctrl+1", "Alt+1"); they are all made in `keys.rs`. `?` lists every key (the top bar's `?` is Quick Help). In an open menu the arrows move
+  time: Command-1, 2 and 3 on the views, Command-P on the playlist and library chooser, and
+  Shift-Command-1 and -2 on Audience and Stage. A tool tab has none (Option-1 to 7 are in its
+  Quick Help hint). Holding Command or Option no longer shows them. Wherever the window writes a key (hover hints, the list of keys, notices) a Mac gets its symbols in its order, such as ⌘1 or ⇧⌘1 and ⌥1, and other computers get words ("Ctrl+1", "Alt+1"); they are all made in `keys.rs`. `?` lists every key (the top bar's `?` is Quick Help). In an open menu the arrows move
   between its choices, Right opens a group of them, Left goes back, Enter chooses and Escape
   closes; Space and the arrows don't run the show while a menu is open. After a slider or a
   menu is used, the keyboard goes back to running the show. A button that changes what the
@@ -2554,7 +2580,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Edit Words** (Control-R, View › Edit Words, Edit Words in a song's menu, or its button beside a song's title): the song's words as text, to type
   into; the slides are rebuilt from them and keep their looks, labels and notes, and a song
   with a verse and a chorus sings the chorus after each verse (see Arrangements). Cancel, or
-  Escape, closes it without keeping what was typed, and clears nothing on the screens.
+  Escape, closes it without keeping what was typed, and clears nothing on the screens. Done
+  with nothing typed changes nothing. Words left there without Done, as another song opened,
+  come back when the song's Edit Words opens again. At quit, words typed there and not finished
+  are put in the song; if its words were changed some other way since,
+  they go in a copy beside it ("Song copy") and the song keeps its own.
 - **Cmd+N** makes a new song. HTML character references such as `&#39;` become ordinary
   characters in a new song's title and words, in imported text lyrics, and when pasted into
   a slide's text or Edit Words. Existing library songs are repaired when the app starts.
@@ -2832,13 +2862,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on. Nothing is counted, kept or sent until the step has been passed or the notice shown, and
   nothing in the first minute after. Then one report every fifteen minutes, one as the app
   quits (waited for for two seconds at the most) and one for a crash (at the next start if it
-  could not go); with no network they wait on disk, 256 KB at the most. A choice made (the
+  could not go); a freeze brings the next one forward (five minutes after the last at the
+  soonest). A run that ends without quitting loses at most its last minute or so: the next report is
+  kept on disk as it grows, and the next start sends it with how the run ended (a panic, still
+  starting, frozen, or unknown). With no network they wait on disk, 256 KB at the most. A choice made (the
   key, `sp reports on|off`, or Start Using SoftPresenter on the setup's Ready step) is kept and wins over how reports
   start, wherever the computer is taken. At quit the last report goes from its own thread
   while the library's files are saved, and the window still answers. Settings › About ›
-  Anonymous reports has the On/Off key (off stops at once and deletes what waited), Reset my
+  Anonymous reports has the On/Off key (off stops at once and deletes what waited; a choice that can't be saved is said, and tried again), Reset my
   anonymous id (a new random number, made from nothing about the computer) and See what's
-  sent: the next report exactly as it would go, with Copy. `sp reports`, `reports show`,
+  sent: the next regular report as it stands now, with Copy. `sp reports`, `reports show`,
   `reports on|off` and `reports reset-id` do the same; a remote page and an AI assistant can't.
   It all runs on a thread of its own, so the screens and the window never wait for it. A test
   copy (`SOFTPRESENTER_QUIET`, a data folder of its own, or a run that only saves a picture)

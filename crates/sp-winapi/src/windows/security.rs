@@ -16,7 +16,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
     GetSecurityDescriptorOwner, GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
+    TokenStatistics, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -148,6 +149,26 @@ pub fn current_user() -> Result<String, String> {
     }
     // SAFETY: the SID lies in `answer`, which Windows filled and which outlives this call.
     unsafe { sid_text(sid) }
+}
+
+/// The number Windows gave this sign-in, from the program's own token: every program started since
+/// the person signed in has the same, and after a sign-out, a restart or a shut-down (Windows' fast
+/// start-up too) they have another.
+pub fn sign_in() -> Option<String> {
+    let mut token: HANDLE = null_mut();
+    // SAFETY: as in `current_user`: a stand-in handle for this program, and a valid place for the
+    // token's.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let token = Handle(token);
+    let mut answer = TOKEN_STATISTICS::default();
+    let mut needed = 0u32;
+    let room = size_of::<TOKEN_STATISTICS>() as u32;
+    // SAFETY: `answer` is a TOKEN_STATISTICS, which this call fills, and `room` is its size.
+    let told =
+        unsafe { GetTokenInformation(token.0, TokenStatistics, (&raw mut answer).cast(), room, &mut needed) } != 0;
+    told.then(|| format!("{:x}-{:x}", answer.AuthenticationId.HighPart, answer.AuthenticationId.LowPart))
 }
 
 /// Opens a file or folder itself: FILE_FLAG_OPEN_REPARSE_POINT opens a link, a junction or a

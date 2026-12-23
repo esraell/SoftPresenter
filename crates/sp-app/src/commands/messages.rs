@@ -255,7 +255,7 @@ pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
     let (action, reply) = change(&mut running.home_state, planned.0)?;
     // Shown or taken off as a slide or a macro does it.
     if let Some(action) = action {
-        app.run_action(action);
+        app.run_action(action).map_err(|text| Refusal::of(text, "message"))?;
     }
     Ok(reply)
 }

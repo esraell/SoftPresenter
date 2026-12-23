@@ -74,6 +74,7 @@ those it left alone (`[testing]`).
 |---|---|
 | `SOFTPRESENTER_UPDATE_TEST_KEYS="<release hex> <backup hex>"` (when building) | A test build trusts these two keys instead of the built-in ones, so the public updater can be tried end to end with throwaway keys (`scripts/release-manifest.sh` with a throwaway keychain and `--any-key`). Only a build whose `SOFTPRESENTER_RELEASE_VERSION` has `-updatetest.` in it may have them: any other doesn't build. Never for a release |
 | `SOFTPRESENTER_RELEASE_VERSION=<version>` (when building) | A pre-release made from the public source for GitHub's releases calls itself this (`0.9.0-dev.16`) in About, the log and Check for Updates, so it is told of newer pre-releases; nothing else changes (unlike a development build, it offers no song catalog) |
+| `SOFTPRESENTER_GIT_COMMIT=<commit>` (when building) | The commit the anonymous reports and Report a Problem say the build is from. The packaging scripts find it themselves (`scripts/source-commit.sh`); set it to build a version to share from a copied folder that has neither git nor an exported `packaging/source-commit`, or in a container where git won't read the folder because another user owns it; they stop without it. A release also stops when the checkout has changes that aren't committed |
 | `SOFTPRESENTER_QUIET=1` | Windows open behind everything, no full screen, no NDI, no DeckLink card, and no camera or capture card of this computer is listed or opened (`SOFTPRESENTER_CAPTURE_ALLOW`); no anonymous reports are sent, and the one-time notice about them is not shown (the same in any copy with `SOFTPRESENTER_DATA`, or one that only saves a picture); Remote Control, if switched on, listens on 127.0.0.1 only and announces nothing; so does AirPlay, which then announces nothing; sound plays, timed and mixed as usual (NDI included), but the speakers get silence |
 | `SOFTPRESENTER_DATA=<folder>` | Keep the library, Bibles, settings and log in that folder instead of the owner's |
 | `SOFTPRESENTER_CONTROL_SOCKET=<path>` | Where `sp` and the app meet; a short path for a test copy (a socket file on Windows too) |
@@ -86,7 +87,11 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_CAPTURE_*` | Capture a particular view or window instead (`_BIBLE`, `_EDITOR` (`=props` for the props), `_THEMES`, `_SETTINGS`, `_STAGE_LAYOUTS`, `_OUTPUT`…) |
 | `SOFTPRESENTER_CAPTURE_HIDE_WORDS=1` | A capture run hides the words of the slide it put on screen, as Hide the Words does, for a picture of what stays up (the background, and no copyright line or end of a song's mark) |
 | `SOFTPRESENTER_GO_LIVE=1` | Start with the first slide on screen and the first media item behind it |
+| `SOFTPRESENTER_STATUS_WINDOW=1` | In a test copy, `status` over the socket says under `window` what the operator's window has open and holds unfinished (the view, the playlist and its open item, the song, the Bible page, the editor's draft, the words in Edit Words), to compare it before and after a command, and whether the window has drawn what is on screen now (`drawn`) |
+| `SOFTPRESENTER_REFERENCE_TYPED=<text>` | In a test copy, `bible REFERENCE` leaves this in the Bible page's field, as if the next reference had been begun there |
 | `SOFTPRESENTER_OPEN_ITEM=<n>` | Open the nth item of the playlist in front, as a click does |
+| `SOFTPRESENTER_CHAIN_LIMIT=<n>` | In a test copy, stop a chain of slides setting each other going after `n` slides instead of 3. With `0` every macro, message, prop or timer asked for is dropped, as one that meets a chain at its limit is |
+| `SOFTPRESENTER_OPEN_ITEM_WHEN=<file>` | In a test copy, once the file is there, open the item of the playlist in front whose place (from 0) it holds, as a click on its row does, and take the file away |
 | `SOFTPRESENTER_PICK=songs:0,2` | Pick out songs, media items (`media:0,1`) or the playlist's items (`items:1,3`) by place, as Command-clicks do |
 | `SOFTPRESENTER_DROP=<files>` | Drop files on the window (several separated as in PATH), as dragging from the Finder does |
 | `SOFTPRESENTER_IMPORT_FILES=<files>` | Supply the file chooser’s answer when Import is chosen (several paths separated as in PATH). Use with `sp menu Import` or the Import button |
@@ -122,6 +127,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_WINDOW_NOT_SHOWN=<seconds>` | From that many seconds after the start the operator's window's surface gives no picture: each time it is asked it waits a second and gives none, as a Linux Wayland desktop does for a window it shows nowhere (a hidden window, a display that went away). To see that `sp` goes on being answered at once: the surface is then asked less and less often, and the log says so (`[window]`) |
 | `SOFTPRESENTER_SLOW_PRESENT=<ms>` or `<ms>@<screen>` | Every picture a screen's window asks for comes that many milliseconds late (only the window of the screen of that name, with one), time after time, as when the window system is slow to take a window's pictures and give them back (a display behind a splitter, a busy window system): the window is shown fewer pictures, and nothing else should be held up by it (works in a quiet run) |
 | `SOFTPRESENTER_FADE_CACHE=0` (or `off`) | The way back to the old drawing, with no new build: a fade draws both slides again at every step, and a slide over a playing video is drawn again for each picture of the video, as before. By default a fade on a solid screen draws each slide once into a texture and then only blends the two (`Output::cache_sides`), and the slide over a video is drawn once into a texture that each picture of the video is laid under (`Output::steady_scene`), a fade between two such slides blending their textures over the video's pictures (`Output::sides_over_video`). A file named `fade-cache-off` in the data folder does the same without setting anything. Read once as the app starts |
+| `SOFTPRESENTER_SONG_PACK=off` (or `on`) | The start opens every song file, as before, and neither reads nor writes the packed copy of a large library that is kept on Windows (`song_pack.rs`): to compare the two on one computer with no new build. `on` has a Mac or Linux keep one too, for the tests. The log's `[start] songs:` line says which was done and how long each part took. Read once as the app starts |
 | `SOFTPRESENTER_SHADER_FAILS=1` | Every painter asks the graphics for one more compute pipeline, which they must refuse (`sp-render testing aid`), as a GPU whose compiler won't take one of the painter's shaders does: the start ends at once, saying this computer's graphics can't run SoftPresenter, the part they refused, what may fix it on this system and where to tell us (`no_graphics.rs`), and the log's `[gpu]` line names the graphics and what they said of the pipeline. In a run that isn't quiet the same words are shown in a message window, "SoftPresenter can't start", with Quit and Report… |
 | `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or `<ms>:<times>`, either with `@<thread>`) | Where the graphics draw through OpenGL (`WGPU_BACKEND=gl`), every compute pipeline of the painters (or only the first that many; with a thread's name, `main` or `output`, only those made on it) takes that many milliseconds longer to make (the graphics library's own, made with the device, are left alone, unless `WGPU_DISCARD_HAL_LABELS` takes their labels away), the one OpenGL context the graphics library shares between the threads held all the while, as on a PC whose driver is slow to compile a shader: the other threads that draw wait for it meanwhile. Each hold is said on the standard error (`SoftPresenter testing aid: the OpenGL context was held …`), and so is a value not of that form (an empty thread's name too), which holds nothing. Read by the copy of the graphics library's OpenGL layer (`third_party/wgpu-hal`), once, and honoured only in a test copy (with `SOFTPRESENTER_DATA`) |
 | `SOFTPRESENTER_PAINTERS_TOGETHER=1` (`0`, `off`, `no`, `false` or empty: off) | Where the graphics draw through OpenGL, the screens' painter and the window's are made at the same moment as the app starts, as on Metal, DirectX 12 and Vulkan, instead of one after the other, each thread waiting up to 60 s for the other's (`output::one_painter_at_a_time`): with `SOFTPRESENTER_SLOW_GL_PIPELINES`, one thread waits for the other's holds of the OpenGL context, and each wait over a second is in the log (Windows only: an event with its time and place, `[gpu] The thread … waited … s for the OpenGL context, asked for in …`, and a problem with a range, `… waited over 1 s …`) |
@@ -134,6 +140,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_CATALOG_OFFERED=1` | Offer the song catalog's windows (the setup's Songs step, Settings › Integrations › Worship Leader App) in a build that isn't a development build. Development builds (compiled with `SOFTPRESENTER_DEV_VERSION` set) offer them anyway; releases don't, until Worship Leader App answers |
 | `SOFTPRESENTER_CATALOG_URL=<address>` | Fetch song packs from there (a local test server; `http` allowed for 127.0.0.1) instead of Worship Leader App's own address |
 | `SOFTPRESENTER_SONGBOOK_URL=<address>` | Fetch the free songbooks from there (a local test server; `http` allowed for 127.0.0.1 and localhost) instead of the site that shares them; each file must still have the size and SHA-256 the app expects |
+| `SOFTPRESENTER_SONGBOOK_LOOK_UNTIL=<file>` | Looking through a free songbook's songs to remove it lasts until that file is there (five minutes at most), on its own thread, to try what is done meanwhile (Next, an edit, a second Remove, a song's file changed). Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_FFMPEG_FETCH_URL=http://127.0.0.1:<port>/<file>` | A test copy keeps the videos' FFmpeg in a folder of its own as a person's copy on Windows does (`ffmpeg_fetch.rs`), on any system: `ffmpeg/` in its own data folder (never `%LOCALAPPDATA%`, never beside the program), checked at start, copied from beside the program when the two programs there have the SHA-256s expected, or else fetched from a server on this computer instead of the project's GitHub release; once checked, the lookup runs that copy first. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; set to anything else, nothing is copied or fetched at all. The zip and the programs must still be the real ones, to the byte and their SHA-256, unless `SOFTPRESENTER_FFMPEG_FETCH_EXPECT=<bytes>:<zip sha256>:<ffmpeg.exe sha256>:<ffprobe.exe sha256>` gives a test's own (honoured only with it). Without the switch a test copy (quiet, its own data folder, or a capture) never copies or fetches |
 | `SOFTPRESENTER_FREE_SONGBOOKS=1` | Open the Free Songbooks window as the app starts, as Free Songbooks… in the library chooser or the File menu does |
 | `SOFTPRESENTER_TIMELYCHURCH_URL=<base address>` | Ask a stand-in (or TimelyChurch's own test servers) in place of TimelyChurch's Worship API, whose address is built in (`https://app.timelychurch.com/api/v1/worship`): the whole base address, `https` with a certificate a public authority signed (checked against the authorities built into the app, not the system's), or plain `http` to 127.0.0.1 or localhost only. For the demo church in the tests (`timelychurch/mock.rs`: `cargo test -p sp-app timelychurch::mock::serve -- --ignored --nocapture` serves it at `http://127.0.0.1:4320/api/v1/worship`, pairing code `DEMO-2026`). A connection is taken up again only at the address it was made at: started without the switch (or with another address), the copy asks for a new pairing code and never sends the token kept elsewhere. Settings › Integrations › TimelyChurch is always there; nothing is asked of the network or the secure store until a pairing code is given. Never pair a test copy with a real church's code |
@@ -238,7 +245,9 @@ process, and nextest gives each test a process of its own). One test alone:
   reply to `sp` written late, to see `menu Quit` still answered), `SOFTPRESENTER_RELEASES_URL`
   (the updates stand-in), `SOFTPRESENTER_VIDEO_OPEN_SLOW` (a video slow to open, which must hold
   up neither `sp` nor the window), `SOFTPRESENTER_AUDIO_OPEN_SLOW` (a track slow to open, whose
-  `audio play` must hold up neither other commands nor the window), `SOFTPRESENTER_VIDEO_WAIT`
+  `audio play` must hold up neither other commands nor the window),
+  `SOFTPRESENTER_SONGBOOK_LOOK_UNTIL` (what is done while a songbook being removed is looked
+  through), `SOFTPRESENTER_VIDEO_WAIT`
   (the screens' wait for a video's first picture, shortened), `SOFTPRESENTER_SLOW_DRAWING` (each
   drawing of the window held back, so a change must reach a phone page without waiting for it,
   on every computer), `SOFTPRESENTER_SLOW_GL_PIPELINES` and `SOFTPRESENTER_PAINTERS_TOGETHER`
@@ -276,13 +285,17 @@ process, and nextest gives each test a process of its own). One test alone:
   `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), its Linux
   `web_linux` module (destroying a web page's GTK offscreen window), `sp-ndi`'s
   `runtime` module (including macOS SystemConfiguration interface types for the NDI network
-  notice), `sp-winapi`'s `windows` module (the few Windows calls the
+  notice), `sp-capture`'s `windows` module (cameras and capture cards through Media Foundation,
+  whose functions its `media_foundation` part looks up when one is asked for, never linked:
+  Windows' N editions don't have them) and its `mac` module (AVFoundation),
+  `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,
   renaming a file into place written through to the disk, hearing on the operator's window that
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app
   saves before Windows is answered) and telling Windows why it waits, the reason its shut-down
   screen shows (`ShutdownBlockReasonCreate` and `ShutdownBlockReasonDestroy`),
-  asking Windows the names the monitors give themselves and the country the user's location is set to, reading how much processor time and
+  a small window of Windows' own kind saying the app is starting while the app's isn't up yet
+  (`sign`), asking Windows the names the monitors give themselves and the country the user's location is set to, reading how much processor time and
   memory the app, the programs it started and the computer use (its `stats` part, for the
   anonymous reports, and when a run of the program began, for the command line's timing line), putting a folder on the user's PATH and
   taking it off again, reading a text an installed program noted of itself for every user (where NDI's uninstaller is), reading how the user has Windows write the time (their own `Control Panel\International` settings, for the clock) and the languages they chose (`Control Panel\International\User Profile`, for the app's first language), holding a named mutex that keeps the app to one copy per data folder,
@@ -293,8 +306,12 @@ process, and nextest gives each test a process of its own). One test alone:
   `GetIfEntry2`, using `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis` and
   `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
-  control socket's folder and finding the user the app runs as, and, in its `credentials` part,
+  control socket's folder, finding the user the app runs as and telling one sign-in from another
+  (the token's `TokenStatistics`, so a start a shut-down cut short isn't taken for a crash), and, in its `credentials` part,
   reading, writing and removing the user's entries in Credential Manager, where keys are kept,
+  and, in its `look` part, asking a file for the time it last changed in any way, for the packed copy
+  of the songs (`GetFileInformationByHandleEx` and `GetFileInformationByHandle`, and
+  `GetVolumeInformationByHandleW` for whether its disk keeps such times),
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
   `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
@@ -331,8 +348,8 @@ process, and nextest gives each test a process of its own). One test alone:
   `third_party/naga` and `third_party/wgpu-hal` (two crates of wgpu, the graphics library, so
   that Intel's graphics on a Mac are sent compute shaders their compiler takes, and, in
   wgpu-hal, so that a thread drawing through OpenGL on Windows waits 6 seconds for the one
-  context the threads share, not 1, as a slow driver's compile needs, and tells the app of
-  each wait over a second for the log) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
+  context the threads share, not 1, as a slow driver's compile needs, tells the app of
+  each wait over a second for the log, and never panics again while a panic unwinds it) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
   into the systems' graphics), and changes made to them here add none. The owner agreed to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue

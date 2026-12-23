@@ -47,6 +47,9 @@ fi
 # where it stopped); the builder's home folder is shortened to ~ in them, so a build that is shared
 # says nothing about whose computer made it.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
+# The commit it is built from, which its reports say.
+SOFTPRESENTER_GIT_COMMIT=$(scripts/source-commit.sh)
+export SOFTPRESENTER_GIT_COMMIT
 cargo build --release -p sp-app "$@"
 # The program that receives an iPhone's, iPad's or Mac's screen (Screen Mirroring): a separate
 # program under its own licence, started by the app only while that is switched on.

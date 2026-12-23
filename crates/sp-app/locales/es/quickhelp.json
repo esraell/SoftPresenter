@@ -137,7 +137,7 @@
   "quickhelp.remote.set": "Guardar esta contraseña para que los teléfonos inicien sesión con ella.",
   "quickhelp.reports.copy": "Copiar el informe.",
   "quickhelp.reports.privacy": "Abrir la página de privacidad en el navegador.",
-  "quickhelp.reports.reset": "Empezar un nuevo identificador anónimo, para que los informes siguientes no se puedan relacionar con los anteriores.",
+  "quickhelp.reports.reset": "Empezar un nuevo identificador anónimo. Los informes siguientes llevan solo el nuevo y siguen describiendo este ordenador.",
   "quickhelp.request.cancel": "Cerrar esta ventana sin enviar.",
   "quickhelp.request.github": "Abrir en el navegador el formulario de GitHub para una incidencia nueva, sin nada escrito.",
   "quickhelp.request.kind.problem": "Contarle al proyecto SoftPresenter que algo no funciona.",

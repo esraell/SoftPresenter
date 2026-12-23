@@ -180,8 +180,17 @@ pub(crate) enum Change {
     /// outside the app.
     Song { at: usize, edit: Edit, fresh: bool, built: Box<Built> },
     /// A song deleted, `--yes` given or not; the playlists it comes out of (how many, and what
-    /// the window's question says of them), and whether it is on the screens.
-    Delete { at: usize, title: String, yes: bool, playlists: usize, out_of: Option<String>, on_screen: bool },
+    /// the window's question says of them), whether it is on the screens, and what that question
+    /// says of it coming off them.
+    Delete {
+        at: usize,
+        title: String,
+        yes: bool,
+        playlists: usize,
+        out_of: Option<String>,
+        on_screen: bool,
+        comes_off: Option<String>,
+    },
     /// SoftPresenter's version of a song saved over its file.
     Keep { at: usize, title: String },
     /// A library's change.
@@ -297,15 +306,11 @@ impl Planned {
     pub fn words(&self) -> String {
         match &self.change {
             Change::Song { built, .. } => built.words.clone(),
-            Change::Delete { title, out_of, on_screen, .. } => {
+            Change::Delete { title, out_of, comes_off, .. } => {
                 let mut words = tf("control.plan.song.delete", "Delete {song}.", &[("song", title)]);
-                if *on_screen {
+                for said in comes_off.iter().chain(out_of) {
                     words.push(' ');
-                    words.push_str(t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off."));
-                }
-                if let Some(out_of) = out_of {
-                    words.push(' ');
-                    words.push_str(out_of);
+                    words.push_str(said);
                 }
                 words
             }
@@ -413,7 +418,7 @@ pub(crate) fn playlists_once(
 /// `studio::refresh_playlist_song_titles` brings them, the song at `gone` deleted, its items taken
 /// out of them as `HomeState::delete_songs` takes them.
 fn refreshed(state: &HomeState, show: &Show, gone: Option<usize>) -> Vec<crate::service::Service> {
-    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let hidden = state.bible.places();
     let finder = crate::studio::SongFinder::with_keys(show, &state.song_keys, |index| {
         !hidden.contains(&index)
             && !state.catalog.holds(index)
@@ -554,7 +559,8 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
             let title = title_of(shelf, at);
             let on_screen = shelf.show().live().is_some_and(|live| live.presentation == at);
             let playlists = playlists_using(shelf, at);
-            Change::Delete { at, title, yes, playlists, out_of: out_of_playlists(shelf, at), on_screen }
+            let (comes_off, out_of) = (off_the_screens(shelf, at), out_of_playlists(shelf, at));
+            Change::Delete { at, title, yes, playlists, out_of, on_screen, comes_off }
         }
         "song.keep" => {
             let at = shelf.song(&words.join(" "))?;
@@ -621,6 +627,11 @@ fn playlists_using(shelf: &impl Shelf, at: usize) -> usize {
 /// What the window's question says of the playlists the song at `at` comes out of.
 fn out_of_playlists(shelf: &impl Shelf, at: usize) -> Option<String> {
     crate::removed::out_of_playlists(shelf.show(), shelf.state()?, &[at])
+}
+
+/// What it says of the song coming off the screens.
+fn off_the_screens(shelf: &impl Shelf, at: usize) -> Option<String> {
+    crate::removed::off_the_screens(shelf.show(), shelf.state()?, &[at])
 }
 
 /// A song row's words read as its handler read them: the song (its place) and what is asked.
@@ -1314,8 +1325,8 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                     &[("title", &title)],
                 );
                 // As the window's question says it.
-                if let Some(playlists) = out_of_playlists(shelf, at) {
-                    refusal = format!("{refusal} {playlists}");
+                for said in off_the_screens(shelf, at).into_iter().chain(out_of_playlists(shelf, at)) {
+                    refusal = format!("{refusal} {said}");
                 }
                 return Err(refused(refusal));
             }

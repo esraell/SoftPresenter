@@ -31,33 +31,50 @@ choice is kept and always wins, wherever the computer is taken.
 ### Turning them off, and seeing what is sent
 
 - **Settings › About › Anonymous reports**: the On/Off key. Off stops at once, and deletes any
-  report that was waiting to be sent.
-- **See what's sent**, in the same place (What the reports send, on the setup's last step), shows the next report exactly
-  as it would go, all of it. `sp reports show` prints the same in a terminal; `sp reports off`
-  and `sp reports on` switch them.
-- **Reset my anonymous id** gives the install a new random number.
+  report that was waiting to be sent. A report that was already on its way may still arrive. If
+  the choice can't be saved, SoftPresenter tells you and keeps trying.
+- **See what's sent**, in the same place (What the reports send, on the setup's last step), shows the next
+  regular report as it stands now. A crash report, or one already waiting, isn't shown there.
+  `sp reports show` prints the same in a terminal; `sp reports off` and `sp reports on` switch
+  them.
+- **Reset my anonymous id** gives the install a new random number and deletes any report
+  that was waiting. Later reports still describe the same computer.
 
 ### What is sent
 
-- The app's version, and the system (macOS, Windows or Linux, and its version).
-- The kind of computer: the processor's name and number of cores, the memory in gigabytes, the
-  graphics card and its driver, and each display's size, scale and refresh rate.
+- The app's version and which exact build it is (the commit it was made from, the same for everyone
+  with that build), and the system (macOS, Windows or Linux, and its version).
+- The kind of computer: the processor's name, architecture and number of cores, the memory in
+  gigabytes, the graphics card, its driver, the graphics library it draws with and its kind, and
+  each display's size, scale and refresh rate and which is the main one.
 - How many screens are set up and on, and whether they go to a display, a window, NDI or a
   DeckLink card; whether NDI, DeckLink and FFmpeg are there; the app's language.
-- For each minute it ran: how much processor and memory the app and the video player used,
-  how long the window and the screens took to draw, how many keys and clicks (counts only),
-  and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
+- For each minute it ran: how much processor and memory the app and the video player used, how
+  busy the whole computer's processor was and the least free memory, which view was open, how many
+  screens were on, how long the window and the screens took to draw, how many pictures they drew
+  and how many weren't shown, how many keys, clicks and Remote Control actions (counts
+  only), and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
   `video_1080p30`, `prop`.
 - Things that happened, as codes with a number: a slow frame and how long it took, a freeze, a
   display plugged in, that a notice was shown (never its words).
+- That the app stopped last time without quitting, and how: after a crash, while it was starting,
+  while it was frozen, or unknown. Unknown can be Force Quit, a crash in a driver, a shut-down or a
+  power cut. The app can't tell these apart.
 - How many times each view and menu command was used: `view_bible: 7`.
 - Lines from the log that report a problem with the graphics, the screens or video playing,
   and only those that can't hold a name: a line with a quotation, a file name, a folder or
   anything not in plain English letters is left out whole.
-- A crash: where in the program it happened, and the program's own steps that led there.
+- A crash: where in the program it happened, the name of the part of the program (its thread),
+  the program's own steps that led there, and the crash's message, but only if it can't hold a
+  name.
+- How many rows were left out, when a report was too long.
 - A random number made up for this install, so reports from the same install can be read
   together. It is not made from anything about you or your computer, it says nothing about who
   you are, and you can reset it.
+- A second random number, new each time the app starts, so reports from the same run can be read
+  together.
+- When the report was made, how long the app had been running, and whether the app is a finished
+  release or a development build.
 
 ### What is never sent
 
@@ -85,10 +102,38 @@ To have an install's reports deleted sooner, open an
 
 ### When
 
-One report every fifteen minutes while the app runs, one as it quits or fails to start, and one
-after a crash.
-With no network they wait on disk (a quarter of a megabyte at the most) and go later. Sending
-never holds up the screens or the window.
+While reports are on, SoftPresenter sends one:
+
+- about a minute after it starts, and then every fifteen minutes. After a freeze the next one can go
+  sooner, but not within five minutes of the last, and not while other reports wait;
+- when it quits, or can't start;
+- after a crash;
+- at the next start, if it stopped without quitting. That report has what was noted up to about the
+  last minute, and how the app ended.
+
+For this, SoftPresenter keeps a few small files on your computer while reports are on:
+
+- the next report, saved about once a minute, and sooner after a freeze;
+- empty files that mark that the app is starting, is frozen, had a crash or has quit;
+- the number your system gives the running app, which is never sent;
+- after a crash, its message and steps, until the report is made from them. The message could quote
+  something that was open in the app. It is checked when the report is made, and left out if it could
+  hold a name.
+
+They are deleted when the app quits, except a report or a crash that had no time to go. The next start
+sends that, if reports are still on.
+
+A report can also wait on your computer:
+
+- when there is no network. At most a quarter of a megabyte waits; the oldest are deleted first;
+- when the app quits, or can't start, before your computer has said what it is (its system,
+  processor and memory). That takes a moment, longest on Windows. The next start adds that and sends it, if reports are still on.
+  If that start is over too before your computer has answered, the report can go without it.
+
+Turning reports off, or resetting your anonymous id, deletes all of these files. Sending never holds
+up the screens or the window while SoftPresenter runs. Closing SoftPresenter can wait up to two
+seconds for the last report. If SoftPresenter can't start, it can wait up to three seconds before it
+says so, to know whether reports are on, and up to three more for the report before it ends.
 
 ## Reporting a problem or asking for something
 

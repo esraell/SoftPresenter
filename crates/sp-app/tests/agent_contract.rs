@@ -773,7 +773,11 @@ fn a_change_to_what_an_editor_has_open_leaves_the_operator_typing() {
                 if let Some(line) = lines.iter().find(|line| line.ends_with(&format!("of {count} objects"))) {
                     return line.clone();
                 }
-                assert!(began.elapsed() < Duration::from_secs(20), "{view}: {count} objects: {lines:?}{}", run.context());
+                assert!(
+                    began.elapsed() < Duration::from_secs(20),
+                    "{view}: {count} objects: {lines:?}{}",
+                    run.context()
+                );
                 std::thread::sleep(Duration::from_millis(50));
             }
         };

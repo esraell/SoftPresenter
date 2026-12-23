@@ -274,7 +274,7 @@ impl crate::App {
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
-            match self.step_show(false) {
+            match self.step_show(false, true) {
                 Some(Ok(())) => {
                     taken = true;
                     undone.push(label);
