@@ -6014,6 +6014,19 @@ fn a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said() {
         return;
     }
     said(&plays, "Prelude");
+    // "Playing" is true only of a track whose place goes on. One still waiting for its output has
+    // shown no sound, and the log says so.
+    let playing = || {
+        let audio = copy.ok(&["status"]).data()["audio"].clone();
+        audio["track"] == "Prelude" && audio["seconds"].as_u64().is_some_and(|at| at >= 1)
+    };
+    let goes_on = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        playing()
+    });
+    assert!(goes_on || plays["text"] != "Playing Prelude.", "{plays}: its place stays{}", run.context());
+    let shown = if goes_on { "played" } else { "only waited for the sound output" };
+    let _ = writeln!(std::io::stderr(), "agent_contract: {name}: the track {shown} ({})", plays["text"]);
     let moved = unhurried(&copy, &token, &["audio", "next"]);
     assert_eq!(moved["ok"], true, "{moved}{}", run.context());
     assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Organ", "{moved}");
