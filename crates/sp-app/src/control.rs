@@ -636,9 +636,17 @@ pub struct ReplyTo {
     held: Option<std::time::Instant>,
     /// A change sent with a key: its reply is kept when it is handed over ([`REPEATS`]).
     keyed: std::sync::Mutex<Option<KeyGuard>>,
+    /// An assistant's: the computer's paths in it are cut to file names, as in a page's
+    /// (`remote::reply_for_page`).
+    assistant: bool,
 }
 
 impl ReplyTo {
+    /// Notes that an assistant reads the reply, so the computer's folders stay out of it.
+    pub fn for_an_assistant(&mut self) {
+        self.assistant = true;
+    }
+
     pub fn waits_for_audio(&self) -> bool {
         self.waits_for_audio
     }
@@ -657,6 +665,7 @@ impl ReplyTo {
     /// Hands the reply over to be written. Gives it back when nobody waits for it any more (the
     /// connection gave up).
     pub fn send(&self, reply: Reply) -> Result<(), Reply> {
+        let reply = if self.assistant { crate::remote::reply_for_page(reply) } else { reply };
         if let Some(keyed) = self.keyed.lock().ok().and_then(|mut keyed| keyed.take()) {
             keyed.done(&reply);
         }
@@ -1462,6 +1471,22 @@ pub(crate) struct CaptureReply {
     send: Box<dyn FnOnce(Reply)>,
 }
 
+/// How a camera or capture card asked for by `media show` answered, as the reply's
+/// `data.camera`: one word for each outcome, beside the reply's own words.
+fn camera_word(state: &sp_capture::State) -> &'static str {
+    use sp_capture::{Problem, State};
+    match state {
+        State::Receiving => "showing",
+        State::Starting | State::Open => "no_picture_yet",
+        State::NotConnected | State::Failed(Problem::MissingDevice) => "not_connected",
+        State::Failed(Problem::InUse) => "in_use",
+        State::Failed(Problem::Refused) => "access_denied",
+        State::Failed(Problem::UnsupportedFormat) => "unsupported_format",
+        State::Failed(Problem::Unavailable | Problem::NoMediaFoundation) => "not_supported",
+        State::Failed(Problem::DetailsNotFound | Problem::Windows(_) | Problem::Other(_)) => "failed",
+    }
+}
+
 fn capture_show_reply(
     source: &str,
     state: Option<&sp_capture::State>,
@@ -1471,7 +1496,9 @@ fn capture_show_reply(
     visibility: crate::CaptureVisibility,
 ) -> Option<Reply> {
     let name = sp_model::ndi_short_name(source);
-    if !still_live {
+    let mut word = state.map_or("no_picture_yet", camera_word);
+    let reply = if !still_live {
+        word = "taken_off";
         Some(Reply::failed(format!("{name} was taken off the Media layer before it gave a picture.")))
     } else if let Some(reason) = state.and_then(crate::ndi_in::capture_open_reason) {
         Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, &reason, visibility)))
@@ -1481,7 +1508,11 @@ fn capture_show_reply(
         Some(Reply::done(format!("{} {name} hasn't given a picture yet.", showing.text)))
     } else {
         None
-    }
+    };
+    reply.map(|mut reply| {
+        reply.put("camera", serde_json::json!(word));
+        reply
+    })
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -1555,7 +1586,10 @@ fn ask(
 ) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let keyed = std::sync::Mutex::new(keyed);
-    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed } });
+    deliver(Incoming {
+        request,
+        reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed, assistant: false },
+    });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
         Err(_) => (Reply::refused(Code::Timeout, NO_ANSWER), None, None),
@@ -3016,6 +3050,21 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
     }
 }
 
+/// A job's reply for a page or an assistant that didn't start it: whether it is done, and well or
+/// not, without its words. Those may name files and folders of the computer (`songs find`, a song
+/// pack, a Bible's file), which are never read from outside.
+fn without_words(job: u64, reply: Reply) -> Reply {
+    if reply.data["done"] != serde_json::json!(true) {
+        return reply;
+    }
+    let text = if reply.ok {
+        format!("Job {job} is done.")
+    } else {
+        format!("Job {job} didn't finish. It was started elsewhere: SoftPresenter's window says why.")
+    };
+    Reply { text, ..reply }
+}
+
 /// The media bin item a command names: by its id (what the remote page sends, since the item's
 /// number changes whenever the bin is put in another order, and the page's list can be a moment
 /// behind), else by its number or name as [`find`] takes them.
@@ -3704,6 +3753,11 @@ impl crate::App {
             .ok_or("job N (the number a background song pack job was given)")?;
         let kept = self.jobs.iter().find(|(have, _)| *have == job).map(|(_, how)| how);
         let mut reply = job_reply(job, kept, &self.run_word);
+        // From outside, only a job its own kind started says more than whether it is done.
+        let asked = self.asked_by();
+        if asked != crate::outputs::Asked::Computer && !self.jobs_from_outside.contains(&(job, asked)) {
+            return Ok(without_words(job, reply));
+        }
         // A search for songs (`songs find`) gives what it found as data too.
         if let (Some(more), serde_json::Value::Object(map)) = (self.finding.job_data(job), &mut reply.data)
             && let serde_json::Value::Object(more) = more
@@ -5174,7 +5228,11 @@ impl crate::App {
             Status::Reading => "Canva Sync: reading its sign-in…".to_owned(),
             Status::NotConnected => "Canva Sync: not signed in (Settings › Integrations › Canva Sync).".to_owned(),
             Status::Connected => {
-                format!("Canva Sync: signed in (integration {}).", canva.client_hint().unwrap_or_default())
+                // An assistant has no use for the integration's id.
+                match canva.client_hint().filter(|_| !self.mcp_call) {
+                    Some(hint) => format!("Canva Sync: signed in (integration {hint})."),
+                    None => "Canva Sync: signed in.".to_owned(),
+                }
             }
             Status::Doubtful(why) | Status::Refused(why) => format!("Canva Sync: {why}"),
         }];
@@ -5462,17 +5520,25 @@ impl crate::App {
                     if let Some(source) = capture {
                         let notice = crate::ndi_in::capture_open_notice(source, why);
                         self.with_state(|state| state.notices.refuse(notice.clone()));
+                        note_refusal(&notice, Code::Failed, serde_json::json!({"camera": "not_connected"}));
                         return Err(notice);
                     }
                     return Err(why.to_owned());
                 }
-                if let Some(source) = capture
-                    && self.capture_media_visible()
-                {
-                    self.capture_reply_due = Some((item.id, source.to_owned()));
+                // A camera nothing shows now (Audience off, no preview) isn't opened, so not waited for.
+                let mut opened = true;
+                if let Some(source) = capture {
+                    opened = self.capture_media_visible();
+                    if opened {
+                        self.capture_reply_due = Some((item.id, source.to_owned()));
+                    }
                 }
                 self.apply(vec![Command::ShowMedia(at)]);
-                Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
+                let mut reply = Reply::done(format!("Showing {}.", self.show.media()[at].name));
+                if !opened {
+                    reply.put("camera", serde_json::json!("not_opened"));
+                }
+                Ok(reply)
             }
             Some("add") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::AddMedia)?;
@@ -6388,12 +6454,13 @@ mod tests {
                 serde_json::json!({
                     "ok": false,
                     "code": "failed",
+                    "data": {"camera": "failed"},
                     "text": "SoftPresenter couldn't open the camera USB Camera: Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in. It stays on the screens and SoftPresenter keeps trying."
                 }),
             );
             let refused = State::Failed(Problem::Refused);
             let reply = reply_for(&refused, true).expect("refusal reply");
-            assert!(!reply.ok && reply.data.is_null());
+            assert!(!reply.ok && reply.data == serde_json::json!({"camera": "access_denied"}));
             assert!(
                 reply.text.starts_with("SoftPresenter couldn't open the camera USB Camera: Camera access was denied.")
             );
@@ -6401,9 +6468,22 @@ mod tests {
             let reply = reply_for(&refused, false).expect("reply after taking the camera off");
             assert!(!reply.ok);
             assert_eq!(reply.text, "USB Camera was taken off the Media layer before it gave a picture.");
+            assert_eq!(reply.data["camera"], "taken_off");
             let reply = reply_for(&State::Receiving, true).expect("success reply after the first picture");
             assert!(reply.ok);
             assert_eq!(reply.text, showing.text);
+            assert_eq!(reply.data["camera"], "showing");
+            for (problem, word) in [
+                (Problem::InUse, "in_use"),
+                (Problem::MissingDevice, "not_connected"),
+                (Problem::UnsupportedFormat, "unsupported_format"),
+                (Problem::Unavailable, "not_supported"),
+                (Problem::NoMediaFoundation, "not_supported"),
+                (Problem::Windows("0x80004005".into()), "failed"),
+            ] {
+                let reply = reply_for(&State::Failed(problem), true).expect("failure reply");
+                assert_eq!((reply.ok, &reply.data["camera"]), (false, &serde_json::json!(word)));
+            }
         });
     }
 
@@ -6520,6 +6600,7 @@ mod tests {
             capture_show_reply(&source, Some(&State::Open), &showing, true, true, Screens).expect("timeout reply");
         assert!(reply.ok);
         assert_eq!(reply.text, "Showing USB Camera. USB Camera hasn't given a picture yet.");
+        assert_eq!(reply.data["camera"], "no_picture_yet");
 
         let reply = capture_show_reply(&source, Some(&State::Open), &showing, false, true, Screens)
             .expect("camera was taken off");
@@ -6931,6 +7012,15 @@ mod tests {
         assert_eq!(done.data["done"], true);
         let failed = super::job_reply(3, Some(&Some(Err("It stopped.".to_owned()))), "run-a");
         assert_eq!((failed.ok, failed.data["done"].clone()), (false, serde_json::json!(true)));
+        // One it didn't start says no more than that, to a page or an assistant.
+        for (reply, said) in [
+            (&going, going.text.as_str()),
+            (&done, "Job 3 is done."),
+            (&failed, "Job 3 didn't finish. It was started elsewhere: SoftPresenter's window says why."),
+        ] {
+            let told = super::without_words(3, reply.clone());
+            assert_eq!((told.ok, told.text.as_str(), &told.data), (reply.ok, said, &reply.data));
+        }
         let none = super::job_reply(9, None, "run-a");
         assert_eq!((none.ok, none.text.as_str()), (false, "There is no job 9."));
         assert_eq!(none.data, serde_json::json!({"job": 9, "run": "run-a"}));

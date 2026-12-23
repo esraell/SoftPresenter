@@ -4156,6 +4156,9 @@ struct App {
     /// Song packs being written or read in the background, by number, with how each went once
     /// done (`sp job N`, and `--wait`); the number of the last one started.
     jobs: Vec<(u64, Option<Result<String, String>>)>,
+    /// Which of them a page, a device or an assistant started: only its own kind is told what
+    /// came of it (`App::ctl_job`).
+    jobs_from_outside: Vec<(u64, outputs::Asked)>,
     last_job: Option<u64>,
     /// A word made at each start, which a job's replies carry as `run`: job numbers start again
     /// from 1 with the app, so job 1 of an earlier run (an assistant's task) can be told from
@@ -12091,7 +12094,13 @@ impl App {
         let job = self.jobs.last().map_or(1, |(last, _)| last + 1);
         self.jobs.push((job, None));
         if self.jobs.len() > 50 {
-            self.jobs.remove(0);
+            let (gone, _) = self.jobs.remove(0);
+            self.jobs_from_outside.retain(|(have, _)| *have != gone);
+        }
+        let asked = self.asked_by();
+        self.jobs_from_outside.retain(|(have, _)| *have != job);
+        if asked != outputs::Asked::Computer {
+            self.jobs_from_outside.push((job, asked));
         }
         self.last_job = Some(job);
         job
@@ -20753,6 +20762,7 @@ fn main() -> ExitCode {
         bible_tx,
         bible_rx,
         jobs: Vec::new(),
+        jobs_from_outside: Vec::new(),
         last_job: None,
         run_word: Uuid::new_v4().simple().to_string(),
         import_library_override: None,

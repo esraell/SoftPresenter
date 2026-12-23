@@ -3025,7 +3025,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (&["object", "add", "prop", "Welcome", "text", "a", "name="], r##"failed | An object's name can't be empty."##),
     (
         &["object", "add", "prop", "Welcome", "text", "a", "shows=Clock"],
-        r##"failed | shows isn't a setting slide style knows (see slide style keys)."##,
+        r##"bad_request | shows isn't a setting slide style knows (see slide style keys)."##,
     ),
     (
         &["object", "add", "prop", "Welcome", "web"],
@@ -3129,7 +3129,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "add", "slide", "River", "1", "media", "Sunrise.png", "name=Photo"],
-        r##"ok | River, slide 1: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Photo added (media), named Photo. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "stage", "Band", "ndi"],
@@ -3145,15 +3145,15 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "add", "slide", "River", "1", "shape", "name=Bar", "fill=#c00000"],
-        r##"ok | River, slide 1: Bar added (shape), named Bar, fill #c00000. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar added (shape), named Bar, fill #c00000. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "text", "Second box", "name=Second"],
-        r##"ok | River, slide 1: Second added (text), says "Second box", named Second. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Second added (text), says "Second box", named Second. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "linked", "Slide Notes", "name=Notes"],
-        r##"ok | River, slide 1: Notes added (linked), named Notes. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Notes added (linked), named Notes. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["object", "add", "slide", "River", "9", "shape"], r##"failed | Slide numbers go from 1 to 2."##),
     (
@@ -3246,8 +3246,14 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
         &["object", "set", "prop", "Welcome", "Title", "text=Hi\\nthere", "size=90", "weight=bold"],
         r##"ok | the prop Welcome: Title says "Hi / there", size 90, weight bold. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
     ),
-    (&["object", "set", "prop", "Welcome", "Title", "size=nan"], r##"failed | size goes from 1 to 1000, not nan."##),
-    (&["object", "set", "prop", "Welcome", "Title", "size=1001"], r##"failed | size goes from 1 to 1000, not 1001."##),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "size=nan"],
+        r##"bad_request | size goes from 1 to 1000, not nan."##,
+    ),
+    (
+        &["object", "set", "prop", "Welcome", "Title", "size=1001"],
+        r##"bad_request | size goes from 1 to 1000, not 1001."##,
+    ),
     (
         &["object", "set", "prop", "Welcome", "Title", "reset"],
         r##"ok | the prop Welcome: Title back to the theme's look. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Title"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Title","number":8,"role":null},"of":{"at":{"prop":1},"kind":"prop","name":"the prop Welcome"}}"##,
@@ -3286,7 +3292,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "set", "prop", "Welcome", "Title", "shows=Clock", "size=nan"],
-        r##"failed | size goes from 1 to 1000, not nan."##,
+        r##"bad_request | size goes from 1 to 1000, not nan."##,
     ),
     (&["object", "set", "prop", "Welcome", "Bar", "shows=Clock"], r##"failed | Only a text box shows linked text."##),
     (
@@ -3354,15 +3360,15 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     (&["object", "set", "stage", "Band", "Bar", "x=nan"], r##"failed | x is a number, not nan."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
-        r##"ok | River, slide 1: Main build in Dissolve, size 90. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main build in Dissolve, size 90. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "main", "size=90", "build_in=dissolve"],
-        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "Bar", "x=10", "y=20", "w=300", "h=40"],
-        r##"ok | River, slide 1: Bar at x=10 y=20 w=300 h=40. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar at x=10 y=20 w=300 h=40. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":3,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["object", "set", "slide", "River", "x", "Bar", "x=10"], r##"failed | Slide numbers go from 1 to 2."##),
     (
@@ -3411,7 +3417,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "build", "slide", "River", "1", "main", "out", "dissolve"],
-        r##"ok | River, slide 1: Main build out Dissolve. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main build out Dissolve. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":2,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "build", "stage", "Band", "Bar", "in", "fly"],
@@ -3483,7 +3489,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "order", "slide", "River", "1", "Bar", "1"],
-        r##"ok | River, slide 1: Bar is number 1 of 5 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Bar is number 1 of 5 from the bottom. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Bar"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Bar","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "rename", "prop", "Welcome", "Bar"],
@@ -3519,7 +3525,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "rename", "slide", "River", "1", "Bar", "Line"],
-        r##"ok | River, slide 1: Line renamed Line. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line renamed Line. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "hide", "prop", "Welcome", "Bar"],
@@ -3551,7 +3557,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "hide", "slide", "River", "1", "Line"],
-        r##"ok | River, slide 1: Line hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line hidden. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":false,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "lock", "prop", "Welcome", "Bar"],
@@ -3579,7 +3585,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "lock", "slide", "River", "1", "Line"],
-        r##"ok | River, slide 1: Line locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Line locked. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Line"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "duplicate"],
@@ -3615,7 +3621,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "duplicate", "slide", "River", "1", "Second"],
-        r##"ok | River, slide 1: Second duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Second duplicated. | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Second"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "delete"],
@@ -3651,33 +3657,33 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["object", "delete", "slide", "River", "1", "Notes"],
-        r##"ok | River, slide 1: Notes deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Notes deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Notes"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "main"],
-        r##"ok | River, slide 1: Main deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "2"],
-        r##"ok | River, slide 1: Photo deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Photo deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Photo"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":7,"song":"River"}"##,
+        r##"ok | Undid a change to River, slide 1, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"River"}],"number":9,"song":"River"}"##,
     ),
     (
         &["object", "info", "slide", "River", "1", "Notes"],
         r##"ok | River, slide 1:
  5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
-    linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
+    linked text: "[Slide Notes]" | {"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"},"role":null,"settings":{"frame":{"h":810.0,"w":1440.0,"x":240.0,"y":135.0},"id":"ID","kind":"text","link":{"to":"notes"},"name":"Notes","text":"[Slide Notes]"}}"##,
     ),
     (
         &["object", "keys", "more"],
@@ -3739,7 +3745,7 @@ const OBJECT_STEPS: &[(&[&str], &str)] = &[
  3. Main (text) at x=120 y=240 w=1680 h=600  #ID
  4. Second (text) at x=240 y=135 w=1440 h=810  #ID
  5. Notes (linked) at x=240 y=135 w=1440 h=810  #ID
- 6. Second (text) at x=280 y=175 w=1440 h=810  #ID | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+ 6. Second (text) at x=280 y=175 w=1440 h=810  #ID | {"objects":[{"box":{"h":40.0,"own":true,"w":300.0,"x":10.0,"y":20.0},"hidden":true,"id":"ID","kind":"shape","locked":true,"name":"Line","number":1,"role":null},{"box":{"h":540.0,"own":true,"w":960.0,"x":480.0,"y":270.0},"hidden":false,"id":"ID","kind":"media","locked":false,"name":"Photo","number":2,"role":null},{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":4,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":240.0,"y":135.0},"hidden":false,"id":"ID","kind":"linked","locked":false,"name":"Notes","number":5,"role":null},{"box":{"h":810.0,"own":true,"w":1440.0,"x":280.0,"y":175.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Second","number":6,"role":null}],"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "builds", "prop", "Welcome"],
@@ -3752,19 +3758,19 @@ Click order:
     (&["go", "River", "1"], r##"ok | On screen: River, slide 1 of 2 (Verse 1)."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=60"],
-        r##"ok | River, slide 1: Main size 60. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main size 60. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "slide", "River", "1", "main", "size=60"],
-        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main is already so; nothing changed. | {"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "rename", "slide", "River", "2", "main", "On two"],
-        r##"ok | River, slide 2: On two renamed On two. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"On two"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"On two","number":1,"role":"primary"},"of":{"at":{"slide":2,"song":7},"kind":"slide","name":"River, slide 2"}}"##,
+        r##"ok | River, slide 2: On two renamed On two. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"On two"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"On two","number":1,"role":"primary"},"of":{"at":{"slide":2,"song":9},"kind":"slide","name":"River, slide 2"}}"##,
     ),
     (
         &["object", "add", "slide", "River", "1", "shape", "name=Dot"],
-        r##"ok | River, slide 1: Dot added (shape), named Dot. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Dot added (shape), named Dot. It is on screen: the screens show the change when it is next shown (Live Edit is off). | {"changed":[{"id":"ID","kind":"object","made":true,"name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "set", "template", "Evening", "Two languages", "1", "x=30"],
@@ -3773,11 +3779,11 @@ Click order:
     (&["settings", "set", "live_edit=on"], r##"ok | Settings: Live Edit on."##),
     (
         &["object", "set", "slide", "River", "1", "main", "size=65"],
-        r##"ok | River, slide 1: Main size 65. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Main size 65. | {"changed":[{"id":"ID","kind":"object","made":false,"name":"Main"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":600.0,"own":false,"w":1680.0,"x":120.0,"y":240.0},"hidden":false,"id":"ID","kind":"text","locked":false,"name":"Main","number":3,"role":"primary"},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (
         &["object", "delete", "slide", "River", "1", "Dot"],
-        r##"ok | River, slide 1: Dot deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":7},"kind":"slide","name":"River, slide 1"}}"##,
+        r##"ok | River, slide 1: Dot deleted. | {"changed":[{"deleted":true,"id":"ID","kind":"object","name":"Dot"},{"id":"ID","kind":"song","rev":"REV","title":"River"}],"object":{"box":{"h":400.0,"own":true,"w":600.0,"x":660.0,"y":340.0},"hidden":false,"id":"ID","kind":"shape","locked":false,"name":"Dot","number":7,"role":null},"of":{"at":{"slide":1,"song":9},"kind":"slide","name":"River, slide 1"}}"##,
     ),
     (&["prop", "show", "Welcome"], r##"ok | Showing the prop Welcome."##),
     (
@@ -3961,7 +3967,7 @@ const SONG_MADE_STEPS: &[(&[&str], &str)] = &[
     ),
     (
         &["undo"],
-        r##"ok | Undid a change to Sample song copy, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Sample song copy"}],"number":29,"song":"Sample song copy"}"##,
+        r##"ok | Undid a change to Sample song copy, made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Sample song copy"}],"number":31,"song":"Sample song copy"}"##,
     ),
 ];
 
@@ -4224,7 +4230,7 @@ const NEWER_STEPS: &[(&[&str], &str)] = &[
     (&["catalog", "use-newer", "Morning Star"], r##"failed | Morning Star has no newer version waiting."##),
     (
         &["undo"],
-        r##"ok | Undid a change to Morning Star, its slides (now 1), made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"number":8,"song":"Morning Star"}"##,
+        r##"ok | Undid a change to Morning Star, its slides (now 1), made from the command line. | {"by":"from the command line","changed":[{"id":"ID","kind":"song","rev":"REV","title":"Morning Star"}],"number":10,"song":"Morning Star"}"##,
     ),
     (
         &["catalog", "use-newer", "Morning Star"],
@@ -5950,17 +5956,10 @@ fn a_live_lock_yes_for_what_cant_be_seen_before_ends_with_an_edit() {
     copy.quit();
 }
 
-/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
-/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
-/// playlists as they are.
-#[test]
-fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
-    let name = "a_live_lock_yes_to_another_track_is_for_the_one_named";
-    let Some(run) = Run::new(name) else { return };
-    assistants_let_in(&run);
-    let Some(copy) = with_full_control(&run) else { return };
-    // Two minutes of silence each (mono, 16 bits, 8000 samples a second): none ends in the test.
-    for track in ["Prelude", "Organ", "Choir"] {
+/// Adds tracks of two minutes of silence each (mono, 16 bits, 8000 samples a second): none ends in
+/// a test.
+fn silent_tracks(run: &Run, copy: &Copy<'_>, names: &[&str]) {
+    for track in names {
         let (path, bytes) = (run.root.join(format!("{track}.wav")), 120 * 16000u32);
         let mut wav = b"RIFF".to_vec();
         wav.extend((36 + bytes).to_le_bytes());
@@ -5974,6 +5973,226 @@ fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
         std::fs::write(&path, wav).expect("the sound");
         copy.ok(&["audio", "add", &path.to_string_lossy()]);
     }
+}
+
+/// Playing a track, the next and the one before are open to an assistant with Full control only:
+/// it is told what became of each (it plays, or why it can't be played, or that it waits for the
+/// sound output). At the level below they are refused, and nothing plays.
+#[test]
+fn a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said() {
+    let name = "a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let steps = [&["audio", "play", "Prelude"][..], &["audio", "next"], &["audio", "previous"]];
+    let copy = run.start();
+    silent_tracks(&run, &copy, &["Prelude", "Organ"]);
+    let broken = run.root.join("Broken.wav");
+    std::fs::write(&broken, b"not a sound").expect("the broken sound");
+    copy.ok(&["audio", "add", &broken.to_string_lossy()]);
+    let (token, _) = hello(&copy, "claude-code");
+    for step in steps {
+        let refused = unhurried(&copy, &token, step);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_assistant")), "{refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("Full control")), "{refused}");
+    }
+    assert!(copy.ok(&["status"]).data()["audio"]["track"].is_null(), "nothing plays");
+    copy.quit();
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    // What a track's reply may say: that it plays, or that it waits for an output slow to start.
+    let said = |reply: &Value, track: &str| {
+        let text = reply["text"].as_str().unwrap_or_default();
+        assert_eq!(reply["ok"], true, "{reply}{}", run.context());
+        let waits = format!("{track} is waiting for the sound output to start. It plays once the output starts.");
+        assert!(text == format!("Playing {track}.") || text == waits, "{reply}");
+        assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], track);
+    };
+    let plays = unhurried(&copy, &token, &["audio", "play", "Prelude"]);
+    if plays["ok"] == false && plays["text"].as_str().is_some_and(|text| text.contains("sound output")) {
+        let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({plays})");
+        copy.quit();
+        return;
+    }
+    said(&plays, "Prelude");
+    // "Playing" is true only of a track whose place goes on. One still waiting for its output has
+    // shown no sound, and the log says so.
+    let playing = || {
+        let audio = copy.ok(&["status"]).data()["audio"].clone();
+        audio["track"] == "Prelude" && audio["seconds"].as_u64().is_some_and(|at| at >= 1)
+    };
+    let goes_on = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        playing()
+    });
+    assert!(goes_on || plays["text"] != "Playing Prelude.", "{plays}: its place stays{}", run.context());
+    let shown = if goes_on { "played" } else { "only waited for the sound output" };
+    let _ = writeln!(std::io::stderr(), "agent_contract: {name}: the track {shown} ({})", plays["text"]);
+    let moved = unhurried(&copy, &token, &["audio", "next"]);
+    assert_eq!(moved["ok"], true, "{moved}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Organ", "{moved}");
+    let back = unhurried(&copy, &token, &["audio", "previous"]);
+    assert_eq!(back["ok"], true, "{back}{}", run.context());
+    assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Prelude", "{back}");
+    // One that can't be played is refused with why, not said to play.
+    let refused = unhurried(&copy, &token, &["audio", "play", "Broken"]);
+    assert_eq!(refused["ok"], false, "{refused}{}", run.context());
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("Broken")), "{refused}");
+    // While Live lock is on it asks first, and nothing changes until the yes.
+    copy.ok(&["agents", "live-lock", "on"]);
+    let organ = ["audio", "play", "Organ"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &organ));
+    assert!(question.contains("Organ"), "{question}");
+    assert_ne!(copy.ok(&["status"]).data()["audio"]["track"], "Organ", "asked first");
+    allow(&copy, &question);
+    said(&confirmed(&copy, &token, &organ, &first), "Organ");
+    copy.quit();
+}
+
+/// Putting media up is open to an assistant with Full control only: a picture, refused when its
+/// file isn't there, and a camera, whose outcome is named in the reply (`data.camera`). At the
+/// level below it is refused, and nothing goes up; while Live lock is on it asks first.
+#[test]
+fn media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named() {
+    let name = "media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    // Made-up cameras (sp-capture's `pretend`): one sends pictures, one none, one is held by
+    // another program.
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up cameras' folder");
+    std::fs::write(devices.join("Quiet Camera.no-signal"), "").expect("sends nothing");
+    std::fs::write(devices.join("Busy Camera.in-use"), "").expect("held elsewhere");
+    let here = run.root.join("Olive.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([90, 100, 40])).save(&here).expect("the picture");
+    let camera = |at: usize, name: &str| {
+        json!({"id": sp_model::Uuid::new_v4(), "position": at,
+            "source": sp_model::capture_source("usb", name, &format!("pretend:{name}"))})
+    };
+    let bin = json!({
+        "entries": [{"path": here}, {"path": run.root.join("Gone.png")}],
+        "ndi": [camera(2, "Good Camera"), camera(3, "Quiet Camera"), camera(4, "Busy Camera"), camera(5, "Far Camera")],
+    });
+    std::fs::write(run.data.join("media.json"), bin.to_string()).expect("the media bin");
+    // A screen in a window: a camera nothing shows isn't opened.
+    let screens = json!({"format": "softpresenter-screens", "version": 1,
+        "screens": [{"id": sp_model::Uuid::new_v4(), "name": "Room", "output": "window"}]});
+    std::fs::write(run.data.join("screens.json"), screens.to_string()).expect("the screens");
+    let cameras = ("SOFTPRESENTER_PRETEND_CAPTURE", "Good Camera|Quiet Camera|Busy Camera");
+    let copy = run.start_with(&[cameras]);
+    let (token, _) = hello(&copy, "claude-code");
+    for what in ["Olive.png", "Good Camera"] {
+        let refused = unhurried(&copy, &token, &["media", "show", what]);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_assistant")), "{refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("Full control")), "{refused}");
+    }
+    assert!(copy.ok(&["status"]).data()["media"].is_null(), "nothing went up");
+    copy.quit();
+    let Some(copy) = with_full_control_and(&run, &[cameras]) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let show = |what: &str| unhurried(&copy, &token, &["media", "show", what]);
+    let up = || copy.ok(&["status"]).data()["media"].clone();
+    let shown = show("Olive.png");
+    assert_eq!(
+        (&shown["ok"], &shown["text"]),
+        (&json!(true), &json!("Showing Olive.png.")),
+        "{shown}{}",
+        run.context()
+    );
+    assert_eq!(up(), "Olive.png");
+    // Whose file isn't there: refused once the bin has been read, and the screens stay.
+    let began = std::time::Instant::now();
+    let gone = loop {
+        let reply = show("Gone.png");
+        if reply["ok"] == false || began.elapsed() > Duration::from_secs(15) {
+            break reply;
+        }
+    };
+    assert_eq!(gone["ok"], false, "{gone}{}", run.context());
+    assert!(gone["text"].as_str().is_some_and(|text| text.contains("isn't on this computer")), "{gone}");
+    assert_eq!(show("Olive.png")["ok"], true);
+    // Each camera says what it did, by its own word.
+    for (what, ok, word) in [
+        ("Good Camera", true, "showing"),
+        ("Quiet Camera", true, "no_picture_yet"),
+        ("Busy Camera", false, "in_use"),
+        ("Far Camera", false, "not_connected"),
+    ] {
+        let reply = show(what);
+        assert_eq!(
+            (&reply["ok"], &reply["data"]["camera"]),
+            (&json!(ok), &json!(word)),
+            "{what}: {reply}{}",
+            run.context()
+        );
+    }
+    copy.ok(&["agents", "live-lock", "on"]);
+    let olive = ["media", "show", "Olive.png"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &olive));
+    assert!(question.contains("Olive"), "{question}");
+    assert_ne!(up(), "Olive.png", "asked first");
+    allow(&copy, &question);
+    assert_eq!(confirmed(&copy, &token, &olive, &first)["ok"], true, "{}", run.context());
+    assert_eq!(up(), "Olive.png");
+    copy.quit();
+}
+
+/// What a job started at the computer said may name the computer's files: an assistant is told only
+/// that it is done, at every level that reads. And Canva Sync's reply names no integration to it.
+#[test]
+fn an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration() {
+    let name = "an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let kept = json!({"client_id": "OC-TESTID99", "client_secret": "made-up", "refresh_token": "made-up"});
+    std::fs::write(run.data.join("canva-test-sign-in.json"), kept.to_string()).expect("a made-up sign-in");
+    let folder = run.root.join("Private folder");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    std::fs::write(folder.join("River.txt"), "The river flows").expect("a song file");
+    let read = |copy: &Copy<'_>| {
+        let found = copy.ok(&["songs", "find", "--in", &folder.to_string_lossy()]);
+        let job = found.data()["job"].as_u64().unwrap_or(1).to_string();
+        assert!(copy.sp(&["job", &job]).reply.to_string().contains("Private folder"), "the computer is told");
+        let (token, _) = hello(copy, "claude-code");
+        let told = unhurried(copy, &token, &["job", &job]);
+        assert_eq!((&told["ok"], &told["data"]["done"]), (&json!(true), &json!(true)), "{told}");
+        assert_eq!(told["text"], format!("Job {job} is done."), "{told}");
+        assert!(!told.to_string().contains("Private folder") && told["data"]["sources"].is_null(), "{told}");
+        token
+    };
+    let copy = run.start();
+    read(&copy);
+    copy.quit();
+    // A settings file that can't be read: the notice says where the old one is kept.
+    std::fs::write(run.data.join("screens.json"), "not a settings file").expect("a damaged file");
+    let Some(copy) = with_full_control(&run) else { return };
+    let token = read(&copy);
+    let kept = "The old file is kept as ";
+    let whole = copy.ok(&["notices"]).data().to_string();
+    assert!(whole.contains(&format!("{kept}/")), "the computer is told where: {whole}");
+    let notices = unhurried(&copy, &token, &["notices"]).to_string();
+    assert!(notices.contains(&format!("{kept}screens")), "its name alone: {notices}");
+    // Read from the test copy's own file a moment after the start.
+    let began = std::time::Instant::now();
+    while !copy.ok(&["canva"]).text().contains("OC-TES") {
+        assert!(began.elapsed() < Duration::from_secs(15), "the made-up sign-in was read{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let canva = unhurried(&copy, &token, &["canva"]);
+    assert_eq!(canva["data"]["signed_in"], true, "{canva}");
+    assert!(!canva.to_string().contains("OC-"), "{canva}");
+    copy.quit();
+}
+
+/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
+/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
+/// playlists as they are.
+#[test]
+fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
+    let name = "a_live_lock_yes_to_another_track_is_for_the_one_named";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    silent_tracks(&run, &copy, &["Prelude", "Organ", "Choir"]);
     let plays = copy.sp(&["audio", "play", "Prelude"]);
     if !plays.ok() && plays.text().contains("sound output") {
         let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({})", plays.text());
