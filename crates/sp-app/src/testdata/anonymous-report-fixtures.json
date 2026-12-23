@@ -213,6 +213,27 @@
         "backtrace": "   0: std::backtrace::Backtrace::force_capture\n   1: sp_app::reports::on_panic\n             at crates/sp-app/src/reports.rs:210:24\n   2: core::panicking::panic_bounds_check\n             at /rustc/17067e9ac6d7e6f9c0d6ab1e0e5d5e8f3a2b1c0d/library/core/src/panicking.rs:274:5\n   3: sp_app::deck::Deck::show\n             at crates/sp-app/src/deck.rs:412:17\n   4: wgpu::api::device::Device::poll\n             at wgpu-27.0.1/src/api/device.rs:88:9",
         "uptime_s": 1320
       }
+    },
+    "crash_native": {
+      "v": 1,
+      "kind": "crash",
+      "install_id": "5f0c1e7a9b3d4c2e8a6f0b1d2c3e4f5a",
+      "sent_at": 1798000000,
+      "app": {
+        "version": "1.0.0",
+        "commit": "unknown",
+        "channel": "release"
+      },
+      "os": {
+        "name": "windows",
+        "version": "Windows 11 Pro (build 26100)",
+        "arch": "x86_64"
+      },
+      "crash": {
+        "message": "Ended by exception c0000005",
+        "backtrace": "   0: igd10um64xe.DLL + 0x1a2b3c",
+        "uptime_s": 4210
+      }
     }
   },
   "invalid": [

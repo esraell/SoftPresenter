@@ -222,6 +222,7 @@ pub const ANY_COPY: &[&str] = &[
     // Read only by the tests and the tools, never by the app.
     "SOFTPRESENTER_E2E",
     "SOFTPRESENTER_E2E_APP",
+    "SOFTPRESENTER_E2E_CRASH",
     "SOFTPRESENTER_E2E_FOLDER",
     "SOFTPRESENTER_E2E_REQUIRE_GL",
     "SOFTPRESENTER_KEEP_SONGBOOK",

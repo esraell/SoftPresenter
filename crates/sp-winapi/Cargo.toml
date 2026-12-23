@@ -31,7 +31,8 @@ license.workspace = true
 # usages from the state it checked), reading a program's version resource, and loading libraries
 # from System32 only, telling one sign-in from another, a small window with a picture saying the
 # program is starting while its own isn't up yet (at the display's scale, with Windows 11's round
-# corners), and asking a file for the time it last changed in any way, which std can't say.
+# corners), asking a file for the time it last changed in any way, which std can't say, and, for the
+# anonymous reports' watcher, the code the app ended with and what the Application log says of its crash.
 # windows-sys is already in the build (winit and others use it), and so is windows (sp-video and sp-capture);
 # this adds no crate.
 [target.'cfg(windows)'.dependencies]
@@ -57,6 +58,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Power",

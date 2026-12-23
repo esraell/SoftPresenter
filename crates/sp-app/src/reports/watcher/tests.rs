@@ -67,7 +67,7 @@ fn a_crash_is_sent_with_the_computer_and_nothing_else_of_the_run() {
     let whole = kept(&root, APP, &saved);
     crashed(&root, "could not open \"Amazing Grace.mp4\" in /Users/janesmith/Songs");
     let (url, got) = serve(vec![201; 2]);
-    after_the_end(APP, &local(url), &root);
+    after_the_end(APP, &local(url), &root, || None);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 1);
     let report = gunzip(&got[0].body);
@@ -131,13 +131,13 @@ fn nothing_goes_unless_the_person_was_told_and_reports_are_on() {
     let (url, got) = serve(vec![201; 4]);
     let target = local(url);
     crashed(&root, "");
-    after_the_end(APP, &target, &root);
+    after_the_end(APP, &target, &root, || None);
     for no in [saved(Some(false), true), saved(Some(true), false)] {
         write_saved(&root, &no).unwrap();
-        after_the_end(APP, &target, &root);
+        after_the_end(APP, &target, &root, || None);
     }
     std::fs::write(root.join("settings.json"), "{ not json").unwrap();
-    after_the_end(APP, &target, &root);
+    after_the_end(APP, &target, &root, || None);
     assert_eq!((got.lock().unwrap().len(), crash_files(&root).len()), (0, 1));
     let _ = std::fs::remove_dir_all(root);
 }
@@ -151,7 +151,7 @@ fn a_crash_that_cannot_go_waits_and_one_taken_or_turned_off_is_not_sent() {
     write_saved(&root, &mine).unwrap();
     crashed(&root, "");
     let nobody = local("http://127.0.0.1:1/v1/public/report".to_owned());
-    after_the_end(APP, &nobody, &root);
+    after_the_end(APP, &nobody, &root, || None);
     let waits = queue_files(&queue_folder(&root));
     assert_eq!((waits.len(), crash_files(&root).len()), (1, 0));
     let body = std::fs::read(&waits[0]).unwrap();
@@ -240,4 +240,54 @@ fn a_quit_never_waits_for_a_watcher_whose_start_is_held_up() {
     // Without the word its pipe would have closed on nothing, which is a crash.
     assert_eq!(reporter.join().unwrap(), "q");
     keeper.keep(|| panic!("started though the app is quitting"));
+}
+
+/// A crash no panic noted is sent as the system wrote it, or waits in the queue; where a panic's record
+/// waits, the system isn't asked.
+#[test]
+fn a_crash_the_system_wrote_down_is_sent_where_no_panic_was_noted() {
+    let root = folder("watcher-native");
+    let mine = saved(Some(true), true);
+    write_saved(&root, &mine).unwrap();
+    let native = || Some(CrashRecord { message: "Ended by exception c0000005".to_owned(), ..Default::default() });
+    let (url, got) = serve(vec![201; 2]);
+    let target = local(url);
+    after_the_end(APP, &target, &root, native);
+    let report = gunzip(&got.lock().unwrap()[0].body);
+    assert_eq!(super::super::check::report(&report), Ok(()));
+    assert_eq!(report["crash"], json!({ "message": "Ended by exception c0000005", "uptime_s": 0 }));
+    after_the_end(APP, &local("http://127.0.0.1:1/v1/public/report".to_owned()), &root, native);
+    assert_eq!(queue_files(&queue_folder(&root)).len(), 1);
+    crashed(&root, "");
+    after_the_end(APP, &target, &root, || panic!("the panic's record is there"));
+    assert_eq!(got.lock().unwrap().len(), 2);
+    write_saved(&root, &saved(Some(false), true)).unwrap();
+    after_the_end(APP, &target, &root, || panic!("not asked where reports are off"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A Mac's crash goes through the log's cleaner and the format's check with its exception and steps
+/// whole.
+#[test]
+fn a_macs_crash_is_sent_with_its_exception_and_steps() {
+    let native = native::Native {
+        what: "EXC_BAD_ACCESS (SIGSEGV)".to_owned(),
+        thread: Some("output".to_owned()),
+        steps: ["libsystem_kernel.dylib", "libc++.1.dylib", "softpresenter", "other"]
+            .map(|m| (m.to_owned(), 40_248))
+            .into(),
+    };
+    let root = folder("watcher-native-mac");
+    write_saved(&root, &saved(Some(true), true)).unwrap();
+    let (url, got) = serve(vec![201]);
+    after_the_end(APP, &local(url), &root, || Some(native.record(77)));
+    let report = gunzip(&got.lock().unwrap()[0].body);
+    assert_eq!(super::super::check::report(&report), Ok(()));
+    let steps = "   0: libsystem_kernel.dylib + 0x9d38\n   1: libc++.1.dylib + 0x9d38\n   2: softpresenter + 0x9d38\n   \
+        3: other + 0x9d38";
+    assert_eq!(
+        report["crash"],
+        json!({"message": "Ended by EXC_BAD_ACCESS (SIGSEGV)", "thread": "output", "backtrace": steps, "uptime_s": 77})
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

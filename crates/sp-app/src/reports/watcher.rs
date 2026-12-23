@@ -1,7 +1,8 @@
 //! The watcher: this program started beside the app, in a mode that opens nothing, to wait for the
 //! app to end. A panic that ends the app leaves its record (`crash-<time>.json`) on disk and no time
-//! to send it, and the next start, which would, may never come. The watcher makes the crash's report
-//! and sends it within a few seconds of the end.
+//! to send it, and the next start, which would, may never come; a crash in a driver or a system library
+//! leaves no record of ours at all. The watcher makes the crash's report, of the panic's record or of
+//! what the system wrote down (`native`), and sends it within a few seconds of the end.
 //!
 //! **It sends a crash's report and nothing else.** What the run had gathered, and how it ended, are
 //! kept in `this-run` and are the next start's to take and send (`this_run`); the queue is the
@@ -18,6 +19,8 @@
 //! told, not a test copy, and past the first minute after being told. At the end the watcher reads
 //! the settings again, and works out where it may send as the app does (`environment`).
 
+mod native;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -27,7 +30,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::format::{self, CrashRecord};
 use super::{Outcome, Saved, Target, info, region, this_run};
@@ -37,7 +40,7 @@ pub const WATCH: &str = "--report-watcher";
 
 /// How long the watcher lives after the app, at the very most: a thread of its own ends the program
 /// then, whatever the sending is doing.
-const AT_MOST: Duration = Duration::from_secs(10);
+const AT_MOST: Duration = Duration::from_secs(14);
 /// How long the sending may take in all, and how long the computer is asked what it is where the app
 /// had not kept a report that says it.
 const SEND_WITHIN: Duration = Duration::from_secs(4);
@@ -233,9 +236,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let Some(app) = asked(args) else { return ExitCode::SUCCESS };
     #[cfg(unix)]
     close_what_was_handed_over();
+    // On Windows the process is held from now, while it surely runs, for the code it ends with.
+    let (watched, since) = (sp_winapi::ended::Watched::open(app), Instant::now());
     if listen(std::io::stdin().lock()) == Said::Nothing {
         return ExitCode::SUCCESS;
     }
+    let (ended, ran) = (SystemTime::now(), since.elapsed().as_secs());
     // Whatever happens below, the watcher is gone a few seconds after the app.
     let _ = std::thread::Builder::new().name("the end".to_owned()).spawn(|| {
         std::thread::sleep(AT_MOST);
@@ -244,7 +250,9 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(folder) = super::reports_folder()
         && let Some(target) = super::environment(false, |name| std::env::var(name).ok())
     {
-        after_the_end(app, &target, &folder);
+        after_the_end(app, &target, &folder, || {
+            native::what_crashed(app, watched.as_ref(), ended).map(|native| native.record(ran))
+        });
     }
     ExitCode::SUCCESS
 }
@@ -279,14 +287,23 @@ fn may_send(saved: &Saved, starts_on: impl FnOnce() -> bool) -> bool {
     saved.seen && saved.enabled.unwrap_or_else(starts_on)
 }
 
-/// Sends the crashes that wait. What can't go is left for the next start.
-fn after_the_end(app: u32, target: &Target, folder: &Path) {
+/// Sends the crashes that wait or, where none does, the one the system wrote down (`native`). What can't
+/// go is left for the next start.
+fn after_the_end(app: u32, target: &Target, folder: &Path, native: impl FnOnce() -> Option<CrashRecord>) {
     let files = super::crash_files(folder);
     let saved = super::read_saved(folder);
-    if files.is_empty() || !may_send(&saved, || region::starts_on(region::read().as_deref())) {
+    if !may_send(&saved, || region::starts_on(region::read().as_deref())) {
+        return;
+    }
+    // A panic's record says more than the system does.
+    let native = if files.is_empty() { native() } else { None };
+    if files.is_empty() && native.is_none() {
         return;
     }
     let about = Computer::of(app, folder, &saved);
+    if let Some(body) = native.and_then(|record| about.crash(&record)) {
+        send(target, folder, &saved, &body, SEND_WITHIN);
+    }
     let began = Instant::now();
     for file in files {
         let left = SEND_WITHIN.saturating_sub(began.elapsed());
@@ -372,15 +389,31 @@ impl Computer<'_> {
 
 /// Testing aid: `SOFTPRESENTER_END_BADLY=panic@<seconds>` ends a test copy that many seconds after it
 /// started as a panic on the main thread does: the panic is noted, and the program is gone at once,
-/// with no time for its reporter.
+/// with no time for its reporter. `abort` and `overflow` end it as a failed check in a library and a
+/// stack that ran out do: real crashes, of which the system makes its own record.
 pub fn end_badly_if_asked() {
     let Some(asked) = crate::testing_aids::var("SOFTPRESENTER_END_BADLY") else { return };
-    let Some(("panic", after)) = asked.split_once('@') else { return };
+    let Some((how, after)) = asked.split_once('@') else { return };
     let Ok(after) = after.trim().parse::<f64>() else { return };
+    let how = how.to_owned();
     let _ = std::thread::Builder::new().name("testing aid".to_owned()).spawn(move || {
         std::thread::sleep(Duration::from_secs_f64(after.clamp(0.0, 3600.0)));
-        let _ = std::panic::catch_unwind(|| panic!("testing aid"));
-        std::process::exit(101);
+        match how.as_str() {
+            "panic" => {
+                let _ = std::panic::catch_unwind(|| panic!("testing aid"));
+                std::process::exit(101);
+            }
+            "abort" => std::process::abort(),
+            "overflow" => {
+                #[allow(unconditional_recursion)]
+                fn deeper(depth: u64) -> u64 {
+                    let room = std::hint::black_box([depth; 64]);
+                    deeper(depth + 1) + room[0]
+                }
+                std::hint::black_box(deeper(0));
+            }
+            _ => {}
+        }
     });
 }
 

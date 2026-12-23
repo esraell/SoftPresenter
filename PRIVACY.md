@@ -59,7 +59,7 @@ choice is kept and always wins, wherever the computer is taken.
   display plugged in, that a notice was shown (never its words).
 - That the app stopped last time without quitting, and how: after a crash, while it was starting,
   while it was frozen, or unknown. Unknown can be Force Quit, a crash in a driver, a shut-down or a
-  power cut. The app can't tell these apart.
+  power cut. On a Mac and Windows, a crash in a driver is often also sent as a crash, below.
 - How many times each view and menu command was used: `view_bible: 7`.
 - Lines from the log that report a problem with the graphics, the screens or video playing,
   and only those that can't hold a name: a line with a quotation, a file name, a folder or

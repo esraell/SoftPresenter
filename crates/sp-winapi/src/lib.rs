@@ -5,6 +5,8 @@
 #[allow(unsafe_code)]
 mod windows;
 
+pub mod ended;
+
 mod look;
 pub use look::FileLook;
 /// How a file is, with the time it last changed in any way, asked of the file itself without

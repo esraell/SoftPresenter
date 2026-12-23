@@ -96,10 +96,21 @@ file, so the two can't drift apart.
   are turned off, the app says so on it and the watcher ends having done nothing (the quit waits for that
   six tenths of a second at the most). When it closes
   without a word, the watcher reads the settings again and, only if reports are still on and the person
-  was told, sends the crash records that wait, each as the crash report below, and ends (ten seconds
-  after the app at the very most). It sends nothing else: how the run ended, and what it had gathered,
+  was told, sends the crash records that wait, each as the crash report below, and ends (fourteen
+  seconds after the app at the very most). It sends nothing else: how the run ended, and what it had gathered,
   are the next start's to send. What it says of the computer is what the run's kept report says; a run
   too short to have kept one gives no graphics or displays.
+- **A crash no panic notes** (in a graphics driver or a system library, an abort, a stack that ran out)
+  is never read inside the crashing process: there is no signal handler and no exception filter. The
+  watcher reads what the system itself wrote down (`crates/sp-app/src/reports/watcher/native.rs`). On
+  Windows, the code the process ended with, and the module and offset of the Application log's
+  "Application Error" record for it. On a Mac, the exception, the signal and the first twelve steps of
+  the crashed thread from the system's crash file for it (before macOS 12, the exception and signal
+  only). On Linux nothing says. A module is named only when it is the program (always `softpresenter`)
+  or in the folders of the system's own libraries and drivers (`/System/Library` and its like, `/usr/lib`,
+  `/Library/Apple`; `System32`, `SysWOW64` and `WinSxS` in the Windows folder); any other
+  is `other`. The crash file itself, a memory dump, a path or a symbol's name is never sent. An end the
+  system wrote nothing of (a Force Quit, a shut-down) is not a crash, and sends nothing.
 - A problem line is sent only from the areas of the log that are about the computer and the
   drawing (`gpu`, `output`, `window`, `video`), and
   only if it holds no quotation, no file name, no path, nothing the log's cleaner would
@@ -195,7 +206,10 @@ else, `t` is 0 and there is no `session`.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,
 never from the root of a disk), `thread` (40), `backtrace` (16000, ASCII lines, tripwires
-except the key one), `uptime_s`.
+except the key one), `uptime_s`. One the system wrote down has no `location`; its `message` is
+`Ended by EXC_BAD_ACCESS (SIGSEGV)` or `Ended by exception c0000005`, its `thread` is `main`, `output` or
+left out, and its `backtrace` is lines of a module's name and an offset
+(`   0: libsystem_kernel.dylib + 0x9d38`, `   1: softpresenter + 0x1a2b3c`, `   2: other + 0x40`), and its `uptime_s` counts from the start of the watcher.
 
 ## What is never in it
 

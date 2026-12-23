@@ -2395,6 +2395,34 @@ fn a_crash_that_ends_the_app_is_sent_though_it_is_not_opened_again() {
     assert_eq!((crashes(&it).len(), it.ends()), (1, vec!["ended_panic".to_owned()]), "{}", it.run.context());
 }
 
+/// A crash no panic notes: the watcher sends what the system wrote of it, with no name or folder of
+/// the person's. On Linux nothing says. A real crash: the system makes its own record and a Mac may show
+/// its window, so this runs only where SOFTPRESENTER_E2E_CRASH=1 says it may (a test machine).
+#[test]
+fn a_crash_outside_rust_is_sent_as_the_system_wrote_it_down() {
+    let name = "a_crash_outside_rust_is_sent_as_the_system_wrote_it_down";
+    if std::env::var("SOFTPRESENTER_E2E_CRASH").as_deref() != Ok("1") {
+        say_skipped(name, "a real crash is made only where SOFTPRESENTER_E2E_CRASH=1 allows it");
+        return;
+    }
+    for how in ["abort@8", "overflow@8"] {
+        let Some(it) = Reporting::new(name, true) else { return };
+        let mut copy =
+            it.run.launch(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_END_BADLY", how)]);
+        let app = copy.child.id();
+        assert!(!copy.ended_within(Duration::from_secs(60)).expect("it ended").success());
+        it.wait("the watcher is gone", || watchers_of(app) == 0);
+        let crashes = crashes(&it);
+        println!("{how}: {crashes:?}");
+        assert_eq!(crashes.len(), usize::from(!cfg!(target_os = "linux")), "{how}{}", it.run.context());
+        for crash in crashes {
+            assert!(crash["crash"]["message"].as_str().is_some_and(|said| said.starts_with("Ended by ")), "{crash:#}");
+            let whole = crash.to_string();
+            assert!(!["/Users/", ":\\", "/home/"].iter().any(|folder| whole.contains(folder)), "{whole}");
+        }
+    }
+}
+
 /// Where the watcher may be, and that it does nothing but send a crash: it runs while the app does,
 /// and is gone after a quit, after Off, and after a kill, which sends nothing. With reports off there is none.
 #[test]
