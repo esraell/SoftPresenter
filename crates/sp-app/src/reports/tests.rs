@@ -1296,6 +1296,46 @@ fn a_report_is_given_up_if_reports_go_off_before_it_leaves() {
     assert!(got.lock().unwrap().is_empty(), "nothing of it arrived whole");
 }
 
+/// Reports are turned off, and on, while another thread has the state in its hands nearly all the time
+/// (the keeper and the reporter, which every choice wakes): the choice holds at once and is answered
+/// with how reports stand, never with "try again".
+#[test]
+fn a_choice_is_answered_while_another_thread_holds_the_state() {
+    let _guard = counting();
+    let root = folder("held");
+    let reporter = reporter(None, &root, true, true);
+    let (shared, over) = (reporter.shared.clone(), Arc::new(AtomicBool::new(false)));
+    let busy = {
+        let (shared, over) = (shared.clone(), over.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::Relaxed) {
+                let held = lock(&shared);
+                std::thread::sleep(Duration::from_millis(5));
+                drop(held);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        })
+    };
+    for on in [false, true].into_iter().cycle().take(10) {
+        let standing = choose(&shared, on);
+        assert_eq!((standing.enabled, standing.seen), (on, true));
+        assert_eq!(lock(&shared).chosen, Some(on));
+    }
+    over.store(true, Ordering::Relaxed);
+    busy.join().unwrap();
+    // Asked only how they stand, a window is never held up.
+    assert!(shared.standing().is_some());
+    let held = lock(&shared);
+    let asking = {
+        let shared = shared.clone();
+        std::thread::spawn(move || shared.standing())
+    };
+    assert_eq!(asking.join().unwrap(), None, "given up while the state is still held");
+    drop(held);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The disk can't be written to: the choice is followed, said to be unsaved, and kept once it can.
 #[test]
 fn a_choice_that_cant_be_saved_is_tried_again_and_said() {
