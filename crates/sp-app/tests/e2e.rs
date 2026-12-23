@@ -22789,7 +22789,8 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
 }
 
 /// A stand-in for `softpresenter-mirror`: it writes down what the app says to it, and says and
-/// sends what the test puts in its folder. (A script, so only where there is a shell.)
+/// sends what the test puts in its folder, a picture going out while it says the next thing, as
+/// the helper's do. (A script, so only where there is a shell.)
 #[cfg(unix)]
 struct StandInMirror {
     folder: PathBuf,
@@ -22804,12 +22805,13 @@ impl StandInMirror {
         let script = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 exec 3<&0
+sender=
 cat <&3 >> heard &
 reader=$!
 echo '{"event":"listening","port":7100,"video_port":7101,"announced":false}' >&2
 while kill -0 $reader 2>/dev/null; do
   if [ -f say ]; then cat say >&2; rm say; fi
-  if [ -f send ]; then cat send; rm send; fi
+  if [ -f send ]; then [ -z "$sender" ] || wait $sender; mv send sending; cat sending & sender=$!; fi
   sleep 0.05
 done
 "#;
@@ -22839,15 +22841,16 @@ done
         self.give("say", format!("{event}\n").as_bytes());
     }
 
-    /// Sends one picture of this device's, all one colour.
+    /// Sends one picture of this device's as two planes, all one colour.
     fn sends(&self, session: u32) {
         let (width, height) = (320_u32, 180_u32);
         let mut bytes = b"SPM2".to_vec();
-        for number in [1, width, height, session, width * height * 4] {
+        for number in [2, width, height, session, width * height * 3 / 2] {
             bytes.extend(number.to_le_bytes());
         }
         bytes.extend(0_u64.to_le_bytes());
-        bytes.extend([200, 40, 40, 255].repeat((width * height) as usize));
+        bytes.extend([90].repeat((width * height) as usize));
+        bytes.extend([100, 200].repeat((width * height / 4) as usize));
         self.give("send", &bytes);
     }
 
