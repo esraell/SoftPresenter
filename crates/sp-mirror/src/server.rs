@@ -39,6 +39,8 @@ const IDLE_TIME: Duration = Duration::from_secs(30);
 /// a report on the video stream about every second, whether its picture changes or not, and
 /// either counts; until then the room looks at its last picture, standing still.
 const HEARTBEAT_TIME: Duration = Duration::from_secs(6);
+/// How often that is looked at while a session is on.
+const HEARTBEAT_LOOK: Duration = Duration::from_secs(1);
 /// How many control connections are served at once.
 const MAX_CONNECTIONS: usize = 8;
 /// How many of them may come from one address, so that one device cannot take them all.
@@ -408,12 +410,20 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
     log(format!("a connection from {}", peer.ip()));
     let mut connection = Connection { fairplay: FairPlay::default(), pairing: Pairing::default(), session: None };
     let mut pending = Vec::new();
+    let mut asked = Instant::now();
     let why = loop {
-        let quiet = if connection.session.is_some() { HEARTBEAT_TIME } else { IDLE_TIME };
+        let quiet = if connection.session.is_some() { HEARTBEAT_LOOK } else { IDLE_TIME };
         let request = match read_request(&mut &stream, &mut pending, quiet) {
             Ok(request) => request,
-            // Only the control channel is quiet: the pictures or the reports beside it still come.
-            Err(Bad::Quiet) if connection.session.is_some_and(|(id, ..)| shared.video_heard(id)) => continue,
+            // Looked at every second, so the time is counted from the last thing that came,
+            // here or on the video stream, and not from one to the other.
+            Err(Bad::Quiet)
+                if connection
+                    .session
+                    .is_some_and(|(id, ..)| asked.elapsed() < HEARTBEAT_TIME || shared.video_heard(id)) =>
+            {
+                continue;
+            }
             Err(Bad::Closed) => break "the sender closed the connection".to_owned(),
             Err(Bad::Quiet) => break "nothing came from the sender for too long".to_owned(),
             Err(Bad::Refused(reason)) => {
@@ -422,6 +432,7 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
             }
             Err(Bad::Io(kind)) => break format!("the connection failed ({kind:?})"),
         };
+        asked = Instant::now();
         if request.url != "/feedback" {
             log(format!("{} {} ({} bytes)", request.method, clean(&request.url, "?"), request.body.len()));
         }
