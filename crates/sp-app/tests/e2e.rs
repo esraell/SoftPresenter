@@ -2971,6 +2971,17 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
         std::thread::sleep(Duration::from_millis(2500));
         copy.assert_live("Over", 1);
     }
+    // So it is with its own item open behind the words of a song that a command moved, which leads
+    // Next meanwhile.
+    copy.ok(&["playlist", "go", "Over", "2"]);
+    copy.ok(&["playlist", "go", "Trim", "1"]);
+    copy.ok(&["video", "pause"]);
+    copy.ok(&["first"]);
+    copy.assert_live("Over", 1);
+    copy.ok(&["video", "play"]);
+    copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+    std::thread::sleep(Duration::from_millis(2500));
+    copy.assert_live("Over", 1);
     // On the Announcements layer NEXT stops there, as STOP does: the show behind the layer
     // isn't moved, and the video stays on its last picture (it plays from 4 to 6 seconds).
     copy.ok(&["playlist", "go", "Over", "2"]);

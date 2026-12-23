@@ -3057,7 +3057,7 @@ impl HomeState {
     pub fn show_by_command(&mut self, presentation: usize) {
         self.shown_by_command = Some(FromCommand { presentation, open: self.open_uid(), leads: true });
         self.up_by_command = Some(presentation);
-        if !self.bible.for_commands(presentation) {
+        if !self.bible.places().contains(&presentation) {
             self.song_by_command = Some(presentation);
         }
     }

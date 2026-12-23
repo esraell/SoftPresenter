@@ -2437,13 +2437,15 @@ impl crate::App {
                 let said = match word.as_str() {
                     "next" => self.step_aimed(true, aim)?,
                     "first" => {
+                        let before = self.show.live();
                         self.go_to_end(false);
-                        self.live_slide_leads();
+                        self.moved_slide_leads(before);
                         None
                     }
                     "last" => {
+                        let before = self.show.live();
                         self.go_to_end(true);
-                        self.live_slide_leads();
+                        self.moved_slide_leads(before);
                         None
                     }
                     _ => self.step_aimed(false, aim)?,

@@ -5684,13 +5684,12 @@ impl App {
         }
     }
 
-    /// Whether a video on screen set to go on at its end is only taken off then: the item it would
-    /// go on to is the open one, on screen already, or Next went on from the video before its end.
+    /// Whether a video on screen set to go on at its end is only taken off then: its item is the
+    /// open one, whatever leads Next, or Next went on from the video before its end.
     fn end_only_takes_off(&self) -> bool {
-        let gone_on = self.running.as_ref().is_some_and(|running| running.home_state.gone_on_from.is_some());
-        gone_on
-            || matches!(self.decide_step_with(true, None, false),
-            Some(running::Do::Start { item, .. }) if self.item_is_up(item, &self.playlist_stops().0))
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        let open_is_up = || state.open_item().is_some_and(|open| self.item_is_up(open, &self.playlist_stops().0));
+        state.gone_on_from.is_some() || open_is_up()
     }
 
     /// How the media on screen fills the screen.
@@ -7623,10 +7622,11 @@ impl App {
         let Some(decided) = self.decide_step(forward, aim) else { return Ok(None) };
         match decided {
             running::Do::Show(command) => {
+                let before = self.show.live();
                 self.apply(vec![command]);
                 // A page's step within a song or passage leads too, as its tap on a slide does.
                 if aim.is_some() {
-                    self.live_slide_leads();
+                    self.moved_slide_leads(before);
                 }
             }
             running::Do::Start { item, last } => {
@@ -7672,10 +7672,10 @@ impl App {
         Ok(None)
     }
 
-    /// A command moved the slide on screen: Next at the computer goes on from it, whatever item was
-    /// opened there before (`HomeState::show_by_command`).
-    pub(crate) fn live_slide_leads(&mut self) {
-        let Some(live) = self.show.live() else { return };
+    /// A command moved the slide on screen from `before`, if it is another now: Next at the computer
+    /// goes on from it, whatever item was opened there before (`HomeState::show_by_command`).
+    pub(crate) fn moved_slide_leads(&mut self, before: Option<sp_engine::SlideRef>) {
+        let Some(live) = self.show.live().filter(|live| Some(*live) != before) else { return };
         if let Some(running) = self.running.as_mut() {
             running.home_state.show_by_command(live.presentation);
         }
@@ -7685,12 +7685,6 @@ impl App {
     /// page) carries it out; nothing is changed. The one place this is decided: the line under
     /// the preview and `sp status` say what Next would do from it too (`next_up`).
     fn decide_step(&self, forward: bool, aim: Option<usize>) -> Option<running::Do> {
-        self.decide_step_with(forward, aim, true)
-    }
-
-    /// The same, or, without `on_from_up`, with an open picture, video or media playlist that is on
-    /// screen already started again rather than gone on from (see `video_finished`).
-    fn decide_step_with(&self, forward: bool, aim: Option<usize>, on_from_up: bool) -> Option<running::Do> {
         let command = if forward { Command::Next } else { Command::Previous };
         let running = self.running.as_ref()?;
         let state = &running.home_state;
@@ -7738,7 +7732,7 @@ impl App {
             };
             let decided = if refused || empty.is_some() {
                 running::step_past(&situation, running::words_on(&self.show), forward)
-            } else if on_from_up && open.is_some_and(|item| self.item_is_up(item, &stops)) {
+            } else if open.is_some_and(|item| self.item_is_up(item, &stops)) {
                 running::step_from_up(&situation, running::words_on(&self.show), forward)
             } else {
                 running::step(&situation, forward)
