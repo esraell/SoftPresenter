@@ -987,12 +987,24 @@ impl App {
             }
             let ndi_on_screen = self.live_ndi_item().is_some();
             // Refused as a page's command is, and said with its code as its reply would be.
-            if let Some((code, refused)) = key_refusal(role, args, ndi_on_screen) {
+            let refused = key_refusal(role, args, ndi_on_screen)
+                .or_else(|| self.refused_at_a_room_box(role, policy::Via::Deck, args));
+            if let Some((code, refused)) = refused {
                 applog::problem("streamdeck", &format!("key {} ({}): {refused}", key + 1, code.word()));
+                continue;
+            }
+            // At a box a main computer drives, a key only watches, as a room phone does.
+            let asker = crate::room::follow::Asker::of_device(role, policy::Via::Deck);
+            let main_connected = self.room_main_in_control();
+            if crate::room::follow::refused_while_main_drives(asker, args, main_connected) {
+                let refused = crate::room::follow::main_in_control();
+                applog::problem("streamdeck", &format!("key {} ({}): {refused}", key + 1, Code::RefusedRole.word()));
                 continue;
             }
             // As for a page: files and folders on the computer stay closed while it runs.
             self.remote_call = true;
+            self.remote_from = Some((role, policy::Via::Deck));
+            self.remote_main_connected = Some(main_connected);
             self.run_control(el, args, Some(FROM), By::Page(FROM.to_owned()), false, move |reply| {
                 if !reply.ok {
                     let code = reply.code.as_deref().unwrap_or(Code::Failed.word());
@@ -1004,6 +1016,8 @@ impl App {
                 }
             });
             self.remote_call = false;
+            self.remote_from = None;
+            self.remote_main_connected = None;
         }
         let took = began.elapsed();
         self.streamdeck.last_press = Some((key + 1, waited, took));
