@@ -213,8 +213,8 @@ left out, and its `backtrace` is lines of a module's name and an offset
 
 ## What is never in it
 
-Song words or titles, Bible text, the names of files, folders, displays, screens, NDI sources
-or devices, people's or churches' names, the computer's name or model, the user name, IP or
+Song words or titles, Bible text, the names of the person's own files, folders, displays, screens,
+NDI sources or devices, people's or churches' names, the computer's name or model, the user name, IP or
 MAC addresses, Remote Control devices, passwords, keys, the log itself, anything the person
 typed. The server adds nothing of its own to what it keeps: no IP address and no country.
 

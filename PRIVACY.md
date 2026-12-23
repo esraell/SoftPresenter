@@ -66,7 +66,9 @@ choice is kept and always wins, wherever the computer is taken.
   anything not in plain English letters is left out whole.
 - A crash: where in the program it happened, the name of the part of the program (its thread),
   the program's own steps that led there, and the crash's message, but only if it can't hold a
-  name.
+  name. For a crash outside the program's own code: the kind of crash, and which system or driver
+  files it happened in, by file name and position, as the Mac or Windows wrote them down.
+  SoftPresenter itself is called "softpresenter", and any other file is only called "other".
 - How many rows were left out, when a report was too long.
 - A random number made up for this install, so reports from the same install can be read
   together. It is not made from anything about you or your computer, it says nothing about who
@@ -78,7 +80,7 @@ choice is kept and always wins, wherever the computer is taken.
 
 ### What is never sent
 
-The words or titles of your songs. Bible text. The names of your files, folders, displays,
+The words or titles of your songs. Bible text. The names of your own files, folders, displays,
 screens, NDI sources or devices. The names of people or of your church. Your computer's name or
 model, or your user name. IP or MAC addresses. Remote Control devices, passwords and keys. The
 log itself. Anything you typed.
@@ -121,7 +123,9 @@ For this, SoftPresenter keeps a few small files on your computer while reports a
   hold a name.
 
 They are deleted when the app quits, except a report or a crash that had no time to go. The next start
-sends that, if reports are still on.
+sends that, if reports are still on. When a crash ends the app, a small second part of SoftPresenter
+sends the crash within seconds, if reports are still on; if it can't, the next start does. It has no
+window, waits while the app runs, and closes with it or a few seconds after a crash.
 
 A report can also wait on your computer:
 
