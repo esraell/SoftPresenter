@@ -150,6 +150,9 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         "message.hide" => &[Part::Message],
         // They take off, or bring back, whatever is up (`clear`: see `taken_off`).
         "clear" | "audience" | "stage" => UP,
+        // A room's screens go over to what is up here (`take`), or, at the box, to its own show
+        // or away from it.
+        "room.take" | "room.main-disconnect" | "room.main-connect" => UP,
         "stage.message-clear" => &[Part::StageMessage],
         "mirror.stop" => &[Part::Mirror],
         // One thing after another, each found as it comes round.
@@ -234,6 +237,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "atem.dsk-sources"
         | "atem.dsk-premultiplied"
         | "room.detach"
+        | "room.release"
         | "settings.set"
         | "playlist.item-show-with" => &[],
         "theme.main" | "theme.box" | "theme.template" | "theme.link" => &[],
