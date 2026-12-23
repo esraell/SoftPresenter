@@ -416,7 +416,12 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
             let decided = app.decide_step(forward, aim, left);
             let (does, after) = foreseen_step(app, decided.as_ref());
             let against = Against::position(&app.show, state(app));
-            Planned { change: Change::Step { forward, aim, decided, on_from_now: aim != aimed, left }, against, does, after }
+            Planned {
+                change: Change::Step { forward, aim, decided, on_from_now: aim != aimed, left },
+                against,
+                does,
+                after,
+            }
         }
         "first" | "last" => {
             let last = id == "last";
