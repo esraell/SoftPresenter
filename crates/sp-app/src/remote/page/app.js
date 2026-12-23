@@ -6300,6 +6300,10 @@ const REMOTE_WORDS = {
    "Looking…": "Suche …",
    "Previous Track": "Vorheriger Track",
    "Next Track": "Nächster Track",
+   "Announcements": "Ankündigungen",
+   "Type the Room’s Code": "Gib den Code des Raums ein",
+   "Sign In with the Password": "Mit dem Passwort anmelden",
+   "Try Again": "Erneut versuchen",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6318,14 +6322,39 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS hat SoftPresenter diese gespeicherten Anmeldungen nicht lesen lassen: {1}. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben. Es fragt für jede einmal.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS hat SoftPresenter die gespeicherte Anmeldung für {1} nicht lesen lassen. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben.",
+    "key": "notices.keychain.denied_one"
+   },
+   {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "Zu „{1}“ wurde nichts gefunden. Gib Buch, Kapitel und Vers ein.",
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} lang · danach das nächste Element",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, dann 1 bis 9 für das, was darin ist)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} lang · wird danach ausgeblendet",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} lang · stoppt danach",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -7060,6 +7089,10 @@ const REMOTE_WORDS = {
    "Looking…": "Buscando…",
    "Previous Track": "Pista anterior",
    "Next Track": "Pista siguiente",
+   "Announcements": "Anuncios",
+   "Type the Room’s Code": "Escribe el código de la sala",
+   "Sign In with the Password": "Iniciar sesión con la contraseña",
+   "Try Again": "Reintentar",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7078,14 +7111,39 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS no dejó que SoftPresenter leyera el inicio de sesión guardado de {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac.",
+    "key": "notices.keychain.denied_one"
+   },
+   {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "No se encontró nada para “{1}”. Escribe un libro, un capítulo y un versículo.",
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} de duración · luego el siguiente elemento",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, luego del 1 al 9 para lo que contiene)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} de duración · luego se quita",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} de duración · luego se detiene",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -7820,6 +7878,10 @@ const REMOTE_WORDS = {
    "Looking…": "Поиск…",
    "Previous Track": "Предыдущий трек",
    "Next Track": "Следующий трек",
+   "Announcements": "Объявления",
+   "Type the Room’s Code": "Введите код зала",
+   "Sign In with the Password": "Войти с паролем",
+   "Try Again": "Повторить",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7838,14 +7900,39 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS не дала SoftPresenter прочитать сохранённые входы: {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac. Она спросит по одному разу для каждого.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS не дала SoftPresenter прочитать сохранённый вход для {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac.",
+    "key": "notices.keychain.denied_one"
+   },
+   {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "По запросу «{1}» ничего не найдено. Введите книгу, главу и стих.",
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} · затем следующий пункт",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, затем 1 … 9 внутри вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} · затем уберётся",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} · затем остановится",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
@@ -8580,6 +8667,10 @@ const REMOTE_WORDS = {
    "Looking…": "Пошук…",
    "Previous Track": "Попередній трек",
    "Next Track": "Наступний трек",
+   "Announcements": "Оголошення",
+   "Type the Room’s Code": "Введіть код зали",
+   "Sign In with the Password": "Увійти з паролем",
+   "Try Again": "Повторити",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8598,14 +8689,39 @@ const REMOTE_WORDS = {
   },
   "patterns": [
    {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS не дала SoftPresenter прочитати збережені входи: {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac. Вона запитає по одному разу для кожного.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS не дала SoftPresenter прочитати збережений вхід для {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac.",
+    "key": "notices.keychain.denied_one"
+   },
+   {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "За запитом «{1}» нічого не знайдено. Введіть книгу, розділ і вірш.",
     "key": "page.bible.nothing"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then the next item$",
+    "to": "{1} · потім наступний пункт",
+    "key": "page.media.long_next"
+   },
+   {
     "re": "^(.+) \\(⌥(\\d), then 1 to 9 for what is in it\\)$",
     "to": "{1t} (⌥{2}, потім 1 … 9 усередині вкладки)",
     "key": "page.tool_tab.hint"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then clears$",
+    "to": "{1} · потім зникне",
+    "key": "page.media.long_clears"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · then stops$",
+    "to": "{1} · потім зупиниться",
+    "key": "page.media.long_stops"
    },
    {
     "re": "^(\\d+) items · click to play them round$",
