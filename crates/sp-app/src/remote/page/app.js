@@ -8936,13 +8936,16 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
-// A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered. It is longer than
+// A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
+// takes something off the screens (takesOff). It is longer than
 // the time after which the app refuses a press that was on its way too long (LATE_AFTER, 3 seconds): a press this page has given up on
 // is never carried out later by an app that knows `sent`. LATE is that time here, for a press that waited in this page (see step).
 // A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
 const NO_ANSWER = 4000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
 const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
 const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
+// Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
+const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
@@ -9047,8 +9050,9 @@ function remoteSend(args, quiet, at = Date.now()) {
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
-    if (!quiet && REMOTE.overdue.size) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // what is pressed now would only wait behind it
-    if (REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
+    const off = takesOff(args);
+    if (!quiet && !off && REMOTE.overdue.size) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // what is pressed now would only wait behind it
+    if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
     ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));

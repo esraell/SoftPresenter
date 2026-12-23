@@ -547,8 +547,9 @@ is `ok: false` with `data` `{"late": true}`, and has a `now` beside it:
 - Leave `sent` out of commands that only read. Without it, or with something that isn't a whole
   number, a command is carried out whenever it comes.
 - It only ever refuses: nothing is let by because of it.
-- With no answer for longer than those 3 seconds, take no more presses until there is one. The
-  served page waits 4 seconds, then says that it waits for SoftPresenter. The press may have been
+- With no answer for longer than those 3 seconds, take no more presses until there is one, but
+  always send a Clear. The served page waits 4 seconds, then says that it waits for
+  SoftPresenter. The press may have been
   carried out with only its answer lost, so don't say that it wasn't.
 
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
@@ -596,7 +597,9 @@ Refused before they reach the app, with words saying so (read as the app would r
 
 And to keep the app responsive: every message a page sends counts, whatever it is: twenty a
 second (forty in a burst) from one page, past which a command is refused with its id and
-anything else is not answered; at most four commands from a page waiting for the app at once;
+anything else is not answered; at most four commands from a page waiting for the app at once
+(and four more that take something off the screens: `clear`, `message hide`, `prop hide` and
+`stage message clear`);
 forty commands a second (eighty in a burst) from every page together; a device connects at most
 twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;
@@ -1169,7 +1172,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
 | Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
-| Commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
+| Commands | 4 waiting per page, and 4 more that take something off the screens; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
 | Connecting | 12 pages a minute per device (10 at once) |
 | Hello | within 10 s |
 | Silence | 45 s, then closed |

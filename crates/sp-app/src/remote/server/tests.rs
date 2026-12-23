@@ -964,6 +964,40 @@ fn a_press_in_time_is_not_too_late_because_the_app_is_busy() {
     assert_eq!(test.fake.commands.lock().unwrap().len(), 1);
 }
 
+/// With as many commands waiting for a busy app as a page may have, one more is refused, but not a
+/// Clear: taking something off the screens is never held back by what waits before it.
+#[test]
+fn a_clear_is_taken_whatever_else_of_the_page_waits() {
+    let test = start_test("clear-taken");
+    let token = test.token();
+    *test.fake.answers_after.lock().unwrap() = Duration::from_secs(1);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let sent: [&[&str]; 8] = [
+            &["next"],
+            &["next"],
+            &["next"],
+            &["next"],
+            &["next"],
+            &["clear", "all"],
+            &["message", "hide"],
+            &["stage", "message", "clear"],
+        ];
+        for (id, args) in sent.iter().enumerate() {
+            let command = serde_json::json!({"type": "command", "id": id, "args": args, "sent": now_ms()});
+            page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        }
+        let mut refused = Vec::new();
+        for _ in sent {
+            let reply = next_json(&mut page).await;
+            if reply["reply"]["ok"] != true {
+                refused.push(reply["id"].as_u64().expect("its id"));
+            }
+        }
+        assert_eq!(refused, [4], "only the fifth Next");
+    });
+}
+
 /// The computer's clock set forward by an hour makes a page's next press look an hour old. The
 /// refusal says what the clock says now, so the press after it is right.
 #[test]

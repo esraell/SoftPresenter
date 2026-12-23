@@ -1848,6 +1848,18 @@ fn too_late(message: &serde_json::Value, now: u64) -> Option<Duration> {
     Some(Duration::from_millis(now.saturating_sub(sent))).filter(|late| *late > LATE_AFTER)
 }
 
+/// Whether a command takes something off the screens. Those have places of their own among a
+/// page's commands waiting for the app, so that a Clear isn't refused for what waits before it.
+fn takes_off(args: &[String]) -> bool {
+    let word = |n: usize| args.get(n).map(String::as_str);
+    match word(0) {
+        Some("clear") => true,
+        Some("message" | "prop") => word(1) == Some("hide"),
+        Some("stage") => word(1) == Some("message") && word(2) == Some("clear"),
+        _ => false,
+    }
+}
+
 /// The answer to a command that came too late. It says what this computer's clock says now: when
 /// that was set forward since the page last heard it, a press comes out as too late that isn't,
 /// and with this the page's next one is right.
@@ -1977,6 +1989,8 @@ struct PageState {
     bucket: Bucket,
     expects: ExpectLimit,
     waiting: Arc<Semaphore>,
+    /// The commands waiting that take something off the screens ([`takes_off`]).
+    clears: Arc<Semaphore>,
 }
 
 /// One page's connection: its messages in, the state's changes, replies and preview pictures
@@ -2003,6 +2017,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
+        clears: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
     };
     let started = Instant::now();
     let mut heard = Instant::now();
@@ -2328,7 +2343,8 @@ async fn take_message(
                     )
                 })));
             }
-            let Ok(permit) = state.waiting.clone().try_acquire_owned() else {
+            let places = if takes_off(&args) { &state.clears } else { &state.waiting };
+            let Ok(permit) = places.clone().try_acquire_owned() else {
                 return Some(refused(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));

@@ -571,7 +571,7 @@
     // The app refuses what says it was pressed too long ago. Here: each press says so, on the app's clock, and the page notices the silence.
     if (REMOTE.status !== 'on') { REMOTE.hold = false; remoteConnect(); } await until(() => REMOTE.status === 'on' && !REMOTE.waiting.size); await stepped();
     const sock = REMOTE.socket, real = sock.send.bind(sock), got = []; let silent = true;
-    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !['next', 'clear', 'audience', 'songs'].includes(m.args[0])) return real(text); got.push(m); if (!silent) remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }); };
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !['next', 'clear', 'audience', 'songs', 'message'].includes(m.args[0])) return real(text); got.push(m); if (!silent) remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }); };
     const answer = m => remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { at_end: true } } }), press = async () => { const i = got.length; REMOTE.lastStep = 0; step(1); await wait(5); return got[i]; };
     const beat = now => remoteTake({ type: 'beat', now }), near = (a, b) => Math.abs(a - b) < 400, HOUR = 3600000, now0 = Date.now();
     REMOTE.clock = null; silent = false;
@@ -595,15 +595,20 @@
     const lost = await press(); await press(); await wait(3000); ok('three seconds without an answer: nothing is said yet', q('#rmAway').hidden);
     await wait(1200); const band = q('#rmAway');
     ok('after four the page says that it waits for the app, and goes grey', !band.hidden && /Waiting for SoftPresenter/.test(band.textContent) && document.body.classList.contains('rm-away') && REMOTE.status === 'on');
-    const n1 = got.length, r1 = refusals; await press(); clear('all'); A.out(['audience']); await wait(20);
-    ok('and takes no more presses: Next, Clear and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 3 && REMOTE.waiting.size === 1);
+    const n1 = got.length, r1 = refusals; await press(); A.out(['audience']); await wait(20);
+    ok('and takes no more presses: Next and the screens’ keys are refused, none sent or kept', got.length === n1 && !REMOTE.stepAgain && refusals === r1 + 2 && REMOTE.waiting.size === 1);
+    { const at = got.length, off = k => got.slice(at).filter(m => m.args.join(' ') === 'clear ' + k && near(m.sent, Date.now() + HOUR)).length;
+      A.clear(['all']); A.clear(['slide']); A.clear(['media']); A.clear(['announcements']); runKeyAction('clearAll'); runKeyAction('clearSlide'); await wait(20);
+      ok('but Clear All, Clear Slide, Clear Media and the rest are sent, from the page and the keyboard, however many wait', off('all') === 2 && off('slide') === 2 && off('media') === 1 && off('announcements') === 1 && refusals === r1 + 2 && !band.hidden);
+      const s0 = state.message, i = got.length; state.message = DOC.messages[0].id; A.message([DOC.messages[0].id]); state.message = s0; await wait(5); ok('and so is a message’s Hide', got.length === i + 1 && got[i].args.join(' ') === 'message hide');
+      for (const m of got.slice(at)) answer(m); await wait(20); }
     beat(Date.now()); await wait(5); ok('a beat doesn’t end it: the app is there, but the press may still be waiting in it', !band.hidden);
-    answer(lost); await wait(20); ok('its answer does, and the press kept before is not sent after it', band.hidden && !document.body.classList.contains('rm-away') && got.length === n1);
+    answer(lost); await wait(20); ok('its answer does, and the press kept before is not sent after it', band.hidden && !document.body.classList.contains('rm-away') && !got.slice(n1).some(m => m.args[0] === 'next'));
     silent = false; ok('and Next goes again', !!await press()); silent = true;
 
     // dead: the browser says so only when the network is back
-    const gone = await press(); let closed = 0; sock.close = () => { closed++; }; const r2 = refusals; REMOTE.lastBeat = Date.now() - 31000; remoteWatch(); await wait(20);
-    ok('with no beat for 30 seconds the page says at once that it isn’t connected, not when the browser says it is closed', closed === 1 && REMOTE.socket !== sock && !band.hidden && /Not connected/.test(band.textContent) && refusals === r2 + 1);
+    const gone = await press(), dead = remoteSend(['clear', 'all']); let closed = 0; sock.close = () => { closed++; }; const r2 = refusals; REMOTE.lastBeat = Date.now() - 31000; remoteWatch(); await wait(20);
+    ok('with no beat for 30 seconds the page says at once that it isn’t connected, not when the browser says it is closed', closed === 1 && REMOTE.socket !== sock && !band.hidden && /Not connected/.test(band.textContent) && refusals === r2 + 2 && !(await dead).ok);
     ok('and it connects again without waiting for that', await until(() => REMOTE.status === 'on' && REMOTE.socket && REMOTE.socket !== sock && band.hidden));
     const v = REMOTE.version; sock.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'change', version: 9999, parts: {} }) })); sock.dispatchEvent(new CloseEvent('close', { code: 1006 })); await wait(20);
     ok('what still comes from the old connection is not listened to', !!gone && REMOTE.version === v && REMOTE.status === 'on');
