@@ -6035,6 +6035,94 @@ fn a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said() {
     copy.quit();
 }
 
+/// Putting media up is open to an assistant with Full control only: a picture, refused when its
+/// file isn't there, and a camera, whose outcome is named in the reply (`data.camera`). At the
+/// level below it is refused, and nothing goes up; while Live lock is on it asks first.
+#[test]
+fn media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named() {
+    let name = "media_is_shown_by_an_assistant_with_full_control_and_each_outcome_named";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    // Made-up cameras (sp-capture's `pretend`): one sends pictures, one none, one is held by
+    // another program.
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up cameras' folder");
+    std::fs::write(devices.join("Quiet Camera.no-signal"), "").expect("sends nothing");
+    std::fs::write(devices.join("Busy Camera.in-use"), "").expect("held elsewhere");
+    let here = run.root.join("Olive.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([90, 100, 40])).save(&here).expect("the picture");
+    let camera = |at: usize, name: &str| {
+        json!({"id": sp_model::Uuid::new_v4(), "position": at,
+            "source": sp_model::capture_source("usb", name, &format!("pretend:{name}"))})
+    };
+    let bin = json!({
+        "entries": [{"path": here}, {"path": run.root.join("Gone.png")}],
+        "ndi": [camera(2, "Good Camera"), camera(3, "Quiet Camera"), camera(4, "Busy Camera"), camera(5, "Far Camera")],
+    });
+    std::fs::write(run.data.join("media.json"), bin.to_string()).expect("the media bin");
+    // A screen in a window: a camera nothing shows isn't opened.
+    let screens = json!({"format": "softpresenter-screens", "version": 1,
+        "screens": [{"id": sp_model::Uuid::new_v4(), "name": "Room", "output": "window"}]});
+    std::fs::write(run.data.join("screens.json"), screens.to_string()).expect("the screens");
+    let cameras = ("SOFTPRESENTER_PRETEND_CAPTURE", "Good Camera|Quiet Camera|Busy Camera");
+    let copy = run.start_with(&[cameras]);
+    let (token, _) = hello(&copy, "claude-code");
+    for what in ["Olive.png", "Good Camera"] {
+        let refused = unhurried(&copy, &token, &["media", "show", what]);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_assistant")), "{refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("Full control")), "{refused}");
+    }
+    assert!(copy.ok(&["status"]).data()["media"].is_null(), "nothing went up");
+    copy.quit();
+    let Some(copy) = with_full_control_and(&run, &[cameras]) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let show = |what: &str| unhurried(&copy, &token, &["media", "show", what]);
+    let up = || copy.ok(&["status"]).data()["media"].clone();
+    let shown = show("Olive.png");
+    assert_eq!(
+        (&shown["ok"], &shown["text"]),
+        (&json!(true), &json!("Showing Olive.png.")),
+        "{shown}{}",
+        run.context()
+    );
+    assert_eq!(up(), "Olive.png");
+    // Whose file isn't there: refused once the bin has been read, and the screens stay.
+    let began = std::time::Instant::now();
+    let gone = loop {
+        let reply = show("Gone.png");
+        if reply["ok"] == false || began.elapsed() > Duration::from_secs(15) {
+            break reply;
+        }
+    };
+    assert_eq!(gone["ok"], false, "{gone}{}", run.context());
+    assert!(gone["text"].as_str().is_some_and(|text| text.contains("isn't on this computer")), "{gone}");
+    assert_eq!(show("Olive.png")["ok"], true);
+    // Each camera says what it did, by its own word.
+    for (what, ok, word) in [
+        ("Good Camera", true, "showing"),
+        ("Quiet Camera", true, "no_picture_yet"),
+        ("Busy Camera", false, "in_use"),
+        ("Far Camera", false, "not_connected"),
+    ] {
+        let reply = show(what);
+        assert_eq!(
+            (&reply["ok"], &reply["data"]["camera"]),
+            (&json!(ok), &json!(word)),
+            "{what}: {reply}{}",
+            run.context()
+        );
+    }
+    copy.ok(&["agents", "live-lock", "on"]);
+    let olive = ["media", "show", "Olive.png"];
+    let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &olive));
+    assert!(question.contains("Olive"), "{question}");
+    assert_ne!(up(), "Olive.png", "asked first");
+    allow(&copy, &question);
+    assert_eq!(confirmed(&copy, &token, &olive, &first)["ok"], true, "{}", run.context());
+    assert_eq!(up(), "Olive.png");
+    copy.quit();
+}
+
 /// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
 /// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
 /// playlists as they are.

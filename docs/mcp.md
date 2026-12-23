@@ -39,8 +39,9 @@ do, one choice of four (the first three kept as two switches in `ai-assistants.j
     to send or fetch data; quitting. Also refused for now: what can't be undone (anything that
     takes `--yes`) unless SoftPresenter's window has a question for it (see [What can't be
     undone](#what-cant-be-undone-a-yes-in-the-window)), commands whose outcome comes after their
-    reply (but playing a track, the next or the one before is open: its reply says whether the
-    track plays, why it can't, or that it still waits for the sound output), files, the menu bar's items, a web page on a slide, and whatever the command catalog
+    reply (but `audio play`, `audio next`, `audio previous` and `media show` are open: the reply says
+    whether the track plays, why it can't, or that it still waits for the sound output; and what
+    a camera did, as `data.camera`), files, the menu bar's items, a web page on a slide, and whatever the command catalog
     keeps at the computer for every page and assistant (sending a screen over NDI among it).
   - While it is on, the card says who has connected and has **Revoke**, and the top bar has
     **Stop assistants** (`sp agents stop` does the same). Either ends it for every assistant at

@@ -388,7 +388,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **The video inputs, read:** `inputs` lists the NDI sources, cameras and capture cards there
   are, and looks for them a while, as the window that adds one does. A tile made for one, given
   another input, renamed or muted (`media input …`) is kept in the media bin, so it needs
-  Control. `media show` shows an input tile as any other item.
+  Control. `media show` shows an input tile as any other item. Its
+  reply for a camera or capture card names what came of it in `data.camera`: `showing`,
+  `no_picture_yet` (after 5 seconds), `not_opened` (nothing shows the media layer now), or, with
+  `ok` false, `not_connected`, `in_use`, `access_denied`, `unsupported_format`, `not_supported`,
+  `failed` or `taken_off`.
 - **The show keys, read:** `keys` lists what each key that runs the show does, the key layout
   and the click. Setting them (`keys set`, `add`, `remove`, `reset`, `layout`, `click`) is kept
   with the settings, so it needs Control.

@@ -1462,6 +1462,22 @@ pub(crate) struct CaptureReply {
     send: Box<dyn FnOnce(Reply)>,
 }
 
+/// How a camera or capture card asked for by `media show` answered, as the reply's
+/// `data.camera`: one word for each outcome, beside the reply's own words.
+fn camera_word(state: &sp_capture::State) -> &'static str {
+    use sp_capture::{Problem, State};
+    match state {
+        State::Receiving => "showing",
+        State::Starting | State::Open => "no_picture_yet",
+        State::NotConnected | State::Failed(Problem::MissingDevice) => "not_connected",
+        State::Failed(Problem::InUse) => "in_use",
+        State::Failed(Problem::Refused) => "access_denied",
+        State::Failed(Problem::UnsupportedFormat) => "unsupported_format",
+        State::Failed(Problem::Unavailable | Problem::NoMediaFoundation) => "not_supported",
+        State::Failed(Problem::DetailsNotFound | Problem::Windows(_) | Problem::Other(_)) => "failed",
+    }
+}
+
 fn capture_show_reply(
     source: &str,
     state: Option<&sp_capture::State>,
@@ -1471,7 +1487,9 @@ fn capture_show_reply(
     visibility: crate::CaptureVisibility,
 ) -> Option<Reply> {
     let name = sp_model::ndi_short_name(source);
-    if !still_live {
+    let mut word = state.map_or("no_picture_yet", camera_word);
+    let reply = if !still_live {
+        word = "taken_off";
         Some(Reply::failed(format!("{name} was taken off the Media layer before it gave a picture.")))
     } else if let Some(reason) = state.and_then(crate::ndi_in::capture_open_reason) {
         Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, &reason, visibility)))
@@ -1481,7 +1499,11 @@ fn capture_show_reply(
         Some(Reply::done(format!("{} {name} hasn't given a picture yet.", showing.text)))
     } else {
         None
-    }
+    };
+    reply.map(|mut reply| {
+        reply.put("camera", serde_json::json!(word));
+        reply
+    })
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -5418,17 +5440,25 @@ impl crate::App {
                     if let Some(source) = capture {
                         let notice = crate::ndi_in::capture_open_notice(source, why);
                         self.with_state(|state| state.notices.refuse(notice.clone()));
+                        note_refusal(&notice, Code::Failed, serde_json::json!({"camera": "not_connected"}));
                         return Err(notice);
                     }
                     return Err(why.to_owned());
                 }
-                if let Some(source) = capture
-                    && self.capture_media_visible()
-                {
-                    self.capture_reply_due = Some((item.id, source.to_owned()));
+                // A camera nothing shows now (Audience off, no preview) isn't opened, so not waited for.
+                let mut opened = true;
+                if let Some(source) = capture {
+                    opened = self.capture_media_visible();
+                    if opened {
+                        self.capture_reply_due = Some((item.id, source.to_owned()));
+                    }
                 }
                 self.apply(vec![Command::ShowMedia(at)]);
-                Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
+                let mut reply = Reply::done(format!("Showing {}.", self.show.media()[at].name));
+                if !opened {
+                    reply.put("camera", serde_json::json!("not_opened"));
+                }
+                Ok(reply)
             }
             Some("add") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::AddMedia)?;
@@ -6344,12 +6374,13 @@ mod tests {
                 serde_json::json!({
                     "ok": false,
                     "code": "failed",
+                    "data": {"camera": "failed"},
                     "text": "SoftPresenter couldn't open the camera USB Camera: Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in. It stays on the screens and SoftPresenter keeps trying."
                 }),
             );
             let refused = State::Failed(Problem::Refused);
             let reply = reply_for(&refused, true).expect("refusal reply");
-            assert!(!reply.ok && reply.data.is_null());
+            assert!(!reply.ok && reply.data == serde_json::json!({"camera": "access_denied"}));
             assert!(
                 reply.text.starts_with("SoftPresenter couldn't open the camera USB Camera: Camera access was denied.")
             );
@@ -6357,9 +6388,22 @@ mod tests {
             let reply = reply_for(&refused, false).expect("reply after taking the camera off");
             assert!(!reply.ok);
             assert_eq!(reply.text, "USB Camera was taken off the Media layer before it gave a picture.");
+            assert_eq!(reply.data["camera"], "taken_off");
             let reply = reply_for(&State::Receiving, true).expect("success reply after the first picture");
             assert!(reply.ok);
             assert_eq!(reply.text, showing.text);
+            assert_eq!(reply.data["camera"], "showing");
+            for (problem, word) in [
+                (Problem::InUse, "in_use"),
+                (Problem::MissingDevice, "not_connected"),
+                (Problem::UnsupportedFormat, "unsupported_format"),
+                (Problem::Unavailable, "not_supported"),
+                (Problem::NoMediaFoundation, "not_supported"),
+                (Problem::Windows("0x80004005".into()), "failed"),
+            ] {
+                let reply = reply_for(&State::Failed(problem), true).expect("failure reply");
+                assert_eq!((reply.ok, &reply.data["camera"]), (false, &serde_json::json!(word)));
+            }
         });
     }
 
@@ -6476,6 +6520,7 @@ mod tests {
             capture_show_reply(&source, Some(&State::Open), &showing, true, true, Screens).expect("timeout reply");
         assert!(reply.ok);
         assert_eq!(reply.text, "Showing USB Camera. USB Camera hasn't given a picture yet.");
+        assert_eq!(reply.data["camera"], "no_picture_yet");
 
         let reply = capture_show_reply(&source, Some(&State::Open), &showing, false, true, Screens)
             .expect("camera was taken off");

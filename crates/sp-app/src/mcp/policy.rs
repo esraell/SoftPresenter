@@ -91,8 +91,8 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
 pub const NOT_UNDOABLE: &str = "This can't be undone, and SoftPresenter's window has no question for it, so it is done at the computer, never by an AI assistant, even with full control.";
 
 /// The refusal of a command whose outcome comes later than its reply, while Full control is the
-/// choice (the tools' own such commands, a Bible download among them, stay open, and so do the
-/// audio tracks', whose reply the app holds until the track is heard, refused or waiting).
+/// choice (the tools' own such commands, a Bible download among them, stay open, and so do those
+/// whose reply the app holds until the outcome is known: [`reply_waits`]).
 pub const FINISHES_LATER: &str =
     "AI assistants can't send this command yet: its outcome comes after its reply. It is done at the computer.";
 
@@ -114,12 +114,12 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///     a files output, by its id);
 ///   - one that can't be undone (or is confirmed with `--yes`) unless the window has a question
 ///     for it, whose yes is then asked there, last, and `--yes` is not taken from the assistant
-///     (`confirm`); or one whose outcome comes after its reply (`Finishes`), but for a track
-///     played, whose reply is held until its outcome is known (`App::send_audio_reply`).
+///     (`confirm`); or one whose outcome comes after its reply (`Finishes`), unless the
+///     app holds the reply until it is known ([`reply_waits`]).
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
-    use crate::commands::catalog::{Access, Finishes, Param, Reach};
+    use crate::commands::catalog::{Access, Param, Reach};
     use crate::commands::codes::Code;
     use crate::commands::policy::{Principal, allowed, row_open};
     use crate::remote::policy::{Role, Via};
@@ -168,9 +168,7 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if !undoable_or_asked(args) {
         return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
-    // A track's reply says what became of it: heard, refused with why, or still waiting for the
-    // sound output (`control::AudioReply`).
-    if !matches!(row.finishes, Finishes::Now | Finishes::Track) {
+    if !reply_waits(row.finishes) {
         return Err((Code::RefusedHere, FINISHES_LATER.to_owned()));
     }
     Ok(match row.access {
@@ -178,6 +176,15 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
         Access::Live => Kind::Live,
         _ => Kind::Prepares,
     })
+}
+
+/// Whether the reply says what came of the command: at once, or held by the app until it is known.
+/// A track is heard, refused with why, or still waits for the sound output
+/// (`App::send_audio_reply`); a camera gives a picture, can't be used, was taken off or has given
+/// none yet (`App::hold_capture_reply`). The outcome of any other comes after its reply.
+fn reply_waits(finishes: crate::commands::catalog::Finishes) -> bool {
+    use crate::commands::catalog::Finishes;
+    matches!(finishes, Finishes::Now | Finishes::Track | Finishes::Camera)
 }
 
 /// Whether a command may go on under Full control as far as undo goes: it can be undone, or the
@@ -474,7 +481,7 @@ mod tests {
     }
 
     /// Every row of the catalog, by its own examples: one kept at the computer, one that can't be
-    /// undone and one that finishes later (but for a track played, whose reply is held) are refused
+    /// undone and one that finishes later (but for a track or a camera, whose reply is held) are refused
     /// under Full control unless the tools already send that very shape; and some rows the levels below keep shut are open.
     #[test]
     fn full_control_follows_the_catalog_row_by_row() {
@@ -494,7 +501,7 @@ mod tests {
                 }
                 let strict = row.reach == Reach::Computer
                     || (row.undo == Undo::Irreversible && !asked)
-                    || !matches!(row.finishes, Finishes::Now | Finishes::Track)
+                    || !matches!(row.finishes, Finishes::Now | Finishes::Track | Finishes::Camera)
                     || row
                         .params
                         .iter()
@@ -511,11 +518,11 @@ mod tests {
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
     }
 
-    /// Playing a track, and going to the next or the one before, is open under Full control only:
+    /// Playing a track, the next or the one before, and media put up, are open under Full control only:
     /// the levels below refuse it and say which level opens it. Hold, Live lock and the rate are
     /// asked of it, as it is `Live`. No other command that finishes later came open with it.
     #[test]
-    fn a_track_is_played_under_full_control_only() {
+    fn a_track_and_media_are_put_on_under_full_control_only() {
         use crate::commands::catalog::{CATALOG, Finishes};
         use crate::commands::codes::Code;
         for line in [
@@ -525,6 +532,8 @@ mod tests {
             &["audio", "previous"],
             &["audio", "prev"],
             &["audio", "back"],
+            &["media", "show", "Sunrise"],
+            &["media", "show", "2"],
         ] {
             let args = words(line);
             assert_eq!(decide_full(&args), Ok(Kind::Live), "{line:?}");
@@ -537,7 +546,9 @@ mod tests {
             let off = decide_at(Switches::default(), false, &args, &yes());
             assert_eq!(off.map_err(|(_, why, _)| why), Err(SWITCHED_OFF.to_owned()), "{line:?}");
         }
-        for row in CATALOG.iter().filter(|row| !matches!(row.finishes, Finishes::Now | Finishes::Track)) {
+        for row in
+            CATALOG.iter().filter(|row| !matches!(row.finishes, Finishes::Now | Finishes::Track | Finishes::Camera))
+        {
             for example in row.examples {
                 let args = crate::commands::resolve::tests::received(row, example);
                 assert!(kind_of(&args).is_ok() || decide_full(&args).is_err(), "{}: {example} is open", row.id);
