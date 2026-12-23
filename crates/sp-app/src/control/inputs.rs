@@ -305,9 +305,15 @@ impl crate::App {
                 self.media_request(MediaRequest::AddInput(source.clone()));
                 let item = self.show.media().get(count).filter(|item| item.ndi_source() == Some(source.as_str()));
                 let item = item.ok_or("The input wasn\u{2019}t added.")?;
+                // An assistant's tile, or one made after AirPlay was switched off at the computer.
+                let off = if crate::ndi_in::is_airplay(&source) && !self.mirror.is_on() {
+                    " AirPlay is still switched off: it is switched on at the computer."
+                } else {
+                    ""
+                };
                 Ok(Reply::with(
                     format!(
-                        "Added the video input {} to the media bin as {} (number {}).{already}",
+                        "Added the video input {} to the media bin as {} (number {}).{already}{off}",
                         source_name(&source),
                         item.name,
                         count + 1

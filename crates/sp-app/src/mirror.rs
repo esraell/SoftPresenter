@@ -80,6 +80,10 @@ pub struct Saved {
     /// Switched on: the helper runs, and (outside a quiet run) devices can find this computer.
     #[serde(default)]
     pub on: bool,
+    /// Switched off by somebody (not with its last tile): only the computer switches it on
+    /// again, so that a room phone can't by taking the tile away and adding it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_off: bool,
     /// The name devices see; empty for "SoftPresenter — <this computer's name>".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -96,9 +100,19 @@ fn yes() -> bool {
     true
 }
 
+/// Whether adding the tile switches AirPlay on, by who adds it.
+fn tile_switches_on(asked: crate::outputs::Asked, held_off: bool) -> bool {
+    use crate::outputs::Asked;
+    match asked {
+        Asked::Computer => true,
+        Asked::Page | Asked::Device => !held_off,
+        Asked::Assistant => false,
+    }
+}
+
 impl Default for Saved {
     fn default() -> Saved {
-        Saved { on: false, name: String::new(), ask: true, device_id: String::new() }
+        Saved { on: false, held_off: false, name: String::new(), ask: true, device_id: String::new() }
     }
 }
 
@@ -1042,6 +1056,11 @@ impl Mirror {
         Some(self.saved.name.as_str()).filter(|name| !name.is_empty())
     }
 
+    /// Whether AirPlay is switched on.
+    pub(crate) fn is_on(&self) -> bool {
+        self.saved.on
+    }
+
     /// Whether it asks before each device is let in.
     pub(crate) fn asks(&self) -> bool {
         self.saved.ask
@@ -1311,6 +1330,12 @@ impl crate::App {
             .is_some_and(|draft| wanted_in(&draft.slide.objects))
     }
 
+    /// The switch itself, pressed by somebody.
+    fn mirror_switched(&mut self, on: bool) -> Result<(), String> {
+        self.mirror.saved.held_off = !on;
+        self.mirror_switch(on)
+    }
+
     fn mirror_switch(&mut self, on: bool) -> Result<(), String> {
         self.mirror.saved.on = on;
         self.mirror.save();
@@ -1392,9 +1417,10 @@ impl crate::App {
 
     /// Switches AirPlay on for a tile just made (or given this input), when there was none
     /// (`had`): one switched off with its tile there is switched on again only as it is
-    /// switched off, not by another tile.
+    /// switched off, not by another tile. An AI assistant never does: the tile it makes says
+    /// that AirPlay is off, as who may connect is never an assistant's to say.
     pub(crate) fn airplay_for_tile(&mut self, had: bool) {
-        if had || self.mirror.saved.on {
+        if had || self.mirror.saved.on || !tile_switches_on(self.asked_by(), self.mirror.saved.held_off) {
             return;
         }
         if let Err(problem) = self.mirror_switch(true)
@@ -1592,7 +1618,7 @@ impl crate::App {
         if let Some(asked) = self.running.as_mut().and_then(|r| r.home_state.mirror.request.take()) {
             match asked {
                 Request::Switch(on) => {
-                    let _ = self.mirror_switch(on);
+                    let _ = self.mirror_switched(on);
                 }
                 Request::Name(name) => self.mirror_name(&name),
                 Request::Ask(ask) => self.mirror_ask(ask),
@@ -1720,7 +1746,7 @@ impl crate::App {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         match word.as_str() {
             "" | "status" if args.len() <= 2 => {}
-            "on" | "off" if args.len() == 2 => self.mirror_switch(word == "on")?,
+            "on" | "off" if args.len() == 2 => self.mirror_switched(word == "on")?,
             "name" | "ask" => return services::now(self, args),
             "allow" | "deny" => {
                 let id = match args.get(2) {
@@ -1759,6 +1785,18 @@ mod tests {
 
     /// The Mac bundle lists the Bonjour services the app uses, and macOS blocks any it leaves
     /// out: without NDI's, no NDI screen could be found (it happened on the church's Mac).
+    #[test]
+    fn a_tile_switches_airplay_on_only_for_who_may() {
+        use crate::outputs::Asked;
+        for held_off in [false, true] {
+            assert!(tile_switches_on(Asked::Computer, held_off));
+            assert!(!tile_switches_on(Asked::Assistant, held_off), "never an assistant");
+            for from in [Asked::Page, Asked::Device] {
+                assert_eq!(tile_switches_on(from, held_off), !held_off, "switched off at the computer stays off");
+            }
+        }
+    }
+
     #[test]
     fn the_mac_bundle_lets_every_bonjour_service_through() {
         let script = include_str!("../../../scripts/macos-app.sh");
