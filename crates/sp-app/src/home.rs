@@ -1587,12 +1587,12 @@ impl BiblePage {
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// and which of them have been read.
+    /// which of them have been read, and whether one was put in another's place.
     pub fn passages_made_with(&self) -> String {
         let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
             .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
             .collect();
-        format!("{} {:?} {:?} {bibles:?}", self.choices(), self.boxes, self.template)
+        format!("{} {:?} {:?} {} {bibles:?}", self.choices(), self.boxes, self.template, self.shelf.puts)
     }
 
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
@@ -13121,6 +13121,42 @@ mod tests {
         let at = page.shelf.position(&format!("test{language}")).unwrap();
         page.rows = vec![BibleRow { bible: Some(at), verse: Some(sp_model::Role::primary()), reference: None }];
         page
+    }
+
+    #[test]
+    fn a_bible_put_in_anothers_place_and_read_is_noticed_by_what_was_made_with_it() {
+        let mut page = page_with_one_bible_in("nl");
+        let at = page.rows[0].bible.unwrap();
+        let saved = crate::service::SavedPassage { lookup: "John 3:16".to_owned(), ..page.settings() };
+        let words = |page: &mut BiblePage| {
+            page.shelf.get(at).unwrap();
+            let passage = page.passage_if_read(&saved).expect("its Bible has been read");
+            crate::running::PageNext::slide(&passage, 0).json()["words"].to_string()
+        };
+        assert!(words(&mut page).contains("Words for a test."), "{}", words(&mut page));
+        let before = page.passages_made_with();
+        assert_eq!(page.passages_made_with(), before, "nothing changed");
+
+        // The same Bible corrected, under the same id, and read again before anyone looks.
+        let old = &page.shelf.bibles[at];
+        let info = sp_bible::Info {
+            id: old.id.clone(),
+            name: old.name.clone(),
+            short: old.short.clone(),
+            language: old.language.clone(),
+            terms: old.terms.clone(),
+            credit: old.credit.clone(),
+            source: String::new(),
+            numbering: sp_bible::Numbering::English,
+            loose: old.loose,
+        };
+        let bible = sp_bible::Bible::from_verse_lines(info.clone(), "JOH 3:16 Words put right.", str::to_owned);
+        let path = std::env::temp_dir().join(format!("softpresenter-test-bible-again-{}.spbible", std::process::id()));
+        std::fs::write(&path, bible.to_bytes()).unwrap();
+        page.shelf.put_installed(path.clone(), info);
+        assert!(words(&mut page).contains("Words put right."), "{}", words(&mut page));
+        assert_ne!(page.passages_made_with(), before, "what was made with the old one is old");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

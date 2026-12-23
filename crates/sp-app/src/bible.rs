@@ -73,6 +73,9 @@ impl BibleReader {
 /// The Bibles installed: the ones that come with the app, then the ones added since.
 pub struct Shelf {
     pub bibles: Vec<Shelved>,
+    /// How many times a Bible was put on it, also in place of an earlier one under the same id:
+    /// what was made with them can be told to be old by it.
+    pub puts: u64,
 }
 
 impl std::fmt::Debug for Shelf {
@@ -91,7 +94,7 @@ impl Shelf {
             include_bytes!("../../../assets/bibles/bsb.spbible"),
             include_bytes!("../../../assets/bibles/syn.spbible"),
         ];
-        let mut shelf = Shelf { bibles: Vec::new() };
+        let mut shelf = Shelf { bibles: Vec::new(), puts: 0 };
         for bytes in files {
             if let Ok(info) = Bible::read_info(bytes) {
                 shelf.put(info, Kept::Shipped(bytes), true);
@@ -110,6 +113,7 @@ impl Shelf {
     }
 
     fn put(&mut self, info: sp_bible::Info, kept: Kept, shipped: bool) {
+        self.puts += 1;
         self.bibles.push(Shelved {
             id: info.id,
             name: info.name,
@@ -146,6 +150,7 @@ impl Shelf {
                 shelved.loose = info.loose;
                 shelved.kept = Kept::File(path);
                 shelved.loaded = None;
+                self.puts += 1;
             }
             None => self.add_file(path, info),
         }

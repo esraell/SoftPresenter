@@ -794,6 +794,13 @@ mod tests {
         show.apply(Command::Next);
         assert_eq!((show.live(), show.words_hidden()), (Some(SlideRef { presentation: 0, slide: 1 }), false));
 
+        // The words hidden with a build left: the build, and the words with it.
+        show.apply(at(0, 2));
+        show.apply(Command::HideWords);
+        assert_eq!(told(&show), PageNext::Build);
+        show.apply(Command::Next);
+        assert_eq!((show.build_step(), show.words_hidden()), (1, false));
+
         // A loop goes round.
         show.apply(at(1, 1));
         let Some((group, _)) = show.presentations()[1].slide(0) else { panic!("a slide") };

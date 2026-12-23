@@ -758,6 +758,9 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 - `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
   `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
   same for every page; for a page with another item opened, that item is what its Next starts.
+  A bare `next` with an item on screen is not it: that one starts from the item open at the
+  computer, which may be another. So a button panel that sends a bare `next` must not show this
+  as what its button does; one that sends `next --aim` with the `uid` of `live_item` may.
   Only in this part: `sp status --json` has no `next`. One of:
 
       {"kind": "slide", "title": "Harbour Lights", "group": "Chorus", "words": "Steady ground beneath us"}
@@ -768,8 +771,10 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 
   `slide`: this slide goes on screen, of what is on now or the first of the next item. `title` is
   its song's or passage's, `group` its group's name (null when it has none) and `words` the first
-  line of its words (`""` on a slide with none). `build`: the slide on screen goes on to its next
-  click build. `end`: nothing changes; `item` is the end of the song or passage on screen (with
+  line of its words (`""` on a slide with none). It is the slide Next puts on: that slide's own
+  actions (a macro, or going on by itself) may move the show on straight after. `build`: the slide
+  on screen goes on to its next click build; with its words hidden, Next brings them back too.
+  `end`: nothing changes; `item` is the end of the song or passage on screen (with
   Continuous off, or from outside the playlist), or a picture, video or media playlist on screen
   with no slide on and Continuous off, `service` the end of the playlist. `null`: not
   known, or no slide: Next would be refused, would start a picture, a video or a media playlist,
