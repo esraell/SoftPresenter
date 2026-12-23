@@ -16432,6 +16432,8 @@ fn a_song_whose_change_cannot_be_saved_is_not_read_again() {
 /// The library's folders looked at often, so a test needn't wait long.
 const LOOK_OFTEN: (&str, &str) = ("SOFTPRESENTER_LIBRARY_LOOK", "200");
 const COMES_IN: Duration = Duration::from_secs(20);
+/// A copy of a song's file waits 10 s first: it may be the song renamed.
+const COPY_COMES_IN: Duration = Duration::from_secs(40);
 
 /// Writes a song's file, for a copy running or yet to start, whole at once.
 fn put_song(run: &Run, title: &str, words: &str) -> PathBuf {
@@ -16557,12 +16559,49 @@ fn a_copy_of_a_song_file_gets_the_same_id_on_two_computers() {
             sp_model::from_json(&text).ok().map(|song| song.id)
         };
         let was = id(&file).expect("the song's id");
-        wait_until(&run, "the copy's own id", COMES_IN, || id(&conflicted).is_some_and(|id| id != was));
+        wait_until(&run, "the copy's own id", COPY_COMES_IN, || id(&conflicted).is_some_and(|id| id != was));
         assert_eq!(id(&file), Some(was));
         ids.push(id(&conflicted));
         copy.quit().assert_clean(&run);
     }
     assert_eq!(ids[0], ids[1]);
+}
+
+/// A sync tool brings a renamed song's new file before it takes the old one away: it is the same song,
+/// in its playlist, and nothing is written to its file.
+#[test]
+fn a_song_renamed_by_a_sync_that_adds_before_it_deletes_is_the_same_song() {
+    let Some(run) = Run::new("a_song_renamed_by_a_sync_that_adds_before_it_deletes_is_the_same_song") else { return };
+    let old = put_song(&run, "River", "The river flows");
+    let bytes = std::fs::read(&old).expect("its file");
+    let copy = run.start(&[LOOK_OFTEN]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    let new = old.with_file_name("River, renamed.sppres");
+    std::fs::write(&new, &bytes).expect("the new name");
+    // It has been looked at, with the old one still there.
+    another_comes_in(&run, &copy, "Beta");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(std::fs::read(&new).expect("its file"), bytes, "taken for a copy too early");
+    std::fs::remove_file(&old).expect("the old name");
+    // Its file is followed under its new name, and the old one doesn't come back.
+    let one = || titles(&copy).iter().filter(|title| *title == "River").count() == 1;
+    another_comes_in(&run, &copy, "Gamma");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(one(), "{:?}{}", titles(&copy), run.context());
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    copy.ok(&["slide", "text", "River", "1", "Changed here"]);
+    let text = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    wait_until(&run, "a save", COMES_IN, || text(&new).contains("Changed here"));
+    let id = |text: &str| sp_model::from_json(text).expect("a song").id;
+    assert_eq!(id(&text(&new)), id(std::str::from_utf8(&bytes).expect("text")), "given another id");
+    // Past the wait for a copy, nothing more comes of it.
+    std::thread::sleep(Duration::from_secs(11));
+    assert!(one() && !old.exists(), "{:?}{}", titles(&copy), run.context());
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    copy.assert_live("River", 1);
+    copy.ok(&["clear", "all"]);
+    copy.quit().assert_clean(&run);
 }
 
 /// The Songs folder away (a disk, a synced folder): everything stays, and nothing is asked, then or

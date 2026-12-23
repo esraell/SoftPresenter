@@ -6,7 +6,9 @@
 //!   One on screen, open in an editor, or with changes not saved is left as it is, and Reload or
 //!   Keep mine is asked. So is one whose file now holds another song: playlists know a song by
 //!   its id.
-//! - One added joins the library. A song file only renamed stays the song it was.
+//! - One added joins the library. A song file only renamed stays the song it was, also when the
+//!   new name comes before the old one goes (a sync tool): one of a song already here waits
+//!   [`COPY_AFTER`] before it is taken for a copy.
 //! - One deleted stays in the library and in every playlist, and Keep mine writes it again: the
 //!   file may be gone because a synced folder or a disk is. A few gone are asked about; more than
 //!   [`GONE_ASKED`] are taken for a folder being away, and only the log says so.
@@ -14,7 +16,7 @@
 //!
 //! None of it is said in the notices: it is there to see.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
@@ -24,7 +26,9 @@ use sp_model::Uuid;
 
 use crate::outside::look::{self, Change, What};
 use crate::outside::{Stamp, Waiting};
-use crate::{App, AppEvent, applog, bible_store, file_name, load, song_ids, testing_aids, theme_store, whole_file};
+use crate::{
+    App, AppEvent, applog, bible_store, file_name, load, outside, song_ids, testing_aids, theme_store, whole_file,
+};
 
 /// Up to this many files gone at once are asked about, each; with more, none is.
 const GONE_ASKED: usize = 3;
@@ -35,6 +39,10 @@ const AT_ONCE: usize = 50;
 
 /// How soon changes left for later (a song being renamed, the Theme editor open) are tried again.
 const TRY_AGAIN: Duration = Duration::from_millis(500);
+
+/// How long a new file of a song already here may be that song being renamed: only then, with the
+/// old file still there, is it a copy and given an id of its own.
+const COPY_AFTER: Duration = Duration::from_secs(10);
 
 /// How many songs of one lot the log names.
 const NAMED: usize = 5;
@@ -48,6 +56,15 @@ pub struct OutsideChanges {
     gone: HashMap<PathBuf, Option<Stamp>>,
     /// Those of them not looked into yet: the rest of the lot may hold one under another name.
     unasked: Vec<PathBuf>,
+    /// New files of songs already here, by path, and since when: copies, or renamed ([`COPY_AFTER`]).
+    copies: HashMap<PathBuf, (Change, Instant)>,
+}
+
+impl OutsideChanges {
+    /// When the next of the files that may be copies is one.
+    fn next_copy(&self) -> Option<Instant> {
+        self.copies.values().map(|(_, since)| *since + COPY_AFTER).min()
+    }
 }
 
 /// What became of a change.
@@ -98,10 +115,16 @@ impl App {
     pub(crate) fn tick_outside(&mut self) -> Option<Instant> {
         self.words_done_when_asked();
         if let Some(found) = &self.outside.found {
-            self.outside.waiting.extend(found.try_iter().flatten());
+            for change in found.try_iter().flatten() {
+                // Changed, or gone, while it waited: what it held no longer counts.
+                self.outside.copies.remove(&change.path);
+                self.outside.waiting.push_back(change);
+            }
         }
-        if self.outside.waiting.is_empty() || self.running.is_none() {
-            return None;
+        self.running.as_ref()?;
+        let next_copy = self.outside.next_copy();
+        if self.outside.waiting.is_empty() && next_copy.is_none_or(|at| at > Instant::now()) {
+            return next_copy;
         }
         // The songs of a free songbook being removed are looked through for changes there already
         // (`take_out_songbook`), against how each file was as that began.
@@ -114,7 +137,6 @@ impl App {
         let (gone, mut there): (VecDeque<Change>, VecDeque<Change>) =
             self.outside.waiting.drain(..).partition(|change| matches!(change.what, What::Gone));
         self.outside.waiting = there.split_off(there.len().min(AT_ONCE));
-        let more = !self.outside.waiting.is_empty();
         let mut places = self.outside_places();
         // One gone that the app has written again since (Keep mine) can go again.
         let stamps = &self.stamps;
@@ -130,9 +152,25 @@ impl App {
                 self.outside.unasked.push(change.path);
             }
         }
+        // Those that may be copies: waited long enough, or the old file of their song has just gone.
+        let id_of = |path: &PathBuf| self.show.presentations().get(*places.songs.get(path)?).map(|song| song.id);
+        let gone: HashSet<Uuid> = self.outside.gone.keys().filter_map(id_of).collect();
+        let copies = self.outside.copies.iter();
+        let mut ready: Vec<PathBuf> = copies
+            .filter(|(_, (change, since))| {
+                since.elapsed() >= COPY_AFTER || matches!(&change.what, What::Song(song) if gone.contains(&song.id))
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        ready.sort();
+        let room = AT_ONCE - there.len();
+        let more = !self.outside.waiting.is_empty() || ready.len() > room;
+        let ready = ready.into_iter().take(room).filter_map(|path| self.outside.copies.remove(&path));
+        let ready: Vec<Change> = ready.map(|(change, _)| change).collect();
         let mut said = Vec::new();
-        for change in there {
-            match self.take_outside(change, &mut places) {
+        let there = there.into_iter().map(|change| (change, false));
+        for (change, waited) in there.chain(ready.into_iter().map(|change| (change, true))) {
+            match self.take_outside(change, &mut places, waited) {
                 Taken::In(what) => said.push(what),
                 Taken::Settled => {}
                 Taken::Later(change) => self.outside.waiting.push_back(change),
@@ -151,7 +189,8 @@ impl App {
             }
         }
         let next = if more { Duration::from_millis(15) } else { TRY_AGAIN };
-        (!self.outside.waiting.is_empty()).then(|| Instant::now() + next)
+        let next = (more || !self.outside.waiting.is_empty()).then(|| Instant::now() + next);
+        next.into_iter().chain(self.outside.next_copy()).min()
     }
 
     /// Testing aid: SOFTPRESENTER_WORDS_DONE_WHEN=<file> presses Done in Edit Words once that
@@ -179,7 +218,8 @@ impl App {
         Places { songs, themes }
     }
 
-    fn take_outside(&mut self, change: Change, places: &mut Places) -> Taken {
+    /// `waited` says a file that may be a copy has waited long enough.
+    fn take_outside(&mut self, change: Change, places: &mut Places, waited: bool) -> Taken {
         if !self.stamps.still_differs(&change) {
             // As the app has it again (a disk back, a file put back): nothing to ask of it.
             if self.stamps.last_seen(&change.path) == change.found {
@@ -199,7 +239,7 @@ impl App {
                 Taken::Later(Change { path, then, found, what: What::Song(read) })
             }
             (What::Song(read), Some(at), _) => self.take_song_changed_outside(at, *read, &path, found),
-            (What::Song(read), None, _) => self.take_song_file_added(*read, path, found, places),
+            (What::Song(read), None, _) => self.take_song_file_added(*read, path, found, places, waited),
             // The Theme editor works on its own copy of the themes.
             (What::Theme(read), ..) if self.running.as_ref().is_some_and(|r| r.home_state.theme_edit.is_some()) => {
                 Taken::Later(Change { path, then, found, what: What::Theme(read) })
@@ -275,16 +315,26 @@ impl App {
         path: PathBuf,
         found: Option<Stamp>,
         places: &mut Places,
+        waited: bool,
     ) -> Taken {
+        let mut here = places.songs.iter().filter(|(_, at)| {
+            self.show.presentations().get(**at).is_some_and(|have| have.id == song.id) && !self.song_removed(**at)
+        });
+        // The look may not have told yet that the old file has gone: the disk is asked.
+        let gone = |file: &Path| {
+            let there = || self.stamps.is_writing(file) || outside::stamp(file).is_some();
+            self.outside.gone.contains_key(file) || (!there() && file.parent().is_some_and(Path::is_dir))
+        };
+        let same = here.clone().next().is_some();
         // A song's own file under another name: the song stays, in its playlists too.
-        let moved = places
-            .songs
-            .iter()
-            .find(|(file, at)| {
-                self.outside.gone.contains_key(*file)
-                    && self.show.presentations().get(**at).is_some_and(|have| have.id == song.id)
-            })
-            .map(|(file, at)| (file.clone(), *at));
+        let moved = here.find(|(file, _)| gone(file)).map(|(file, at)| (file.clone(), *at));
+        // The old file may go in a moment. Until then nothing is written to the new one.
+        if same && moved.is_none() && !waited {
+            let then = self.stamps.last_seen(&path);
+            let change = Change { path: path.clone(), then, found, what: What::Song(Box::new(song)) };
+            self.outside.copies.insert(path, (change, Instant::now()));
+            return Taken::Settled;
+        }
         if let Some((old, at)) = moved {
             let old_writing = self.stamps.is_writing(&old);
             self.outside.gone.remove(&old);

@@ -147,7 +147,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   properly; one that can't be read changes nothing. A song whose file is deleted stays in the
   library and in every playlist until SoftPresenter starts again: a few gone are asked about (Keep
   mine writes the file again), and when more go at once, or the whole folder does, a disk or synced
-  folder is taken to be away and nothing is asked. A song file renamed is still the same song. The app never saves over a song or theme file changed since it read it: it asks,
+  folder is taken to be away and nothing is asked. A song file renamed is still the same song,
+  also when a sync tool adds the new name before it deletes the old one: a new file of a song already
+  here waits ten seconds before it comes in as a copy, with an id of its own. The app never saves over a song or theme file changed since it read it: it asks,
   with **Reload** (the file's version) or **Keep mine** (SoftPresenter's written over it), as a
   question in the notices (the NOTICES key's lamp turns amber, with "?"; the list never opens by
   itself), and for a song also in an amber-tinted strip under its title bar in the Service view:
