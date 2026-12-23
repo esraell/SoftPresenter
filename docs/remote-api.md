@@ -533,7 +533,7 @@ Room isn't sent (each screen's output, the displays).
   and stepped through; media, the sound and video; messages and notices typed onto the screens;
   props, timers, stage messages; looks (versions), layers, `clear` of any one layer or all;
   `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
-  is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages
+  is shown: songs and their slides, playlists (an item taken out too), messages
   (their look too), props (renamed, copied, moved, given a picture or a time to clear), timers,
   macros, themes' templates (added, copied, renamed, moved) and versions, the stage layouts
   (made, copied, renamed, moved), the objects of a slide, a prop, a template or a stage layout
@@ -556,10 +556,15 @@ Room isn't sent (each screen's output, the displays).
     audience screen draws with as its own (`screen SCREEN theme=…`), as that is the screen's
     setup. Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
     room's code among it), are refused to every page;
-  - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
+    So are the Bible page's settings, kept for the box (`bible rows …`, `options …=…`, `view
+    page|slides`, `books keypad|lists`; reading them is open, and a passage is shown in any
+    installed translation by naming it), and `media-playlist follow … off`;
+  - **deleting what is kept on the box:** `playlist delete`, `media-playlist delete`, `audio
+    playlist delete`, `slide delete`, `song arrangement … delete`, `version remove`, `song delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`,
     `object delete`, `theme template delete`, `stage layout delete` (`library tidy`, `songbook
-    remove` and `catalog remove` are refused to every page);
+    remove` and `catalog remove` are refused to every page). A `redo` that would delete such a
+    thing again, put back by `undo`, is refused in the words of the command that deletes it;
   - **the sound desk:** every `mixer` command, its mutes too. The room's code is on its screen,
     so the mutes go only to a device paired to run the show and to a sign-in with the password;
   - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,

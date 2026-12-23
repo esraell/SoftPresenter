@@ -1935,7 +1935,6 @@ pub const CATALOG: &[Spec] = &[
         .says("A new audio playlist.")
         .ex(&["audio playlist new Walk-in"]),
     row("audio.playlist.delete", Media, &["audio", "playlist", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
-        .room()
         .params(&[AUDIO_PLAYLIST])
         .undo(Undoable)
         .says("Delete an audio playlist.")
@@ -2014,12 +2013,10 @@ pub const CATALOG: &[Spec] = &[
         .says("A media playlist follows a folder: what is put in it plays.")
         .ex(&["media-playlist follow Loop announcements"]),
     row("media-playlist.follow-off", Media, &["media-playlist", "follow"], Configure, NotButtons).runs(&MEDIA_ROWS)
-        .room()
         .params(&[MEDIA_PLAYLIST, Param::Flag { word: "off" }])
         .says("A media playlist stops following its folder.")
         .ex(&["media-playlist follow Loop off"]),
     row("media-playlist.delete", Media, &["media-playlist", "delete"], Remove, NotButtons).runs(&MEDIA_ROWS)
-        .room()
         .params(&[MEDIA_PLAYLIST, YES])
         .undo(Irreversible)
         .says("Delete a media playlist.")
@@ -2590,7 +2587,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible rows"]),
     row("bible.rows-set", Bible, &["bible", "rows"], Configure, NotButtons)
         .runs(&BIBLE_ROWS)
-        .room()
         .params(&[Param::Words { key: "bibles", most: usize::MAX }])
         .says("The translations the Bible page shows.")
         .ex(&["bible rows ASV WEB"]),
@@ -2601,7 +2597,6 @@ pub const CATALOG: &[Spec] = &[
         .says("The Bible page's options.")
         .ex(&["bible options"]),
     row("bible.options-set", Bible, &["bible", "options"], Configure, NotButtons)
-        .room()
         .params(&[Param::Settings { keys: BIBLE_OPTIONS_KEYS }])
         .says("The Bible page's options: verse numbers, breaks, translation names, the reference.")
         .ex(&["bible options verses=on reference=passage"]),
@@ -2619,7 +2614,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible view"]),
     row("bible.view-set", Bible, &["bible", "view"], Configure, NotButtons)
         .runs(&BIBLE_ROWS)
-        .room()
         .params(&[Param::Choice { key: "view", values: &["page", "slides"] }])
         .says("Show the chapter as a page to read, or the passage's slides.")
         .ex(&["bible view page"]),
@@ -2631,7 +2625,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible books"]),
     row("bible.books-set", Bible, &["bible", "books"], Configure, NotButtons)
         .runs(&BIBLE_ROWS)
-        .room()
         .params(&[Param::Choice { key: "books", values: &["keypad", "lists"] }])
         .says("Offer the books as a keypad, or as lists.")
         .ex(&["bible books lists"]),
@@ -2804,7 +2797,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["playlist rename Sunday to Easter"]),
     row("playlist.delete", Playlists, &["playlist", "delete"], Remove, NotButtons)
         .runs(&PLAYLISTS)
-        .room()
         .params(&[PLAYLIST])
         .undo(Undoable)
         .says("Delete a playlist.")
@@ -3037,7 +3029,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["song arrangement \"Amazing Grace\" set Short V1 C V2 C"]),
     row("song.arrangement.delete", Songs, &["song", "arrangement"], Remove, NotButtons)
         .runs(&SONG_ROWS)
-        .room()
         .params(&[SONG, Param::Flag { word: "delete" }, Param::Name { key: "arrangement", of: Kind::Arrangement }])
         .undo(Undoable)
         .says("Delete an arrangement.")
@@ -3277,7 +3268,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["version rename Offering Giving"]),
     row("version.remove", Themes, &["version", "remove"], Remove, NotButtons)
         .runs(&THEME_ROWS)
-        .room()
         .params(&[VERSION, Param::Name { key: "from", of: Kind::Theme }])
         .says("Take a version off a theme.")
         .ex(&["version remove Offering from Classic"]),
@@ -3452,7 +3442,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["slide add Announcements --media \"Welcome.png\""]),
     row("slide.delete", Slides, &["slide", "delete"], Remove, NotButtons)
         .runs(&SLIDE_ROWS)
-        .room()
         .params(&[SONG, SLIDES])
         .undo(Undoable)
         .says("Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step.")

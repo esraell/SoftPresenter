@@ -652,6 +652,16 @@
     change({ inputs: { ndi: 'found', sources: [] } }); A.addInput([]); ok('with none it says only what a page can add', /sending over NDI shows here/.test(q('#sheet').textContent) && !/capture card/.test(q('#sheet').textContent)); closeSheet();
     change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] } });
   });
+  await run('The main computer takes the room', async () => {
+    const was = REMOTE.you, live = REMOTE.parts.live, led = on => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, room: { connected: on, following: true, main: 'Hall Mac' } } } });
+    const band = q('#rmAway'), said = 'The main computer is in control of this room.';
+    try {
+      led(true); await wait(20); ok('a page signed in with the password, which still acts, is told nothing', band.hidden);
+      REMOTE.you = { ...(was || {}), role: 'room', room: 'Hall' }; led(true); await wait(20);
+      ok('the room phone is told that the main computer has the room, with nothing grey and no key', !band.hidden && band.querySelector('span').textContent === said && !document.body.classList.contains('rm-away') && q('#rmAway [data-a="remoteAgain"]').hidden);
+      led(false); await wait(20); ok('until the main has gone', band.hidden);
+    } finally { REMOTE.you = was; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); }
+  });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
   pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read
   pre.textContent = `REMOTETEST checks=${n} fails=${fails.length} errors=${ERRORS.length} refused=${REFUSED.length} ${fails.concat(ERRORS, REFUSED).join(' | ')}`;

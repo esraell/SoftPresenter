@@ -1003,6 +1003,15 @@ impl ShowHistory {
         self.redo.clear();
     }
 
+    /// What the next redo would delete, as the command that would, by its row in the command list
+    /// (`removed::Removed::deleted_by`), of the songs as they are now.
+    fn redo_deletes(&self, songs: &[Arc<sp_model::Presentation>]) -> Option<&'static str> {
+        match &self.redo.last()?.0 {
+            ShowStep::Song(index, then) => removed::deleted_from_song(songs.get(*index)?, then),
+            ShowStep::Removed(removed) => removed.deleted_by(),
+        }
+    }
+
     /// What the next step would take back or redo, and who originally made it.
     fn next(&self, redo: bool) -> Option<(String, &By)> {
         let (step, _, by) = if redo { self.redo.last()? } else { self.undo.last()? };
@@ -8596,6 +8605,19 @@ impl App {
             {
                 send(control::Reply::refused(commands::codes::Code::RefusedHere, why.words()));
                 return;
+            }
+            // Something deleted, put back by Undo: a Redo deletes it again, so it is refused to
+            // whoever may not delete it themselves (a room phone).
+            if command.as_deref() == Some("redo")
+                && self.pending_removed().is_empty()
+                && let Some((role, via)) = self.remote_from
+                && let Some(row) = self.history.redo_deletes(self.show.presentations())
+            {
+                let at_a_room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+                if let Some(refused) = commands::policy::redo_refused(role, via, at_a_room_box, row) {
+                    send(control::Reply::refused(refused.code, refused.words()));
+                    return;
+                }
             }
         }
         self.keep_removed();

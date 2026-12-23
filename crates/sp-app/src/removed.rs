@@ -4,7 +4,7 @@
 //! into its one history with the songs' changes (`ShowHistory` in main.rs), so Undo puts it back
 //! where it was, picked, and Redo deletes it again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sp_engine::Show;
 use sp_model::{ThemeTemplate, ThemeVersion, Uuid};
@@ -368,7 +368,41 @@ pub enum ObjectsOf {
     },
 }
 
+/// What a change of a song from `now` to `then` deletes, as the command that would, by its row in
+/// the command list: slides, an arrangement, or objects of a slide that stays.
+pub fn deleted_from_song(now: &sp_model::Presentation, then: &sp_model::Presentation) -> Option<&'static str> {
+    let slides = |song: &sp_model::Presentation| -> HashMap<Uuid, sp_model::Slide> {
+        song.groups.iter().flat_map(|group| &group.slides).map(|slide| (slide.id, slide.clone())).collect()
+    };
+    let after = slides(then);
+    let mut objects = false;
+    for (id, slide) in slides(now) {
+        match after.get(&id) {
+            None => return Some("slide.delete"),
+            Some(stays) => objects |= loses(&slide.objects, &stays.objects),
+        }
+    }
+    if now.arrangements.iter().any(|one| !then.arrangements.iter().any(|other| other.id == one.id)) {
+        return Some("song.arrangement.delete");
+    }
+    objects.then_some("object.delete")
+}
+
+/// Whether an object of `was` isn't in `now`.
+fn loses(was: &[sp_model::Object], now: &[sp_model::Object]) -> bool {
+    was.iter().any(|object| !now.iter().any(|other| other.id == object.id))
+}
+
 impl ObjectsOf {
+    /// Whether the change took an object away, so that doing it again does.
+    fn loses_objects(&self) -> bool {
+        match self {
+            ObjectsOf::Prop { was, now, .. } => loses(&was.objects, &now.objects),
+            ObjectsOf::StageLayout { was, now, .. } => loses(&was.objects, &now.objects),
+            ObjectsOf::Template { was, now, .. } => loses(&was.objects, &now.objects),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             ObjectsOf::Prop { .. } => "prop",
@@ -410,6 +444,33 @@ impl Removed {
             Self::Import(_) => Some(AtComputer::ImportSongs),
             Self::PropDesign { .. } => Some(AtComputer::PropDesign),
             _ => None,
+        }
+    }
+
+    /// The command that deletes such a thing, by its row in the command list: who may not send it
+    /// may not delete the thing again by a Redo either (`App::redo_deletes`). `None` for a change
+    /// or an add kept the same way, and for what [`at_computer`](Self::at_computer) keeps.
+    pub fn deleted_by(&self) -> Option<&'static str> {
+        match self {
+            Self::Items(_) => Some("playlist.remove"),
+            Self::Playlist { .. } => Some("playlist.delete"),
+            Self::Library { .. } => Some("library.delete"),
+            Self::AudioPlaylist { .. } => Some("audio.playlist.delete"),
+            Self::Timer { .. } => Some("timer.delete"),
+            Self::Message { .. } => Some("message.delete"),
+            Self::Prop { .. } => Some("prop.delete"),
+            Self::Macro { .. } => Some("macro.delete"),
+            Self::StageLayout { .. } => Some("stage.layout-delete"),
+            Self::Template { .. } => Some("theme.template-delete"),
+            Self::Version { .. } => Some("version.remove"),
+            Self::MediaPlaylistFiles { .. } => Some("media-playlist.remove"),
+            Self::Objects { of, .. } => of.loses_objects().then_some("object.delete"),
+            Self::LiveValue { .. }
+            | Self::Samples(_)
+            | Self::Import(_)
+            | Self::PropDesign { .. }
+            | Self::PropLinks { .. }
+            | Self::Backdrop { .. } => None,
         }
     }
 

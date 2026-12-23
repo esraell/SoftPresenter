@@ -1947,18 +1947,15 @@ mod tests {
         "song info Amazing artist=Someone",
         "song text Amazing",
         "song arrangement Amazing use Chorus",
-        "song arrangement Amazing delete Short",
         "slide text Amazing 1 Hello",
         "slide style Amazing 1 weight=bold",
-        "slide delete Amazing 1",
         "playlist new Y",
         "playlist add X",
         "playlist remove 2",
+        "bible rows",
+        "bible options",
         "playlist move 1 to 2",
-        "playlist delete Y --yes",
         "bible John 3:16 --add to Sunday",
-        "bible rows KJV RST",
-        "bible options verses=off",
         "bible install ASV",
         "library new Hymns",
         "library add Amazing to Hymns",
@@ -1973,13 +1970,10 @@ mod tests {
         "theme duplicate Main as Christmas",
         "theme box Main Lyrics size=90",
         "version add Offering to Main",
-        "version remove Offering from Main",
         "media set 2 loop=on",
         "media move 2 to 1",
         "media-playlist new Loop",
-        "media-playlist delete Loop --yes",
         "audio playlist new Walk-in",
-        "audio playlist delete Walk-in",
         "stage frame L 1 x=1",
         // Editing what is shown, as the editors do (the owner, 20 Dec 2026): objects, builds,
         // props, a theme's templates, stage layouts and a message's look; none deleted.
@@ -2020,6 +2014,19 @@ mod tests {
     /// setup, deleting what is kept on the box, and commands made after room phones were given
     /// what they have. Said in Room's words.
     const ROOM_ADMIN: &[&str] = &[
+        // Deleting what is kept, and the Bible page's settings and a folder followed (18 and 23
+        // Dec 2026): taking an item out of a list, and media, stay a room phone's.
+        "playlist delete Y --yes",
+        "media-playlist delete Loop --yes",
+        "audio playlist delete Walk-in",
+        "slide delete Amazing 1",
+        "song arrangement Amazing delete Short",
+        "version remove Offering from Main",
+        "bible rows KJV RST",
+        "bible options verses=off",
+        "bible view slides",
+        "bible books lists",
+        "media-playlist follow Loop off",
         "settings set continuous=on",
         "settings set end_mark=off",
         "SETTINGS Set view=grid",
@@ -2145,11 +2152,14 @@ mod tests {
         "macro.delete",
         "macro.startup",
         "audio.pause-set",
+        "audio.playlist.delete",
         "audio.playlist.use",
         "audio.playlist.rename",
         "audio.track.move",
         "audio.track.rename",
         "audio.track.remove",
+        "media-playlist.follow-off",
+        "media-playlist.delete",
         "voxlive.look-set",
         "canva.stop",
         "canva.divider",
@@ -2162,21 +2172,29 @@ mod tests {
         "deck.clear",
         "deck.clear-all",
         "deck.brightness",
+        "bible.rows-set",
+        "bible.options-set",
+        "bible.view-set",
+        "bible.books-set",
         "bible.language",
         "bible.language-set",
         "bible.remove",
         "song.new-blank",
         "song.new-into",
         "song.delete",
+        "playlist.delete",
         "library.delete",
         "song.words",
         "song.loop",
+        "song.arrangement.delete",
         "theme.main",
         "theme.delete",
         "theme.template-delete",
         "theme.link",
+        "version.remove",
         "slide.add-blank",
         "slide.add-media",
+        "slide.delete",
         "object.delete",
         "displays",
         "decklink",
@@ -2567,6 +2585,43 @@ mod tests {
         // Never what a room phone may send.
         for spec in crate::commands::catalog::CATALOG {
             assert!(!(admins_at_a_room_box(spec) && row_open(Role::Room, spec)), "{}", spec.id);
+        }
+    }
+
+    /// Of everything that deletes something, takes it out of a list, or changes a choice kept
+    /// between runs, a room phone may do these alone: delete media, and take an item out of a
+    /// list (the owner: no settings, and no other deletes of what is kept). A new row of these
+    /// kinds opened to room phones fails here until it is decided.
+    #[test]
+    fn a_room_phone_deletes_media_and_takes_things_out_of_lists_alone() {
+        use crate::commands::catalog::{Access, CATALOG};
+        const MAY: [&str; 4] = ["media.delete", "media-playlist.remove", "playlist.remove", "library.remove"];
+        let open: Vec<&str> = CATALOG
+            .iter()
+            .filter(|spec| matches!(spec.access, Access::Remove | Access::Configure))
+            .filter(|spec| crate::commands::policy::row_open(Role::Room, spec))
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(
+            open.iter().collect::<std::collections::BTreeSet<_>>(),
+            MAY.iter().collect::<std::collections::BTreeSet<_>>()
+        );
+    }
+
+    /// A Redo that deletes again what Undo put back is refused to whoever may not delete it: a
+    /// room phone, and at a Room box a program paired with it; never to the box's admin.
+    #[test]
+    fn a_redo_deletes_only_what_its_sender_may_delete() {
+        use crate::commands::policy::{Why, redo_refused};
+        let why = |role, via, at_a_box, id| redo_refused(role, via, at_a_box, id).map(|refused| refused.why);
+        for id in ["prop.delete", "timer.delete", "macro.delete", "playlist.delete", "slide.delete", "object.delete"] {
+            assert!(matches!(why(Role::Room, Via::Paired, true, id), Some(Why::Room(_))), "{id}");
+            assert!(matches!(why(Role::Control, Via::Paired, true, id), Some(Why::RoomAdmin(_))), "{id}");
+            assert_eq!(why(Role::Control, Via::Paired, false, id), None, "{id}");
+            assert_eq!(why(Role::Control, Via::Password, true, id), None, "{id}");
+        }
+        for id in ["playlist.remove", "media-playlist.remove"] {
+            assert_eq!(why(Role::Room, Via::Paired, true, id), None, "{id}");
         }
     }
 

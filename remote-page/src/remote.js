@@ -667,8 +667,10 @@ remoteWrap('renderTop', orig => {
   // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
   const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
   if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
-  document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
-  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? NO_ANSWER_SAID : 'Not connected to SoftPresenter. Trying again…';
+  // A room phone whose room the main computer has taken only watches: said while it is so, in the words its presses are refused in
+  const led = REMOTE.status === 'on' && !REMOTE.leaving && remoteRoomPage() && !!((REMOTE.parts.live || {}).room || {}).connected;
+  document.body.classList.toggle('rm-away', away); band.hidden = !away && !led; band.lastChild.hidden = REMOTE.status !== 'stopped';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? (away ? NO_ANSWER_SAID : 'The main computer is in control of this room.') : 'Not connected to SoftPresenter. Trying again…';
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';

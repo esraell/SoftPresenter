@@ -22898,5 +22898,28 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
         room(&boxed)["following"] == false
     });
     boxed.assert_live("Sample song", 2);
+    // It deletes nothing kept, nor by a Redo of what somebody else deleted and put back; what it
+    // took out of a playlist itself it may take out again.
+    boxed.ok(&["prop", "new", "Hall Logo"]);
+    boxed.ok(&["prop", "delete", "Hall Logo"]);
+    boxed.ok(&["undo"]);
+    let props = || boxed.ok(&["props"]).data.to_string();
+    assert!(props().contains("Hall Logo"), "{}", props());
+    for (id, args) in [
+        (2, &["redo"][..]),
+        (3, &["prop", "delete", "Hall Logo"]),
+        (4, &["slide", "delete", "Sample song", "1"]),
+        (5, &["bible", "view", "page"]),
+    ] {
+        let refused = page.command(&mut phone, id, args);
+        assert_eq!(refused["ok"], false, "{args:?}: {refused}");
+        assert!(
+            refused["text"].as_str().is_some_and(|t| t.contains("sign in with the password")),
+            "{args:?}: {refused}"
+        );
+    }
+    assert!(props().contains("Hall Logo"), "the phone's Redo deleted it: {}", props());
+    boxed.ok(&["redo"]);
+    assert!(!props().contains("Hall Logo"), "{}", props());
     boxed.quit().assert_clean(&room_run);
 }
