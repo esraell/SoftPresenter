@@ -74,6 +74,8 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// A message to a page must be written within this, or the page is let go (it reconnects and
 /// catches up).
 pub const WRITE_WITHIN: Duration = Duration::from_secs(10);
+/// A page that is disconnected is given this long to hear why.
+const CLOSE_WITHIN: Duration = Duration::from_secs(2);
 /// A page that has never answered a ping is given this long to ([`Seen`]).
 const SEEN_WITHIN: Duration = Duration::from_secs(10);
 /// Commands from one page waiting for the app at once; and how many a second it may send,
@@ -1847,9 +1849,20 @@ async fn say(socket: &mut WebSocket, message: Message) -> bool {
     matches!(tokio::time::timeout(WRITE_WITHIN, socket.send(message)).await, Ok(Ok(())))
 }
 
+/// Closes a page's connection, saying why, and waits a moment for the page to have heard it.
+///
+/// What the page still sends (its answer to a ping, mostly) is read and dropped until then: a
+/// connection let go with something unread is cut off, not closed, and the page may lose the
+/// reason with it. It would take that for a lost connection, and connect again by itself after
+/// Disconnect at the computer.
 async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let frame = CloseFrame { code, reason: reason.into() };
-    let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(Some(frame)))).await;
+    let _ = tokio::time::timeout(CLOSE_WITHIN, async {
+        if socket.send(Message::Close(Some(frame))).await.is_ok() {
+            while let Some(Ok(_)) = socket.recv().await {}
+        }
+    })
+    .await;
 }
 
 /// A rolling second of commands requiring a full state publish for one page.

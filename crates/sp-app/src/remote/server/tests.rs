@@ -597,6 +597,28 @@ fn a_wrong_password_is_refused_and_slowed_and_the_right_one_remembers_the_device
     assert_ne!(devices[0].token, token, "only the token's hash is kept");
 }
 
+/// A page disconnected while something of its own is still on its way hears why all the same: it
+/// would connect again by itself otherwise.
+#[test]
+fn a_page_disconnected_while_it_is_sending_still_hears_why() {
+    let test = start_test("close-heard");
+    let token = test.token();
+    let id = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        test.shared.sign_out(&id);
+        // The page hasn't read the close yet, and what it sends reaches the app after it.
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = page.send(tungstenite::Message::Pong(Default::default())).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+    });
+}
+
 #[test]
 fn a_forgotten_device_or_a_new_password_is_refused_at_once_even_on_an_open_page() {
     let test = start_test("revoked");
