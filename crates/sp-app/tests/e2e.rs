@@ -944,6 +944,75 @@ fn a_window_whose_surface_set_up_is_lost_draws_nothing_wrong_and_follows_its_siz
     }
 }
 
+/// A window a Wayland desktop shows nowhere stops nothing. On a Wayland desktop the graphics
+/// drivers' shared code waited, each time a picture was shown in a window, for the desktop to
+/// say it had drawn the one before, without limit, and a desktop says that only for a window
+/// it shows: the second picture shown in a window that was covered never returned, with the
+/// graphics library's queue held, and the screens, the operator's window, `sp` and Quit all
+/// stood still behind it (see `surface_setup::present_mode`).
+///
+/// It needs a desktop that shows one window at a time and tells the others nothing (`cage`),
+/// which the run names with SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN=1: told so where there is no
+/// Wayland desktop it fails, and without it it says it was skipped. A copy has two windows
+/// there, the operator's and Screen 1's, so one of them is covered from the start. Then a
+/// third is opened (a screen called Cover), which leaves two of the three covered; it is
+/// closed again, so a window that was covered is shown again; and Screen 1's own window is
+/// closed and opened again. Each time slides are stepped through with a fade each, so pictures
+/// are shown in every window: every step is answered, the screens' thread draws the fades,
+/// what is live is the slide the steps came to, and the copy quits with a window covered.
+/// Which window the desktop shows at each point is not read here, nor what it shows in it.
+#[test]
+fn a_window_a_wayland_desktop_does_not_show_stops_nothing() {
+    let name = "a_window_a_wayland_desktop_does_not_show_stops_nothing";
+    // Testing aid: SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN=1 says the desktop shows one window at a time.
+    if std::env::var_os("SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN").is_none() {
+        say_skipped(name, "it needs a Wayland desktop that shows one window at a time (cage), and to be told so");
+        return;
+    }
+    assert!(
+        cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        "SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set, but there is no Wayland desktop here"
+    );
+    let run = Run::new(name).expect("a copy can be started where SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set");
+    let copy = run.start(&[]);
+    let log = run.log();
+    assert!(log.contains("this is a Wayland desktop"), "the copy's windows are a Wayland desktop's{}", run.context());
+    assert!(log.contains("Screen 1: asked for a window"), "Screen 1 is a window{}", run.context());
+    copy.ok(&["settings", "set", "transition=dissolve:0.2"]);
+    copy.ok(&["go", "Sample song"]);
+    let fades = || run.log().matches(" fade of ").count();
+    let slide = || copy.status()["live"]["slide"].as_u64().unwrap_or_default();
+    // Nine steps, there and back and one on, each answered, each fade drawn by the screens'
+    // thread; what is live after them is the slide after the one before them.
+    let stepped = |what: &str| {
+        let (before, from, began) = (fades(), slide(), Instant::now());
+        let mut slowest = Duration::ZERO;
+        for step in ["next", "previous"].into_iter().cycle().take(9) {
+            slowest = slowest.max(copy.ok(&[step]).took);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        while fades() < before + 7 && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (drawn, to) = (fades() - before, slide());
+        say(&format!(
+            "{name}: {what}: 9 steps answered, the slowest in {slowest:?}; {drawn} fades drawn; slide {from} to {to}"
+        ));
+        assert!(drawn >= 7, "{what}: the screens' thread drew {drawn} fades for 9 steps{}", run.context());
+        assert!(slowest < Duration::from_secs(2), "{what}: a step was answered in {slowest:?}{}", run.context());
+        assert_eq!(to, from + 1, "{what}: the slide that is live after the steps{}", run.context());
+    };
+    stepped("two windows, as the copy opened");
+    copy.ok(&["screen", "add", "audience", "Cover", "on", "window"]);
+    stepped("a third window opened");
+    copy.ok(&["screen", "set", "Cover", "output=off"]);
+    stepped("the third window closed again");
+    copy.ok(&["screen", "set", "Screen 1", "output=off"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=window"]);
+    stepped("Screen 1's window closed and opened again");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn sp_is_answered_menu_quit_however_late_the_reply_is_written() {
     let Some(run) = Run::new("sp_is_answered_menu_quit_however_late_the_reply_is_written") else { return };

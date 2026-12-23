@@ -248,6 +248,10 @@ process, and nextest gives each test a process of its own). One test alone:
   reason fails), `SOFTPRESENTER_LANGUAGE=en`.
 - **On our own Windows PCs** set `SOFTPRESENTER_E2E_REQUIRE_GL=1` (read by the tests, never by
   the app): OpenGL works there, so every OpenGL test that would skip fails instead.
+- **On a Wayland desktop that shows one window at a time** (`cage`) set
+  `SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN=1` (read by the tests, never by the app): the test of a
+  window the desktop shows nowhere runs there, fails where there is no Wayland desktop, and is
+  skipped without it.
 - **On another computer** (the Mac's Intel build on an Intel Mac, which this Mac can't run):
   build the tests without running them (`cargo test --release --target x86_64-apple-darwin -p
   sp-app --test e2e --no-run` prints the test program's path), copy that program and the app
