@@ -237,9 +237,9 @@ Mirroring always sets up a sound stream beside the video: RTP over UDP, AAC-ELD 
 stereo, 480 samples a packet (`ct=8`, `spf=480`). Each packet's whole 16-byte blocks are
 encrypted with **AES-128-CBC** under the same key and the `eiv` from `SETUP`, the IV starting
 again for each packet; the odd bytes at the end are in clear. A second UDP port carries sync
-packets and our requests to send a lost packet again. ALAC is only for music sent on its own,
-which we don't plan. A receiver may accept the sound stream and throw the packets away: the
-picture doesn't depend on it.
+packets and our requests to send a lost packet again. Music sent on its own comes as ALAC (352
+samples a packet, up to two seconds before it is due) or AAC-LC (1024). A receiver may accept the
+sound stream and throw the packets away: the picture doesn't depend on it.
 
 ### What recent versions changed
 
@@ -326,7 +326,7 @@ unofficial and not made or supported by Apple, and no Apple symbol or artwork an
 | Property lists | none | **plist 1.10.4** | The few lists |
 | Ed25519, X25519, SHA-512, random | `aws-lc-rs` 1.20 (`ring` 0.17.14 until 16 Dec 2026), `sha2` 0.10 | none | none |
 | AES-128-CTR (video, pair-verify) | none when chosen (`ring` has no CTR; `aws-lc-rs` has) | **aes 0.8.4, ctr 0.9.2** | none |
-| AES-128-CBC (sound) | none | **cbc 0.1.2** (M2) | none |
+| AES-128-CBC (sound) | `aws-lc-rs` 1.20 | none | none |
 | FairPlay | none | none | The port of playfair |
 | Stream packets, NAL units | none | none | Yes |
 | Decoding H.264 and HEVC | bundled FFmpeg 9.0.2 | none | The pipe and its restarts |
@@ -388,7 +388,8 @@ go; MD5, SRP and a 16-byte GCM IV it doesn't give either. The helper still uses 
   These are the versions that share `digest` 0.10, `crypto-common` 0.1 and `generic-array`
   with the `sha2` already in the app: 4 new crates. The newest line (aes 0.9, ctr 0.10) would
   bring 10 and a second copy of several we have; move to it when `sha2` moves.
-- **cbc 0.1.2** for the sound, with `block-padding` 0.3.3: M2.
+- The sound's AES-128-CBC is `aws-lc-rs`'s, already in the app: `cbc` and `block-padding`, approved
+  for it in November 2026, were not needed.
 - We write no cipher, no curve and no hash. The FairPlay port is table lookups and XORs of a
   fixed public algorithm; it protects nothing of ours and is tested against the original's
   answers.
@@ -469,9 +470,25 @@ M2. The packets are decrypted (AES-CBC), put in order by a short queue (three pa
 writes itself (a header naming AAC with the four configuration bytes `F8 E8 50 00` UxPlay
 uses, then one block per packet); the child returns 48 kHz float samples, which join the app's
 mixer through the listener NDI sound already uses. ADTS, the usual wrapper for raw AAC, cannot
-describe AAC-ELD, hence Matroska. The spike confirmed the bundled FFmpeg's own decoder plays
-AAC-ELD made by Apple's encoder, and that it reads a Matroska stream written by hand from a
-pipe (for video); AAC-ELD in one is to be proved at M2.
+describe AAC-ELD, hence Matroska. Proved with the bundled FFmpeg and sound made by Apple's
+encoder: AAC-ELD, AAC-LC and ALAC, each packet decoded as it comes.
+
+As built (December 2026), it differs from the above in this: the packets wait for a missing one
+for 60 ms (AAC-ELD, whose packets come three times), 100 ms (AAC-LC) or 400 ms (ALAC), and at
+most 128 of them are held; the missing one is asked for at most three times, 30 ms apart; one
+that never comes is silence of its own length, so nothing slips. The child returns the sound at
+its own rate, and the app turns it into the sound card's.
+
+**In step.** The helper stamps each picture and each piece of sound with the sender's own time.
+The app puts both on its own clock, one that never jumps, so setting the computer's time of day
+changes nothing, and measures how long after its time a picture is handed to the screens. **The
+sound is moved to the picture, never the picture to the sound**: a picture held back would show
+whoever holds the phone a lag. It is moved by playing up to 0.3% faster or slower, as an NDI
+source's is on a Room box; more than 60 ms off, a piece is left out or a silence put in, faded.
+Where the picture is shown sooner than the sound card can play, the sound stays that much behind.
+
+**Volume.** The volume keys on the phone change nothing here: the operator's volume and mute are
+the ones that count.
 
 ## 5. Design
 
@@ -486,7 +503,7 @@ phone ──network──▶ softpresenter-mirror (helper) ──pipes──▶ 
 ```
 
 The app starts the helper when the feature is switched on and stops it when it is switched
-off or the app quits. Between them: the helper's standard output carries pictures (a small
+off or the app quits. Between them: the helper's standard output carries pictures and sound (a small
 header with a size, then the bytes); its standard error carries one JSON line per event
 (a device asks, connected, size changed, stopped, a problem in plain words); its standard
 input takes commands (allow, refuse, stop, the name to show). A helper that dies is started
@@ -496,8 +513,9 @@ again; its sessions are lost and the phones reconnect by hand.
 
 Nothing in this feature runs on the thread that draws the screens. In the helper: one thread
 accepts connections, one per control connection, one reads the video stream and feeds FFmpeg,
-one reads FFmpeg's pictures, one for timing, and at M2 one for sound; all blocking, all with
-timeouts. In the app: one thread reads the helper's pictures and calls the renderer's door,
+one reads FFmpeg's pictures, one for timing, and for the sound one that receives and one that reads
+FFmpeg; all blocking, all with timeouts. In the app: one thread reads the helper's pictures and
+sound, and calls the renderer's door,
 one reads its events. The drawing threads only ever pick up the newest finished picture, as
 they do for NDI.
 
@@ -649,7 +667,7 @@ arriving, for one) is the sender's to mind; the help line says so.
 | Milestone | What works at the end | Needs |
 |---|---|---|
 | **M1: an iPhone in a box, on a Mac** | The helper; found by a phone; Ask me each time; H.264 and HEVC; a box on a slide; turning the phone; stopping. Delay measured. Answered with a real phone: our own model string or not, how long a sender waits at `SETUP`, whether a still screen keeps sending, and the held picture | An iPhone and a Mac as senders; the approvals in section 8 |
-| **M2: sound** | The phone's sound through the app's mixer, in step with the picture; the box's Sound switch | `cbc` |
+| **M2: sound** | The phone's sound through the app's mixer, in step with the picture; the box's Sound switch | No new crate |
 | **M3: Windows and Linux** | The same on both; the firewall question; packaged with its notices | The Windows PC and the Linux machine, when the owner says |
 | **M4: finish** | The on-screen code and remembered devices; several senders; full screen as media; `sp mirror`; Spanish, Russian and Ukrainian; `docs/features.md`, the roadmap line, the licence note | `srp`, AES-GCM (asked then) |
 
@@ -718,12 +736,7 @@ Possibly a second version of `quick-xml` (0.42 beside 0.41), for plist. Already 
 used as they are: ring (aws-lc-rs since 16 Dec 2026), sha2, httparse, socket2, mio, fastrand,
 base64, indexmap, time.
 
-**New crates for M2**
-
-| Crate | Licence | Why |
-|---|---|---|
-| cbc 0.1.2 | MIT OR Apache-2.0 | The sound's cipher |
-| block-padding 0.3.3 | MIT OR Apache-2.0 | cbc's |
+**New crates for M2:** none (section 4, Crates).
 
 **Not asked for now** (they come back at M4 with exact versions): `srp` 0.6.0 and an AES-GCM
 crate for the on-screen code; `md-5` only if a password is preferred to a code.
@@ -808,4 +821,4 @@ stops says what to try:
 | The log reaches `asks to show its screen` and the iPhone gives up before Allow is pressed | The iPhone does not wait at `SETUP`: note how long it waited (the log says). The second way of asking (section 5) is then needed |
 | `the video stream connected` but no `first picture`, or `the codec's settings were not understood` | The picture's format differs from what the open receivers describe. Try once with `SOFTPRESENTER_MIRROR_H264_ONLY=1` set the same way, which stops the iPhone choosing HEVC |
 | `a picture could not be read after decrypting` | The key is wrong: the FairPlay step or pairing differs on this iOS version. Send the lines; nothing to try by hand |
-| The picture shows, then stops after about a minute | Something a sender expects is missing (sound packets are taken and dropped; the time is asked every three seconds). Send the last lines |
+| The picture shows, then stops after about a minute | Something a sender expects is missing (the time is asked every three seconds). Send the last lines |

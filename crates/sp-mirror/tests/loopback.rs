@@ -65,6 +65,7 @@ struct Helper {
     stdin: Option<ChildStdin>,
     events: Receiver<serde_json::Value>,
     pictures: Receiver<Shown>,
+    sounds: Receiver<sound::Heard>,
     control: u16,
     video: u16,
 }
@@ -109,6 +110,7 @@ impl Helper {
             }
         });
         let (show, pictures) = channel();
+        let (sing, sounds) = channel();
         let mut stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             loop {
@@ -124,12 +126,20 @@ impl Helper {
                 match kind {
                     1 => assert_eq!(bytes.len(), pixels * 4),
                     2 => assert_eq!(bytes.len(), pixels * 3 / 2),
+                    16 => assert_eq!((width, height, bytes.len() % 8), (44_100, 2, 0)),
                     _ => assert_eq!(kind, 3),
                 }
                 if stdout.read_exact(&mut bytes).is_err() {
                     break;
                 }
                 let at = Instant::now();
+                if kind == 16 {
+                    let stamp = u64::from_le_bytes(header[24..].try_into().unwrap());
+                    if sing.send(sound::Heard::new(stamp, session, at, &bytes)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let varied = match kind {
                     1 => bytes.chunks(4).any(|pixel| pixel[..3] != bytes[..3]),
                     _ => bytes.iter().any(|byte| *byte != bytes[0]),
@@ -141,7 +151,7 @@ impl Helper {
                 }
             }
         });
-        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, control: 0, video: 0 };
+        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, sounds, control: 0, video: 0 };
         let listening = helper.expect("listening");
         // Never announced, in any test.
         assert_eq!(listening["announced"], false);
@@ -418,6 +428,8 @@ struct VideoOut {
     cipher: ctr::Ctr128BE<aes::Aes128>,
     /// How many pictures were sent: each is stamped a quarter of a second after the last.
     sent: u64,
+    /// The next picture's own time instead, in nanoseconds on the sender's clock.
+    time: Option<u64>,
 }
 
 /// The time the sender puts on its picture of this number, as it writes it (seconds, then a
@@ -441,7 +453,7 @@ impl VideoOut {
         };
         let (key, iv) = (derive("AirPlayStreamKey"), derive("AirPlayStreamIV"));
         let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        VideoOut { stream, cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()), sent: 0 }
+        VideoOut { stream, cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()), sent: 0, time: None }
     }
 
     fn packet(&mut self, kind: u8, width: u32, height: u32, payload: &[u8]) {
@@ -449,7 +461,10 @@ impl VideoOut {
         header[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         header[4] = kind;
         if kind == 0 {
-            header[8..16].copy_from_slice(&stamp(self.sent).0.to_le_bytes());
+            let written = self.time.map_or(stamp(self.sent).0, |time| {
+                ((time / 1_000_000_000) << 32) | (((time % 1_000_000_000) << 32) / 1_000_000_000)
+            });
+            header[8..16].copy_from_slice(&written.to_le_bytes());
             self.sent += 1;
         }
         for at in [16, 40, 56] {
@@ -547,6 +562,9 @@ macro_rules! need_ffmpeg {
         }
     };
 }
+
+#[path = "loopback/sound.rs"]
+mod sound;
 
 #[test]
 fn a_sender_is_asked_about_then_mirrors_turns_and_stops() {
@@ -961,21 +979,55 @@ fn send_to_a_receiver_that_is_running() {
         None => wide(),
     };
     video.settings(&clip);
-    let until = Instant::now() + Duration::from_secs(seconds);
+    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<f64>().ok());
+    // Its clock runs this many parts in a million fast.
+    let pace = 1.0 + number("SOFTPRESENTER_MIRROR_SEND_SKEW").unwrap_or(0.0) / 1e6;
+    let every = Duration::from_secs_f64(1.0 / number("SOFTPRESENTER_MIRROR_SEND_FPS").unwrap_or(30.0));
+    let began = Instant::now();
+    let until = began + Duration::from_secs(seconds);
+    let clock = move || 50_000_000_000 + (began.elapsed().as_secs_f64() * pace * 1e9) as u64;
+    // With sound (`eld`, `lc` or `alac`), each packet sent when its last sample was made, or
+    // `SOFTPRESENTER_MIRROR_SEND_AHEAD` milliseconds before its time, as music is.
+    let ahead = (number("SOFTPRESENTER_MIRROR_SEND_AHEAD").unwrap_or(0.0) * 1e6) as u64;
+    let sound = std::env::var("SOFTPRESENTER_MIRROR_SEND_SOUND").ok().map(|codec| {
+        let (format, coded) = match codec.as_str() {
+            "alac" => ((2, 352), sound::ALAC),
+            "lc" => ((4, 1024), sound::LC),
+            _ => ((8, 480), sound::ELD),
+        };
+        let mut sound = sound::SoundOut::setup(&mut sender, &key, format, coded);
+        sound.began = clock() + ahead;
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                if sound.sent.is_multiple_of(100) {
+                    sound.sync();
+                }
+                sound.send(|_| false);
+                while clock() + ahead < sound.time(sound.sent + 1) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            sound.sent
+        })
+    });
     let mut sent = 0;
     let mut last_feedback = Instant::now();
     while Instant::now() < until {
         for picture in &clip.pictures {
-            let started = Instant::now();
+            video.time = Some(clock());
             video.picture(picture);
             sent += 1;
-            std::thread::sleep(Duration::from_millis(33).saturating_sub(started.elapsed()));
+            std::thread::sleep((began + every * sent).saturating_duration_since(Instant::now()));
         }
         if last_feedback.elapsed() > Duration::from_secs(2) {
             last_feedback = Instant::now();
             assert_eq!(sender.request("POST", "/feedback", None, &[]).0, 200);
         }
     }
+    let packets = sound.map(|sound| sound.join().unwrap());
     assert_eq!(sender.request("TEARDOWN", "rtsp://127.0.0.1/1", None, &[]).0, 200);
-    println!("    sent {sent} pictures of {}x{} in {seconds} s and stopped", clip.width, clip.height);
+    println!(
+        "    sent {sent} pictures of {}x{} and {packets:?} packets of sound in {seconds} s and stopped",
+        clip.width, clip.height
+    );
 }

@@ -47,7 +47,8 @@ be put under the GNU GPL instead, which is how it is part of this GPL program.
 | `request.rs`, `server.rs` | `raop.c`, `http_request.c`, `http_response.c` | (C) 2011-2012 Juho Vähä-Herttua; modified by F. Duncanh 2021-2026 |
 | `server.rs`, `plists.rs` | `raop_handlers.h` | (C) 2018 Juho Vähä-Herttua; modified by F. Duncanh |
 | `server.rs`, `stream.rs` | `raop_rtp_mirror.c`, `byteutils.c` | (c) 2019 dsafa22; modified by Florian Draschbacher and by F. Duncanh 2021-2023 |
-| `server.rs` (asking the time) | `raop_ntp.c` | (c) 2019 dsafa22 and 2014 Joakim Plate; modified by Florian Draschbacher and by F. Duncanh 2021-23 |
+| `server.rs` (asking the time), `clock.rs` | `raop_ntp.c` | (c) 2019 dsafa22 and 2014 Joakim Plate; modified by Florian Draschbacher and by F. Duncanh 2021-23 |
+| `server.rs` (the sound's two ports), `sound.rs` | `raop_rtp.c`, `raop_buffer.c` | (C) 2011-2012 Juho Vähä-Herttua; modified by F. Duncanh 2021-2026 |
 | `keys.rs` | `pairing.c` | (C) 2018 Juho Vähä-Herttua, (C) 2020 Jaslo Ziska; modified by F. Duncanh 2021, 2023 |
 | `keys.rs` | `mirror_buffer.c` | (c) 2019 dsafa22; modified by F. Duncanh 2022 |
 | `discovery.rs` | `dnssd.c`, `dnssdint.h`, `dns_sd/dns_sd.c` | (C) 2011-2012 Juho Vähä-Herttua; modified by F. Duncanh 2022, 2026 |
@@ -109,22 +110,22 @@ Remote Control to announce itself ([remote-control.md](remote-control.md)).
 
 | Crate | What for | Licence |
 |---|---|---|
-| plist 1.10.4 (no default features; its event stream) | the property lists every request and answer uses | MIT |
+| plist 1.10.5 (no default features; its event stream) | the property lists every request and answer uses | MIT |
 | quick-xml 0.42 | plist's (its XML reader, which the helper never calls: only binary lists are read) | MIT |
-| mdns-sd 0.22.0 (no default features) | being found by devices (DNS-SD over multicast DNS), the same on a Mac, Windows and Linux | MIT OR Apache-2.0 |
+| mdns-sd 0.23.0 (no default features) | being found by devices (DNS-SD over multicast DNS), the same on a Mac, Windows and Linux | MIT OR Apache-2.0 |
 | flume 0.12.0, spin 0.9.9 | mdns-sd's (its channel) | MIT OR Apache-2.0; MIT |
 | if-addrs 0.15.0 | mdns-sd's (the computer's network addresses) | MIT OR BSD-3-Clause |
 | socket-pktinfo 0.4.2 | mdns-sd's (which network a question came in on) | MIT |
 | aes 0.8.4, ctr 0.9.2 | the video's cipher (AES-128 in CTR mode) and pairing's | MIT OR Apache-2.0 |
 | cipher 0.4.4, inout 0.1.4 | aes's and ctr's | MIT OR Apache-2.0 |
 
-Already part of SoftPresenter and used as they are: `aws-lc-rs` (Ed25519, X25519, random bytes;
+Already part of SoftPresenter and used as they are: `aws-lc-rs` (Ed25519, X25519, random bytes, and AES-128 in CBC mode for the sound;
 `ring` until 16 Dec 2026), `sha2` (SHA-512), `httparse` (header lines), `socket2` (listening on
 IPv4 and IPv6 at one port), `serde_json`, and plist's `base64`, `indexmap` and `time`. No
 cipher, curve or hash is written here; the FairPlay port is table lookups and XORs of a fixed,
 public algorithm that protects nothing of ours.
 
-Decoding is done by FFmpeg, run as a separate program as it is for videos
+Decoding, of the picture and of the sound, is done by FFmpeg, run as a separate program as it is for videos
 ([ffmpeg.md](ffmpeg.md)); nothing was changed in it.
 
 ## In the app and the packages

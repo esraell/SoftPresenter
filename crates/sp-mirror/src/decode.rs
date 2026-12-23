@@ -45,6 +45,10 @@ pub enum Kind {
     /// One picture still coded: an H.264 access unit (start codes), with the parameter sets in
     /// front of the first and of the first after they change.
     H264 = 3,
+    /// Sound ([`crate::sound`]): 32-bit floats, left and right in turn. The header's width is
+    /// the rate and its height the channels. With no bytes: the sound that waits is to be
+    /// forgotten.
+    Sound = 16,
 }
 
 /// The 32 bytes in front of a message: the magic, then the kind, the width, the height, the
@@ -149,7 +153,8 @@ struct Slot {
     newest: Option<Picture>,
     spare: Option<Vec<u8>>,
     /// Whole messages (header and bytes), written in order and never dropped.
-    queued: VecDeque<(u32, Vec<u8>)>,
+    /// Each with its session, and when it was put here.
+    queued: VecDeque<(u32, Vec<u8>, Instant)>,
     /// The bytes of the queued together, at most [`MOST_QUEUED`].
     queued_bytes: usize,
     /// Writing has failed: nothing waits for it any longer.
@@ -166,6 +171,9 @@ pub struct Pictures {
     /// Pictures decoded, and pictures replaced before they were written.
     pub decoded: AtomicU64,
     pub replaced: AtomicU64,
+    /// The longest a queued message waited until SoftPresenter had taken it, in microseconds,
+    /// since last asked ([`Pictures::longest_wait`]).
+    waited: AtomicU64,
 }
 
 impl Pictures {
@@ -195,16 +203,21 @@ impl Pictures {
             return false;
         }
         slot.queued_bytes += message.len();
-        slot.queued.push_back((session, message));
+        slot.queued.push_back((session, message, Instant::now()));
         self.ready.notify_one();
         true
+    }
+
+    /// The longest a queued message waited until it was taken, since this was last asked.
+    pub fn longest_wait(&self) -> Duration {
+        Duration::from_micros(self.waited.swap(0, Ordering::Relaxed))
     }
 
     /// What still waits of a session that is over is not written.
     pub fn forget(&self, session: u32) {
         if let Ok(mut slot) = self.slot.lock() {
-            slot.queued.retain(|(of, _)| *of != session);
-            slot.queued_bytes = slot.queued.iter().map(|(_, message)| message.len()).sum();
+            slot.queued.retain(|(of, ..)| *of != session);
+            slot.queued_bytes = slot.queued.iter().map(|(_, message, _)| message.len()).sum();
             slot.newest.take_if(|picture| picture.session == session);
         }
     }
@@ -213,7 +226,7 @@ impl Pictures {
     /// (SoftPresenter has gone).
     pub fn write_to(&self, mut out: impl Write) {
         enum Next {
-            Message(Vec<u8>),
+            Message(Vec<u8>, Instant),
             Picture(Picture),
         }
         loop {
@@ -221,9 +234,9 @@ impl Pictures {
                 let Ok(mut slot) = self.slot.lock() else { return };
                 loop {
                     // The queued first: they are small, and sound among them cannot wait.
-                    if let Some((_, message)) = slot.queued.pop_front() {
+                    if let Some((_, message, since)) = slot.queued.pop_front() {
                         slot.queued_bytes -= message.len();
-                        break Next::Message(message);
+                        break Next::Message(message, since);
                     }
                     if let Some(picture) = slot.newest.take() {
                         break Next::Picture(picture);
@@ -233,7 +246,7 @@ impl Pictures {
                 }
             };
             let written = match &next {
-                Next::Message(message) => out.write_all(message),
+                Next::Message(message, _) => out.write_all(message),
                 Next::Picture(picture) => {
                     let len = picture.bytes.len() as u32;
                     let size = (picture.width, picture.height);
@@ -248,8 +261,11 @@ impl Pictures {
                 slot.queued.clear();
                 return;
             }
-            if let Next::Picture(picture) = next {
-                slot.spare = Some(picture.bytes);
+            match next {
+                Next::Picture(picture) => slot.spare = Some(picture.bytes),
+                Next::Message(_, since) => {
+                    self.waited.fetch_max(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -416,7 +432,7 @@ impl Drop for Decoder {
 }
 
 /// Passes on the first few things FFmpeg says, cleaned and cut, and reads the rest away.
-fn say_ffmpeg_lines(stderr: impl Read) {
+pub fn say_ffmpeg_lines(stderr: impl Read) {
     use std::io::BufRead;
     let mut said = 0;
     let mut reader = std::io::BufReader::new(stderr.take(1 << 20));

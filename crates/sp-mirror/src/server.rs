@@ -28,7 +28,8 @@ use crate::events::{clean, log, say};
 use crate::fairplay::{self, FairPlay};
 use crate::keys::{Identity, Pairing, VideoCipher};
 use crate::request::{Bad, Request, Response, read_request};
-use crate::{discovery, plists, stream};
+use crate::sound::{Format, Sound};
+use crate::{discovery, plists, sound, stream};
 
 /// How long the operator has to answer before a sender is refused.
 pub const ASK_TIME: Duration = Duration::from_secs(30);
@@ -53,6 +54,8 @@ const MAX_PER_MINUTE: usize = 30;
 const REFUSED_TIME: Duration = Duration::from_secs(60);
 /// How many times in ten seconds a sender's picture may change size (each is a new FFmpeg).
 const MAX_SIZE_CHANGES: usize = 8;
+/// How many times in ten seconds a sender may begin its sound (each is a new FFmpeg).
+const MAX_SOUNDS: usize = 8;
 /// The size and rate asked of a sender.
 const ASK_FPS: u32 = 30;
 /// The size asked of the next sender once this computer could not keep up with one.
@@ -81,7 +84,10 @@ struct Session {
     video: Option<VideoCipher>,
     control: Option<TcpStream>,
     video_stream: Option<TcpStream>,
-    /// When the video stream last brought something.
+    /// Its sound, while it sends any, and when it lately began to.
+    sound: Option<Sound>,
+    sounds: Vec<Instant>,
+    /// When the video stream or the sound last brought something.
     heard: Arc<Mutex<Instant>>,
     ended: Arc<AtomicBool>,
 }
@@ -252,7 +258,9 @@ impl Shared {
             let Ok(mut state) = self.state.lock() else { return };
             if state.session.as_ref().is_some_and(|session| session.id == id) { state.session.take() } else { None }
         };
-        let Some(session) = session else { return };
+        let Some(mut session) = session else { return };
+        // Its sound first: nothing of it comes once the session is said to be over.
+        drop(session.sound.take());
         session.ended.store(true, Ordering::Relaxed);
         self.pictures.forget(id);
         let control = if hang_up { &session.control } else { &None };
@@ -268,8 +276,14 @@ impl Shared {
         }
     }
 
-    /// Whether the session's video stream has brought anything lately.
-    fn video_heard(&self, id: u32) -> bool {
+    /// Does something with the sound of a session, if it is still the one.
+    fn with_sound<T>(&self, id: u32, act: impl FnOnce(&mut Option<Sound>) -> T) -> Option<T> {
+        let mut state = self.state.lock().ok()?;
+        state.session.as_mut().filter(|session| session.id == id).map(|session| act(&mut session.sound))
+    }
+
+    /// Whether the session's video stream or its sound has brought anything lately.
+    fn stream_heard(&self, id: u32) -> bool {
         self.state
             .lock()
             .ok()
@@ -398,8 +412,9 @@ impl Drop for Place {
 struct Connection {
     fairplay: FairPlay,
     pairing: Pairing,
-    /// The session this connection began, its key and its timing port.
-    session: Option<(u32, [u8; 16], u16)>,
+    /// The session this connection began, its key, where the decrypting of its sound begins, and
+    /// its timing port.
+    session: Option<(u32, [u8; 16], [u8; 16], u16)>,
 }
 
 fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr, place: Place) {
@@ -416,11 +431,11 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
         let request = match read_request(&mut &stream, &mut pending, quiet) {
             Ok(request) => request,
             // Looked at every second, so the time is counted from the last thing that came,
-            // here or on the video stream, and not from one to the other.
+            // here, on the video stream or as sound, and not from one to the other.
             Err(Bad::Quiet)
                 if connection
                     .session
-                    .is_some_and(|(id, ..)| asked.elapsed() < HEARTBEAT_TIME || shared.video_heard(id)) =>
+                    .is_some_and(|(id, ..)| asked.elapsed() < HEARTBEAT_TIME || shared.stream_heard(id)) =>
             {
                 continue;
             }
@@ -548,12 +563,21 @@ fn handle(
         ("OPTIONS", _) => {
             Response::ok().header("Public", "SETUP, RECORD, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER")
         }
-        ("POST", "/feedback" | "/audioMode") | ("FLUSH", _) => Response::ok(),
+        ("FLUSH", _) => {
+            if let Some((id, ..)) = connection.session {
+                shared.with_sound(id, |sound| sound.as_ref().map(Sound::flush));
+            }
+            Response::ok()
+        }
+        ("POST", "/feedback" | "/audioMode") => Response::ok(),
         ("TEARDOWN", _) => {
             let (sound, video) = plists::teardown(&request.body);
             let response = Response::ok().header("Connection", "close");
             if sound && !video {
-                // Only the sound stream stops; nothing here plays it yet.
+                // Only the sound stream stops.
+                if let Some((id, ..)) = connection.session {
+                    drop(shared.with_sound(id, Option::take));
+                }
                 return response;
             }
             // The video stream, or (as iOS 27 sends it) everything: the session is over.
@@ -650,6 +674,8 @@ fn setup(
                 video: None,
                 control: stream.try_clone().ok(),
                 video_stream: None,
+                sound: None,
+                sounds: Vec::new(),
                 heard: Arc::new(Mutex::new(Instant::now())),
                 ended: ended.clone(),
             });
@@ -694,11 +720,11 @@ fn setup(
         }
         say(json!({ "event": "connected", "id": id, "name": name, "model": model }));
         let timing = start_timing(peer.ip(), asked.timing_port, shared.control_port, ended);
-        connection.session = Some((id, key, timing));
+        connection.session = Some((id, key, asked.eiv, timing));
     }
     let mut ports = plists::Ports { timing: 0, video: shared.video_port, sound_data: 0, sound_control: 0 };
     if !setup.streams.is_empty() {
-        let Some((id, key, _)) = connection.session else {
+        let Some((id, key, iv, _)) = connection.session else {
             log("SETUP asked for streams before a session");
             return bad_request().closing();
         };
@@ -712,22 +738,14 @@ fn setup(
                     session.video = Some(VideoCipher::new(&key, *connection_id));
                     log("the sender asked for the video stream");
                 }
-                plists::Stream::Sound => {
-                    let ended = shared
-                        .state
-                        .lock()
-                        .ok()
-                        .and_then(|state| state.session.as_ref().filter(|s| s.id == id).map(|s| s.ended.clone()));
-                    if let Some(ended) = ended {
-                        (ports.sound_data, ports.sound_control) = start_sound(peer.ip(), shared.control_port, ended);
-                    }
-                    log("the sender asked for the sound stream (accepted; not played yet)");
+                plists::Stream::Sound { .. } => {
+                    (ports.sound_data, ports.sound_control) = start_sound(shared, id, key, iv, wanted);
                 }
                 plists::Stream::Other(kind) => log(format!("the sender asked for a stream of kind {kind}; ignored")),
             }
         }
     }
-    if let Some((_, _, timing)) = connection.session {
+    if let Some((.., timing)) = connection.session {
         ports.timing = timing;
     }
     Response::with_body("application/x-apple-binary-plist", plists::to_bytes(&plists::setup_answer(&setup, &ports)))
@@ -779,7 +797,8 @@ fn port_after(control_port: u16, step: u16) -> Option<u16> {
 }
 
 /// Asks the sender the time every three seconds, as a receiver is expected to, until the
-/// session ends. The answers are read and dropped: nothing is kept in step with them yet.
+/// session ends. The answers are read and dropped: pictures and sound carry times on the one clock,
+/// so putting them in step needs nothing from them.
 fn start_timing(peer: IpAddr, their_port: u16, control_port: u16, ended: Arc<AtomicBool>) -> u16 {
     let Some(socket) = session_socket(peer, port_after(control_port, 2)) else { return 0 };
     let port = socket.local_addr().map(|address| address.port()).unwrap_or(0);
@@ -814,32 +833,59 @@ fn timing_request(now: SystemTime) -> [u8; 32] {
     request
 }
 
-/// Takes the sound stream's packets and drops them, until the session ends. (Sound is the
-/// next milestone; a sender leaves if the stream is refused.)
-fn start_sound(peer: IpAddr, control_port: u16, ended: Arc<AtomicBool>) -> (u16, u16) {
-    let (Some(data), Some(control)) =
-        (session_socket(peer, port_after(control_port, 3)), session_socket(peer, port_after(control_port, 4)))
-    else {
+/// Takes the sender's sound from now on, in place of any it was sending: gives the ports for its
+/// packets and for its control channel, or 0 for both when there is none to give.
+fn start_sound(shared: &Shared, id: u32, key: [u8; 16], iv: [u8; 16], asked: &plists::Stream) -> (u16, u16) {
+    let plists::Stream::Sound { compression, samples, rate, control_port } = *asked else { return (0, 0) };
+    let before = {
+        let Ok(mut state) = shared.state.lock() else { return (0, 0) };
+        let Some(session) = state.session.as_mut().filter(|session| session.id == id) else { return (0, 0) };
+        session.sounds.retain(|at| at.elapsed() < Duration::from_secs(10));
+        if session.sounds.len() >= MAX_SOUNDS {
+            log("the sender asked for its sound too often; not started again");
+            return (0, 0);
+        }
+        session.sounds.push(Instant::now());
+        (session.sound.take(), session.peer, session.heard.clone())
+    };
+    let (sound, peer, heard) = before;
+    // It ends before the next begins, and its ports are free again.
+    drop(sound);
+    let (Some(data), Some(control)) = (
+        session_socket(peer, port_after(shared.control_port, 3)),
+        session_socket(peer, port_after(shared.control_port, 4)),
+    ) else {
         return (0, 0);
     };
-    let ports = (
-        data.local_addr().map(|address| address.port()).unwrap_or(0),
-        control.local_addr().map(|address| address.port()).unwrap_or(0),
-    );
-    let _ = data.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = control.set_nonblocking(true);
-    std::thread::spawn(move || {
-        // A sound packet is under 2 KB; anything longer is cut by the read and dropped with it.
-        let mut packet = [0_u8; 2048];
-        while !ended.load(Ordering::Relaxed) {
-            let _ = data.recv_from(&mut packet);
-            for _ in 0..8 {
-                if control.recv_from(&mut packet).is_err() {
-                    break;
-                }
-            }
+    let port = |socket: &UdpSocket| socket.local_addr().map(|address| address.port()).unwrap_or(0);
+    let ports = (port(&data), port(&control));
+    let format = Format::asked(compression, samples, rate);
+    match format {
+        Some(format) => log(format!("the sender asked for the sound stream: {}", format.name())),
+        None => {
+            log(format!("the sound is in a format not known here ({compression}, {samples}, {rate:?})"));
+            say(json!({ "event": "no_sound", "id": id, "why": "format" }));
         }
+    }
+    let sound = Sound::start(sound::Start {
+        peer,
+        their_control: control_port,
+        data,
+        control,
+        format,
+        key,
+        iv,
+        session: id,
+        pictures: shared.pictures.clone(),
+        ffmpeg: shared.config.ffmpeg.clone(),
+        heard,
     });
+    // The session may have ended meanwhile: its sound then ends here, as it is dropped.
+    if let Ok(mut state) = shared.state.lock()
+        && let Some(session) = state.session.as_mut().filter(|session| session.id == id)
+    {
+        session.sound = Some(sound);
+    }
     ports
 }
 
