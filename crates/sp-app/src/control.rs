@@ -504,21 +504,28 @@ impl PacksAsked {
         if self.is_empty() {
             return;
         }
-        let ok = self.ok || (reply.ok && !self.alone);
-        let said = self.done.iter().chain([&reply.text]).filter(|text| !text.is_empty());
-        let so_far = said.cloned().collect::<Vec<_>>().join("\n");
-        reply.ok = ok || !self.jobs.is_empty();
+        // Slides still being made (`with_deck_jobs`) are no more in yet than packs being brought in.
+        let slides = reply.data.get("so_far").cloned();
+        let theirs = slides.as_ref().map_or(reply.ok, |told| told["ok"] == true);
+        let ok = self.ok || (theirs && !self.alone);
+        let beside = |text: &str| {
+            let said = self.done.iter().map(String::as_str).chain([text]).filter(|text| !text.is_empty());
+            said.collect::<Vec<_>>().join("\n")
+        };
+        let shown = beside(&reply.text);
+        let at_once = slides.as_ref().and_then(|told| told["text"].as_str());
+        let so_far = at_once.map_or_else(|| shown.clone(), beside);
+        reply.ok = ok || !self.jobs.is_empty() || slides.is_some();
         reply.code = if reply.ok { None } else { reply.code.take().or_else(|| Some(Code::Failed.word().into())) };
-        reply.text = [so_far.as_str()]
+        reply.text = [shown.as_str()]
             .into_iter()
             .chain(self.going.iter().map(String::as_str))
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
         if self.jobs.is_empty() {
-            // Slides still being made (`with_deck_jobs`), beside packs that are in.
-            if let Some(told) = reply.data.get_mut("so_far") {
-                *told = serde_json::json!({ "ok": ok, "text": so_far });
+            if slides.is_some() {
+                reply.data["so_far"] = serde_json::json!({ "ok": ok, "text": so_far });
             }
             return;
         }
@@ -1974,21 +1981,16 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // its own reply printed.
     let mut waiting = Waited { asked, said: Some(reply.text.clone()) };
     let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
-    let jobs: Vec<u64> = reply
-        .data
-        .get("jobs")
-        .and_then(serde_json::Value::as_array)
-        .map(|jobs| jobs.iter().filter_map(serde_json::Value::as_u64).collect())
-        .unwrap_or_default();
+    let jobs = jobs_in(&reply);
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
         // Several song packs in one command: every one is waited for.
         _ if waits && !jobs.is_empty() => {
-            all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job, &mut waiting))).collect())
+            all_done(&reply, jobs.into_iter().map(|job| (job, all_of_job(job, &mut waiting))).collect())
         }
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job) if waits && reply.ok => job_done(job, &mut waiting),
+        Some(job) if waits && reply.ok => all_of_job(job, &mut waiting),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -2071,8 +2073,24 @@ fn job_done(job: u64, waiting: &mut Waited) -> Reply {
     }
 }
 
+/// The jobs a reply names as still going (`data.jobs`).
+fn jobs_in(reply: &Reply) -> Vec<u64> {
+    let jobs = reply.data.get("jobs").and_then(serde_json::Value::as_array);
+    jobs.map(|jobs| jobs.iter().filter_map(serde_json::Value::as_u64).collect()).unwrap_or_default()
+}
+
+/// Waits until a job is done, and those it left going (an import's slides).
+fn all_of_job(job: u64, waiting: &mut Waited) -> Reply {
+    let ended = job_done(job, waiting);
+    match jobs_in(&ended) {
+        left if left.is_empty() => ended,
+        left => all_done(&ended, left.into_iter().map(|job| (job, job_done(job, waiting))).collect()),
+    }
+}
+
 /// One reply for a command that started several jobs, all of them done: what it had done at once
 /// (`data.so_far`), then how each went. Done if anything was, as with one that does all at once.
+/// Its data is what the command answered at first, with `done`.
 fn all_done(asked: &Reply, jobs: Vec<(u64, Reply)>) -> Reply {
     let so_far = asked.data.get("so_far");
     let at_once = so_far.and_then(|said| said.get("text")).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -2082,9 +2100,18 @@ fn all_done(asked: &Reply, jobs: Vec<(u64, Reply)>) -> Reply {
     let numbers: Vec<u64> = jobs.iter().map(|(job, _)| *job).collect();
     let texts = std::iter::once(at_once).chain(jobs.iter().map(|(_, reply)| reply.text.as_str()));
     let text = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
-    let data = serde_json::json!({ "jobs": numbers, "run": asked.data.get("run"), "done": true });
+    let mut data = match &asked.data {
+        serde_json::Value::Object(first) => first.clone(),
+        _ => serde_json::Map::new(),
+    };
+    // Said in the reply's own words and `ok` now.
+    data.retain(|key, _| !matches!(key.as_str(), "so_far" | "wait"));
+    data.entry("run").or_insert(serde_json::Value::Null);
+    data.insert("jobs".to_owned(), serde_json::json!(numbers));
+    data.insert("done".to_owned(), serde_json::json!(true));
+    let (data, warnings) = (serde_json::Value::Object(data), asked.warnings.clone());
     let code = if ok { None } else { code.or_else(|| Some(Code::Failed.word().into())) };
-    Reply { ok, text, code, data, ..Reply::default() }
+    Reply { ok, text, code, data, warnings, ..Reply::default() }
 }
 
 /// Asks the app about its job until it is done, as `--wait` did before `until`: for an app from
@@ -3338,6 +3365,44 @@ sp --dry-run COMMAND only checks a command: the reply says whether it may be sen
 what it names is there (refused as the command would be), and nothing is done.
 ";
 
+/// Takes the oldest jobs that have ended out of `jobs` while there are more than 50, and gives their
+/// numbers. One still going stays, however many there are: somebody may be waiting for it.
+pub(crate) fn forget_ended<T>(jobs: &mut Vec<(u64, Option<T>)>) -> Vec<u64> {
+    const KEPT: usize = 50;
+    let mut gone = Vec::new();
+    while jobs.len() > KEPT
+        && let Some(at) = jobs.iter().position(|(_, how)| how.is_some())
+    {
+        gone.push(jobs.remove(at).0);
+    }
+    gone
+}
+
+/// An import's reply, with the jobs of the slides still being made: `sp job N` says how each went,
+/// and with `--wait` `sp` waits for all of them. `came_in`: whether anything came in at once.
+fn with_deck_jobs(mut text: String, mut data: serde_json::Value, jobs: &[u64], came_in: bool, run: &str) -> Reply {
+    // (A file named twice has one job.)
+    let mut each: Vec<u64> = Vec::new();
+    for job in jobs {
+        if !each.contains(job) {
+            each.push(*job);
+        }
+    }
+    if !each.is_empty() {
+        data["jobs"] = serde_json::json!(each);
+        data["run"] = serde_json::json!(run);
+        data["so_far"] = serde_json::json!({ "ok": came_in, "text": text });
+        text.push_str(&match each.as_slice() {
+            [job] => format!(" (job {job}; sp job {job} says how it went)"),
+            many => {
+                let numbers = many.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+                format!(" (jobs {numbers}; sp job N says how each went)")
+            }
+        });
+    }
+    Reply::with(text, data)
+}
+
 /// `job N`'s reply: how the job went, that it is still going, or that this run has no such job.
 /// Each carries the job's number and the run's word (`run`), so a job of an earlier run, whose
 /// number this run has given again, can be told from this run's; `done` is there only when the
@@ -4108,6 +4173,12 @@ impl crate::App {
         let asked = self.asked_by();
         if asked != crate::outputs::Asked::Computer && !self.jobs_from_outside.contains(&(job, asked)) {
             return Ok(without_words(job, reply));
+        }
+        // An import's slides may still be made when its songs are in.
+        if let (Some((_, slides)), serde_json::Value::Object(map)) =
+            (self.slides_after.iter().find(|(have, _)| *have == job), &mut reply.data)
+        {
+            map.extend(slides.clone());
         }
         // A search for songs (`songs find`) gives what it found as data too.
         if let (Some(more), serde_json::Value::Object(map)) = (self.finding.job_data(job), &mut reply.data)
@@ -6750,6 +6821,13 @@ impl crate::App {
     /// Ends the job `number` of a `song import`, and answers the command if its reply still waits
     /// for the work `job`.
     fn end_song_import(&mut self, job: u64, number: u64, packs: PacksAsked, result: Result<Reply, String>) {
+        // Its slides are kept first: an `until` held for the job is answered as it ends.
+        if let Ok(Reply { data: serde_json::Value::Object(data), .. }) = &result
+            && data.contains_key("so_far")
+        {
+            let slides = data.iter().filter(|(key, _)| matches!(key.as_str(), "jobs" | "so_far"));
+            self.slides_after.push((number, slides.map(|(key, value)| (key.clone(), value.clone())).collect()));
+        }
         self.finish_job(Some(number), result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone));
         // (Not to be said twice: the import has said in the window how it went.)
         if self.bringing.is_waited_for(job) {
@@ -6817,7 +6895,7 @@ impl crate::App {
                 if let Some(placed) = &placed {
                     text.push_str(&format!("\n{placed}"));
                 }
-                return Ok(self.with_deck_jobs(text, data, &done.deck_jobs));
+                return Ok(with_deck_jobs(text, data, &done.deck_jobs, !imported.is_empty(), &self.run_word));
             }
             return Err(if problems.is_empty() {
                 "Nothing was imported.".to_owned()
@@ -6867,25 +6945,7 @@ impl crate::App {
         if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
             text.push_str(&format!("\n{said}"));
         }
-        Ok(self.with_deck_jobs(text, data, &done.deck_jobs))
-    }
-
-    /// An import's reply, with the jobs of the slides still being made: `sp job N` says how each
-    /// went, and with `--wait` `sp` waits for all of them.
-    fn with_deck_jobs(&self, mut text: String, mut data: serde_json::Value, jobs: &[u64]) -> Reply {
-        if !jobs.is_empty() {
-            data["jobs"] = serde_json::json!(jobs);
-            data["run"] = serde_json::json!(self.run_word);
-            data["so_far"] = serde_json::json!({ "ok": true, "text": text });
-            text.push_str(&match jobs {
-                [job] => format!(" (job {job}; sp job {job} says how it went)"),
-                many => {
-                    let numbers = many.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
-                    format!(" (jobs {numbers}; sp job N says how each went)")
-                }
-            });
-        }
-        Reply::with(text, data)
+        Ok(with_deck_jobs(text, data, &done.deck_jobs, !imported.is_empty(), &self.run_word))
     }
 
     pub(crate) fn song_editing(&self) -> bool {
@@ -7121,6 +7181,63 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// What an import that makes slides alone answers at first.
+    fn making(came_in: bool) -> super::Reply {
+        let data = serde_json::json!({ "imported": [], "making": ["Talk.pptx", "Talk.pptx"], "problems": ["Odd"] });
+        super::with_deck_jobs("Making slides.".to_owned(), data, &[4, 4], came_in, "run-a")
+    }
+
+    #[test]
+    fn an_import_waited_for_worked_only_if_something_came_in() {
+        let failed = || vec![(4, super::Reply::failed("Talk.pptx is a damaged file."))];
+        let exit = |reply: &super::Reply| crate::commands::codes::exit_of(reply.ok, reply.code.as_deref());
+        let reply = making(false);
+        assert!(reply.ok, "nothing has gone wrong yet");
+        assert_eq!(reply.text, "Making slides. (job 4; sp job 4 says how it went)");
+        assert_eq!(super::jobs_in(&reply), [4], "the same file named twice is one job");
+        let all = super::all_done(&reply, failed());
+        assert_eq!((all.ok, exit(&all)), (false, 1));
+        assert_eq!(all.text, "Making slides.\nTalk.pptx is a damaged file.");
+        // The slides came, or songs beside them did.
+        assert!(super::all_done(&reply, vec![(4, super::Reply::done("Made 3 slides from Talk."))]).ok);
+        assert!(super::all_done(&making(true), failed()).ok);
+        // Beside a song pack that was refused, or that is in.
+        for (pack_in, worked) in [(false, false), (true, true)] {
+            let mut reply = making(false);
+            let done = vec!["The pack.".to_owned()];
+            super::PacksAsked { done, ok: pack_in, ..Default::default() }.add_to(&mut reply);
+            assert!(reply.ok);
+            assert_eq!(reply.text, "The pack.\nMaking slides. (job 4; sp job 4 says how it went)");
+            let all = super::all_done(&reply, failed());
+            assert_eq!(
+                (all.ok, all.text.as_str()),
+                (worked, "The pack.\nMaking slides.\nTalk.pptx is a damaged file.")
+            );
+        }
+    }
+
+    #[test]
+    fn an_import_waited_for_keeps_what_its_first_reply_told() {
+        let all = super::all_done(&making(false), vec![(4, super::Reply::done("Made 3 slides from Talk."))]);
+        let told = serde_json::json!({
+            "imported": [], "making": ["Talk.pptx", "Talk.pptx"], "problems": ["Odd"],
+            "jobs": [4], "run": "run-a", "done": true
+        });
+        assert_eq!(all.data, told);
+    }
+
+    #[test]
+    fn a_job_still_going_is_never_forgotten() {
+        let mut jobs: Vec<(u64, Option<()>)> = (1..=52).map(|job| (job, None)).collect();
+        assert!(super::forget_ended(&mut jobs).is_empty());
+        assert_eq!(jobs.len(), 52, "all are going");
+        for at in [2, 4, 6] {
+            jobs[at].1 = Some(());
+        }
+        assert_eq!(super::forget_ended(&mut jobs), [3, 5], "the oldest that have ended, down to 50");
+        assert!(jobs.len() == 50 && jobs[0].0 == 1);
+    }
+
     /// `song import --check` and `--keep-different` bring in nothing of a file that is no pack, alone
     /// or among packs.
     #[test]

@@ -539,21 +539,35 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     std::fs::create_dir_all(&folder).map_err(|e| {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
-    let mut kept = Vec::new();
-    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| {
-        keep_picture(&folder, bytes, ending, crop).inspect(|(file, _, _)| kept.push(folder.join(file)))
-    };
-    let read = crate::pptx::read(&bytes, &name, MOST_SLIDES, &mut save, &|| stop.load(Relaxed)).inspect_err(|_| {
-        // The pictures kept for a presentation that isn't coming in after all.
-        for picture in &kept {
-            let _ = std::fs::remove_file(picture);
-        }
-    })?;
+    let read = read_pptx(&bytes, &name, &folder, &|| stop.load(Relaxed))?;
     let mut slides = read.slides;
     mark_to_check(&mut slides, &read.check);
     let cut = first_came_in(&title, Of::Slides, slides.len(), read.all);
     let said = Some(came_in_note(&title, slides.len(), cut, &read.check));
     Ok(Laid { presentation: presentation(title, slides), said, pending: Pending::Nothing })
+}
+
+/// Reads a `.pptx` into slides, its pictures kept in `folder`: all of them, or none when it
+/// doesn't come in.
+pub(crate) fn read_pptx(
+    bytes: &[u8],
+    name: &str,
+    folder: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<crate::pptx::Read, String> {
+    let mut kept = Vec::new();
+    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| {
+        let (file, _, _) = keep_picture(folder, bytes, ending, crop)?;
+        let path = folder.join(&file);
+        let size = std::fs::metadata(&path).map_or(0, |about| about.len());
+        kept.push(path);
+        Ok((file, size))
+    };
+    crate::pptx::read(bytes, name, MOST_SLIDES, &mut save, stop).inspect_err(|_| {
+        for picture in &kept {
+            let _ = std::fs::remove_file(picture);
+        }
+    })
 }
 
 /// Gives each slide named its reasons to be looked at, kept with it until it is marked as checked.
@@ -653,7 +667,7 @@ fn first_came_in(title: &str, of: Of, came: usize, all: usize) -> Option<String>
 }
 
 /// The most pixels a picture taken from a presentation may have.
-const MOST_PIXELS: u64 = 64 * 1024 * 1024;
+pub(crate) const MOST_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// Keeps a picture from a presentation file in the Images folder, optionally cropped to the
 /// part the slide shows, and says its name and size. A picture with too many pixels, or in a

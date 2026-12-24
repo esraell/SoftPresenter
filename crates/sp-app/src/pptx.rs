@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::i18n::{t, tf};
+use crate::picture_reading::{Bounds, stored_size};
 use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
@@ -67,31 +68,38 @@ struct Amounts {
     /// The nodes of layouts, masters and list styles looked at again for each shape or slide that
     /// takes something from them.
     again: usize,
-    /// Shapes, pictures, lines and groups, those of layouts and masters on each slide showing them.
+    /// Shapes, pictures, lines and groups looked at, those of layouts and masters on each slide
+    /// showing them.
     shapes: usize,
+    /// The objects they became.
+    objects: usize,
     /// Runs of letters, each with its look.
     runs: usize,
-    /// The bytes of the words and notes.
+    /// The bytes of the words and notes, and of the links between parts, each with its whole path.
     text: usize,
-    /// Pictures cut to the part a slide shows, and their size in thousands of pixels: each is a
-    /// file of its own.
+    /// Pictures cut to the part a slide shows, each a file of its own; the thousands of pixels
+    /// unpacked for them, a picture's anew for each part of it; and the bytes of those files.
     cut: usize,
+    unpacked: usize,
     cut_size: usize,
 }
 
 /// The most a deck may hold, far past any presentation. 500 slides (more than are read) with 60
 /// shapes of five runs and a table of 20 by 20 on every one, and 12 layouts of 30 placeholders,
 /// come to some 12 million nodes with their attributes, 100,000 of them kept, 15 million looked at
-/// again, 35,000 shapes and 150,000 runs.
+/// again, 35,000 shapes and 150,000 runs. (A layout may be drawn of hundreds of outlines that
+/// become nothing here, so far more shapes may be looked at than objects made.)
 const MOST: Amounts = Amounts {
     nodes: 100_000_000,
     kept: 3_000_000,
     again: 200_000_000,
-    shapes: 200_000,
+    shapes: 2_000_000,
+    objects: 200_000,
     runs: 1_000_000,
     text: 64 * 1024 * 1024,
     cut: 5_000,
-    cut_size: 10_000_000,
+    unpacked: 50_000_000,
+    cut_size: 2 * 1024 * 1024 * 1024,
 };
 
 /// Why a deck stops being read.
@@ -204,7 +212,7 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
         return Err(tf("notices.pptx.not_zip", "{name} isn't a .pptx file (it isn't a zip).", &[("name", name)]));
     }
     let mut package = Package { xml: HashMap::new(), media: HashMap::new() };
-    let mut too_big = false;
+    let (mut too_big, mut xml_bytes) = (false, 0);
     let opened = sp_model::bounded_zip::for_each_entry(bytes, &LIMITS, wanted, |entry, read, _| {
         if stop() {
             // Any refusal ends it; that it was stopped is said below.
@@ -216,7 +224,13 @@ fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Pac
                 too_big = true;
                 return Ok(());
             }
-            package.xml.insert(entry, String::from_utf8_lossy(&read).into_owned());
+            // (Bytes that are no letters take more room as text than they did.)
+            let text = String::from_utf8_lossy(&read).into_owned();
+            xml_bytes += text.len() as u64;
+            if xml_bytes > LIMITS.unpacked {
+                return Err(ZipRefusal::UnpacksTooMuch);
+            }
+            package.xml.insert(entry, text);
         } else {
             // A picture over the limit is kept as nothing, so the slide using it is named.
             package.media.insert(entry, if read.len() > LARGEST_PICTURE { Vec::new() } else { read });
@@ -659,7 +673,7 @@ struct Reader<'p> {
     /// The themes' parts, and the layouts and masters: read once and kept, as many slides use
     /// each. A slide's own parts are let go with the slide.
     themes: RefCell<HashMap<String, Option<Doc<'p>>>>,
-    bases: RefCell<HashMap<String, Option<Rc<Base<'p>>>>>,
+    bases: RefCell<HashMap<String, Rc<Base<'p>>>>,
     /// Pictures already kept, by part name and crop, so one used on every slide is kept once.
     pictures: RefCell<HashMap<String, Crops>>,
 }
@@ -703,11 +717,16 @@ impl<'p> Reader<'p> {
         made
     }
 
-    fn base(&self, path: &str, is_master: bool) -> Option<Rc<Base<'p>>> {
+    fn base(&self, path: &str, is_master: bool) -> Rc<Base<'p>> {
         if let Some(found) = self.bases.borrow().get(path) {
             return found.clone();
         }
-        let made = self.doc_to_keep(path).map(|document| Rc::new(Base::of(document, self.rels(path), is_master)));
+        let rels = self.rels(path);
+        let made = Rc::new(match self.doc_to_keep(path) {
+            Some(document) => Base::of(document, rels, is_master),
+            // A layout that can't be read still says which master it has, and that its theme.
+            None => Base { rels, shows_master: true, ..Base::default() },
+        });
         self.bases.borrow_mut().insert(path.to_owned(), made.clone());
         made
     }
@@ -724,6 +743,9 @@ impl<'p> Reader<'p> {
             let (Some(id), Some(target)) = (rel.attribute("Id"), rel.attribute("Target")) else { continue };
             let kind = rel.attribute("Type").and_then(|t| t.rsplit('/').next()).unwrap_or("").to_owned();
             if let Some(path) = resolve(folder_of(part), target).filter(|path| path.len() <= LONGEST_PATH) {
+                if !self.counts.add(|now| &mut now.text, path.len()) {
+                    break;
+                }
                 rels.insert(id.to_owned(), (kind, path));
             }
         }
@@ -889,8 +911,10 @@ impl Placeholders {
 }
 
 /// A layout or a master, with what its slides take from it looked up once.
+#[derive(Default)]
 struct Base<'p> {
-    document: Doc<'p>,
+    /// None when it can't be read.
+    document: Option<Doc<'p>>,
     rels: Rels,
     /// Its shapes that are no placeholders, which every slide of it shows.
     shapes: Vec<NodeId>,
@@ -916,11 +940,11 @@ impl<'p> Base<'p> {
         let (background, styles) = (first("bg"), first("txStyles"));
         let map = colour_map(&document, !is_master);
         let shows_master = shows_master(&document);
-        Base { document, rels, shapes, placeholders, background, styles, map, shows_master }
+        Base { document: Some(document), rels, shapes, placeholders, background, styles, map, shows_master }
     }
 
     fn node(&self, id: Option<NodeId>) -> Option<Node<'_, 'p>> {
-        self.document.get_node(id?)
+        self.document.as_ref()?.get_node(id?)
     }
 }
 
@@ -948,8 +972,8 @@ fn base_object(name: &str, frame: SlideRect) -> Object {
     Object { name: name.to_owned(), frame: Some(frame), fill: None, ..Object::shape(Shape::Rectangle) }
 }
 
-/// A picture kept: its name, and its size.
-type Kept = (String, u32, u32);
+/// A picture kept: its name, and the bytes of its file.
+type Kept = (String, u64);
 /// What was kept of one picture, by the part of it shown (`None` when it can't be kept).
 type Crops = HashMap<Option<[u32; 4]>, Option<Kept>>;
 
@@ -1038,6 +1062,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         }
     }
 
+    /// Puts an object on the slide.
+    fn put(&mut self, object: Object) {
+        if self.reader.counts.add(|now| &mut now.objects, 1) {
+            self.objects.push(object);
+        }
+    }
+
     /// Keeps a picture from the package, once however many slides show it.
     fn picture(&mut self, path: &str, crop: Option<[f32; 4]>) -> Option<Kept> {
         let bytes = self.reader.package.media.get(path)?;
@@ -1046,8 +1077,13 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return found.clone();
         }
         let counts = self.reader.counts;
-        if crop.is_some() && !counts.add(|now| &mut now.cut, 1) {
-            return None;
+        if crop.is_some() {
+            // (One too large isn't unpacked.)
+            let bounds = Bounds { pixels: crate::deck::MOST_PIXELS, ..Bounds::default() };
+            let pixels = stored_size(std::io::Cursor::new(bytes), &bounds).map_or(0, |(w, h)| w as usize * h as usize);
+            if !counts.add(|now| &mut now.cut, 1) || !counts.add(|now| &mut now.unpacked, pixels.div_ceil(1_000)) {
+                return None;
+            }
         }
         let saved = if bytes.is_empty() {
             None
@@ -1055,15 +1091,15 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
             (self.save)(bytes, &ending, crop).ok()
         };
-        if let (Some(_), Some((_, width, height))) = (crop, &saved) {
-            counts.add(|now| &mut now.cut_size, *width as usize * *height as usize / 1_000);
+        if let (Some(_), Some((_, size))) = (crop, &saved) {
+            counts.add(|now| &mut now.cut_size, *size as usize);
         }
         self.reader.pictures.borrow_mut().entry(path.to_owned()).or_default().insert(part, saved.clone());
         saved
     }
 
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, crop: Option<[f32; 4]>) -> Option<Object> {
-        let (file, _, _) = self.picture(path, crop)?;
+        let (file, _) = self.picture(path, crop)?;
         let mut object = base_object(name, frame);
         object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
         Some(object)
@@ -1077,18 +1113,18 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             Fill::Solid(colour) => {
                 let mut object = base_object("Background", whole);
                 object.fill = Some(colour);
-                self.objects.push(object);
+                self.put(object);
             }
             Fill::Gradient(from, gradient) => {
                 let mut object = base_object("Background", whole);
                 object.fill = Some(from);
                 object.gradient = Some(gradient);
-                self.objects.push(object);
+                self.put(object);
             }
             Fill::Picture(id) => {
                 let path = rels.get(&id).map(|(_, p)| p.clone());
                 match path.and_then(|p| self.picture_object("Background", whole, &p, None)) {
-                    Some(object) => self.objects.push(object),
+                    Some(object) => self.put(object),
                     None => self.flag(t("notices.pptx.background_unread", "a background picture couldn't be read")),
                 }
             }
@@ -1247,7 +1283,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let rect = self.geometry.rect(place.apply(boxed));
         match embed.and_then(|path| self.picture_object(what, rect, &path, None)) {
             Some(object) => {
-                self.objects.push(object);
+                self.put(object);
                 self.flag(&came_in_as_picture(what));
             }
             None => self.flag(&could_not_come_in(what)),
@@ -1287,7 +1323,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             object.flip_v = flag(own, "flipV") == Some(true);
         }
         object.stroke = self.look(&[shape], false).stroke;
-        self.objects.push(object);
+        self.put(object);
     }
 
     /// A connector or line: a thin box, turned.
@@ -1312,7 +1348,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let mut object = base_object(&name_of(shape), frame);
         object.fill = Some(stroke.color);
         object.rotation = angle as f32;
-        self.objects.push(object);
+        self.put(object);
     }
 
     fn sp(&mut self, shape: Node, parts: &Parts, place: Place, is_slide: bool) {
@@ -1378,7 +1414,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
                     object.kind = ObjectKind::Shape { shape: kind, corner: None };
-                    self.objects.push(object);
+                    self.put(object);
                 }
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
             }
@@ -1389,7 +1425,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             text.fill = box_fill;
             text.gradient = box_gradient;
             text.stroke = box_stroke;
-            self.objects.push(text);
+            self.put(text);
         }
     }
 
@@ -1669,7 +1705,7 @@ fn colour_map(document: &Document, over: bool) -> Option<HashMap<String, String>
 }
 
 /// Reads a `.pptx` into slides. `save` keeps a picture and says the name it was kept under
-/// and its size; `most` is the most slides read. Once `stop` is true the reading ends, between
+/// and the bytes of its file; `most` is the most slides read. Once `stop` is true the reading ends, between
 /// slides or within one, and nothing comes in; so does that of a deck with more in it than any.
 pub fn read(
     bytes: &[u8],
@@ -1722,9 +1758,9 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
         }
         let number = at + 1;
         let slide_rels = reader.rels(path);
-        let layout = related(&slide_rels, "slideLayout").and_then(|p| reader.base(&p, false));
+        let layout = related(&slide_rels, "slideLayout").map(|p| reader.base(&p, false));
         let layout = layout.as_deref();
-        let master = layout.and_then(|l| related(&l.rels, "slideMaster")).and_then(|p| reader.base(&p, true));
+        let master = layout.and_then(|l| related(&l.rels, "slideMaster")).map(|p| reader.base(&p, true));
         let master = master.as_deref();
         let theme_path = master.and_then(|m| related(&m.rels, "theme")).unwrap_or_default();
         let theme = themes
@@ -1939,7 +1975,7 @@ mod tests {
         let mut count = 0;
         move |_, ending, _| {
             count += 1;
-            Ok((format!("picture-{count}.{ending}"), 2, 2))
+            Ok((format!("picture-{count}.{ending}"), 2))
         }
     }
 
@@ -2164,7 +2200,7 @@ mod tests {
         let mut kept = Vec::new();
         let mut save = |_: &[u8], ending: &str, _: Option<[f32; 4]>| {
             kept.push(ending.to_owned());
-            Ok((format!("only.{ending}"), 2, 2))
+            Ok((format!("only.{ending}"), 2))
         };
         let _ = read(&sample(), "Sample.pptx", 300, &mut save, &on).unwrap();
         assert_eq!(kept.len(), 1, "slides 2 and 3 show the same picture");
@@ -2403,6 +2439,74 @@ mod tests {
     }
 
     #[test]
+    fn links_are_counted_with_their_whole_paths() {
+        const LINKS: usize = 3_000;
+        let folder = "s".repeat(2_000);
+        let shape = text_shape("T", "", &xfrm(0, 0, 900, 900), "<a:p><a:r><a:t>Grace</a:t></a:r></a:p>");
+        let mut parts = unzip_all(&one_slide(&shape));
+        parts.retain(|(name, _)| !name.starts_with("ppt/slides/") && name != "ppt/_rels/presentation.xml.rels");
+        let (short, at) = (format!("slides/{folder}/a.xml"), format!("ppt/slides/{folder}/a.xml"));
+        parts.push(rels("ppt/presentation.xml", &[("rId2", "slide", &short)]));
+        parts.push(part(&at, &slide("", "", &shape)));
+        let ids: Vec<String> = (0..LINKS).map(|n| format!("r{n}")).collect();
+        parts.push(rels(&at, &ids.iter().map(|id| (id.as_str(), "x", "b")).collect::<Vec<_>>()));
+        let deck = zipped(&parts);
+        let (read, held) = read_counted(&deck, MOST, &on);
+        assert_eq!(read.unwrap().slides[0].objects.len(), 2);
+        assert!(held.text > LINKS * 2_000, "each link is as long as its folder: {}", held.text);
+        let (refused, held) = read_counted(&deck, Amounts { text: 100_000, ..MOST }, &on);
+        assert_eq!(refused.unwrap_err(), TOO_MUCH);
+        assert!(held.text < 105_000, "it ends at the first link too many: {}", held.text);
+    }
+
+    #[test]
+    fn outlines_that_are_not_drawn_do_not_count_as_objects() {
+        const OUTLINES: usize = 1_000;
+        let outline = format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Leaf\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:custGeom/>\
+             <a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></p:spPr></p:sp>",
+            xfrm(0, 0, 900, 900)
+        );
+        let slides: Vec<TestSlide> = (0..3).map(|_| (String::new(), slide("", "", ""), vec![])).collect();
+        let layout = slide("", "", &outline.repeat(OUTLINES))
+            .replace("p:sld ", "p:sldLayout ")
+            .replace("</p:sld>", "</p:sldLayout>");
+        let deck = with_part(&frame(&slides, vec![]), "ppt/slideLayouts/slideLayout1.xml", &layout);
+        let (read, held) = read_counted(&deck, Amounts { objects: 3, ..MOST }, &on);
+        assert_eq!(read.unwrap().slides.len(), 3);
+        assert!(held.shapes > 3 * OUTLINES, "each is looked at on every slide: {held:?}");
+        assert_eq!(held.objects, 3, "a background on each slide");
+        assert_eq!(read_counted(&deck, Amounts { objects: 2, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_read_leaves_the_master_and_the_theme() {
+        let shape = text_shape("T", "<p:ph type=\"title\"/>", "", "<a:p><a:r><a:t>Grace</a:t></a:r></a:p>");
+        let deck = with_part(&one_slide(&shape), "ppt/slideLayouts/slideLayout1.xml", "<p:sldLayout");
+        let read = read(&deck, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+        let (words, title) = text_of(&read.slides[0].objects[1]);
+        assert_eq!((words, title.font_family.as_deref()), ("Grace", Some("Georgia")));
+    }
+
+    #[test]
+    fn a_deck_that_does_not_come_in_takes_away_its_own_pictures_only() {
+        let folder = std::env::temp_dir().join(format!("softpresenter-pptx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("church.png"), b"the church's own").unwrap();
+        let there = || std::fs::read_dir(&folder).unwrap().count();
+        // Stopped once a picture of it is in the folder.
+        let refused = crate::deck::read_pptx(&sample(), "Deck.pptx", &folder, &|| there() > 1).unwrap_err();
+        assert_eq!(refused, "Stopped: nothing came in from Deck.pptx.");
+        assert_eq!(there(), 1);
+        assert_eq!(std::fs::read(folder.join("church.png")).unwrap(), b"the church's own");
+        // Not stopped, its picture stays.
+        assert!(crate::deck::read_pptx(&sample(), "Deck.pptx", &folder, &on).is_ok());
+        assert_eq!(there(), 2);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_deck_says_how_many_slides_it_has_when_not_all_are_read() {
         let once = one_slide("");
         for all in [300, 301] {
@@ -2421,11 +2525,12 @@ mod tests {
         let (read, _) = read_counted(&sample(), held, &on);
         assert_eq!(read.unwrap().slides.len(), 5, "as much as is allowed: {held:?}");
         type Amount = fn(&mut Amounts) -> &mut usize;
-        let amounts: [(&str, Amount); 6] = [
+        let amounts: [(&str, Amount); 7] = [
             ("nodes", |now| &mut now.nodes),
             ("kept", |now| &mut now.kept),
             ("again", |now| &mut now.again),
             ("shapes", |now| &mut now.shapes),
+            ("objects", |now| &mut now.objects),
             ("runs", |now| &mut now.runs),
             ("text", |now| &mut now.text),
         ];
@@ -2456,7 +2561,10 @@ mod tests {
         let (read, held) = read_counted(&deck, MOST, &on);
         assert_eq!(read.unwrap().slides[0].objects.len(), 5);
         assert_eq!(held.cut, 3, "one cut twice the same way is kept once");
-        assert_eq!(read_counted(&deck, Amounts { cut: 2, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
+        assert_eq!((held.unpacked, held.cut_size), (3, 6), "unpacked for each part, and each part's file");
+        for most in [Amounts { cut: 2, ..MOST }, Amounts { unpacked: 2, ..MOST }, Amounts { cut_size: 5, ..MOST }] {
+            assert_eq!(read_counted(&deck, most, &on).0.unwrap_err(), TOO_MUCH, "{most:?}");
+        }
     }
 
     #[test]

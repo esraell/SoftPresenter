@@ -4737,6 +4737,9 @@ struct App {
     /// Which of them a page, a device or an assistant started: only its own kind is told what
     /// came of it (`App::ctl_job`).
     jobs_from_outside: Vec<(u64, outputs::Asked)>,
+    /// The imports among them that ended with slides still being made: the `jobs` and `so_far` of
+    /// their reply, by their job (`control::with_deck_jobs`), for whoever waits for them.
+    slides_after: Vec<(u64, serde_json::Map<String, serde_json::Value>)>,
     last_job: Option<u64>,
     /// What came of the packs in the command being carried out, when it names several files.
     packs_asked: control::PacksAsked,
@@ -13834,14 +13837,16 @@ impl App {
         Done(Ok(said))
     }
 
-    /// Numbers a song pack job started in the background (the last 50 are kept).
+    /// Numbers a song pack job started in the background (the last 50 are kept, and any older one
+    /// still going).
     fn start_job(&mut self) -> u64 {
         let job = self.jobs.last().map_or(1, |(last, _)| last + 1);
         self.jobs.push((job, None));
-        if self.jobs.len() > 50 {
-            let (gone, _) = self.jobs.remove(0);
+        for gone in control::forget_ended(&mut self.jobs) {
             self.jobs_from_outside.retain(|(have, _)| *have != gone);
+            self.slides_after.retain(|(have, _)| *have != gone);
         }
+        self.slides_after.retain(|(have, _)| *have != job);
         let asked = self.asked_by();
         self.jobs_from_outside.retain(|(have, _)| *have != job);
         if asked != outputs::Asked::Computer {
@@ -22334,6 +22339,7 @@ fn main() -> ExitCode {
         bible_rx,
         jobs: Vec::new(),
         jobs_from_outside: Vec::new(),
+        slides_after: Vec::new(),
         last_job: None,
         packs_asked: control::PacksAsked::default(),
         run_word: Uuid::new_v4().simple().to_string(),

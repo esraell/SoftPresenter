@@ -2930,9 +2930,9 @@ A word that is no command, with `--json`, is answered the same way: `unknown_com
 | `bible search WORDS` | `[{"verse": "John 3:16", "chapter": …, "words": "…", "bible": "KJV"}]` |
 | `song import` | `imported`, `making` (presentations still being turned into slides; `jobs` has their job numbers, `run` as below, and `so_far` the `ok` and `text` of what was done at once), `opening` (song bundles still being read), `notes` (pictures or videos a bundle's song came without, and what a bundle left out), `pictures` and `videos` (how many a bundle brought into the media bin), `problems` (songs not imported, those already in the library among them) |
 | `settings` | Every setting, as the app keeps it |
-| `song import` with several files, song packs among them | `jobs`: the numbers of the packs still coming in, `so_far`: `ok` and `text` for what was done at once. `sp` waits for all of them and gives one reply |
+| `song import` with several files, song packs among them | `jobs`: the numbers of the packs still coming in, `so_far`: `ok` and `text` for what was done at once. `sp` waits for all of them and gives one reply, with the fields of the first (without `so_far`) and `done` |
 | A command that starts a job | `job`: its number; `run`: a word the app makes each time it starts (job numbers start again from 1 with the app, so the two together name one job) |
-| `job N` | `job`, `run` (as above: a different word means the job is another run's), and `done` (false while it goes on), which is left out when the app has no job N |
+| `job N` | `job`, `run` (as above: a different word means the job is another run's), and `done` (false while it goes on), which is left out when the app has no job N. An import whose slides are still being made as its songs are in has `jobs` and `so_far` too |
 
 The other commands answer in `text` only.
 
