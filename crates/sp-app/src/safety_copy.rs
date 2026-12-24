@@ -851,7 +851,7 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
             changed.left += 1;
             continue;
         }
-        writes.push(Write { name, path, bytes: &file.bytes, mode: file.mode });
+        writes.push(Writing { name, path, bytes: &file.bytes, mode: file.mode });
     }
     write_all(library, &writes, gate)?;
     changed.written = writes.len();
@@ -878,7 +878,7 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
 }
 
 /// A file to be written in the library.
-struct Write<'a> {
+struct Writing<'a> {
     name: &'a str,
     path: PathBuf,
     bytes: &'a [u8],
@@ -889,7 +889,7 @@ struct Write<'a> {
 /// Writes each file whole beside the one it replaces and flushes them all, and only then puts them
 /// in place, one after another: a full disk is met before anything is replaced, and a power cut
 /// leaves each file as it was or as it is to be.
-fn write_all(library: &Path, writes: &[Write], gate: &Gate) -> Made<()> {
+fn write_all(library: &Path, writes: &[Writing], gate: &Gate) -> Made<()> {
     let parts: Vec<PathBuf> = writes
         .iter()
         .map(|write| {
@@ -898,7 +898,7 @@ fn write_all(library: &Path, writes: &[Write], gate: &Gate) -> Made<()> {
             PathBuf::from(part)
         })
         .collect();
-    let done = (|| {
+    let done = (|| -> Made<()> {
         for (at, (write, part)) in writes.iter().zip(&parts).enumerate() {
             gate(Step::File(at)).and_then(|()| write_part(part, write)).map_err(|e| Failed::at(write.name, &e))?;
         }
@@ -919,7 +919,7 @@ fn write_all(library: &Path, writes: &[Write], gate: &Gate) -> Made<()> {
     done
 }
 
-fn write_part(part: &Path, write: &Write) -> io::Result<()> {
+fn write_part(part: &Path, write: &Writing) -> io::Result<()> {
     if let Some(folder) = part.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -1088,9 +1088,9 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
         let Ok(bytes) = serde_json::to_vec_pretty(&value) else { continue };
         changed.push((name, path, bytes, file.mode));
     }
-    let writes: Vec<Write> = changed
+    let writes: Vec<Writing> = changed
         .iter()
-        .map(|(name, path, bytes, mode)| Write { name, path: path.clone(), bytes, mode: *mode })
+        .map(|(name, path, bytes, mode)| Writing { name, path: path.clone(), bytes, mode: *mode })
         .collect();
     write_all(library, &writes, &|_| Ok(()))?;
     Ok(writes.len())
