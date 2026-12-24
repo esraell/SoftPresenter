@@ -4141,8 +4141,13 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     }
     let mut delete = None;
     let mut library_rows = ChooserRows::default();
-    let libraries: Vec<(sp_model::Uuid, String, usize)> =
-        state.libraries.iter().map(|library| (library.id, library.name.clone(), library.songs.len())).collect();
+    let counts = library_counts(show, state);
+    let libraries: Vec<(sp_model::Uuid, String, usize)> = state
+        .libraries
+        .iter()
+        .zip(counts.iter())
+        .map(|(library, count)| (library.id, library.name.clone(), *count))
+        .collect();
     for (id, name, count) in libraries {
         let renaming = state.renaming_library.as_ref().is_some_and(|(have, _)| *have == id);
         let on = !state.playlist_open && state.library_shown == Some(id);
@@ -4291,6 +4296,35 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     }
     ui.add_space(8.0);
 }
+
+/// How many presentations each library lists: its songs that are here, with those whose file can't be
+/// read. It may name others, whose files went as the app was ended while deleting them, or that
+/// another computer hasn't sent yet: it keeps their names, and has them again once their files come.
+fn library_counts(show: &Show, state: &mut HomeState) -> std::sync::Arc<Vec<usize>> {
+    let epoch = state.lists.songs.epoch();
+    let unreadable: Vec<String> = state.unreadable_songs.iter().filter_map(|song| song.key()).collect();
+    let libraries = &state.libraries;
+    let kept = state.lists.library_counts.get(|(made_in, unread, made_of)| {
+        *made_in == epoch && *unread == unreadable && made_of.iter().eq(libraries.iter().map(|library| &library.songs))
+    });
+    if let Some(counts) = kept {
+        return counts;
+    }
+    let hidden = state.hidden_slots();
+    let removed: std::collections::HashSet<usize> = state.removed_songs.iter().copied().collect();
+    let here = 0..show.presentations().len();
+    let here = here.filter(|at| !hidden.contains(at) && !removed.contains(at));
+    let counts = {
+        let mut keys: std::collections::HashSet<&str> =
+            here.filter_map(|at| state.song_keys.get(at)).map(String::as_str).collect();
+        keys.extend(unreadable.iter().map(String::as_str));
+        let is_here = |key: &&String| keys.contains(key.as_str());
+        state.libraries.iter().map(|library| library.songs.iter().filter(is_here).count()).collect()
+    };
+    let made_of = state.libraries.iter().map(|library| library.songs.clone()).collect();
+    state.lists.library_counts.keep((epoch, unreadable, made_of), counts)
+}
+
 /// The name of the first library a song is in, shown at the right of its row in a playlist.
 fn library_of<'a>(state: &'a HomeState, key: &str) -> Option<&'a str> {
     state.libraries.iter().find(|library| library.has(key)).map(|library| library.name.as_str())
@@ -12857,6 +12891,31 @@ pub mod tests {
         }
         assert_eq!(state.services.list[0].items, [Item::song("one", "One"), Item::song("river", "River")]);
         assert_eq!(state.services.front().name, "Morning");
+    }
+
+    /// A library that names songs whose files are gone (the app was ended while deleting them) counts
+    /// the ones it lists, and keeps the others' names for when their files come back.
+    #[test]
+    fn a_library_counts_the_songs_that_are_here() {
+        let song = |title: &str| std::sync::Arc::new(sp_model::parse_song_text(title, "Words"));
+        let mut show = Show::new(vec![song("One"), song("Two"), song("Three")]);
+        let mut hymns = crate::libraries::Library::new("Hymns".into());
+        hymns.songs = ["one", "gone", "two", "later"].map(str::to_owned).to_vec();
+        let mut state = HomeState {
+            song_keys: ["one", "two", "three"].map(str::to_owned).to_vec(),
+            libraries: vec![hymns.clone(), crate::libraries::Library::new("Empty".into())],
+            ..HomeState::default()
+        };
+        assert_eq!(*library_counts(&show, &mut state), [2, 0]);
+        assert_eq!(state.libraries[0], hymns, "it still names them");
+        // The file of one of them came, from another computer.
+        show.add_presentation(song("Later"));
+        state.song_keys.push("later".to_owned());
+        state.lists.songs.check(&show, &state.song_keys, state.hidden_slots(), &state.removed_songs);
+        assert_eq!(*library_counts(&show, &mut state), [3, 0]);
+        state.removed_songs.push(0);
+        state.lists.songs.check(&show, &state.song_keys, state.hidden_slots(), &state.removed_songs);
+        assert_eq!(*library_counts(&show, &mut state), [2, 0]);
     }
 
     #[test]
