@@ -8272,6 +8272,9 @@ pub struct FindResults {
     catalog: Vec<crate::catalog_songs::Row>,
     /// Which of the three were still waiting for their answer when last drawn.
     waiting: [bool; 3],
+    /// The words typed when ↑ or ↓ last chose a row: the row lit is the operator's own choice
+    /// while they are still the words.
+    chosen_for: Option<String>,
 }
 
 /// A search's answer for this frame: put off to the next (as still waiting) while the operator is
@@ -8428,6 +8431,8 @@ pub struct FindReturn {
     typed: String,
     /// Return can be pressed before the list has shown its first row.
     target: Option<FindTarget>,
+    /// ↑ or ↓ chose that row with these words typed; else it was only lit for the words before.
+    chosen: bool,
     action: FindAction,
 }
 
@@ -8810,6 +8815,10 @@ fn library_search(
     if down && *picked + 1 < total {
         *picked += 1;
     }
+    if (up || down) && total > 0 {
+        results.chosen_for = Some(typed.to_owned());
+    }
+    let row_chosen = results.chosen_for.as_deref() == Some(typed);
     // What a place in the list holds: a song by its place and the slide found (and whether it
     // was found by its title), a song of the song catalog, or a Bible passage or verse.
     #[derive(Clone, Copy)]
@@ -8868,7 +8877,7 @@ fn library_search(
                 } else {
                     request
                 };
-                pending.target = target;
+                (pending.target, pending.chosen) = (target, row_chosen);
             }
             Some(pending)
         });
@@ -8890,6 +8899,9 @@ fn library_search(
                     current(pick)
                         && pending.target.as_ref().is_none_or(|target| identity(pick).as_ref() == Some(target))
                 });
+                // A row lit for the words before, not chosen, that isn't the best for these: the
+                // list stays open with its first row lit, rather than open what wasn't asked for.
+                let place = place.filter(|place| *place == 0 || pending.chosen || pending.target.is_none());
                 action = Some(pending.action);
                 requested_place = place;
                 if place.is_none() {
@@ -8904,13 +8916,23 @@ fn library_search(
                 }
                 Some(pick) if awaiting(pick) => {
                     if let Some(target) = identity(pick) {
-                        state.find_return =
-                            Some(FindReturn { epoch, typed: typed.to_owned(), target: Some(target), action: request });
+                        state.find_return = Some(FindReturn {
+                            epoch,
+                            typed: typed.to_owned(),
+                            target: Some(target),
+                            chosen: row_chosen,
+                            action: request,
+                        });
                     }
                 }
                 None if waiting && !songs_failed => {
-                    state.find_return =
-                        Some(FindReturn { epoch, typed: typed.to_owned(), target: None, action: request });
+                    state.find_return = Some(FindReturn {
+                        epoch,
+                        typed: typed.to_owned(),
+                        target: None,
+                        chosen: false,
+                        action: request,
+                    });
                 }
                 _ if matches!(request, FindAction::AddKey) => action = Some(request),
                 _ => {}
@@ -25853,18 +25875,68 @@ mod tests {
         let commands = frame_commands(&ctx, &show, &mut state, up, 0.5);
         assert!(commands.contains(&Command::Select(0)), "Beta, not Alpha, which takes its place: {commands:?}");
         assert!(!commands.contains(&Command::Select(1)));
-        // Return in the frame the answer comes in: for Beta, highlighted when it was pressed.
+        // Return in the frame the answer comes in: for the row lit when it was pressed. Beta, lit
+        // for "b" and never chosen, is second for "alp". Return opened it all the same until
+        // words were found in any order: such a row is now too often a song nobody asked for,
+        // and a quick second Return puts it on the screens. So the list stays, its first lit.
         let (ctx, mut state, mut reply) = waiting();
         reply(None);
         let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.2);
         assert!(commands.is_empty() && state.find_return.is_some());
         let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.3);
-        assert_eq!(commands, [Command::Select(0)]);
+        assert!(commands.is_empty() && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("alp".to_owned(), 0)));
+        // Bell, chosen with ↓, is opened, though it is third.
+        let (ctx, mut state, mut reply) = waiting();
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowDown, Modifiers::NONE), 0.2);
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(commands, [Command::Select(2)]);
         // With nothing pressed the answer is listed as it comes.
         let (ctx, mut state, mut reply) = waiting();
         reply(None);
         frame_commands(&ctx, &show, &mut state, vec![], 0.2);
         assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0, 2]);
+    }
+
+    #[test]
+    fn return_before_the_answer_never_opens_a_song_that_was_only_lit_for_the_words_before() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Grace and love\n")),
+            Arc::new(parse_song_text("Amazing Grace", "How sweet the sound\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        // An arrow pressed for the words before is no choice for these.
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowUp, Modifiers::NONE), 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, None), (1, 0, None)]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("amazing grace".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(commands.is_empty() && !state.enter_after && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("amazing grace".to_owned(), 0)));
+        assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0]);
+        // Return again: the first row, Amazing Grace, opened and not put on the screens.
+        let mut again = vec![Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        again.extend(pressed(Key::Enter, Modifiers::NONE));
+        let commands = frame_commands(&ctx, &show, &mut state, again, 0.3);
+        assert_eq!(commands, [Command::Select(1)]);
+        assert!(!state.enter_after);
     }
 
     /// The song list through its Filter comes from a thread of its own too: a press on a song is
