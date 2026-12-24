@@ -221,9 +221,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   On a Mac and Windows the screens close before SoftPresenter waits for these to be saved, however slow
   the library's folder is. A quit waits until they are, on a Mac the Dock's Quit and a log-out too. After
   ten seconds the log says which it still waits for, and a song, a theme or a list you changed is named
-  too (fifty at most, your own changes first), also behind a long import that is still being written. The
-  import's songs are named one by one only once their saving stands still and there are few; otherwise as
-  "songs from an import". With SoftPresenter's own Quit a notice names your changes too, while the Dock's
+  too, also behind a long import that is still being written: fifty at most, your last changes first, and
+  one line ("other changes") for those there is no room for. The import's songs are named one by one only
+  once their saving stands still and there are few; otherwise as "songs from an import". With SoftPresenter's own Quit a notice names your changes too, while the Dock's
   Quit and a log-out leave the window no moment to say anything. If the app is ended before they are saved,
   the next start names them.
   When Windows ends the session, or the system tells the app to stop (SIGTERM), it waits ten seconds for

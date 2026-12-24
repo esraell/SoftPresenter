@@ -61,6 +61,8 @@ static LOST: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// (A long quit adds a line for each name, and one for each taken back: many times that.)
 const READ_AT_MOST: usize = 1024 * 1024;
 const LOST_AT_MOST: usize = 3000;
+/// What of that is kept free of titles, for the names that always go in ([`not_saved_always`]).
+const FOR_ALWAYS: usize = 400;
 
 /// This run's window is up ([`opened`]), for a file not held yet by then.
 static OPENED: AtomicBool = AtomicBool::new(false);
@@ -188,14 +190,35 @@ pub fn crashed() {
 }
 
 /// A change (to the song, theme or list of this name) that could be saved nowhere as the app ends,
-/// not even in "Not saved", or that it still waits for: the next start says so.
-pub fn not_saved(name: &str) {
+/// not even in "Not saved", or that it still waits for: the next start says so. `false`: there is no
+/// room for one more.
+pub fn not_saved(name: &str) -> bool {
+    lose(name, LOST_AT_MOST - FOR_ALWAYS)
+}
+
+/// [`not_saved`], for the few short names there is always room for: the settings files saved apart from
+/// the library's writer, and the lines that stand for many changes.
+pub fn not_saved_always(name: &str) {
+    lose(name, LOST_AT_MOST);
+}
+
+fn lose(name: &str, most: usize) -> bool {
     let name = in_a_line(name);
     let mut lost = LOST.lock().unwrap_or_else(PoisonError::into_inner);
-    if !lost.contains(&name) && lost.iter().map(|name| name.len() + 6).sum::<usize>() + name.len() < LOST_AT_MOST {
+    if lost.contains(&name) {
+        return true;
+    }
+    let fits = has_room(&lost, &name, most);
+    if fits {
         note(&format!("lost {name}"));
         lost.push(name);
     }
+    fits
+}
+
+/// Whether there is room for one more name.
+fn has_room(lost: &[String], name: &str, most: usize) -> bool {
+    lost.iter().map(|name| name.len() + 6).sum::<usize>() + name.len() < most
 }
 
 /// What [`not_saved`] was told of is saved after all.
@@ -640,6 +663,26 @@ mod tests {
         let (told, _file) = told_all(&folder, &run, None);
         assert!(told.lost.is_empty() && !marker.metadata().unwrap().len().eq(&0), "said once");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// However many long titles are named, the lines that stand for the rest go in, in every language,
+    /// and so do the settings files saved apart from the library's writer.
+    #[test]
+    fn there_is_always_room_for_the_lines_that_stand_for_many_changes() {
+        let mut lost = Vec::new();
+        let title = |number: usize| in_a_line(&format!("{number} {}", "Господь ".repeat(20)));
+        while has_room(&lost, &title(lost.len()), LOST_AT_MOST - FOR_ALWAYS) {
+            lost.push(title(lost.len()));
+        }
+        assert!(lost.len() > 5);
+        for language in crate::i18n::Language::ALL {
+            let mut lost = lost.clone();
+            let lines = crate::i18n::with_language(language, crate::writer::lines_for_many);
+            for name in lines.into_iter().chain(["outputs", "sources", "mixer", "mirror"]) {
+                assert!(has_room(&lost, name, LOST_AT_MOST), "{language:?}: {name}");
+                lost.push(name.to_owned());
+            }
+        }
     }
 
     /// A long quit that named one song after another, each written after all, and then one more: the next
