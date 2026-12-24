@@ -7432,15 +7432,15 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         ),
         (
             &["screen", "add", "stage"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (
             &["screen", "add", "choir", "Loft"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (
             &["screen", "add"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (&["screen", "set", "Lobby", "name=Foyer"], "The screen Lobby: called Foyer."),
         (
@@ -7526,11 +7526,11 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         (&["screen", "delete"], "usage: Which screen?"),
         (
             &["screen", "foo"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (
             &["screen"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (&["bible", "rows", "KJV"], "The Bible page shows KJV."),
         (&["bible", "rows", "KJV", "SYN"], "The Bible page shows KJV, then SYN."),
@@ -7668,9 +7668,11 @@ fn a_timers_messages_macros_screens_or_bibles_dry_run_names_what_the_real_call_t
     // added or changed.
     let before = copy.ok(&["screens"]).data().clone();
     let main = before[0]["name"].as_str().expect("a screen").to_owned();
-    for words in
-        [&["screen", "add", "audience", "Web", "on", "ndi", "Web"][..], &["screen", "set", &main, "output=ndi:Web"]]
-    {
+    for words in [
+        &["screen", "add", "audience", "Web", "on", "ndi", "Web"][..],
+        &["screen", "set", &main, "output=ndi:Web"],
+        &["screen", "add", "stream"],
+    ] {
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
         let dry = copy.sp(&dry);
         assert!(dry.ok(), "{words:?}: {}", dry.reply);

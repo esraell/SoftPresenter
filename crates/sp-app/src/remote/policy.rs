@@ -673,6 +673,8 @@ mod tests {
         "slide web Amazing 2 https://example.org",
         "slide web Amazing 2 example.org",
         "screen add audience Stream on ndi Church",
+        "screen add stream",
+        "SCREEN ADD STREAM Church",
         "screen set Front output=ndi:Church",
         "screen set Front OUTPUT=NDI:Church",
         "song reload",

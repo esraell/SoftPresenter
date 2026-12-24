@@ -3009,6 +3009,8 @@ Screens and settings
   displays                     the displays connected now (names for screen add … on display)
   decklink                     the DeckLink outputs, their formats and keying (numbered)
   screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]
+  screen add stream [NAME]     a screen for the stream, over NDI: the words low on a
+                               see-through picture, to lay over the camera
   screen set SCREEN key=value… name= output=display:NAME|window|ndi:NAME|decklink:NAME|
                                automatic|off mode=FORMAT (a DeckLink output's: 1080i59.94…)
                                keyer=off|external|internal (a DeckLink card's keyer: keyed,

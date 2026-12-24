@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sp_model::{Rgba, Uuid};
 
 use crate::displays::{DisplayInfo, Kept, Placement, choose_output, for_automatic, kept_for_operator};
-use crate::i18n::{t, tf, tgf};
+use crate::i18n::{t, tf, tg, tgf};
 
 mod background_ui;
 mod decklink_ui;
@@ -594,6 +594,26 @@ impl Screen {
         }
     }
 
+    /// A screen for the stream: sent over NDI as `ndi`, see-through (straight, as streaming
+    /// programs take it), drawn with the theme for it, the words low on the picture
+    /// ([`sp_model::STREAM_THEME`]). It shows the slides, the props and the messages alone: the
+    /// announcements bring their videos, which would cover the camera, and VoxLive's captions can
+    /// start a paid translation. No sound goes with it: the stream has the mixer's.
+    pub fn stream(name: String, ndi: String) -> Screen {
+        Screen {
+            look: Look {
+                media: false,
+                announcements: false,
+                voxlive: false,
+                see_through: Some(Alpha::Straight),
+                ..Look::default()
+            },
+            theme: Some(sp_model::STREAM_THEME.0),
+            sound: false,
+            ..Screen::new(name, Output::Ndi(ndi))
+        }
+    }
+
     /// The format its display is driven at on a box with no window system (see `format`).
     #[cfg(target_os = "linux")]
     pub fn display_format(&self) -> sp_kms::plan::Format {
@@ -731,6 +751,32 @@ pub fn next_name(screens: &[Screen], kind: Kind) -> String {
     };
     let of_kind = screens.iter().filter(|screen| screen.kind == kind).count();
     (of_kind + 1..).map(named).find(|name| screens.iter().all(|screen| screen.name != *name)).unwrap_or_default()
+}
+
+/// A name no screen in the list has for a new screen for the stream: "Stream", then "Stream 2".
+pub fn next_stream_name(screens: &[Screen]) -> String {
+    let named = |n: usize| match n {
+        1 => tg("screens.name.stream", "Stream").to_owned(),
+        _ => tgf("screens.name.stream_numbered", "Stream {n}", &[("n", &n.to_string())]),
+    };
+    (1..).map(named).find(|name| screens.iter().all(|screen| !same_name(&screen.name, name))).unwrap_or_default()
+}
+
+/// The name a new screen called `name` is sent under over NDI, as the Output menu gives one
+/// ("SoftPresenter Stream"), with a number after it when a screen here has that name already: two
+/// screens can't share one ([`place_all`]).
+pub fn free_ndi_name(screens: &[Screen], name: &str) -> String {
+    let named = |n: usize| match n {
+        1 => format!("SoftPresenter {name}"),
+        _ => format!("SoftPresenter {name} {n}"),
+    };
+    let taken =
+        |ndi: &str| screens.iter().any(|screen| matches!(&screen.output, Output::Ndi(have) if same_name(have, ndi)));
+    (1..).map(named).find(|ndi| !taken(ndi)).unwrap_or_default()
+}
+
+fn same_name(one: &str, other: &str) -> bool {
+    one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
 /// Settles the screens' displays against the ones connected now, and says whether any changed
@@ -1330,6 +1376,38 @@ mod tests {
         let everything = changed.everything();
         assert!(!changed.shows_everything() && everything.shows_everything());
         assert!(everything.slides && everything.media && !everything.voxlive, "the layers back, the captions not");
+    }
+
+    /// A screen for the stream, put last, is what the plan says and changes nothing about the
+    /// others: the room is still the room, whatever goes out of it, and each has a name and an
+    /// NDI name of its own.
+    #[test]
+    fn a_screen_for_the_stream_is_see_through_and_silent_and_never_the_room() {
+        let main = Screen::new("Main".to_owned(), Output::Window);
+        let mut screens = vec![main.clone()];
+        for (name, ndi) in [("Stream", "SoftPresenter Stream"), ("Stream 2", "SoftPresenter Stream 2")] {
+            let (named, sent) = crate::i18n::with_language(crate::i18n::Language::English, || {
+                let named = next_stream_name(&screens);
+                let sent = free_ndi_name(&screens, &named);
+                (named, sent)
+            });
+            assert_eq!((named.as_str(), sent.as_str()), (name, ndi));
+            screens.push(Screen::stream(named, sent));
+        }
+        let stream = &screens[1];
+        assert_eq!((stream.kind, stream.on, stream.sound), (Kind::Audience, true, false));
+        assert_eq!(stream.theme, Some(sp_model::STREAM_THEME.0));
+        let look = stream.look;
+        assert_eq!(look.see_through, Some(Alpha::Straight));
+        assert_eq!((look.slides, look.props, look.messages), (true, true, true));
+        assert_eq!((look.media, look.announcements, look.voxlive), (false, false, false));
+        assert_eq!(screens[0], main);
+        assert_eq!(room_look(&screens), room_look(&screens[..1]), "the room is the first screen, as before");
+        assert_eq!(voxlive_wanted(&screens, &[]), voxlive_wanted(&screens[..1], &[]));
+        assert_eq!(from_json(&to_json(&screens)), Ok(screens.clone()));
+        // An NDI name somebody typed already, in other capitals, is passed over.
+        let typed = [Screen::new("Web".to_owned(), Output::Ndi("softpresenter foyer".to_owned()))];
+        assert_eq!(free_ndi_name(&typed, "Foyer"), "SoftPresenter Foyer 2");
     }
 
     #[test]

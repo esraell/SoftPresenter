@@ -293,6 +293,7 @@ its number but not its name, say, or a transition with no direction.
 | `decklink` | `decklink` | The DeckLink outputs, their formats and keying. | Computer, Control, Buttons | Nothing |
 | `screen add` | `screen add audience Main` | A new screen, on a display, in a window, or on a DeckLink output. | Computer, Control | The screens' setup |
 | `screen add` | `screen add audience Stream on ndi Stream` | A new screen sent over NDI. | Computer | The screens' setup |
+| `screen add` | `screen add stream` | A screen for the stream, sent over NDI: the words low on a see-through picture, to lay over the camera. | Computer | The screens' setup |
 | `screen set` | `screen set Main name=Front` | A screen's settings: its name, output, format, keyer, layers, theme and more. | Computer, Control, Assistants | The screens' setup |
 | `screen set` | `screen set Main output=ndi:Stream` | Send a screen over NDI, or rename its NDI output. | Computer | The screens' setup |
 | `screen` | `screen Main voxlive off` | Whether a screen shows VoxLive's captions in their place, the short way. | Computer, Control | The screens' setup |

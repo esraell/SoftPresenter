@@ -172,7 +172,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "mixer.pan" | "mixer.scene" | "atem.program" | "atem.preview" | "atem.usk" | "atem.macro-run"
         | "atem.stream" | "atem.record" | "atem.audio-set" | "deck.page" | "library.open" | "playlist.open"
         | "version.use" | "view.words" | "notices.seen" | "notices.clear" | "output.test" | "screen.add"
-        | "screen.add-ndi" | "screen.set" | "screen.set-ndi" | "screen.voxlive" => &[],
+        | "screen.add-ndi" | "screen.add-stream" | "screen.set" | "screen.set-ndi" | "screen.voxlive" => &[],
         // What a deletion takes is named by its words, and what it finds is in its plan.
         "stage.layout-delete"
         | "media.delete"

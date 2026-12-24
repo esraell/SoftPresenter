@@ -3867,6 +3867,14 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Output)
         .says("A new screen sent over NDI.")
         .ex(&["screen add audience Stream on ndi Stream"]),
+    // Over NDI too, so with the same rights.
+    row("screen.add-stream", Screens, &["screen", "add"], Setup, Computer)
+        .since(UNRELEASED)
+        .runs(&SCREEN_ROWS)
+        .params(&[Param::Choice { key: "kind", values: &["stream"] }, Param::Optional(&TITLE)])
+        .finishes(Output)
+        .says("A screen for the stream, sent over NDI: the words low on a see-through picture, to lay over the camera.")
+        .ex(&["screen add stream", "screen add stream Sunday"]),
     row("screen.set", Screens, &["screen", "set"], Setup, NotButtons)
         .runs(&SCREEN_ROWS)
         .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])

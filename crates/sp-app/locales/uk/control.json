@@ -369,6 +369,7 @@
   "control.plan.screen.identify_off": "Прибрати з кожного екрана його назву.",
   "control.plan.screen.add_stage": "Додати екран для сцени «{screen}».",
   "control.plan.screen.add_audience": "Додати екран для залу «{screen}».",
+  "control.plan.screen.add_stream": "Додати екран «{screen}» для трансляції, через NDI. Решта екранів залишиться як є.",
   "control.plan.screen.goes_nowhere": "Він нікуди не виводиться, доки не вказано куди.",
   "control.plan.screen.goes_out": "Його призначено на вказаний вивід.",
   "control.plan.screen.waits": "Указаний монітор зараз не підключено, тому екран чекає на нього.",

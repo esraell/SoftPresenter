@@ -161,6 +161,8 @@
 
   "screens.name.numbered": "Pantalla {n}",
   "screens.name.stage_numbered": "Pantalla del escenario {n}",
+  "screens.name.stream": "Retransmisión",
+  "screens.name.stream_numbered": "Retransmisión {n}",
   "screens.not_saved": "No se pudieron guardar las pantallas: {error}",
 
   "screens.ndi.rate": "Imágenes por segundo",
