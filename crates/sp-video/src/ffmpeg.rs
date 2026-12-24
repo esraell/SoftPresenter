@@ -4007,7 +4007,7 @@ mod tests {
             let info = probe(&path).expect("a video");
             let size = fitted(&info, MAX_W, MAX_H);
             assert_eq!(size, shown, "{path:?}");
-            let out = Pictures { size, planes: None, on_chip: false, light: Light::Whole }
+            let out = Pictures { size, planes: None, on_chip: false }
                 .command(&ffmpeg, &path, &info, None, (0.0, false, None))
                 .output()
                 .expect("FFmpeg runs");
@@ -4806,7 +4806,7 @@ mod tests {
         let info = probe(&path).expect("ffprobe reads it");
         assert_eq!(info.codec, Codec::Av1);
         let said = |hardware: Option<&str>| {
-            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false, light: Light::Whole };
+            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false };
             let command = pictures.command(&tool("ffmpeg").unwrap(), &path, &info, hardware, (0.0, false, None));
             let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             assert!(!args.iter().any(|arg| arg == "-c:v"), "no decoder is named: {args:?}");
