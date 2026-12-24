@@ -138,12 +138,14 @@ pub struct Save {
     /// A folder the file as it was is copied into first (the library tidy's backup); the save is
     /// left undone if the copy can't be made.
     pub keep_old_in: Option<PathBuf>,
+    /// A song as an import brought it, not a change of the user's own ([`Slow::look`]).
+    pub import: bool,
     pub content: Content,
 }
 
 impl Save {
     pub fn new(path: PathBuf, kind: Kind, guard: Guard, content: impl FnOnce() -> Vec<u8> + Send + 'static) -> Save {
-        Save { path, kind, guard, make_folder: false, keep_old_in: None, content: Box::new(content) }
+        Save { path, kind, guard, make_folder: false, keep_old_in: None, import: false, content: Box::new(content) }
     }
 }
 
@@ -208,8 +210,9 @@ impl Task {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Task>,
-    /// Something is being done now, out of the queue: the path, for a save.
-    busy: Option<Option<PathBuf>>,
+    /// Something is being done now, out of the queue: for a save, the path, and whether it is an
+    /// import's ([`Save::import`]).
+    busy: Option<Option<(PathBuf, bool)>>,
     done: Vec<Done>,
     /// The number given to the last save or [`Writer::delete`] handed over.
     seq: u64,
@@ -270,7 +273,8 @@ impl Writer {
 
     /// Hands a file over to be written, and returns the number it was given. A save of the same
     /// file waiting last in the queue is replaced by this one, which takes its number's place
-    /// (and, if that save went over anything, or kept the old file, so does this one), unless
+    /// (and, if that save went over anything, or kept the old file, so does this one; whether it is an
+    /// import's is its own: a change made over an import's song is the user's), unless
     /// this one may only go over the file as the app last saw it ([`Guard::Unchanged`]): the
     /// save waiting isn't the app's own then (a song pack's version written over a song in use),
     /// and this one must find what that one leaves, and be left undone.
@@ -412,14 +416,22 @@ impl Writer {
         state.busy.is_some().then_some(state.taken)
     }
 
-    /// The files handed over to be saved and not written yet: the one being written, then those waiting.
-    fn unwritten(&self) -> Vec<PathBuf> {
+    /// The files handed over to be saved and not written yet, the one being written, then those waiting:
+    /// each once, those with a change of the user's own, and those only an import brought.
+    fn unwritten(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let state = self.shared.lock();
         let waiting = state.queue.iter().filter_map(|task| match task {
-            Task::Save { save, .. } => Some(&save.path),
+            Task::Save { save, .. } => Some((&save.path, save.import)),
             Task::Job { .. } => None,
         });
-        state.busy.iter().flatten().chain(waiting).cloned().collect()
+        let all: Vec<(&PathBuf, bool)> =
+            state.busy.iter().flatten().map(|(path, import)| (path, *import)).chain(waiting).collect();
+        let mut seen = HashSet::new();
+        let mut of = |import: bool| -> Vec<PathBuf> {
+            let these = all.iter().filter(|(_, is)| *is == import).map(|(path, _)| *path);
+            these.filter(|path| seen.insert(*path)).cloned().collect()
+        };
+        (of(false), of(true))
     }
 
     /// Writes a file's waiting saves before anything else, and waits for them (and for one of it
@@ -448,20 +460,22 @@ impl Writer {
             self.shared.changed.notify_all();
         }
         while self.thread.is_some()
-            && (state.queue.iter().any(names) || state.busy.as_ref().is_some_and(|busy| busy.as_deref() == Some(path)))
+            && (state.queue.iter().any(names) || state.busy.iter().flatten().any(|(busy, _)| busy == path))
         {
             state = self.shared.wait(state);
         }
     }
 }
 
-/// The files a quit has waited for longer than [`LEAVE_WITHIN`], the writer standing still, each named
-/// for the next start (`last_run::not_saved`), should the app be ended before it is written, until it is.
+/// The files a quit has waited for longer than [`LEAVE_WITHIN`], each named for the next start
+/// (`last_run::not_saved`), should the app be ended before it is written, until it is.
 #[derive(Default)]
 pub struct Slow {
     named: Vec<(PathBuf, String)>,
     /// Those that could be saved nowhere ([`Slow::lost`]).
     lost: Vec<(PathBuf, String)>,
+    /// What the songs an import brought are called together, while some wait that aren't named each.
+    import: Option<&'static str>,
     /// What the writer is doing ([`Writer::doing`]), and since when it is known to.
     standing: Option<(u64, Instant)>,
     looked: Option<Instant>,
@@ -473,8 +487,9 @@ impl Slow {
     /// How often it is looked which are written by now.
     const EVERY: Duration = Duration::from_secs(1);
 
-    /// Names what `writer` still holds of a quit that began at `since`, by `name`, while it stands still
-    /// (a long import that goes on names nothing), and takes back what is written by now. To be asked
+    /// Names what `writer` still holds of a quit that began at `since`, by `name`, and takes back what is
+    /// written by now. The user's own changes come first. The songs an import brought are named one by one
+    /// only while the writer stands still and there is room for all; else as the one import. To be asked
     /// each time the quit looks, and before what the writer did is taken in: a save that failed is kept
     /// in "Not saved" there, or named ([`Slow::lost`]).
     pub fn look(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String) {
@@ -490,26 +505,44 @@ impl Slow {
             return;
         }
         self.looked = Some(Instant::now());
-        let held = writer.unwritten();
-        let (named, written): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.named).into_iter().partition(|(path, _)| held.contains(path));
+        let (own, imported) = writer.unwritten();
+        let (named, written): (Vec<_>, Vec<_>) = std::mem::take(&mut self.named)
+            .into_iter()
+            .partition(|(path, _)| own.contains(path) || imported.contains(path));
         let first = named.is_empty() && written.is_empty();
         self.named = named;
         for (_, name) in written {
             self.take_back(&name);
         }
-        if !self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY) {
-            return;
-        }
-        for path in held {
-            if self.named.len() >= Slow::MOST {
-                break;
-            }
-            if !self.named.iter().any(|(named, _)| *named == path) {
+        let add = |slow: &mut Slow, path: PathBuf| {
+            if slow.named.len() < Slow::MOST && !slow.named.iter().any(|(named, _)| *named == path) {
                 let name = name(&path);
                 last_run::not_saved(&name);
-                self.named.push((path, name));
+                slow.named.push((path, name));
             }
+        };
+        for path in &own {
+            // An import's song makes room for a change of the user's own.
+            if self.named.len() >= Slow::MOST
+                && !self.named.iter().any(|(named, _)| named == path)
+                && let Some(at) = self.named.iter().position(|(named, _)| !own.contains(named))
+            {
+                let (_, name) = self.named.remove(at);
+                self.take_back(&name);
+            }
+            add(self, path.clone());
+        }
+        let standing = self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY);
+        let each = standing && own.len() + imported.len() <= Slow::MOST;
+        if imported.is_empty() || each {
+            self.import.take().into_iter().for_each(last_run::saved);
+        } else if self.import.is_none() {
+            let words = crate::i18n::t("notices.quit.import", "songs from an import");
+            last_run::not_saved(words);
+            self.import = Some(words);
+        }
+        if each {
+            imported.into_iter().for_each(|path| add(self, path));
         }
         if first && let Some((_, name)) = self.named.first() {
             let more = writer.left().saturating_sub(1);
@@ -768,7 +801,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                 if let Some(task) = state.queue.pop_front() {
                     state.taken += 1;
                     state.busy = Some(match &task {
-                        Task::Save { save, .. } => Some(save.path.clone()),
+                        Task::Save { save, .. } => Some((save.path.clone(), save.import)),
                         Task::Job { .. } => None,
                     });
                     break task;
@@ -860,7 +893,7 @@ fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) ->
 
 /// Writes one file, unless its guard says it changed outside the app.
 fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Option<Duration>) -> Done {
-    let Save { path, kind, guard, make_folder, keep_old_in, content } = save;
+    let Save { path, kind, guard, make_folder, keep_old_in, import: _, content } = save;
     if crate::whole_file::refuses(&path) {
         crate::applog::problem(
             "saving",
@@ -1065,26 +1098,91 @@ mod tests {
         slow.settled(&fails);
         assert!(named().is_empty());
 
-        // While the writer goes on, nothing is named, however long the quit takes: only once it has stood
-        // still at one file for a moment.
+        // An import's song isn't named by itself while the writer goes on, however long the quit takes:
+        // only once it has stood still at one file for a moment.
         let (answer, answers) = mpsc::channel::<()>();
         let (began, begins) = mpsc::channel::<()>();
-        writer.write(Save::new(stuck, Kind::Song, Guard::Any, move || {
+        let mut save = Save::new(stuck, Kind::Song, Guard::Any, move || {
             let _ = began.send(());
             let _ = answers.recv();
             b"stuck".to_vec()
-        }));
+        });
+        save.import = true;
+        writer.write(save);
         begins.recv().unwrap();
         slow.look(&writer, since, name);
-        let going_on = named();
+        let going_on = (named(), slow.import.is_some());
         std::thread::sleep(Slow::EVERY + Duration::from_millis(100));
         slow.look(&writer, since, name);
-        let standing = named();
+        let standing = (named(), slow.import.is_some());
         drop(answer);
         writer.drain();
         slow.look(&writer, since, name);
-        assert_eq!((going_on, standing), (vec![], vec!["slow-stuck".to_owned()]));
+        assert_eq!(going_on, (vec![], true), "the import as a whole");
+        assert_eq!(standing, (vec!["slow-stuck".to_owned()], false), "each");
         assert!(named().is_empty());
+    }
+
+    /// Behind a long import that is still being written, what the user changed is named all the same,
+    /// one of the import's own songs too; the import's songs only as the one import.
+    #[test]
+    fn a_quit_names_the_users_own_changes_behind_an_import_that_goes_on() {
+        let dir = TempDir::new("own-behind");
+        let file = |name: &str| dir.0.join(format!("{name}.sppres"));
+        let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("behind-")).collect() };
+        // Fifteen seconds and more for all.
+        let writer = Writer::spawn(Box::new(|| {}), Some(Duration::from_millis(150)));
+        let since = Instant::now();
+        let mut slow = Slow::default();
+        for number in 0..100 {
+            let mut save = Save::new(file(&format!("behind-{number}")), Kind::Song, Guard::Any, || b"theirs".to_vec());
+            save.import = true;
+            writer.write(save);
+        }
+        writer.write(Save::new(file("behind-own"), Kind::Song, Guard::Any, || b"own".to_vec()));
+        writer.write(Save::new(file("behind-95"), Kind::Song, Guard::Any, || b"own".to_vec()));
+        slow.look(&writer, since, name);
+        assert!(named().is_empty(), "not before its limit");
+        std::thread::sleep(LEAVE_WITHIN.saturating_sub(since.elapsed()));
+        slow.look(&writer, since, name);
+        assert_eq!(named(), ["behind-own", "behind-95"]);
+        assert_eq!(slow.files().count(), 2);
+        assert!(slow.import.is_some(), "the import as a whole");
+        writer.drain();
+        slow.look(&writer, since, name);
+        assert!(named().is_empty() && slow.import.is_none() && slow.files().next().is_none());
+        assert_eq!(std::fs::read(file("behind-95")).unwrap(), b"own");
+    }
+
+    /// A change that takes the place of an import's save still waiting is the user's.
+    #[test]
+    fn a_change_over_an_imports_waiting_save_is_the_users() {
+        let dir = TempDir::new("own-over");
+        let [first, song] = ["first", "song"].map(|name| dir.0.join(format!("{name}.sppres")));
+        let writer = quiet();
+        let (answer, answers) = mpsc::channel::<()>();
+        let (began, begins) = mpsc::channel::<()>();
+        let import = |mut save: Save| {
+            save.import = true;
+            writer.write(save);
+        };
+        import(Save::new(first.clone(), Kind::Song, Guard::Any, move || {
+            let _ = began.send(());
+            let _ = answers.recv();
+            b"first".to_vec()
+        }));
+        begins.recv().unwrap();
+        import(Save::new(song.clone(), Kind::Song, Guard::Any, || b"theirs".to_vec()));
+        let before = writer.unwritten();
+        writer.write(Save::new(song.clone(), Kind::Song, Guard::Any, || b"own".to_vec()));
+        let (left, after) = (writer.left(), writer.unwritten());
+        drop(answer);
+        writer.drain();
+        assert_eq!(before, (vec![], vec![first.clone(), song.clone()]));
+        assert_eq!((left, after), (2, (vec![song.clone()], vec![first])));
+        assert_eq!(std::fs::read(song).unwrap(), b"own");
     }
 
     /// In one quit a save fails and what the app has is kept, the file is changed again, and that save

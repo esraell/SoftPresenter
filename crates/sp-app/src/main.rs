@@ -4881,6 +4881,8 @@ struct App {
     file_imports: Vec<file_import::Batch>,
     /// The imports whose songs are coming into the library, the first of them now.
     coming_in: std::collections::VecDeque<coming_in::Coming>,
+    /// An import's songs are being taken in right now (`take_slice`): the saves are its own.
+    importing: bool,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
@@ -12851,6 +12853,7 @@ impl App {
         });
         save.make_folder = make_folder;
         save.keep_old_in = keep_old_in;
+        save.import = self.importing;
         let seq = self.writer.write(save);
         self.stamps.writing(&file, seq);
         if let Some(source) = self.sources.get_mut(index) {
@@ -13533,18 +13536,21 @@ impl App {
             }
             self.kept_aside.0.push(index);
             let Some(song) = self.show.presentations().get(index) else { continue };
+            let its_file = load::song_file_for(&self.sources.get(index).cloned().flatten().unwrap_or_default());
             match keep_in_not_saved(&song.title, load::SONG_EXTENSION, sp_model::to_json(song).as_bytes()) {
-                Ok(file) => applog::problem(
-                    "outside",
-                    &format!(
-                        "{}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
-                        song.title,
-                        file_name(&file)
-                    ),
-                ),
+                Ok(file) => {
+                    self.slow_saves.settled(&its_file);
+                    applog::problem(
+                        "outside",
+                        &format!(
+                            "{}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
+                            song.title,
+                            file_name(&file)
+                        ),
+                    );
+                }
                 Err(e) => {
-                    let file = self.sources.get(index).cloned().flatten().unwrap_or_default();
-                    self.slow_saves.lost(&load::song_file_for(&file), &song.title);
+                    self.slow_saves.lost(&its_file, &song.title);
                     applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
                 }
             }
@@ -13555,17 +13561,21 @@ impl App {
             }
             self.kept_aside.1.push(index);
             let Some(theme) = self.themes.get(index) else { continue };
+            let its_file = theme_store::file_of(theme).unwrap_or_default();
             match keep_in_not_saved(&theme.name, "sptheme", theme.to_json().as_bytes()) {
-                Ok(file) => applog::problem(
-                    "outside",
-                    &format!(
-                        "the theme {}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
-                        theme.name,
-                        file_name(&file)
-                    ),
-                ),
+                Ok(file) => {
+                    self.slow_saves.settled(&its_file);
+                    applog::problem(
+                        "outside",
+                        &format!(
+                            "the theme {}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
+                            theme.name,
+                            file_name(&file)
+                        ),
+                    );
+                }
                 Err(e) => {
-                    self.slow_saves.lost(&theme_store::file_of(theme).unwrap_or_default(), &theme.name);
+                    self.slow_saves.lost(&its_file, &theme.name);
                     applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
                 }
             }
@@ -22559,6 +22569,7 @@ fn main() -> ExitCode {
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
         coming_in: std::collections::VecDeque::new(),
+        importing: false,
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),

@@ -763,6 +763,7 @@ impl App {
                     move || sp_model::to_library_json(&song).into_bytes(),
                 );
                 save.make_folder = true;
+                save.import = true;
                 let seq = self.writer.write(save);
                 self.stamps.writing(&file, seq);
             } else {

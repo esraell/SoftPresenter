@@ -488,6 +488,7 @@
   "notices.canva.keeping": "Die Canva-Anmeldung wird gespeichert… SoftPresenter schließt, sobald sie gespeichert ist.",
   "notices.saving_before_quit": ["{n} Datei wird gespeichert… SoftPresenter schließt, sobald sie gespeichert ist.", "{n} Dateien werden gespeichert… SoftPresenter schließt, sobald sie gespeichert sind."],
   "notices.quit.closing": "SoftPresenter wird beendet.",
+  "notices.quit.import": "Lieder aus einem Import",
   "notices.quit.slow": "Noch nicht gespeichert: {names}. Der Ordner der Bibliothek antwortet nur langsam. SoftPresenter schließt, sobald alles gespeichert ist.",
   "notices.quit.stopped": "SoftPresenter ist noch geöffnet: Deine letzten Änderungen können nicht gespeichert werden ({error}). Schaffe Platz auf dem Datenträger und beende es dann noch einmal. Beendest du es noch einmal ohne das, gehen diese Änderungen verloren.",
   "notices.quit.lost": "Beim letzten Beenden konnte SoftPresenter deine letzten Änderungen nicht speichern. Nicht gespeichert: {names}.",

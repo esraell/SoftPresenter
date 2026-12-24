@@ -321,10 +321,12 @@ impl App {
         let (mut waiting, mut changed) = (false, false);
         self.with_state(|state| waiting = std::mem::take(&mut state.libraries_changed));
         let one = slow_songs().is_some();
+        self.importing = true;
         let mut more = next(self, until);
         while more && !one && Instant::now() < until {
             more = next(self, until);
         }
+        self.importing = false;
         // The libraries are written whole: not at each pass, but now and then, and at the end.
         self.with_state(|state| changed = state.libraries_changed);
         pace.unsaved |= changed;

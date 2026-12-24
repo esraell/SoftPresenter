@@ -488,6 +488,7 @@
   "notices.canva.keeping": "Guardando el inicio de sesión de Canva… SoftPresenter se cerrará en cuanto esté guardado.",
   "notices.saving_before_quit": ["Guardando {n} archivo… SoftPresenter se cerrará en cuanto esté guardado.", "Guardando {n} archivos… SoftPresenter se cerrará en cuanto estén guardados."],
   "notices.quit.closing": "SoftPresenter se está cerrando.",
+  "notices.quit.import": "canciones de una importación",
   "notices.quit.slow": "Todavía se está guardando: {names}. La carpeta de la biblioteca tarda en responder. SoftPresenter se cerrará en cuanto todo esté guardado.",
   "notices.quit.stopped": "SoftPresenter sigue abierto: tus últimos cambios no se pueden guardar ({error}). Libera espacio en el disco y vuelve a cerrarlo. Si lo cierras otra vez sin hacerlo, esos cambios se pierden.",
   "notices.quit.lost": "La última vez que se cerró, SoftPresenter no pudo guardar tus últimos cambios en: {names}.",
