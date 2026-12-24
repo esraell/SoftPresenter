@@ -866,14 +866,19 @@ fn listed_in(library: &Path, folder: &str) -> io::Result<Vec<String>> {
 }
 
 /// Whether a file that isn't among those `kept` ([`by_letters`]) may be taken away, as far as its
-/// name says. `listed`: what a folder of the library has now.
+/// name says. One that differs from a kept name only in its capitals may only where the folder's
+/// own listing has both: on a disk that ignores capitals they are one file, listed once. `listed`:
+/// what a folder of the library has now.
 fn may_go(
     name: &str,
     kept: &HashMap<String, Vec<&str>>,
     listed: &dyn Fn(&str) -> io::Result<Vec<String>>,
 ) -> io::Result<bool> {
-    let _ = (name, kept, listed);
-    Ok(true)
+    let Some(alike) = kept.get(&name.to_lowercase()) else { return Ok(true) };
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let listed = listed(folder)?;
+    let has = |file: &str| listed.iter().any(|listed| listed == file);
+    Ok(has(file) && alike.iter().all(|kept| has(kept.rsplit_once('/').map_or(*kept, |(_, file)| file))))
 }
 
 /// Makes the library's files, which are `from`'s, what `to` has: those that differ are written,
