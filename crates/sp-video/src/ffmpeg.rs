@@ -2460,6 +2460,12 @@ impl SoundSource {
         begins
     }
 
+    /// Whether nobody would hear it begin now, and a moment later they will: its first picture
+    /// stands meanwhile.
+    fn waits_to_begin(&self) -> bool {
+        crate::sound::waits_to_begin(f32::from_bits(self.sound.volume.load(Ordering::Relaxed)) > 0.0)
+    }
+
     /// On a Room box, whether the sound starts with this frame, once it may (`may_start`).
     ///
     /// A display shows a picture at its refreshes only. So that each picture's sound is heard
@@ -2658,7 +2664,7 @@ impl Iterator for SoundSource {
         let block_begins = !self.started && self.heard_block.is_some() && self.note_silence();
         if self.sound.paused.load(Ordering::Relaxed)
             || (!self.started
-                && (!self.sound.may_start() || crate::sound::waits_to_begin() || !self.starts_in_step(block_begins)))
+                && (!self.sound.may_start() || self.waits_to_begin() || !self.starts_in_step(block_begins)))
         {
             self.right = Some(0.0);
             return Some(0.0);
@@ -9092,6 +9098,26 @@ mod tests {
         assert!(sound.clock.elapsed().is_some());
         let taken = crate::sound::while_catching_up(|| [source.next(), source.next(), source.next()]);
         assert_eq!(taken, [Some(-0.25), Some(0.5), Some(-0.5)], "begun, it is taken on");
+    }
+
+    /// Nor does it begin in what is taken for an output that is about to take the sound over: the
+    /// audience would miss its beginning. A muted one has none to miss, and doesn't wait.
+    #[test]
+    fn a_runs_sound_waits_for_an_output_about_to_play_it_unless_it_is_muted() {
+        for (volume, waits) in [(1.0, true), (0.0, false)] {
+            let sound =
+                Sound::new(48_000, Arc::default(), Arc::default(), Instant::now(), Arc::default(), false, volume);
+            let sound = Arc::new(sound);
+            sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
+            sound.picture_out.store(true, Ordering::Release);
+            let mut source = SoundSource::new(sound.clone());
+            crate::sound::while_soon_heard(|| assert_eq!(source.next(), Some(0.0)));
+            assert_eq!(sound.clock.elapsed().is_none(), waits, "at volume {volume}");
+            if waits {
+                assert_eq!((source.next(), source.next()), (Some(0.0), Some(0.25)), "then from its first sample");
+                assert!(sound.clock.elapsed().is_some());
+            }
+        }
     }
 
     /// Silence played after the start because FFmpeg's sound hadn't come is made up for: as

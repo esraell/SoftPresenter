@@ -1809,10 +1809,21 @@ pub fn catching_up() -> bool {
 
 /// Whether a video's sound that hasn't begun is to wait, as what is taken on this thread now is
 /// heard by nobody and a moment later it will be: a stretch let go of at once ([`catching_up`]),
-/// or what is taken for a stream that takes the sound over within the second.
+/// or what is taken for a stream that takes the sound over within the second. The second only if
+/// it `is_heard` then: a muted one has nothing to wait for, and its pictures move at once.
 #[doc(hidden)]
-pub fn waits_to_begin() -> bool {
-    catching_up() || SOON_HEARD.get()
+pub fn waits_to_begin(is_heard: bool) -> bool {
+    catching_up() || (is_heard && SOON_HEARD.get())
+}
+
+/// Runs `take` as what is taken for a stream that is about to take the sound over, for the tests
+/// of what plays.
+#[cfg(test)]
+pub(crate) fn while_soon_heard<T>(take: impl FnOnce() -> T) -> T {
+    SOON_HEARD.set(true);
+    let taken = take();
+    SOON_HEARD.set(false);
+    taken
 }
 
 /// Whether the sound being taken on this thread is heard by nobody, there being no sound output
@@ -2393,7 +2404,7 @@ pub(crate) mod tests {
                 return Some(right);
             }
             let mut began = self.began.lock().unwrap();
-            if (!self.video && unheard()) || (self.video && began.is_none() && waits_to_begin()) {
+            if (!self.video && unheard()) || (self.video && began.is_none() && waits_to_begin(true)) {
                 self.right = Some(0.0);
                 return Some(0.0);
             }
