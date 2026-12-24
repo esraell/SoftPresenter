@@ -155,6 +155,11 @@ pub struct StandIn {
 }
 
 impl StandIn {
+    /// The graphics device its texture was made with is gone: it is made again as it is drawn.
+    pub(crate) fn forget_texture(&mut self) {
+        self.texture = None;
+    }
+
     /// Draws those on their way to what the editor has open: each still where it will be, and
     /// the first with none by its name. `place` turns a place on the slide into one on the window.
     pub(crate) fn show_all(

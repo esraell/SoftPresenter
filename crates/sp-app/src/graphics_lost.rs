@@ -18,7 +18,8 @@
 //!    what was asked for meanwhile. The graphics are back once the screens can draw; a device
 //!    lost before that, or one they can't draw with, is a try that came to nothing.
 //!
-//! The operator is told only if that takes longer than [`SAID_AFTER`], or if what is on screen
+//! The operator is told only if that takes longer than [`SAID_AFTER`], if the device is lost again
+//! and again (`Graphics::wait_for_loss`), or if what is on screen
 //! seems to be what loses the device (see [`TAKEN_OFF_AT`]).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,6 +63,14 @@ impl Graphics {
         self.away.is_some()
     }
 
+    /// How long to wait before another device is made for the loss just noted: not at all, but for
+    /// a card that is lost each time it is back, which is also when the operator is told at once.
+    /// Each round makes the device and every painter on the window's thread, and begins a time
+    /// away anew, so [`SAID_AFTER`] would never come.
+    fn wait_for_loss(&self) -> Option<Duration> {
+        self.lately.len().checked_sub(TAKEN_OFF_AT).map(|more| wait_after(more as u32))
+    }
+
     /// Notes a loss, and says whether what is on screen is to be taken off with it.
     fn another(&mut self, now: Instant) -> bool {
         self.lately.retain(|at| now.saturating_duration_since(*at) < TAKEN_OFF_WITHIN);
@@ -76,6 +85,8 @@ struct Away {
     letting_go: Option<(Receiver<()>, Instant)>,
     tries: u32,
     next: Instant,
+    /// The operator is told without waiting for [`SAID_AFTER`].
+    tell: bool,
     take_off: bool,
     /// The device lost was a real GPU's.
     real: bool,
@@ -191,12 +202,15 @@ impl App {
             }
             reports::stats::event("graphics_lost");
             let info = running.context.devices[running.device_id].adapter().get_info();
+            let take_off = running.graphics.another(now);
+            let again_and_again = running.graphics.wait_for_loss();
             running.graphics.away = Some(Away {
                 since: now,
                 letting_go: None,
                 tries: 0,
-                next: now,
-                take_off: running.graphics.another(now),
+                next: now + again_and_again.unwrap_or_default(),
+                tell: again_and_again.is_some(),
+                take_off,
                 real: !surface_setup::software_graphics(&info.name, info.device_type),
                 said: None,
                 made: None,
@@ -205,7 +219,7 @@ impl App {
         }
         let running = self.running.as_mut()?;
         let away = running.graphics.away.as_mut()?;
-        if away.said.is_none() && now.saturating_duration_since(away.since) >= SAID_AFTER {
+        if away.said.is_none() && (away.tell || now.saturating_duration_since(away.since) >= SAID_AFTER) {
             let words = t(
                 "notices.graphics.away",
                 "The graphics of this computer stopped working. SoftPresenter keeps trying to bring the screens back.",
@@ -433,6 +447,7 @@ impl App {
         crate::logos::forget(&running.egui_ctx);
         let state = &mut running.home_state;
         state.backdrop_texture = None;
+        state.standing_in.iter_mut().for_each(crate::placing::StandIn::forget_texture);
         state.canva.textures.clear();
         if let Some(look) = &mut state.voxlive.look {
             (look.texture, look.fresh) = (None, true);
@@ -587,6 +602,21 @@ mod tests {
         assert!(graphics.another(at(59)), "the third may well be what is shown");
         assert!(graphics.another(at(61)), "and the fourth, with two before it within the minute");
         assert!(!graphics.another(at(500)), "long over");
+    }
+
+    #[test]
+    fn a_device_lost_each_time_it_is_back_is_waited_for_longer_and_longer() {
+        let start = Instant::now();
+        let mut graphics = Graphics::default();
+        let waits: Vec<_> = (0..6)
+            .map(|loss| {
+                graphics.another(start + Duration::from_secs(loss));
+                graphics.wait_for_loss().map(|wait| wait.as_millis())
+            })
+            .collect();
+        assert_eq!(waits, [None, None, Some(250), Some(500), Some(1000), Some(2000)]);
+        graphics.another(start + Duration::from_secs(500));
+        assert_eq!(graphics.wait_for_loss(), None, "long over: at once again");
     }
 
     #[test]

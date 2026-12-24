@@ -2110,6 +2110,10 @@ impl OutputHandle {
     /// again, or with `take_off` taken off. On OpenGL the painters are made in turn, as
     /// [`OutputHandle::spawn`] says. Whether the screens can draw with it is said once their
     /// painter is made (nothing is said by a thread that has ended or draws no more).
+    ///
+    /// On OpenGL this waits for the screens' painter, as the start does, up to [`PAINTERS_WAIT`]:
+    /// should that thread still stand in the driver with the lost device, the caller stands with
+    /// it for as long.
     pub fn new_device(&mut self, device: wgpu::Device, queue: wgpu::Queue, take_off: bool) -> Receiver<bool> {
         let (draws, screens_draw) = channel();
         let one_at_a_time = one_painter_at_a_time(&device);
@@ -4129,9 +4133,9 @@ const SURFACES_GO_WITHIN: Duration = Duration::from_secs(3);
 /// to go on with the new device, everything they showed drawn again; `None` when the app
 /// closes first.
 ///
-/// What the operator clears meanwhile can't be drawn, and the sources would go on sending the
-/// words: once nothing is left on the screens, the audience screens' sources and outputs are
-/// given black (see [`Kept::send_black`]).
+/// What the operator clears meanwhile can't be drawn away, and the sources would go on sending it:
+/// as soon as something that was shown is taken off, the audience screens' sources and outputs are
+/// given black, whatever else is still to be shown (see [`Parked::send_black`]).
 fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
     output.fine_timer.lower();
     let windows = output.targets.iter_mut().filter_map(|target| target.onto.window());
@@ -4140,12 +4144,15 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
     sp_render::forget_frame_textures();
     let mut owed = std::collections::VecDeque::new();
     let mut asked = Asked::of(&parked.kept);
+    // As the screens stand still; `None` once they are black.
+    let mut shown = Some(asked.clone());
     loop {
         let came = rx.recv();
         if let Ok(msg) = &came
-            && asked.cleared_by(msg)
+            && asked.hear(msg)
+            && shown.take_if(|shown| asked.takes_off(shown)).is_some()
         {
-            parked.kept.send_black();
+            parked.send_black();
         }
         match came {
             Err(_) => return None,
@@ -4203,12 +4210,40 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
                 | OutputMsg::PictureRead
                 | OutputMsg::InputPicture,
             ) => {}
-            Ok(other) => owed.push_back(other),
+            Ok(other) => owe(&mut owed, other),
         }
     }
 }
 
-/// What the window has asked to be on the screens while there is nothing to draw it with.
+/// Keeps what the window sent for when there is a device again. Of a message that says all there is
+/// of one thing, only the newest stays, where it came: a changing value is sent thirty times a
+/// second, and each frame holds its pictures, for as long as the graphics are away.
+fn owe(owed: &mut std::collections::VecDeque<OutputMsg>, msg: OutputMsg) {
+    let says_it_all = matches!(
+        msg,
+        OutputMsg::Show(_)
+            | OutputMsg::LiveValues(_)
+            | OutputMsg::Overlay(_)
+            | OutputMsg::Announcement(_)
+            | OutputMsg::Backdrop(_)
+            | OutputMsg::Waiting(_)
+            | OutputMsg::Looks(_)
+            | OutputMsg::Themes(_)
+            | OutputMsg::Stage { .. }
+            | OutputMsg::Dark(_)
+            | OutputMsg::NdiSilent(_)
+            | OutputMsg::NdiReceivers
+            | OutputMsg::VideoOpening(_)
+    );
+    if says_it_all {
+        let kind = std::mem::discriminant(&msg);
+        owed.retain(|before| std::mem::discriminant(before) != kind);
+    }
+    owed.push_back(msg);
+}
+
+/// What is on the screens: as the graphics were lost, or as the window has asked since.
+#[derive(Clone)]
 struct Asked {
     frame: Frame,
     overlay: Overlay,
@@ -4220,20 +4255,39 @@ impl Asked {
         Asked { frame: kept.frame.clone(), overlay: kept.overlay.clone(), announcement: kept.announcement.clone() }
     }
 
-    fn nothing(&self) -> bool {
-        !self.frame.enabled || nothing_on(&self.frame, self.announcement.as_ref(), &self.overlay)
-    }
-
-    /// Takes in what the window sent, and says whether it is this that left nothing on screen.
-    fn cleared_by(&mut self, msg: &OutputMsg) -> bool {
-        let had = !self.nothing();
+    /// Takes in what the window sent; false when it says nothing of what is on the screens.
+    fn hear(&mut self, msg: &OutputMsg) -> bool {
         match msg {
             OutputMsg::Show(frame) => self.frame = frame.clone(),
             OutputMsg::Overlay(overlay) => self.overlay = overlay.clone(),
             OutputMsg::Announcement(announcement) => self.announcement = announcement.clone(),
             _ => return false,
         }
-        had && self.nothing()
+        true
+    }
+
+    /// Whether something the screens showed (`shown`) has been taken off since with nothing put
+    /// in its place, or the screens were switched off. (Another slide in place of the one shown is
+    /// no reason: what was shown stays until it can be drawn.)
+    fn takes_off(&self, shown: &Asked) -> bool {
+        let (was, now) = (&shown.frame, &self.frame);
+        if !was.enabled {
+            return false;
+        }
+        let has_media = |frame: &Frame| frame.media.is_some() || frame.video.is_some() || frame.ndi_media.is_some();
+        let other_media = has_media(now) && !same_media(was, now);
+        let slide = was.slide.is_some() && now.slide.is_none() && !other_media;
+        let words = same_slide(was, now) && !was.words_hidden && now.words_hidden;
+        let media = has_media(was) && !has_media(now) && (now.slide.is_none() || same_slide(was, now));
+        let props = |overlay: &Overlay| overlay.props.iter().map(|prop| prop.id).collect::<HashSet<Uuid>>();
+        let (had, have) = (props(&shown.overlay), props(&self.overlay));
+        !now.enabled
+            || slide
+            || words
+            || media
+            || (shown.announcement.is_some() && self.announcement.is_none())
+            || (shown.overlay.message.is_some() && self.overlay.message.is_none())
+            || (have.len() < had.len() && have.is_subset(&had))
     }
 }
 
@@ -4241,7 +4295,8 @@ impl Asked {
 struct Parked {
     kept: Kept,
     /// The displays the screens are shown on through their planes, with their screens' ids and
-    /// names. They are no part of the device, and go on showing the last picture they were given.
+    /// names. They are no part of the device, and go on showing the last picture they were given,
+    /// or black (`send_black`).
     #[cfg(target_os = "linux")]
     planes: Vec<(Uuid, String, sp_kms::Screen)>,
     from_ndi: Sender<OutputMsg>,
@@ -4252,6 +4307,47 @@ struct Parked {
 }
 
 impl Parked {
+    /// Gives the audience screens that need no graphics device for it a black picture (a clear one,
+    /// for a see-through screen and a key): the NDI sources, the DeckLink outputs, and the
+    /// displays shown on through their planes. Not the stage screens, whose layouts can't be
+    /// drawn, nor a window, which can't be shown anything: they keep their last picture until the
+    /// graphics are back.
+    fn send_black(&mut self) {
+        let (ndi, decklink) = self.kept.send_black();
+        #[cfg(target_os = "linux")]
+        let displays = self.black_on_planes();
+        #[cfg(not(target_os = "linux"))]
+        let displays = 0;
+        crate::applog::event(
+            "output",
+            &format!(
+                "Something was taken off the screens while the graphics are away: black went to {ndi} NDI and \
+                 {decklink} DeckLink outputs, and to {displays} displays"
+            ),
+        );
+    }
+
+    /// How many displays show black now.
+    #[cfg(target_os = "linux")]
+    fn black_on_planes(&mut self) -> usize {
+        let mut black = 0;
+        for (id, name, screen) in &mut self.planes {
+            let Some(sent) = self.kept.black_for(*id) else { continue };
+            // (A key on a display of its own is shown solid, as grey: black there too.)
+            let clear = !matches!(sent, sp_ndi::Sent::Opaque | sp_ndi::Sent::Key);
+            let (w, h) = screen.size();
+            let pixel = if clear { [0; 4] } else { [0, 0, 0, 255] };
+            let pixels = Arc::new(pixel.repeat(w as usize * h as usize));
+            let held: Arc<dyn std::any::Any + Send + Sync> = pixels.clone();
+            screen.set_key_solid(!clear);
+            match screen.show(sp_kms::Pixels { bytes: &pixels, held: &held }) {
+                Ok(()) => black += 1,
+                Err(e) => crate::applog::problem("output", &format!("\"{name}\" would not take a black picture: {e}")),
+            }
+        }
+        black
+    }
+
     fn unpark(mut self, device: wgpu::Device, queue: wgpu::Queue, painter: Painter, take_off: bool) -> Output {
         let theme = self.kept.frame.theme.clone();
         if take_off {
@@ -4305,26 +4401,30 @@ struct Kept {
 }
 
 impl Kept {
-    /// Gives the audience screens' NDI sources and DeckLink outputs a black picture (a clear
-    /// one, for a see-through screen and a key). Not the stage screens', whose layouts can't be
-    /// drawn: they keep their last picture until the graphics are back.
-    fn send_black(&self) {
+    /// How a screen's black picture is sent while nothing can be drawn: `None` for a stage screen,
+    /// which is sent none. Clear for a key and a see-through screen.
+    fn black_for(&self, id: Uuid) -> Option<sp_ndi::Sent> {
+        if self.stage.iter().any(|(stage, _)| *stage == id) {
+            return None;
+        }
+        let look = screen_look(&self.looks, id);
+        Some(if look.key_of.is_some() { sp_ndi::Sent::Key } else { ndi_sent(look.see_through) })
+    }
+
+    /// The NDI sources' and DeckLink outputs' part of [`Parked::send_black`]. Says how many of each
+    /// were given one.
+    fn send_black(&self) -> (usize, usize) {
         let (w, h) = NDI_SIZE;
         let filled = |pixel: [u8; 4]| Arc::new(pixel.repeat(w as usize * h as usize));
         let (black, clear) = (filled([0, 0, 0, 255]), filled([0; 4]));
         let shown_as = |id: Uuid| {
-            if self.stage.iter().any(|(stage, _)| *stage == id) {
-                return None;
-            }
-            let look = screen_look(&self.looks, id);
-            Some(match (look.key_of, look.see_through) {
-                (Some(_), _) => (&clear, sp_ndi::Sent::Key),
-                (None, Some(alpha)) => (&clear, ndi_sent(Some(alpha))),
-                (None, None) => (&black, sp_ndi::Sent::Opaque),
-            })
+            let sent = self.black_for(id)?;
+            Some((if sent == sp_ndi::Sent::Opaque { &black } else { &clear }, sent))
         };
+        let (mut sources, mut outputs) = (0, 0);
         for (id, ndi) in &self.ndi {
             let Some((picture, sent)) = shown_as(*id) else { continue };
+            sources += 1;
             if ndi_wanted(&ndi.state(), ndi.receivers()) {
                 ndi.show_shared_last(w, h, picture.clone(), sent);
             } else {
@@ -4334,16 +4434,9 @@ impl Kept {
         for (id, output) in &self.decklink {
             let Some((picture, sent)) = shown_as(*id) else { continue };
             output.show_shared(w, h, picture.clone(), decklink::alpha_of(sent));
+            outputs += 1;
         }
-        crate::applog::event(
-            "output",
-            &format!(
-                "Everything was taken off the screens while the graphics are away: black went to {} NDI and {} \
-                 DeckLink outputs",
-                self.ndi.len(),
-                self.decklink.len()
-            ),
-        );
+        (sources, outputs)
     }
 
     /// What is on screen goes. (The window is told, and clears the same layers on its side:
@@ -13349,6 +13442,73 @@ mod tests {
         // As when the last source goes.
         output.draw(false);
         assert!(!output.ndi_debt.owes() && output.ndi_debt.told().is_none());
+    }
+
+    /// A thousand slides and changed values sent while the graphics are away: the newest of each is
+    /// kept, where it came, and everything else in order.
+    #[test]
+    fn what_is_sent_while_the_graphics_are_away_does_not_pile_up() {
+        let mut owed = std::collections::VecDeque::new();
+        let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let slide = slide_saying("One");
+        let frame = |step: usize| Frame { build_step: step, ..frame_with(&slide) };
+        owe(&mut owed, OutputMsg::Resized(one, 1, 1));
+        for step in 0..1000 {
+            owe(&mut owed, OutputMsg::Show(frame(step)));
+            owe(&mut owed, OutputMsg::LiveValues(Default::default()));
+            if step == 500 {
+                owe(&mut owed, OutputMsg::RemoveSurface(one));
+            }
+        }
+        owe(&mut owed, OutputMsg::Resized(other, 2, 2));
+        owe(&mut owed, OutputMsg::Overlay(Overlay::default()));
+        owe(&mut owed, OutputMsg::Show(frame(1000)));
+        let kept: Vec<_> = owed.into_iter().collect();
+        assert!(
+            matches!(
+                kept.as_slice(),
+                [
+                    OutputMsg::Resized(first, 1, 1),
+                    OutputMsg::RemoveSurface(_),
+                    OutputMsg::LiveValues(_),
+                    OutputMsg::Resized(second, 2, 2),
+                    OutputMsg::Overlay(_),
+                    OutputMsg::Show(Frame { build_step: 1000, .. }),
+                ] if *first == one && *second == other
+            ),
+            "{} kept",
+            kept.len()
+        );
+    }
+
+    /// Something shown taken off while the graphics are away has the streams go black, though a
+    /// logo stays; another slide in its place does not, nor a message that was never shown.
+    #[test]
+    fn what_is_taken_off_while_the_graphics_are_away_is_known_from_what_changes() {
+        let (one, two, logo) = (slide_saying("One"), slide_saying("Two"), slide_saying("logo"));
+        let asked = |slide: Option<&Arc<Slide>>, message: bool, props: &[&Arc<Slide>]| Asked {
+            frame: Frame { slide: slide.cloned(), ..frame_with(&one) },
+            overlay: Overlay {
+                message: message.then(|| ("Come in".to_owned(), crate::messages::Look::default())),
+                props: props.iter().map(|prop| Slide::clone(prop)).collect(),
+                ..Overlay::default()
+            },
+            announcement: None,
+        };
+        let shown = asked(Some(&one), false, &[&logo]);
+        assert!(!shown.takes_off(&shown));
+        assert!(asked(None, false, &[&logo]).takes_off(&shown), "the slide is cleared, the logo stays");
+        assert!(asked(Some(&one), false, &[]).takes_off(&shown), "the logo is taken off");
+        assert!(!asked(Some(&two), false, &[&logo]).takes_off(&shown), "another slide");
+        assert!(!asked(Some(&one), true, &[&logo]).takes_off(&shown), "a message put on, and so taken off again");
+        assert!(asked(Some(&one), false, &[&logo]).takes_off(&asked(Some(&one), true, &[&logo])));
+        let mut off = asked(Some(&two), false, &[&logo]);
+        off.frame.enabled = false;
+        assert!(off.takes_off(&shown), "the screens are switched off");
+        assert!(!asked(None, false, &[]).takes_off(&off), "they were off, and so black");
+        let mut hidden = shown.clone();
+        hidden.frame.words_hidden = true;
+        assert!(hidden.takes_off(&shown), "Hide the Words");
     }
 
     /// An `Output` whose painter runs the early stages on the processor, as an Intel Mac's does,
