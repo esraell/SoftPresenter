@@ -3156,6 +3156,35 @@ impl HomeState {
         });
     }
 
+    /// After an undo or redo step of the song at `song`, which was `was`: the slides picked out stay
+    /// the same slides with the same words, and one given other words is let go. In the window
+    /// (not `by_command`), slides deleted and put back by Undo (every slide there is still there,
+    /// and more) are picked again, where they are now, and slides deleted again by Redo leave none
+    /// of the song's picked. A page's or a program's step picks nothing for the operator.
+    pub fn picks_follow_step(&mut self, was: &sp_model::Presentation, show: &Show, song: usize, by_command: bool) {
+        let Some(now) = show.presentations().get(song) else { return };
+        self.picks_keep_words(song, was, now);
+        self.picks_follow_song(was, show, song);
+        if by_command {
+            return;
+        }
+        let ids = |song: &sp_model::Presentation| -> Vec<sp_model::Uuid> {
+            song.slides().map(|(_, slide)| slide.id).collect()
+        };
+        let (had, has) = (ids(was), ids(now));
+        let only_added = had.iter().all(|id| has.contains(id));
+        let back: Vec<SlideRef> = (0..has.len())
+            .filter(|at| only_added && !had.contains(&has[*at]))
+            .map(|slide| SlideRef { presentation: song, slide })
+            .collect();
+        if !back.is_empty() {
+            self.picked_slides = back;
+            self.picking = Picking::Slides;
+        } else if has.len() < had.len() {
+            self.picked_slides.retain(|at| at.presentation != song);
+        }
+    }
+
     /// The theme open in the Theme Editor as a command has just changed it: the editor's copy is
     /// `theme` now, and the canvas shows `show` (a set and a template of it), or stays on the
     /// template it has open, with what is typed there going on. (With its draft put away the
@@ -18311,6 +18340,34 @@ mod tests {
         change(&mut show, &mut state, after);
         assert_eq!(state.picked_slides, [at(0, 3), at(0, 1), at(1, 0)]);
         assert_eq!(state.selected_slide, Some(at(0, 2)));
+    }
+
+    /// Undo of a song's new words, from the window, a page or a program: picked slides that hold
+    /// other words after it are let go, those that keep theirs stay picked. A page's undo of a
+    /// delete doesn't pick the slide put back, as the window's does.
+    #[test]
+    fn an_undo_lets_go_of_picked_slides_it_gives_other_words() {
+        let at = |slide: usize| SlideRef { presentation: 0, slide };
+        let song = parse_song_text("Harbour", "[Verse 1]\nOne\n\n[Verse 2]\nTwo");
+        let after_step = |was: &sp_model::Presentation, now: &sp_model::Presentation, by_command: bool| {
+            let mut state =
+                HomeState { picked_slides: vec![at(0), at(1)], selected_slide: Some(at(1)), ..HomeState::default() };
+            let show = Show::new(vec![Arc::new(now.clone())]);
+            state.picks_follow_step(was, &show, 0, by_command);
+            (state.picked_slides, state.selected_slide)
+        };
+        let in_front = song.reflowed("[Intro]\nZero\n\n[Verse 1]\nOne\n\n[Verse 2]\nTwo");
+        let between = song.reflowed("[Verse 1]\nOne\n\n[Bridge]\nHalf\n\n[Verse 2]\nTwo");
+        let (moved, _) = song.with_slides_moved(&[0], 1, true).expect("moved");
+        for by_command in [true, false] {
+            assert_eq!(after_step(&in_front, &song, by_command), (vec![], None), "all moved on by one");
+            let picked = if by_command { vec![at(0)] } else { vec![] };
+            assert_eq!(after_step(&between, &song, by_command), (picked, None), "the first keeps its words");
+            assert_eq!(after_step(&moved, &song, by_command), (vec![at(1), at(0)], Some(at(0))), "a move");
+        }
+        let deleted = song.without_slide(0).expect("deleted");
+        assert_eq!(after_step(&deleted, &song, true).0, [at(1)], "the one picked, where it is now");
+        assert_eq!(after_step(&deleted, &song, false).0, [at(0)], "the one put back");
     }
 
     #[test]
