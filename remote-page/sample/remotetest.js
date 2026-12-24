@@ -556,7 +556,7 @@
     await p.type('John 3:18'); ok('there is no ring while another reference is typed', !p.ring() && !!q('[data-a="phBAgain"]'));
     { const k = REMOTE.sent.length; A.phBShow([]); runKeyAction('showSelected'); key('Enter'); ok('and no key can show the old one', sentSince(k).length === 0); }
     click('phBAgain'); await wait(); ok('Open Again brings it back', !!p.ring() && q('#bRef').value === 'John 3:16-17');
-    const k = REMOTE.sent.length; runKeyAction('showSelected'); await wait(); ok('the key Show Selected does what Enter does', sentSince(k).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
+    await p.fresh(); const k = REMOTE.sent.length; runKeyAction('showSelected'); await wait(); ok('the key Show Selected does what Enter does', sentSince(k).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
     ok('nothing half-drawn', seams(document.body).length === 0);
   }));
   const putsUp = n => `bible John 3:${n} --show --expect mark:John 3:${n}`, asked = n => `bible text John 3:${n}`;
@@ -590,6 +590,7 @@
     await p.clicks(null); i = REMOTE.sent.length; await p.verse(18); ok('not told which it is, one click only rings', !shown(i).length && p.ring() === '18');
   }));
   await run('The wide page’s Bible: Enter and Space put the ringed verse up, and then Space goes on', () => deskBible(async p => {
+    p.step = () => ({ ok: true, text: '' });      // the stand-in's own Next would take the passage off the screens
     for (const how of ['one', 'double']) { await p.clicks(how); await p.live(null); await p.look('John 3:16'); await p.up(16); await p.look('John 3:18'); ok(`${how}: a verse looked up has the ring beside the one on screen`, p.ring() === '18' && p.onScreen() === '16');
       let i = REMOTE.sent.length; REMOTE.lastStep = 0; key('ArrowRight'); await wait(60); ok(`${how}: → goes on in what is on screen, and leaves the ring`, sentSince(i).join('|') === 'next --going-on' && p.ring() === '18'); await stepped();
       i = REMOTE.sent.length; REMOTE.lastStep = 0; key('ArrowLeft'); await wait(60); ok(`${how}: and ← goes back in it`, sentSince(i).join('|') === 'previous --going-on'); await stepped();
@@ -611,7 +612,7 @@
       let give; const waits = () => { p.shown = () => new Promise(f => { give = f; }); }, start = async () => { p.step = null; await p.live(null); await p.look('John 3:16'); await p.fresh(); waits(); const i = REMOTE.sent.length; key('Enter'); await wait(); REMOTE.lastStep = 0; press(); await wait(60); return i; };
       let i = await start(); give({ ok: true, text: '' }); await wait(800); ok(`${name} behind a Show whose passage doesn’t come on screen isn’t sent (${sentSince(i).join('|')})`, sentSince(i).join('|') === putsUp(16) && !REMOTE.stepping);
       i = await start(); await wait(700); give({ ok: true, text: '' }); await wait(700); await p.up(16); await wait(100); ok(`${name}: nor when the passage comes late`, sentSince(i).join('|') === putsUp(16));
-      i = REMOTE.sent.length; REMOTE.lastStep = 0; press(); await wait(60); ok(`${name}: pressed then, it goes on in the passage`, sentSince(i).join('|') === `${word} --going-on`); await stepped();
+      i = REMOTE.sent.length; REMOTE.lastStep = 0; press(); await wait(60); ok(`${name}: pressed then, it goes on in the passage`, sentSince(i).join('|') === `${word} --going-on`); await stepped(); await p.up(16);
       // cleared elsewhere, and this page hasn't heard of it yet: the app has the last word
       p.step = () => NOTHING_ON; let r0 = refusals; i = REMOTE.sent.length; REMOTE.lastStep = 0; press(); await wait(700); ok(`${name} after a clear this page hasn’t heard of: refused by the app, said once, and nothing else sent`, sentSince(i).join('|') === `${word} --going-on` && refusals === r0 + 1 && q('#hint').textContent.includes(NOTHING_ON.text));
       { let done; p.step = () => new Promise(f => { done = f; }); i = REMOTE.sent.length; REMOTE.lastStep = 0; press(); await wait(20); REMOTE.lastStep = 0; press(); await wait(20); await p.live(null); done({ ok: true, text: '' }); await wait(700); ok(`${name} waiting while the screen is cleared is dropped when its turn comes`, sentSince(i).join('|') === `${word} --going-on`); }
@@ -794,7 +795,7 @@
     state.picked = { deck: HK(), set: [0] }; key('Delete'); await wait(); ok('Delete asks nothing', !state.sheet); if (state.sheet) closeSheet(); state.picked = { deck: null, set: [] };
   }));
   await run('The wide page’s Bible in the page’s language', () => deskBible(async p => {
-    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); for (const how of ['one', 'double']) { await p.clicks(how); ok(`the empty page is in it (${l}, ${how})`, !/Type a book|Click a verse|puts up the verse/.test(q('#brBody').textContent) && q('#brBody').textContent.length > 120); } } await UI.set('en'); await p.clicks('one');
+    for (const l of ['de', 'es', 'ru', 'uk']) { for (const how of ['one', 'double']) { await p.clicks(how); await UI.set(l); await wait(60); ok(`the empty page is in it (${l}, ${how})`, !/Type a book|Click a verse|puts up the verse/.test(q('#brBody').textContent) && q('#brBody').textContent.length > 120); } } await UI.set('en'); await p.clicks('one');
     await p.look('John 3:16'); const words = { de: ['Bücher', 'Verlauf', 'Seite', 'Kapitel'], es: ['Libros', 'Historial', 'Página', 'capítulo'], ru: ['Книги', 'История', 'Страница', 'глава'], uk: ['Книги', 'Історія', 'Сторінка', 'розділ'] };
     for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); const says = q('#slides .bn-top').textContent + q('#left').textContent;
       ok(`its words are in it (${l})`, words[l].every(w => says.includes(w)) && !/Look Up|Add to Playlist|Books|History|Lists|for a passage/.test(says)); ok(`and the app’s references as they are (${l})`, /John 3:16/.test(q('#brHead .bi-title').textContent));
@@ -811,7 +812,7 @@
       ok('with the passage in its field and its two verses', q('#phBRef').value === 'John 3:16-17' && all('#phBible .ph-b-v').length === 2 && !q('#phBible [data-a="phBAgain"]'));
       click('#phBible [data-a="phBShow"]'); await wait(); ok('and Show there sends the same mark', sentSince(i).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
     } finally { window.matchMedia = media; document.body.classList.toggle('ph2', wide); }
-    PH_NARROW.dispatchEvent(new Event('change')); await wait(60); ok('wide again, the wide page is there with it', state.mode === 'bible' && !!q('#bRef') && q('#bRef').value === 'John 3:16-17' && all('#brBody .verse').length === 20 && !p.show().disabled); document.body.dataset.ph = tab;
+    PH_NARROW.dispatchEvent(new Event('change')); await wait(60); ok('wide again, the wide page is there with it', state.mode === 'bible' && !!q('#bRef') && q('#bRef').value === 'John 3:16-17' && all('#brBody .verse').length === 20 && !q('#slides [data-a="phBShow"]')); document.body.dataset.ph = tab;
   }));
   await run('The wide page’s search box finds a reference', () => deskBible(async p => {
     A.mode(['show']); await wait(); const find = q('#find'), i = REMOTE.sent.length; find.focus(); find.value = 'Romans 8:28'; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60);
