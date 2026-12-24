@@ -242,8 +242,8 @@ A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? p
 // What sends --show: the key Show, and a verse clicked on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
 // passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was.
-function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold(), over = () => { if (m.sent === sent) m.sent = null; };
-  REMOTE.stepAgain = 0; return r => { settle(r, !r.ok); if (r.ok) setTimeout(over, 500); else over(); }; }
+function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold(() => { if (m.sent === sent) m.sent = null; });
+  REMOTE.stepAgain = 0; return r => settle(r, !r.ok); }
 function phBPut(settle, at = Date.now()) { if (!phBReady()) return settle && settle({ ok: false });
   const m = phBR(), f = m.found, behind = settle ? [REMOTE.stepAgain, REMOTE.stepAgainAt] : [0, 0]; settle = settle || phBHold(); m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
   const sent = remoteSend(['bible', f.ref, '--show', '--expect', f.mark], false, at); [REMOTE.stepAgain, REMOTE.stepAgainAt] = behind;      // a Next pressed since the click still waits

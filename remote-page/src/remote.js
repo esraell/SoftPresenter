@@ -592,10 +592,10 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
   remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => settle(r));
 });
 // What is on its way to the screens holds the Next pressed behind it, until the function given back is called with the app's
-// answer. drop: nothing went up, so the Next that waited isn't sent either.
-function remoteHold() {
+// answer. drop: nothing went up, so the Next that waited isn't sent either. over: called once it holds nothing any more.
+function remoteHold(over = () => {}) {
   const up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (!again) return; if (Date.now() - REMOTE.stepAgainAt > LATE) return refuse(NO_ANSWER_SAID); REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); };      // one that waited too long is too late here as well
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (again && Date.now() - REMOTE.stepAgainAt > LATE) refuse(NO_ANSWER_SAID); else if (again) { REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); } over(); };      // one that waited too long is too late here as well
   REMOTE.stepping = done; REMOTE.stepped = null;
   return (r, drop) => { if (REMOTE.stepping !== done) return;
     if (drop) REMOTE.stepAgain = 0;

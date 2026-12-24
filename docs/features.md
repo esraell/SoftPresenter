@@ -4722,7 +4722,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   click, or, with Settings › Keys' Show a slide with on A Double-Click, a double-click, or one click while
   that passage is on screen. The verse is looked up first and goes up by the mark of that look-up, and
   only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
-  does it: a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
+  does it, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
   window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
   from the one open to it, and the verse keys at the left only look up. **Show** puts the passage open
   on screen, and so does the key set to Show Selected. With nothing on screen, Space and Page Down do

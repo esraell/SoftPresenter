@@ -138,10 +138,11 @@ A.brPick = ([n], el, ev) => { const rows = brRows(), k = +n; if (!rows[k]) retur
   const at = rows.findIndex(r => r.on), shift = !!(ev && ev.shiftKey) && at >= 0; phBAsk(brRef(rows[shift ? Math.min(at, k) : k], rows[shift ? Math.max(at, k) : k])); };
 // What a press was, for a click that changes the screens: begun on the verse, not dragged, not held longer than the app takes for a
 // click, no menu open over the page (the click closes that), and not the one that brought the window to the front.
-const brPress = { on: null, at: 0, x: 0, y: 0, moved: false, away: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, front: 300 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > BR_CLICK.still;
+// A finger or a pen wobbles more than a mouse, so it has more room (still, touch: pixels).
+const brPress = { on: null, at: 0, x: 0, y: 0, still: 6, moved: false, away: false, front: -1e6 }, BR_CLICK = { within: 500, held: 800, still: 6, touch: 16, front: 300 }, brFar = e => Math.hypot(e.clientX - brPress.x, e.clientY - brPress.y) > brPress.still;
 window.addEventListener('blur', () => { brPress.away = true; }); window.addEventListener('focus', () => { brPress.away = false; brPress.front = Date.now(); });
 document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !brPress.away && now - brPress.front >= BR_CLICK.front && e.button === 0 && !state.menu && !state.sheet && !state.notesOpen && $('found').hidden;
-  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a]') : null, at: now, x: e.clientX, y: e.clientY, moved: false }); }, true);
+  Object.assign(brPress, { on: bare && e.target.closest ? e.target.closest('#brBody [data-a]') : null, at: now, x: e.clientX, y: e.clientY, still: e.pointerType === 'touch' || e.pointerType === 'pen' ? BR_CLICK.touch : BR_CLICK.still, moved: false }); }, true);
 document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPress.moved = true; }, true);
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
   return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
@@ -153,14 +154,17 @@ const brClickDoes = (up, double, same, here) => (REMOTE.parts.app || {}).slide_c
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), was = brNow.clicked, plain = brPlain(el, ev); brNow.clicked = null; if (!row) return;
   if (!plain) return A.brPick([n], el, ev);
-  const ref = brRef(row, row), words = phBUp(), live = r => !!words && r.slides.some(sl => brSame({ group: '', words }, { group: '', words: sl.words })), double = !!was && at - was.at <= BR_CLICK.within && Math.hypot(ev.clientX - was.x, ev.clientY - was.y) <= BR_CLICK.still, same = double && was.ref === ref;
+  const ref = brRef(row, row), words = phBUp(), live = r => !!words && r.slides.some(sl => brSame({ group: '', words }, { group: '', words: sl.words })), double = !!was && at - was.at <= BR_CLICK.within && Math.hypot(ev.clientX - was.x, ev.clientY - was.y) <= brPress.still, same = double && was.ref === ref;
   const does = brClickDoes(rows.some(live), double, same, live(row) || (same && was.does === 'show')); if (!double) brNow.clicked = { ref, at, x: ev.clientX, y: ev.clientY, does };
   if (does === 'show') brShow(row, ref, at); else if (does) phBAsk(ref);
 };
 // The verse clicked goes up by the mark of its own look-up, and only when that brings the words that were clicked. Read otherwise by
 // now, it is shown here to be read, and Show is there for it a moment later.
 const BR_CHANGED = 'The Bible page at the computer has changed, so nothing was put on screen. Check the passage, then show it again.';
-const brAsRead = (f, row) => f.slides.length === row.slides.length && f.slides.every((sl, k) => brSame(sl, row.slides[k]));
+// The app may have cut a long verse into slides since (it measures a chapter while it is first read): its words are the same when each
+// line, a translation's, reads on from slide to slide as the whole one does, in the same order. Spaces aren't counted: a cut takes one.
+const brReads = slides => { const said = slides.map(sl => brWords(sl.words)); return said.length && said.every(l => l.length === said[0].length) ? said[0].map((_, n) => said.map(l => l[n]).join('').replace(/\s+/g, '')).join(' / ') : null; };
+const brAsRead = (f, row) => { const now = brReads(f.slides); return now !== null && now === brReads(row.slides) && f.slides.every(sl => sl.group === row.group); };
 function brShow(row, ref, at) {
   const m = phBR(); if (phBReady() && m.found.ref === ref && brAsRead(m.found, row)) return phBPut(null, at);
   const settle = phBHold();      // a Next pressed from here on waits
