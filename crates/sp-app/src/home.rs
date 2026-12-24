@@ -1861,7 +1861,14 @@ impl BiblePage {
             .iter()
             .filter_map(|row| Some((self.shelf.reader(row.bible?)?, row.verse.clone(), row.reference.clone())))
             .collect();
-        crate::bible::PassageToMake { saved: saved.clone(), rows, options, template: self.template, missing }
+        crate::bible::PassageToMake {
+            saved: saved.clone(),
+            rows,
+            options,
+            template: self.template,
+            missing,
+            splitting_by: self.splits.splitting_by(),
+        }
     }
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a

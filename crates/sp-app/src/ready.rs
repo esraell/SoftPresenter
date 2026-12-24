@@ -32,6 +32,7 @@ use sp_model::{Presentation, Theme, Uuid};
 use crate::control::Reply;
 use crate::i18n::{Language, english_of, t, tf, tn, with_language};
 use crate::media_check::Stamp;
+use crate::passage_split::Asking;
 use crate::picture_reading::Wanted;
 pub use sound::Sound;
 pub use words::{Fault, Level, Reader, Unchecked};
@@ -116,6 +117,8 @@ pub enum Goto {
     Item(usize, Option<usize>),
     Settings(crate::home::Pane),
     Audio,
+    /// The Stage tab, where each stage screen's layout is chosen and changed.
+    Stage,
     Notices,
     /// A theme, in the Theme Editor.
     Theme(Uuid),
@@ -165,6 +168,7 @@ impl Goto {
             Goto::Item(..)
             | Goto::Settings(_)
             | Goto::Audio
+            | Goto::Stage
             | Goto::Notices
             | Goto::Theme(_)
             | Goto::CameraSettings
@@ -774,11 +778,21 @@ fn look_at_sound(look: &Look, tools: &Tools) {
     look.did(Area::Sound, seen);
 }
 
-/// The slides of a deck, made if they have to be; `None` when that failed, which is said.
+/// The passages made so far, for the screens with a theme of their own, which show the same
+/// slides; and the Bibles read for them.
+#[derive(Default)]
+struct Passages {
+    bibles: HashMap<String, Result<Arc<sp_bible::Bible>, String>>,
+    made: Vec<(crate::service::SavedPassage, Arc<Presentation>)>,
+}
+
+/// The slides of a deck, made if they have to be; `None` when that failed, which is said. A long
+/// passage is split as the window splits it, so its slides are those the audience will see.
 fn slides_of(
-    look: &Look,
+    look: &mut Look,
     deck: &DeckUse,
-    bibles: &mut HashMap<String, Result<Arc<sp_bible::Bible>, String>>,
+    fonts: &mut sp_render::Fonts,
+    passages: &mut Passages,
 ) -> Option<Arc<Presentation>> {
     let layer = |slide: sp_model::Slide| {
         let mut one = sp_model::parse_song_text(&deck.name, "Verse 1\n-");
@@ -797,8 +811,20 @@ fn slides_of(
                 let bible = passage.missing.join(", ");
                 look.found(Fault::BibleGone { name: deck.name.clone(), bible }, deck.goto);
             }
-            match passage.make(bibles) {
-                Ok(made) => Some(Arc::new(made)),
+            if let Some((_, made)) = passages.made.iter().find(|(saved, _)| *saved == passage.saved) {
+                return Some(made.clone());
+            }
+            let mut go_on = || look.on();
+            let mut asking = match &passage.splitting_by {
+                Some(theme) => Asking::measuring_while(fonts, theme, &mut go_on),
+                None => Asking::nothing(),
+            };
+            match passage.make(&mut passages.bibles, &mut asking) {
+                Ok(made) => {
+                    let made = Arc::new(made);
+                    passages.made.push((passage.saved.clone(), made.clone()));
+                    Some(made)
+                }
                 Err(why) => {
                     if first {
                         look.found(Fault::PassageNotMade { name: deck.name.clone(), why }, deck.goto);
@@ -815,7 +841,7 @@ fn slides_of(
 /// are here. False when stopped.
 fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
     let mut fonts = None;
-    let mut bibles = HashMap::new();
+    let mut passages = Passages::default();
     let mut seen = HashSet::new();
     let mut slides_seen = HashSet::new();
     let mut fonts_said: HashSet<String> = HashSet::new();
@@ -836,7 +862,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         {
             continue;
         }
-        let Some(made) = slides_of(look, deck, &mut bibles) else { continue };
+        let Some(made) = slides_of(look, deck, fonts.get_or_insert_with(&tools.fonts), &mut passages) else { continue };
         if !facts.fonts.is_empty() {
             for font in sp_model::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
                 if fonts_said.insert(font.to_lowercase()) {
@@ -889,21 +915,28 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             step.unwrap_or(at) + 1
         };
         let numbered = |long: &[usize]| long.iter().map(|at| number(*at)).collect::<Vec<_>>();
-        let on = |screen: &String, long: &[usize]| Fault::WordsTooLongOn {
-            name: name.clone(),
-            screen: screen.clone(),
-            slides: numbered(long),
-        };
+        let name = || name.clone();
+        // The Bible's words aren't shortened, and are split already: their box is what is changed.
+        let passage = matches!(deck.deck, Deck::Passage(_));
         if let Some(first) = long.first() {
-            let fault = match screen {
-                Some(screen) => on(screen, &long),
-                None => Fault::WordsTooLong { name: name.clone(), slides: numbered(&long) },
+            let slides = numbered(&long);
+            let fault = match screen.clone() {
+                Some(screen) if passage => Fault::PassageTooLongOn { name: name(), screen, stage: false, slides },
+                Some(screen) => Fault::WordsTooLongOn { name: name(), screen, slides },
+                None if passage => Fault::PassageTooLong { name: name(), slides },
+                None => Fault::WordsTooLong { name: name(), slides },
             };
-            look.found(fault, go(*first));
+            look.found(fault, if passage { Goto::Theme(theme.id) } else { go(*first) });
         }
         for ((screen, ..), long) in stages.iter().zip(&long_on_stage) {
             if let Some(first) = long.first() {
-                look.found(on(screen, long), go(*first));
+                let (screen, slides) = ((*screen).clone(), numbered(long));
+                if passage {
+                    let fault = Fault::PassageTooLongOn { name: name(), screen, stage: true, slides };
+                    look.found(fault, Goto::Stage);
+                } else {
+                    look.found(Fault::WordsTooLongOn { name: name(), screen, slides }, go(*first));
+                }
             }
         }
     }

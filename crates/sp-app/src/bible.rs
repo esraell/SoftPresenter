@@ -96,14 +96,19 @@ pub struct PassageToMake {
     pub template: Option<Uuid>,
     /// The translations it was saved with that aren't on this computer, in capitals.
     pub missing: Vec<String>,
+    /// The theme it is split by into slides its words fit on, whatever theme shows them; `None`
+    /// when passages aren't split.
+    pub splitting_by: Option<Arc<sp_model::Theme>>,
 }
 
 impl PassageToMake {
     /// Its slides. A Bible read for them is kept in `read` for the next passage. Slow the first
-    /// time a Bible is read: not for the window's thread.
+    /// time a Bible is read, and to split it (see [`Self::splitting_by`]): not for the window's
+    /// thread.
     pub fn make(
         &self,
         read: &mut std::collections::HashMap<String, Result<Arc<Bible>, String>>,
+        asking: &mut Asking,
     ) -> Result<Presentation, String> {
         let mut choices = Vec::new();
         for (reader, verse, reference) in &self.rows {
@@ -123,7 +128,7 @@ impl PassageToMake {
         };
         let numbering = self.saved.numbering.as_deref().and_then(Numbering::from_name).unwrap_or(first.info.numbering);
         let lookup = renumbered(&self.saved.lookup, numbering, &in_use);
-        build_passage(&lookup, &choices, &self.options, self.template)
+        build_passage(&lookup, &choices, &self.options, self.template, asking)
     }
 }
 

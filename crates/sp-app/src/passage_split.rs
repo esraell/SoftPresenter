@@ -350,13 +350,11 @@ enum Wait {
 /// Where a passage's split comes from.
 enum Source<'a> {
     /// Nothing is split.
-    #[cfg(test)]
     Nowhere,
     /// The thread that measures, waited for so long.
     Thread(&'a mut Splits, Wait),
-    /// Measured here and now, on a thread that isn't the window's.
-    #[cfg(test)]
-    Here(&'a mut Fonts, Box<Theme>),
+    /// Measured here and now, on a thread that isn't the window's, while `go_on` says so.
+    Here { fonts: &'a mut Fonts, theme: Box<Theme>, go_on: Option<&'a mut dyn FnMut() -> bool> },
 }
 
 /// Asks for a passage's split, waiting as long as whoever asks may.
@@ -368,20 +366,27 @@ pub struct Asking<'a> {
 
 impl<'a> Asking<'a> {
     /// Splits nothing.
-    #[cfg(test)]
-    pub fn nothing() -> Asking<'static> {
+    pub fn nothing() -> Asking<'a> {
         Asking { from: Source::Nowhere, missed: false }
     }
 
     /// Measures with these fonts, for a thread that has its own: not for the window's.
     #[cfg(test)]
     pub fn measuring(fonts: &'a mut Fonts, theme: &Theme) -> Asking<'a> {
-        Asking { from: Source::Here(fonts, Box::new(measured(theme, READABLE))), missed: false }
+        let theme = Box::new(measured(theme, READABLE));
+        Asking { from: Source::Here { fonts, theme, go_on: None }, missed: false }
+    }
+
+    /// Measures with these fonts, for a thread that has its own: not for the window's. `go_on` is
+    /// asked before each slide is measured; once it says no, the rest is taken to fit, so that it
+    /// ends at once, and what is made then isn't to be used.
+    pub fn measuring_while(fonts: &'a mut Fonts, theme: &Theme, go_on: &'a mut dyn FnMut() -> bool) -> Asking<'a> {
+        let theme = Box::new(measured(theme, READABLE));
+        Asking { from: Source::Here { fonts, theme, go_on: Some(go_on) }, missed: false }
     }
 
     pub fn pieces(&mut self, making: &Making) -> Option<Arc<Vec<Piece>>> {
         let found = match &mut self.from {
-            #[cfg(test)]
             Source::Nowhere => return None,
             Source::Thread(splits, _) if splits.theme.is_none() => return None,
             Source::Thread(splits, wait) => match splits.pieces(making, *wait) {
@@ -389,8 +394,9 @@ impl<'a> Asking<'a> {
                 None if splits.measurer.is_none() => return None,
                 found => found,
             },
-            #[cfg(test)]
-            Source::Here(fonts, theme) => Some(Arc::new(split_making(making, theme, fonts))),
+            Source::Here { fonts, theme, go_on } => Some(Arc::new(making.split(&mut |slide: &Slide| {
+                go_on.as_mut().is_some_and(|go_on| !go_on()) || !sp_render::words_overflow(fonts, slide, theme)
+            }))),
         };
         self.missed |= found.is_none();
         found
@@ -446,6 +452,13 @@ impl Splits {
         if let Some(measurer) = &self.measurer {
             measurer.look.store(self.look, Ordering::Relaxed);
         }
+    }
+
+    /// The theme a thread of its own is to split passages by, to make the slides they come to
+    /// here: the one changed to, if it hasn't rested yet. `None` when nothing is split.
+    pub fn splitting_by(&self) -> Option<Arc<Theme>> {
+        self.measurer.as_ref()?;
+        self.changing.as_ref().map(|(to, _)| to).or(self.theme.as_ref()).cloned()
     }
 
     /// The theme passages are split by, once there is one.
@@ -747,6 +760,25 @@ mod tests {
                 assert!(names.contains(&"Esther 8:9"), "a verse too long has its slides to itself: {names:?}");
             }
         }
+    }
+
+    /// Told to stop, it measures nothing more, and the passage is made without its split.
+    #[test]
+    fn measuring_ends_as_soon_as_it_is_told_to() {
+        let (theme, mut fonts, rows) = (Theme::builtin(), Fonts::bundled_only(), rows(&["kjv"]));
+        let options = BibleOptions { break_on_new_verse: false, ..BibleOptions::default() };
+        let mut slides = |goes_on: usize| {
+            let mut asked = 0;
+            let mut go_on = || {
+                asked += 1;
+                asked <= goes_on
+            };
+            let mut asking = Asking::measuring_while(&mut fonts, &theme, &mut go_on);
+            let made = build_passage("Psalm 119:1-24", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
+            made.slide_count()
+        };
+        assert_eq!(slides(0), 1);
+        assert!(slides(usize::MAX) > 2);
     }
 
     /// Slides without words, in groups with these names and so many in each.

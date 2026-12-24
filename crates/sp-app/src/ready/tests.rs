@@ -383,6 +383,75 @@ fn a_reply_tells_no_more_than_its_reader_may_ask_for() {
     not_good(&switcher.told_to(Reader::Assistant), "a switcher that is off");
 }
 
+/// A long passage is measured in the slides the window splits it into, so it fits. Where it can't,
+/// it isn't told to be shortened, and its key goes to the box: in the theme, or on the Stage tab.
+#[test]
+fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
+    let theme = Arc::new(Theme::builtin());
+    let mut state = crate::home::HomeState::default();
+    state.bible.template = Some(sp_model::BIBLE_TEMPLATE);
+    let saved = crate::service::SavedPassage {
+        lookup: "Psalm 119:1-24".to_owned(),
+        numbering: None,
+        rows: vec![crate::service::SavedRow {
+            bible: "kjv".to_owned(),
+            verse: Some("primary".to_owned()),
+            reference: Some("reference".to_owned()),
+        }],
+        show_verse_numbers: false,
+        break_on_new_verse: false,
+        display_translation: false,
+        reference_style: "verse".to_owned(),
+        show_with: None,
+    };
+    let passage = |state: &crate::home::HomeState, theme: &Arc<Theme>, screen: Option<&str>| DeckUse {
+        goto: Goto::Item(0, None),
+        own: true,
+        name: "Psalm 119:1-24".to_owned(),
+        deck: Deck::Passage(Box::new(state.bible.passage_to_make(&saved))),
+        theme: theme.clone(),
+        version: None,
+        screen: screen.map(str::to_owned),
+    };
+    let slides = |report: &Report| {
+        let (_, words) = report.checked.iter().find(|(area, _)| *area == Area::Words).expect("looked at");
+        words.chars().filter(char::is_ascii_digit).collect::<String>().parse::<usize>().unwrap()
+    };
+
+    // Nothing splits it here: one slide, with far too much on it.
+    let report = checked(Facts { decks: vec![passage(&state, &theme, None)], ..seen() }, well());
+    assert_eq!((codes(&report), slides(&report)), (vec!["passage_doesnt_fit"], 1));
+    assert_eq!(report.findings[0].goto, Goto::Theme(theme.id));
+    let said = report.findings[0].fault.text();
+    assert!(said.contains("slide 1") && said.contains("Bible template") && !said.contains("horten"), "{said}");
+    not_good(&report, "a passage that doesn't fit");
+
+    // As the app runs it is split, by the theme it is shown in.
+    state.bible.splits = crate::passage_split::Splits::starting(&theme, &egui::Context::default());
+    let report = checked(Facts { decks: vec![passage(&state, &theme, None)], ..seen() }, well());
+    assert_eq!(codes(&report), [""; 0]);
+    let split = slides(&report);
+    assert!(split > 2, "{split}");
+
+    // A screen with a theme of its own, and the stage, show those same slides.
+    let mut strip = Theme { id: Uuid::new_v4(), ..Theme::builtin() };
+    for style in strip.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+        (style.rect.h, style.min_size) = (60.0, 60.0);
+    }
+    let strip = Arc::new(strip);
+    let mut layout = crate::stage::builtin_layouts().remove(0);
+    layout.objects = crate::stage::objects(&layout).into_owned();
+    layout.objects.iter_mut().filter_map(|object| object.frame.as_mut()).for_each(|frame| frame.h = 12.0);
+    let decks = vec![passage(&state, &strip, Some("Stream")), passage(&state, &theme, None)];
+    let report = checked(Facts { decks, stages: vec![("Stage".to_owned(), layout)], ..seen() }, well());
+    assert_eq!(codes(&report), ["passage_doesnt_fit_screen"; 2]);
+    assert_eq!(slides(&report), split, "made once");
+    let [stream, stage] = [0, 1].map(|at| &report.findings[at]);
+    assert_eq!((stream.goto, stage.goto), (Goto::Theme(strip.id), Goto::Stage));
+    assert!(stream.fault.text().contains("that screen's theme"), "{}", stream.fault.text());
+    assert!(stage.fault.text().contains("stage layout"), "{}", stage.fault.text());
+}
+
 /// A slide is called by the number its tile has: its place in the order sung.
 #[test]
 fn a_slide_is_named_by_the_number_on_its_tile() {

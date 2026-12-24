@@ -75,7 +75,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the app already hears from them. A camera the computer hasn't asked about yet is said now, with
     **Ask Now**, so the question doesn't come during the service;
   - the words: that they fit on every slide, in the look of each audience screen with a theme of its
-    own and on the stage screens too, and that their fonts are on this computer;
+    own and on the stage screens too, and that their fonts are on this computer. A long Bible passage
+    is looked at in the slides it is split into; one that still doesn't fit has its key go to the
+    theme, or to the Stage tab, as its words aren't to be shortened;
   - that it can save, room on the disk, and unread warnings.
 
   Next, Clear and the other keys that run the show work while its window is open, and so does the
