@@ -5470,8 +5470,6 @@ impl App {
         reports::drawing::adapters_listed(&context.listed);
         self.media_check.graphics.clone_from(&chosen.name);
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
-        // By default a graphics error ends the program; in a service it is better to say so and carry on.
-        gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
         graphics_lost::watch(&gpu.device, self.waker.clone());
         let home_format = match (&home_surface, &home_window) {
             (Some(home_surface), Some(home_window)) => {

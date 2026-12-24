@@ -666,9 +666,21 @@ impl Quitted {
     /// log or on its standard error, no reply to sp left unwritten. (The log has no tag of its own for a problem: a crash is
     /// `[crash]`, and every problem logged is also written to the standard error.)
     fn assert_clean(&self, run: &Run) {
+        self.assert_clean_with(run, &self.log);
+    }
+
+    /// The same of a copy whose graphics device was lost that many times: each loss may have ended
+    /// one drawing of the operator's window that had begun before it (`drawings_the_loss_ended`).
+    fn assert_clean_after_losses(&self, run: &Run, losses: usize) {
+        let (rest, ended) = drawings_the_loss_ended(&self.log);
+        assert!(ended <= losses, "{ended} drawings ended with {losses} losses{}", run.context());
+        self.assert_clean_with(run, &rest);
+    }
+
+    fn assert_clean_with(&self, run: &Run, log: &str) {
         assert!(self.status.success(), "the copy exited with {}{}", self.status, run.context());
         for bad in ["[crash]", "panicked", "Graphics error"] {
-            assert!(!self.log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+            assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
             assert!(!self.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
         }
         // Every reply to sp was written before it went (`control::finish_replies`).
@@ -680,6 +692,50 @@ impl Quitted {
         // The note that it was running, which says at the next start that it didn't quit.
         assert!(!run.data.join("running").exists(), "the copy left its running note behind{}", run.context());
     }
+}
+
+/// A log without the drawings of the operator's window that the loss of the graphics device ended,
+/// and how many those were. Another thread can lose the device after the window's drawing has begun
+/// and before the toolkit's renderer asks it for room for the triangles; the renderer answers that
+/// with a panic, which the app catches and logs as the loss (`sp_render::unless_lost`). Only that
+/// panic, from that place, logged that way: any other stays in the log.
+fn drawings_the_loss_ended(log: &str) -> (String, usize) {
+    const ENDED: &str = "[gpu] A drawing ended with the lost graphics device: panicked at ";
+    const NO_ROOM: [&str; 2] =
+        ["Failed to create staging buffer for index data.", "Failed to create staging buffer for vertex data."];
+    let (mut rest, mut ended) = (String::new(), 0);
+    let mut lines = log.lines().peekable();
+    while let Some(line) = lines.next() {
+        let renderers = line.split_once(ENDED).is_some_and(|(_, at)| {
+            let at = at.replace('\\', "/");
+            at.contains("/egui-wgpu-") && at.contains("/src/renderer.rs:")
+        });
+        if renderers && lines.next_if(|why| NO_ROOM.iter().any(|room| why.starts_with(room))).is_some() {
+            ended += 1;
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    (rest, ended)
+}
+
+#[test]
+fn only_the_windows_own_drawing_may_end_with_the_lost_device() {
+    let log = |at: &str, why: &str| {
+        let ended = "1 [gpu] A drawing ended with the lost graphics device: panicked at";
+        format!("[gpu] The graphics are back\n{ended} {at}:1095:17:\n{why}\n[quit] the end\n")
+    };
+    const RENDERER: &str = "/r/egui-wgpu-0.38.1/src/renderer.rs";
+    const INDEX: &str = "Failed to create staging buffer for index data. Index count: 3.";
+    let without = "[gpu] The graphics are back\n[quit] the end\n".to_owned();
+    assert_eq!(drawings_the_loss_ended(&log(RENDERER, INDEX)), (without.clone(), 1));
+    assert_eq!(drawings_the_loss_ended(&log(r"C:\r\egui-wgpu-0.38.1\src\renderer.rs", INDEX)), (without, 1));
+    for other in [log("crates/sp-app/src/main.rs", INDEX), log(RENDERER, "index out of bounds")] {
+        assert_eq!(drawings_the_loss_ended(&other), (other.clone(), 0));
+    }
+    let crash = log(RENDERER, INDEX).replace("[gpu] A drawing ended with the lost graphics device:", "[crash]");
+    assert_eq!(drawings_the_loss_ended(&crash).1, 0, "one nobody caught is a crash");
 }
 
 /// A reply from `sp … --json`.
@@ -12967,7 +13023,7 @@ fn the_same_things_come_back_after_a_lost_device(
     assert_eq!(log.matches(LOST).count(), losses, "how often the device was lost{}", run.context());
     let went_wrong = log.matches("Testing aid: the way back goes wrong here").count();
     assert_eq!(went_wrong, usize::from(!wrong.is_empty()), "what was to go wrong did{}", run.context());
-    copy.quit().assert_clean(&run);
+    copy.quit().assert_clean_after_losses(&run, losses);
 }
 
 /// Whether both NDI and DeckLink were sent a moving video from a place in the log on, within
@@ -13102,7 +13158,7 @@ fn everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_onc
     copy.ok(&["go", "Brighter"]);
     sent_leaves(&run, from, &empty, "a slide after it");
     assert!(!copy.ok(&["notices"]).text.contains(TOLD), "the window still says so{}", run.context());
-    copy.quit().assert_clean(&run);
+    copy.quit().assert_clean_after_losses(&run, 1);
 }
 
 /// A panic on the thread that draws the screens (at `place`: see `SOFTPRESENTER_OUTPUT_PANIC`)
