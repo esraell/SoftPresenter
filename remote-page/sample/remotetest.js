@@ -555,27 +555,34 @@
     const k = REMOTE.sent.length; runKeyAction('showSelected'); await wait(); ok('the key Show Selected does what Show does', sentSince(k).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
     ok('nothing half-drawn', seams(document.body).length === 0);
   }));
-  const put = n => `bible John 3:${n} --show --expect mark:John 3:${n}`, asked = n => `bible text John 3:${n}`;
+  const putsUp = n => `bible John 3:${n} --show --expect mark:John 3:${n}`, asked = n => `bible text John 3:${n}`;
   await run('The wide page’s Bible: a click on a verse puts it up, as at the computer', () => deskBible(async p => {
     await p.look('John 3:16'); let i = REMOTE.sent.length; await p.verse(18);
-    ok('one click looks the verse up and shows it by its own mark, once, without reading the chapter again', sentSince(i).join('|') === `${asked(18)}|${put(18)}` && p.on() === '17' && /John 3:18/.test(p.show().textContent));
+    ok('one click looks the verse up and shows it by its own mark, once, without reading the chapter again', sentSince(i).join('|') === `${asked(18)}|${putsUp(18)}` && p.on() === '17' && /John 3:18/.test(p.show().textContent));
     ok('it isn’t marked as on screen before the app says so', !all('#brBody .live').length); await p.fresh();
-    i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === put(18)); await p.fresh();
-    i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === put(19)); await p.fresh();
+    i = REMOTE.sent.length; await p.verse(18); ok('the verse open already goes up by the mark it has', sentSince(i).join('|') === putsUp(18)); await p.fresh();
+    i = REMOTE.sent.length; await p.verse(19, { after: 0 }); await p.verse(19); ok('a double-click is one show', shown(i).join('|') === putsUp(19)); await p.fresh();
     await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17|bible Johannes 3,17 --show --expect mark:Johannes 3,17'); await p.fresh();
-    click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${put(20)}`);
+    click('bibleView:slides'); await wait(80); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(20); ok('a slide clicked too', sentSince(i).join('|') === `${asked(20)}|${putsUp(20)}`);
   }));
   await run('The wide page’s Bible: with Show a slide with set to A Double-Click', () => deskBible(async p => {
     await p.clicks('double'); await p.look('John 3:16'); let i = REMOTE.sent.length; await p.verse(18); ok('one click only picks', sentSince(i).join('|') === asked(18) && p.on() === '17'); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); ok('nor does another, later', !shown(i).length); await p.fresh();
-    i = REMOTE.sent.length; await p.verse(19); await p.verse(19); ok('a double-click shows, once', shown(i).join('|') === put(19)); await p.fresh();
-    { let give; p.answer = () => new Promise(f => { give = f; }); i = REMOTE.sent.length; await p.verse(17); await p.verse(17); ok('before the look-up is answered it waits for its mark', !shown(i).length); p.answer = null; give(p.text('John 3:17')); await wait(80); ok('and goes up with it, asked for once', sentSince(i).join('|') === `${asked(17)}|${put(17)}`); await p.fresh(); }
+    i = REMOTE.sent.length; await p.verse(19); await p.verse(19); ok('a double-click shows, once', shown(i).join('|') === putsUp(19)); await p.fresh();
+    { let give; p.answer = () => new Promise(f => { give = f; }); i = REMOTE.sent.length; await p.verse(17); await p.verse(17); ok('before the look-up is answered it waits for its mark', !shown(i).length); p.answer = null; give(p.text('John 3:17')); await wait(80); ok('and goes up with it, asked for once', sentSince(i).join('|') === `${asked(17)}|${putsUp(17)}`); await p.fresh(); }
     i = REMOTE.sent.length; await p.verse(12); await p.verse(14); ok('two quick clicks on two verses pick', !shown(i).length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(12); await p.verse(14, { clientY: 240 }); ok('nor does the second click of a double-click show a verse that has come under it', !shown(i).length); await p.fresh();
-    await p.up(16); i = REMOTE.sent.length; await p.verse(18); ok('with this passage on screen one click shows', shown(i).join('|') === put(18)); await p.fresh();
+    await p.up(16); i = REMOTE.sent.length; await p.verse(18); ok('with this passage on screen one click shows', shown(i).join('|') === putsUp(18)); await p.fresh();
     i = REMOTE.sent.length; await p.verse(16); await p.verse(16); ok('and a double-click on the verse on screen shows it once', shown(i).length === 1); await p.fresh();
     await p.live({ ...REMOTE.parts.live.live, song: 'Psalm 23:1-6', words: 'The Lord is my shepherd' }); i = REMOTE.sent.length; await p.verse(15); ok('another passage on screen isn’t this one: one click picks', !shown(i).length); await p.fresh();
     await p.clicks(null); await p.live(null); i = REMOTE.sent.length; await p.verse(18); ok('not told which it is, one click only picks', !shown(i).length);
+  }));
+  await run('The wide page’s Bible: a finger is given more room than a mouse', () => deskBible(async p => {
+    await p.look('John 3:16'); const finger = { pointerType: 'touch' }; let i = REMOTE.sent.length; await p.verse(12, { pointerType: 'mouse', moved: 10 }); ok('a mouse moved 10 px drags', !shown(i).length); await p.fresh();
+    for (const pointerType of ['touch', 'pen']) { i = REMOTE.sent.length; await p.verse(18, { pointerType, moved: 10 }); ok(`a tap that wobbles as much shows (${pointerType})`, shown(i).join('|') === putsUp(18)); await p.fresh(); }
+    i = REMOTE.sent.length; await p.verse(12, { ...finger, moved: 30 }); ok('one that slides 30 px doesn’t', !shown(i).length); await p.fresh();
+    await p.clicks('double'); i = REMOTE.sent.length; await p.verse(19, finger); await p.verse(19, { ...finger, clientY: 392 }); ok('two taps 12 px apart are a double tap', shown(i).join('|') === putsUp(19)); await p.fresh();
+    i = REMOTE.sent.length; await p.verse(17); await p.verse(17, { clientY: 352 }); ok('with a mouse they are two clicks', !shown(i).length);
   }));
   await run('The wide page’s Bible: only a plain click on a verse shows it', () => deskBible(async p => {
     await p.look('John 3:16'); const bad = [], none = async (name, f) => { const i = REMOTE.sent.length; await f(); await wait(60); if (shown(i).length) bad.push(name); await p.fresh(); };
@@ -589,20 +596,24 @@
     ok(`none of these shows anything (${bad.join(', ')})`, !bad.length);
     i = REMOTE.sent.length; await p.verse(16, { left: true }); await p.verse(16, { left: true }); ok('the verse keys on the left pick, as they did', shown(i).length === 0 && p.on() === '15' && all('#left .br-verses .bk').length === 20 && q('#left .br-verses .bk.on').textContent === '16');
     i = REMOTE.sent.length; await p.verse(14, { left: true, shiftKey: true }); ok('backwards too, with Shift', sentSince(i).join('|') === 'bible text John 3:14-16' && !shown(i).length); await p.fresh();
-    i = REMOTE.sent.length; await p.verse(12); ok('and a plain click after all these does show', shown(i).join('|') === put(12));
+    i = REMOTE.sent.length; await p.verse(12); ok('and a plain click after all these does show', shown(i).join('|') === putsUp(12));
   }));
   await run('The wide page’s Bible: a verse clicked goes up only as it was read', () => deskBible(async p => {
     await p.look('John 3:16'); const wrong = () => { const f = p.text('John 3:18'); f.data.slides[0].words = 'Other 18 / words / Johannes 3:18 / John 3:18'; f.data.mark = 'other'; return f; };
     p.answer = wrong; let i = REMOTE.sent.length; await p.verse(18);
     ok('words that have changed meanwhile are not put up unread', sentSince(i)[0] === asked(18) && !shown(i).length); ok('the page says so, shows them, and holds Show a moment', /has changed/.test(q('#brSays').textContent) && /John 3:18/.test(q('#brHead .bi-title').textContent) && p.show().disabled);
     ok('then Show is there for them', await until(() => !p.show().disabled)); p.answer = null; await p.look('John 3:16'); await p.fresh();
+    { const cut = p.text('John 3:19'), [en, ru, ...refs] = 'For 19 long enough / Also 19 lang genug / Johannes 3:19 / John 3:19'.split(' / '), [a, b] = en.split(' long '), [c, d] = ru.split(' lang ');      // read whole with its chapter, and in two slides once the app has measured it
+      cut.data.slides = [`${a} long / ${c} lang / ${refs.join(' / ')}`, `${b} / ${d} / ${refs.join(' / ')}`].map(words => ({ group: 'John 3:19', words }));
+      p.answer = x => { if (x[2] === 'John 3:19') return cut; const f = p.text(x[2]); f.data.slides.forEach(sl => { if (sl.group === 'John 3:19') sl.words = [en, ru, ...refs].join(' / '); }); return f; };
+      brNow.chapter = null; await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(19); ok('a verse cut into two slides meanwhile still has its words, and goes up', shown(i).join('|') === putsUp(19) && !/has changed/.test(q('#brSays').textContent)); p.answer = null; await p.fresh(); brNow.chapter = null; await p.look('John 3:16'); }
     let give; const slow = () => { p.answer = () => new Promise(f => { give = f; }); }, late = async (name, f) => { slow(); const k = REMOTE.sent.length; await p.verse(18); await f(); p.answer = null; give(p.text('John 3:18')); await wait(120); ok(name, !shown(k).length); if (state.mode !== 'bible') { click('mode:bible'); await wait(); } await p.look('John 3:16'); await p.fresh(); };
     await late('Clear pressed before the answer: nothing goes up after it', async () => { clear('all'); await wait(); });
     await late('nor over another reference typed meanwhile', () => p.type('John 3:2'));
     await late('nor when another verse was asked for meanwhile', () => p.verse(14, { left: true }));
     await late('nor when the page was left meanwhile', async () => { A.mode(['show']); await wait(); });
     p.answer = () => ({ ok: false, text: 'There is no verse like that.' }); i = REMOTE.sent.length; await p.verse(18); ok('a look-up that fails shows nothing, and says why', !shown(i).length && /no verse like that/.test(q('#brSays').textContent)); p.answer = null; await p.fresh();
-    p.shown = () => ({ ok: false, text: 'The Bible page at the computer has changed.', code: 'changed' }); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(18); ok('refused by the app it is looked up again, and not shown again', sentSince(i).join('|') === `${asked(18)}|${put(18)}|${asked(18)}`);
+    p.shown = () => ({ ok: false, text: 'The Bible page at the computer has changed.', code: 'changed' }); await p.look('John 3:16'); i = REMOTE.sent.length; await p.verse(18); ok('refused by the app it is looked up again, and not shown again', sentSince(i).join('|') === `${asked(18)}|${putsUp(18)}|${asked(18)}`);
   }));
   // A Next pressed while something is on its way to the screens (Show, or a verse clicked and still looked up)
   await run('The wide page’s Bible: a Next waits for the answer to Show', () => deskBible(async p => {
@@ -611,14 +622,14 @@
       give({ ok: false, text: 'Not now.' }); await wait(700); ok(`${name}: refused, it never is`, sentSince(i).join('|') === first && !REMOTE.stepping); await p.fresh();
       await p.look('John 3:16'); i = REMOTE.sent.length; await start(); REMOTE.lastStep = 0; key('ArrowRight'); await wait(60); give({ ok: true, text: '' }); await p.up(16); await wait(60);
       ok(`${name}: once it is up, the Next goes on from there`, sentSince(i).join('|') === `${first}|next`); await stepped(); await p.fresh(); };
-    await wide('Show', async () => { click(p.show()); await wait(); }, put(16));
-    await wide('a verse clicked', () => p.verse(16, { after: 0 }), put(16));
+    await wide('Show', async () => { click(p.show()); await wait(); }, putsUp(16));
+    await wide('a verse clicked', () => p.verse(16, { after: 0 }), putsUp(16));
     p.shown = null; await p.live(null); await p.look('John 3:16'); await p.fresh(); let answer; p.answer = () => new Promise(f => { answer = f; }); let i = REMOTE.sent.length; await p.verse(18); REMOTE.lastStep = 0; key(' '); await wait(60);
-    ok('nor is one pressed while the verse is still looked up', sentSince(i).join('|') === asked(18)); p.answer = null; answer(p.text('John 3:18')); await wait(40); await p.up(18); await wait(60); ok('it comes after the verse', sentSince(i).join('|') === `${asked(18)}|${put(18)}|next`); await stepped();
+    ok('nor is one pressed while the verse is still looked up', sentSince(i).join('|') === asked(18)); p.answer = null; answer(p.text('John 3:18')); await wait(40); await p.up(18); await wait(60); ok('it comes after the verse', sentSince(i).join('|') === `${asked(18)}|${putsUp(18)}|next`); await stepped();
   }));
   await run('The wide page’s Bible: Space held puts the passage up and stays there', () => deskBible(async p => {
     for (const [k, name] of [[' ', 'Space'], ['PageDown', 'Page Down']]) { await p.live(null); await p.look('John 3:16'); await p.fresh(); let i = REMOTE.sent.length; p.shown = () => { p.up(16); return { ok: true, text: '' }; };
-      await hold(k, 9); ok(`${name}: its repeats don’t run on through the chapter (${sentSince(i).join('|')})`, sentSince(i).join('|') === put(16)); await p.fresh();
+      await hold(k, 9); ok(`${name}: its repeats don’t run on through the chapter (${sentSince(i).join('|')})`, sentSince(i).join('|') === putsUp(16)); await p.fresh();
       i = REMOTE.sent.length; REMOTE.lastStep = 0; key(k); await wait(60); ok(`${name}: let go and pressed again it is Next`, sentSince(i).join('|') === 'next'); await stepped(); }
   }));
   await run('The wide page’s Bible: Next is dim while it only says to press Show', () => deskBible(async p => {
