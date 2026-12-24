@@ -101,6 +101,17 @@ fn shown_range(page: &mut BiblePage) -> Option<(Arc<Bible>, Range)> {
     Some((bible, range))
 }
 
+/// Whether the passage shown is what a click on this verse of the chapter open looks up. Told in
+/// the first translation's numbers: a verse of its own may be two as the page is read.
+fn shows_only(page: &mut BiblePage, verse: u16, reader: &Bible) -> bool {
+    let Some((lead, shown)) = shown_range(page) else { return false };
+    let here = VerseRef { book: page.list_book, chapter: page.list_chapter, verse };
+    let bibles = page.bibles_in_use();
+    let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
+    let here = Range { start: here, end: here };
+    crate::bible::renumber(here, reader.info.numbering, lead.info.numbering, &in_use) == shown
+}
+
 /// The passage now shown, numbered as the page is read (the keypad, the lists and the page).
 fn shown_in_page(page: &mut BiblePage) -> Option<Range> {
     let (lead, range) = shown_range(page)?;
@@ -234,14 +245,9 @@ fn books(
     let choice = match choice? {
         // The second click on the verse picked, too slow for the toolkit's double-click: it is
         // the passage shown, alone, and its slide the one picked.
-        Choice::Verse { verse, shift: false, double: false }
-            if clicked == Some(page.passage_slides().start)
-                && numbers.shown.is_some_and(|shown| {
-                    let here = VerseRef { book: page.list_book, chapter: page.list_chapter, verse };
-                    shown.start == here && shown.end == here
-                }) =>
-        {
-            Choice::Verse { verse, shift: false, double: true }
+        Choice::Verse { verse, shift: false, double: false } => {
+            let again = clicked == Some(page.passage_slides().start) && shows_only(page, verse, &numbers.reader);
+            Choice::Verse { verse, shift: false, double: again }
         }
         choice => choice,
     };
@@ -1554,6 +1560,30 @@ mod tests {
         assert_eq!(choose(&mut page, double(9), None), Some((0, false)));
         assert_eq!(choose(&mut page, double(9), None), Some((0, true)));
         assert_eq!(page.shown, "От Иоанна 3:9");
+    }
+
+    #[test]
+    fn a_second_slow_click_is_known_by_the_first_translations_numbers() {
+        // The King James Version's numbers, the Synodal first: its 2 Corinthians 13:12 is two
+        // verses here, and the King James 1 Samuel 20:42 is two there.
+        let mut page = BiblePage { slots: Some([2, 3]), ..BiblePage::default() };
+        for (code, chapter, verse, shown) in
+            [("2CO", 13, 12, " 13:12"), ("PSA", 13, 5, " 12:6"), ("1SA", 20, 42, " 20:42-43"), ("JOH", 3, 16, " 3:16")]
+        {
+            page.list_book = sp_bible::BOOKS.iter().position(|book| book.code == code).unwrap();
+            page.list_chapter = chapter;
+            let reader = page.page_bible_for(page.list_book).unwrap();
+            assert_eq!(reader.info.id, "kjv");
+            choose(&mut page, Choice::Verse { verse, shift: false, double: false }, None);
+            assert!(page.shown.ends_with(shown), "{}", page.shown);
+            assert!(shows_only(&mut page, verse, &reader), "{code} {chapter}:{verse}");
+            assert!(!shows_only(&mut page, verse - 1, &reader), "{code} {chapter}:{verse}");
+        }
+        // More than the verse clicked isn't it alone.
+        choose(&mut page, Choice::Verse { verse: 17, shift: true, double: false }, None);
+        assert!(page.shown.ends_with(" 3:16-17"), "{}", page.shown);
+        let reader = page.page_bible_for(page.list_book).unwrap();
+        assert!(!shows_only(&mut page, 16, &reader) && !shows_only(&mut page, 17, &reader));
     }
 
     #[test]

@@ -672,6 +672,10 @@ mod tests {
             ("Psalm 20:9", "Псалтирь 19:10", "Psalms 20:9")
         );
         assert!(search_bibles("Psalm 151", &bibles, &reading).is_empty());
+        // A chapter whose last verses are in another chapter of the first Bible.
+        let romans = search_bibles("Romans 16", &bibles, &reading);
+        assert_eq!(romans.len(), 1);
+        assert!(romans[0].passage && romans[0].lookup.ends_with(" 16:1-24"), "{}", romans[0].lookup);
     }
 
     #[test]

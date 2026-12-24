@@ -401,7 +401,9 @@ pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible])
 /// A run of verses read in one numbering (`from`), as another (`to`) numbers it: its real
 /// first and last verses, found in a Bible of `from` among `bibles` when one is in use (else as
 /// given, a chapter's end matched through its first verse), each turned through the
-/// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6.
+/// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
+/// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43. The end of
+/// a chapter that stands in another chapter there is left out (see [`last_together`]).
 pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: &[&Bible]) -> sp_bible::Range {
     let verses = bibles.iter().find(|bible| bible.info.numbering == from).map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
@@ -413,12 +415,35 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
         return sp_bible::Range { start: first, end: last };
     }
     let (from, to) = (Counted::among(from, bibles), Counted::among(to, bibles));
+    // A verse the other lacks (the Synodal's Proverbs 13:14) neither starts nor ends it there,
+    // unless it is all there is.
+    let (mut first, mut last) = (first, last);
+    if first != last && sp_bible::stands_alone(last, from, to) {
+        last.verse -= 1;
+    }
+    if first != last && sp_bible::stands_alone(first, from, to) {
+        first.verse += 1;
+    }
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
-        convert(last, from, to)
+        sp_bible::parts(last_together(first, last, from, to), from, to).end
     };
     sp_bible::Range { start: convert(first, from, to), end }
+}
+
+/// The last verse of a passage that stands with the rest of it in the other Bible: its last, but
+/// for Romans, whose 16:25-27 are the Synodal's 14:24-26. The whole of chapter 16 ends there at
+/// 16:24, and the whole of the Synodal's 14 at the English 14:23.
+fn last_together(first: VerseRef, last: VerseRef, from: Counted, to: Counted) -> VerseRef {
+    let chapter = |verse: VerseRef| convert(verse, from, to).chapter;
+    let moved = |verse: VerseRef| i32::from(chapter(verse)) - i32::from(verse.chapter);
+    if moved(first).abs_diff(moved(last)) < 2 {
+        return last;
+    }
+    let start = if first.chapter == last.chapter { first.verse } else { 1 };
+    let at = |verse| VerseRef { verse, ..last };
+    (start..last.verse).find(|verse| chapter(at(*verse)).abs_diff(chapter(at(verse + 1))) > 1).map_or(last, at)
 }
 
 /// A passage named in one numbering (`name`, its book read as the first Bible reads books), as
@@ -592,14 +617,22 @@ impl Making {
         &self.rows.first().unwrap_or(row).bible
     }
 
-    fn in_row(&self, row: &RowChoice, place: VerseRef) -> VerseRef {
-        convert(place, self.lead(row), &*row.bible)
+    /// Whether a verse has words in a row's Bible.
+    fn has_words(&self, row: &RowChoice, place: VerseRef) -> bool {
+        !sp_bible::stands_alone(place, self.lead(row), &*row.bible)
+            && row.bible.verse(self.in_row(row, place).start).is_some()
+    }
+
+    /// The verses of a row's Bible that are this one: two, where the first translation joins them.
+    fn in_row(&self, row: &RowChoice, place: VerseRef) -> Range {
+        sp_bible::parts(place, self.lead(row), &*row.bible)
     }
 
     /// Verses as the Bible names them (each slide's name, read back to find the verse on screen),
     /// or as people read them (`read`: the reference on the slide, "Psalm 23:1").
     fn label(&self, row: &RowChoice, from: VerseRef, to: VerseRef, read: bool) -> String {
-        let (from, to) = (self.in_row(row, from), self.in_row(row, to));
+        let to = last_together(from, to, self.lead(row).into(), (&*row.bible).into());
+        let (from, to) = (self.in_row(row, from).start, self.in_row(row, to).end);
         let text =
             if read { sp_bible::reading_label(&row.bible.info.language, from, to) } else { row.bible.label(from, to) };
         if self.short_names { format!("{text} ({})", row.bible.info.short) } else { text }
@@ -608,27 +641,29 @@ impl Making {
     /// The words of some of the verses, in one translation.
     fn words(&self, row: &RowChoice, verses: &[VerseRef]) -> String {
         let mut text = String::new();
-        let mut before = None;
+        let mut before: Option<Range> = None;
         for place in verses {
             if sp_bible::stands_alone(*place, self.lead(row), &*row.bible) {
                 continue;
             }
             let there = self.in_row(row, *place);
-            // Two verses together may be one here (a psalm's title and its first verse, 2
-            // Corinthians 13:12 and 13): its words once.
-            if before.replace(there) == Some(there) {
-                continue;
+            let shown = before.replace(there);
+            for (verse, words) in row.bible.verses(there) {
+                // Two verses together may be one here (a psalm's title and its first verse, 2
+                // Corinthians 13:12 and 13): its words once.
+                if shown.is_some_and(|shown| (shown.start..=shown.end).contains(&verse)) {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                if self.numbers {
+                    // Small raised digits, as a printed Bible has them.
+                    text.extend(verse.verse.to_string().chars().map(raised));
+                    text.push('\u{2009}');
+                }
+                text.push_str(words);
             }
-            let Some(words) = row.bible.verse(there) else { continue };
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            if self.numbers {
-                // Small raised digits, as a printed Bible has them.
-                text.extend(there.verse.to_string().chars().map(raised));
-                text.push('\u{2009}');
-            }
-            text.push_str(words);
         }
         text
     }
@@ -678,8 +713,10 @@ impl Making {
                 ReferenceStyle::PassageLast => last,
                 ReferenceStyle::VerseReferences | ReferenceStyle::PassageEach => true,
             };
-        // The verses the reference names: the slide's own, or the whole passage's.
+        // The verses the reference names: the slide's own, or the whole passage's. A Bible with no
+        // words here has no reference here; the one reference of a passage is for all its slides.
         let named = if self.reference == ReferenceStyle::VerseReferences { verses } else { &self.places };
+        let here = if self.reference == ReferenceStyle::PassageLast { named } else { verses };
         // What goes in each box, in the order the boxes are first named: every translation's
         // words first, then the references.
         let mut boxes: Vec<(Role, Vec<String>, Vec<String>)> = Vec::new();
@@ -703,11 +740,14 @@ impl Making {
                 }
             }
         }
-        if let (true, Some(from), Some(to)) = (reference_shown, named.first(), named.last()) {
-            for row in &self.rows {
-                if let Some(role) = &row.reference {
-                    put(role, None, Some(self.label(row, *from, *to, true)));
-                }
+        for row in self.rows.iter().filter(|_| reference_shown) {
+            let has_words = |place: &&VerseRef| self.has_words(row, **place);
+            // From the first verse it has to the last.
+            if let (Some(role), Some(from), Some(to)) =
+                (&row.reference, named.iter().find(has_words), named.iter().rfind(has_words))
+                && here.iter().any(|place| self.has_words(row, *place))
+            {
+                put(role, None, Some(self.label(row, *from, *to, true)));
             }
         }
         let objects: Vec<Object> = boxes
@@ -1960,6 +2000,25 @@ pub struct Deck {
     pub making: DeckMaking,
 }
 
+/// The first translation of a passage made, told by its place in memory: one put in another's
+/// place is another.
+#[derive(Clone)]
+pub struct LeadBible(pub Arc<Bible>);
+
+impl PartialEq for LeadBible {
+    fn eq(&self, other: &LeadBible) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LeadBible {}
+
+impl std::fmt::Debug for LeadBible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.info.id)
+    }
+}
+
 /// What a [`Deck`] was made of, to make it again when it can be split another way.
 #[derive(Clone, Debug)]
 pub struct DeckMaking {
@@ -1969,9 +2028,9 @@ pub struct DeckMaking {
 }
 
 impl DeckMaking {
-    /// How its verses are numbered: as the first translation numbers them.
-    pub fn numbering(&self) -> Option<Numbering> {
-        self.making.rows.first().map(|lead| lead.bible.info.numbering)
+    /// The first translation: its verses are numbered as it numbers them.
+    pub fn lead(&self) -> Option<LeadBible> {
+        self.making.rows.first().map(|lead| LeadBible(lead.bible.clone()))
     }
 
     pub fn deck(&self, asking: &mut Asking) -> Deck {
@@ -2636,6 +2695,94 @@ mod tests {
     }
 
     #[test]
+    fn a_passage_that_ends_on_a_verse_split_in_the_other_bible_keeps_all_of_it() {
+        use sp_bible::Numbering::{English, Synodal};
+        let mut shelf = Shelf::shipped();
+        let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let both = [syn.as_ref(), kjv.as_ref()];
+        let turned = |typed: &str, language: &str, from, to, bibles: &[&Bible]| {
+            let range = renumber(parse_reference_in(typed, language).unwrap(), from, to, bibles);
+            let place = |verse: VerseRef| (verse.chapter, verse.verse);
+            (place(range.start), place(range.end))
+        };
+        for (typed, start, end) in [
+            ("1 Samuel 20", (20, 1), (20, 43)),
+            ("1 Samuel 20:41-42", (20, 41), (20, 43)),
+            ("1 Samuel 20:41", (20, 41), (20, 41)),
+            ("3 John 1:13-14", (1, 13), (1, 15)),
+            ("Psalm 87:1", (86, 2), (86, 2)),
+            ("Revelation 20:7-9", (20, 7), (20, 9)),
+            // Two English verses that are one: it is the end, and there is no verse after it.
+            ("Acts 19:40-41", (19, 40), (19, 40)),
+            ("2 Corinthians 13:12-14", (13, 12), (13, 13)),
+            // A psalm's title stays out at the start, as before.
+            ("Psalm 90", (89, 2), (89, 17)),
+            ("Psalm 51", (50, 3), (50, 21)),
+            // Its last three verses end the Synodal's chapter 14.
+            ("Romans 16", (16, 1), (16, 24)),
+            ("Romans 14-16", (14, 1), (16, 24)),
+            ("Romans 16:20-26", (16, 20), (16, 24)),
+            ("Romans 16:25-27", (14, 24), (14, 26)),
+            ("Daniel 4", (3, 31), (4, 34)),
+        ] {
+            assert_eq!(turned(typed, "en", English, Synodal, &both), (start, end), "{typed}");
+        }
+        // The end is there without a Bible of the other numbering too, and nothing past it.
+        assert_eq!(turned("1 Samuel 20:42", "en", English, Synodal, &both[1..]), ((20, 42), (20, 43)));
+        assert_eq!(turned("Acts 19:41", "en", English, Synodal, &both[1..]), ((19, 40), (19, 40)));
+        for (typed, start, end) in [
+            ("Деяния 19:39-40", (19, 39), (19, 41)),
+            ("2 Коринфянам 13:12", (13, 12), (13, 13)),
+            ("Псалом 12:6", (13, 5), (13, 6)),
+            ("1 Царств 20:42-43", (20, 42), (20, 42)),
+            ("К Римлянам 14", (14, 1), (14, 23)),
+            ("К Римлянам 13-14", (13, 1), (14, 23)),
+            ("К Римлянам 14:24-26", (16, 25), (16, 27)),
+            ("Псалом 113", (114, 1), (115, 18)),
+            // The proverb English Bibles haven't, at an end.
+            ("Притчи 13:10-14", (13, 10), (13, 13)),
+            ("Притчи 13:14-16", (13, 14), (13, 15)),
+            ("Притчи 13:13-14", (13, 13), (13, 13)),
+        ] {
+            assert_eq!(turned(typed, "ru", Synodal, English, &both), (start, end), "{typed}");
+        }
+    }
+
+    /// The new Ukrainian translation is numbered as the Synodal, but has the end of Romans where
+    /// English Bibles have it.
+    #[test]
+    fn romans_16_is_whole_where_a_bible_numbered_as_the_synodal_has_its_end_there() {
+        use sp_bible::Numbering::{English, Synodal};
+        let mut shelf = Shelf::shipped();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let info = sp_bible::Info {
+            id: "ukronpu".to_owned(),
+            language: "uk".to_owned(),
+            numbering: Synodal,
+            ..kjv.info.clone()
+        };
+        let lines: Vec<String> = (14..=16)
+            .zip([23, 33, 27])
+            .flat_map(|(chapter, last)| (1..=last).map(move |verse| format!("ROM {chapter}:{verse} Words for a test.")))
+            .collect();
+        let ukrainian = Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned);
+        let both = [&ukrainian, kjv.as_ref()];
+        for (typed, start, end) in [
+            ("Romans 16", (16, 1), (16, 27)),
+            ("Romans 16:25-27", (16, 25), (16, 27)),
+            ("Romans 14", (14, 1), (14, 23)),
+        ] {
+            let typed = parse_reference_in(typed, "en").unwrap();
+            for (from, to) in [(English, Synodal), (Synodal, English)] {
+                let range = renumber(typed, from, to, &both);
+                assert_eq!((range.start.chapter, range.start.verse), start, "{typed:?}");
+                assert_eq!((range.end.chapter, range.end.verse), end, "{typed:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_typed_verse_is_held_in_its_chapter_before_renumbering() {
         use sp_bible::Numbering::English;
         let mut shelf = Shelf::shipped();
@@ -2778,7 +2925,64 @@ mod tests {
         }
         let shown = slides("2 Corinthians 13:12-14", &english, false).remove(0);
         assert_eq!((count(&shown[1], "Приветствуйте"), count(&shown[1], "Благодать")), (1, 1), "{shown:?}");
-        // The proverb English Bibles haven't: nothing beside it, and the next has its own words.
+        // The proverb English Bibles haven't: no words of theirs and no reference, and the
+        // passage's reference in English is of the verses that are there.
+        let named = rows(&mut shelf, &[("syn", main(), reference()), ("kjv", translation(), reference())]);
+        let shown = slides("Притчи 13:14-15", &named, true);
+        assert_eq!(shown[0][1..], ["Притчи 13:14"], "{shown:?}");
+        assert_eq!(shown[1][2], "Притчи 13:15  ·  Proverbs 13:14", "{shown:?}");
+        for (typed, reference) in [
+            ("Притчи 13:13-14", "Притчи 13:13-14  ·  Proverbs 13:13"),
+            ("Притчи 13:14-16", "Притчи 13:14-16  ·  Proverbs 13:14-15"),
+            ("Притчи 4:27-29", "Притчи 4:27-29  ·  Proverbs 4:27"),
+        ] {
+            assert_eq!(slides(typed, &named, false)[0][2], reference);
+        }
+        // One reference at the end of the passage is there though the last verse has no words.
+        let options = BibleOptions { reference: ReferenceStyle::PassageLast, ..BibleOptions::default() };
+        let passage = build_passage("Притчи 13:13-14", &named, &options, None, &mut Asking::nothing()).unwrap();
+        let shown = texts(passage.slide(1).unwrap().1);
+        assert_eq!(shown[1..], ["Притчи 13:13-14  ·  Proverbs 13:13"], "{shown:?}");
+        // A verse that is two in the second Bible: both beside it, and both in the reference,
+        // each verse's words once.
+        for (typed, pieces, reference) in [
+            ("2 Коринфянам 13:12", ["Greet one another", "All the saints"], "2 Corinthians 13:12-13"),
+            ("Псалом 12:6", ["I have trusted in thy mercy", "I will sing unto"], "Psalm 13:5-6"),
+        ] {
+            for each_verse in [true, false] {
+                let shown = slides(typed, &named, each_verse).remove(0);
+                assert_eq!(pieces.map(|piece| count(&shown[1], piece)), [1, 1], "{shown:?}");
+                assert!(shown[2].ends_with(reference), "{shown:?}");
+            }
+        }
+        let shown = slides("2 Коринфянам 13:11-13", &named, false).remove(0);
+        for piece in ["Finally, brethren", "Greet one another", "All the saints", "The grace of the Lord"] {
+            assert_eq!(count(&shown[1], piece), 1, "{shown:?}");
+        }
+        let shown = slides("1 Samuel 20:42", &english, true).remove(0);
+        assert_eq!((count(&shown[1], "иди с миром"), count(&shown[1], "И встал Давид")), (1, 1), "{shown:?}");
+        assert!(shown[2].ends_with("20:42-43"), "{shown:?}");
+        // Verses divided elsewhere: every word once, beside the verse that has most of it.
+        let shown = slides("Revelation 20:7-9", &english, true);
+        for (slide, piece) in shown.iter().zip(["Гога и Магога", "Гога и Магога", "окружили стан святых"])
+        {
+            assert_eq!(count(&slide[1], piece), 1, "{slide:?}");
+        }
+        for (typed, first, pieces) in [
+            ("Revelation 20:7-9", &english, ["Гога и Магога", "окружили стан", "ниспал огонь"]),
+            ("Откровение 20:7-9", &russian, ["Gog and Magog", "compassed the camp", "fire came down"]),
+            ("Esther 1:6-8", &english, ["Белые, бумажные", "серебряные ложа", "в золотых сосудах"]),
+            ("Есфирь 1:6-8", &russian, ["white, green, and blue", "vessels of gold", "none did compel"]),
+            ("Psalm 87:1-2", &english, ["Основание его", "врата Сиона", "более всех селений"]),
+        ] {
+            let shown = slides(typed, first, false).remove(0);
+            assert_eq!(pieces.map(|piece| count(&shown[1], piece)), [1; 3], "{shown:?}");
+        }
+        // The end of a chapter that ends another there: its words, and the chapter's reference.
+        let shown = slides("Romans 16", &english, false).remove(0);
+        assert_eq!(count(&shown[1], "Могущему же утвердить вас"), 1, "{shown:?}");
+        assert!(shown[2].starts_with("Romans 16:1-27") && shown[2].ends_with(" 16:1-24"), "{}", shown[2]);
+        // Nothing beside it, and the next has its own words.
         let shown = slides("Притчи 13:14-15", &russian, true);
         assert_eq!(shown[0].len(), 1, "{shown:?}");
         assert!(shown[1][1].starts_with("The law of the wise"), "{shown:?}");

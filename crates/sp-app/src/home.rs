@@ -1229,8 +1229,8 @@ pub struct Held {
     /// Each verse of the slides made, as the first translation numbers it, and the place of its
     /// first slide: a verse too long for one slide has several.
     pub verses: Vec<(sp_bible::VerseRef, usize)>,
-    /// How the first translation numbers them.
-    pub numbers: Option<sp_bible::Numbering>,
+    /// The first translation: its own chapters say which verses are which in another.
+    pub lead: Option<crate::bible::LeadBible>,
     /// How many slides were made.
     pub count: usize,
 }
@@ -1258,14 +1258,24 @@ impl Held {
     /// skipped, however the two are split. `None` for other verses, or when the verse of `slide`
     /// isn't among those asked for now.
     fn goes_on(&self, slide: usize, now: &Held, asked: &std::ops::Range<usize>) -> Option<usize> {
-        let (from, to) = (self.numbers?, now.numbers?);
-        let there = |verse| sp_bible::convert(verse, from, to);
+        let (from, to) = (&*self.lead.as_ref()?.0, &*now.lead.as_ref()?.0);
+        // A verse the other hasn't (the Synodal's Proverbs 13:14): the one before it, all shown.
+        let there = |mut verse: sp_bible::VerseRef| {
+            if sp_bible::stands_alone(verse, from, to) {
+                verse.verse -= 1;
+            }
+            sp_bible::convert(verse, from, to)
+        };
         // The numbering tables join a psalm's title to its first verse one way only.
         let alike = |was: Option<&(sp_bible::VerseRef, usize)>, is: Option<&(sp_bible::VerseRef, usize)>| {
             was.zip(is)
                 .is_some_and(|((was, _), (is, _))| there(*was) == *is || sp_bible::convert(*is, to, from) == *was)
         };
-        if !alike(self.verses.first(), now.verses.first()) || !alike(self.verses.last(), now.verses.last()) {
+        let was = |(verse, _): &&(sp_bible::VerseRef, usize)| !sp_bible::stands_alone(*verse, from, to);
+        let is = |(verse, _): &&(sp_bible::VerseRef, usize)| !sp_bible::stands_alone(*verse, to, from);
+        if !alike(self.verses.iter().find(was), now.verses.iter().find(is))
+            || !alike(self.verses.iter().rfind(was), now.verses.iter().rfind(is))
+        {
             return None;
         }
         let (verse, _) = self.verses.iter().rev().find(|(_, first)| *first <= slide)?;
@@ -1274,6 +1284,7 @@ impl Held {
             return None;
         }
         let (verse, part, parts) = *self.reaches().get(slide)?;
+        let (part, parts) = if sp_bible::stands_alone(verse, from, to) { (1, 1) } else { (part, parts) };
         let verse = there(verse);
         now.reaches().iter().rposition(|(last, now_part, now_parts)| {
             *last < verse || (*last == verse && now_part * parts <= part * now_parts)
@@ -2030,7 +2041,7 @@ impl BiblePage {
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
             verses: made.verses,
-            numbers: made.making.numbering(),
+            lead: made.making.lead(),
             count: deck.slide_count(),
         };
         self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
@@ -2069,7 +2080,7 @@ impl BiblePage {
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
             verses: made.verses,
-            numbers: made.making.numbering(),
+            lead: made.making.lead(),
             count: passage.slide_count(),
         };
         self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
@@ -2695,7 +2706,7 @@ impl BiblePage {
                     kept,
                     numbering: Some(numbering),
                     verses: made.verses,
-                    numbers: made.making.numbering(),
+                    lead: made.making.lead(),
                     count: passage.slide_count(),
                 };
                 self.made_of[self.showing] = Some(MadeOf::new(made.making, missed, self.splits.state()));
@@ -14526,6 +14537,52 @@ mod tests {
                 assert_eq!(named, verses, "{reference}: its slides, {title}");
             }
         }
+    }
+
+    /// Many Bibles numbered as the English ones end 2 Corinthians at 13:13, as the Synodal does;
+    /// others at 13:14. Another first translation keeps Next's place in both.
+    #[test]
+    fn next_keeps_its_place_in_a_chapter_that_ends_elsewhere_in_the_other_bible() {
+        let shipped = |id: &str| {
+            let mut shelf = crate::bible::Shelf::shipped();
+            shelf.get(shelf.position(id).unwrap()).unwrap()
+        };
+        let (kjv, syn) = (shipped("kjv"), shipped("syn"));
+        let lines: Vec<String> = (1..=13).map(|verse| format!("2CO 13:{verse} Words for a test.")).collect();
+        let info = sp_bible::Info { id: "ends13".to_owned(), ..kjv.info.clone() };
+        let ends_at_13 = std::sync::Arc::new(sp_bible::Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned));
+        // The whole chapter, a slide a verse.
+        let held = |bible: &std::sync::Arc<sp_bible::Bible>, passage: &str| {
+            let range = sp_bible::parse_reference(passage).unwrap();
+            let verses: Vec<_> =
+                bible.verses(range).into_iter().enumerate().map(|(slide, (verse, _))| (verse, slide)).collect();
+            let count = verses.len();
+            Held { verses, count, lead: Some(crate::bible::LeadBible(bible.clone())), ..Held::default() }
+        };
+        let last = "2 Corinthians 13";
+        let (long, short, russian) = (held(&kjv, last), held(&ends_at_13, last), held(&syn, last));
+        assert_eq!((long.count, short.count, russian.count), (14, 13, 13));
+        // The last verse, the grace, by its slide in each.
+        for (was, slide, now, then) in [
+            (&short, 12, &russian, 12),
+            (&russian, 12, &short, 12),
+            (&long, 13, &russian, 12),
+            (&russian, 12, &long, 13),
+        ] {
+            assert_eq!(was.goes_on(slide, now, &(0..now.count)), Some(then), "{:?} to {:?}", was.lead, now.lead);
+        }
+        // The Synodal's Proverbs 13:14, which the King James hasn't: at the end, and among the rest.
+        for (passage, there, slide, then) in [
+            ("Proverbs 13:10-14", "Proverbs 13:10-13", 1, 1),
+            ("Proverbs 13:10-14", "Proverbs 13:10-13", 4, 3),
+            ("Proverbs 13:13-16", "Proverbs 13:13-15", 1, 0),
+            ("Proverbs 13:13-16", "Proverbs 13:13-15", 2, 1),
+        ] {
+            let (was, now) = (held(&syn, passage), held(&kjv, there));
+            assert_eq!(was.goes_on(slide, &now, &(0..now.count)), Some(then), "{passage}, slide {slide}");
+        }
+        let (was, now) = (held(&kjv, "Proverbs 13:10-13"), held(&syn, "Proverbs 13:10-13"));
+        assert_eq!(was.goes_on(3, &now, &(0..now.count)), Some(3));
     }
 
     #[test]
