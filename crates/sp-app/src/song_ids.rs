@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use sp_model::Uuid;
 
 use crate::load::NotRead;
+use crate::outside::{self, Stamp};
 use crate::song_pack::SongFiles;
 
 /// The folder, inside the library, where `settle` keeps a copy of each file it changes.
@@ -327,10 +328,6 @@ impl FileStamp {
     pub(crate) fn of(size: u64, modified: Duration) -> Option<Self> {
         (size <= MAX_JSON_BYTES).then_some(Self { size, modified })
     }
-
-    fn at(path: &Path) -> Option<Self> {
-        Self::new(&fs::symlink_metadata(path).ok()?)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,7 +453,7 @@ struct SongFile {
     /// `None` for one that may have changed since.
     stamp: Option<FileStamp>,
     /// How it was when it held the text this start read of it, or wrote.
-    was: Option<FileStamp>,
+    was: Option<Stamp>,
     song: Option<SongSummary>,
     /// Whether it was read at this start, not taken from the index.
     read: bool,
@@ -479,16 +476,19 @@ impl SongFile {
     }
 
     fn rewrite(&mut self, value: Value, texts: &mut SongFiles, keeper: &mut Keeper, done: &mut Done) -> bool {
-        // Changed since it was read: `value` isn't what it holds any more, so it is left for the next
-        // start.
-        if fs::metadata(&self.path).ok().and_then(|meta| FileStamp::new(&meta)) != self.was {
-            done.push(format!("{} changed as it was read; left as it was", file_name(&self.path)));
+        // Unless it is surely as it was read, `value` may not be what it holds any more: it is left
+        // for the next start.
+        let as_read = self.was.is_some_and(|was| {
+            outside::same(outside::stamp(&self.path), Some(was)) && was.still_holds(&self.path).unwrap_or(false)
+        });
+        if !as_read {
+            done.push(format!("{} may have changed since it was read; left as it was", file_name(&self.path)));
             self.stamp = None;
             return false;
         }
         if let Some(written) = keeper.write(&self.path, &value, done) {
             texts.written(self.at);
-            self.was = written.stamp;
+            self.was = written.was;
             self.song = SongSummary::new(&value);
             self.stamp = written.stamp;
             self.old_actions = needs_song_actions(&value).then_some(value);
@@ -507,22 +507,25 @@ fn read_files<'a>(files: impl Iterator<Item = &'a mut SongFile>, texts: &mut Son
     let mut files: Vec<&mut SongFile> = files.collect();
     let at: Vec<usize> = files.iter().map(|file| file.at).collect();
     let read = texts.read_each(&at, |path, text| {
-        let (value, was) = match text {
-            Ok((text, was)) => (serde_json::from_str(text).ok(), was),
+        let (value, was, too_large): (Option<Value>, _, _) = match text {
+            Ok((text, was)) => (serde_json::from_str(text).ok(), was, false),
             // Too large to be read as a song, it still says its id here.
-            Err(NotRead::TooLarge) => (read_json(path), None),
-            Err(_) => (None, None),
+            Err(NotRead::TooLarge) => (read_json(path), None, true),
+            Err(_) => (None, None, false),
         };
         let song = value.as_ref().and_then(SongSummary::new);
-        (song, value.filter(|value| was.is_some() && needs_song_actions(value)), was, FileStamp::at(path))
+        // For the index, only if the file is still as it was then (and is no link to another).
+        let now = fs::symlink_metadata(path).ok();
+        let still = was.is_some() && outside::same(now.as_ref().and_then(outside::stamp_of), was);
+        let stamp = now.filter(|_| still).and_then(|meta| FileStamp::new(&meta));
+        (song, value.filter(|value| !too_large && needs_song_actions(value)), was, stamp)
     });
-    for (file, (song, old_actions, was, after)) in files.iter_mut().zip(read) {
+    for (file, (song, old_actions, was, stamp)) in files.iter_mut().zip(read) {
         file.read = true;
         file.song = song;
         file.old_actions = old_actions;
         file.was = was;
-        // Only if the file is still as it was then (and is no link to another).
-        file.stamp = was.filter(|_| was == after);
+        file.stamp = stamp;
     }
 }
 
@@ -634,15 +637,17 @@ fn small_json_text(path: &Path) -> Option<String> {
 
 struct Written {
     stamp: Option<FileStamp>,
+    was: Option<Stamp>,
 }
 
 fn write_safely(path: &Path, text: impl AsRef<[u8]>, keep_stamp: bool) -> io::Result<Written> {
     let partial = path.with_extension("ids-part");
     let result = fs::write(&partial, text).and_then(|()| {
         // Stamp the file we wrote, in case something replaces it after the rename.
-        let stamp = keep_stamp.then(|| FileStamp::at(&partial)).flatten();
+        let meta = keep_stamp.then(|| fs::symlink_metadata(&partial).ok()).flatten();
         fs::rename(&partial, path)?;
-        Ok(Written { stamp })
+        let (stamp, was) = (meta.as_ref().and_then(FileStamp::new), meta.as_ref().and_then(outside::stamp_of));
+        Ok(Written { stamp, was })
     });
     if result.is_err() {
         let _ = fs::remove_file(&partial);
@@ -1059,6 +1064,37 @@ mod tests {
         assert!(kept.join("Songs").join(format!("{RIVER}.sppres")).is_file());
         assert!(!kept.join("Songs").join(format!("{HILLS}.sppres")).exists());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Its date can't be in the index, and it is changed to ids as any other.
+    #[test]
+    fn a_song_dated_before_1970_has_its_actions_changed_to_ids() {
+        let folder = old_library("before-1970");
+        let path = folder.join("Songs").join(format!("{RIVER}.sppres"));
+        set_modified(&path, SystemTime::UNIX_EPOCH - Duration::from_secs(86_400));
+        let done = settle(&folder, true);
+        let river = read(path);
+        assert_eq!((&river["version"], &river["slides_extra"][0]["key"]), (&Value::from(2), &Value::from(HILLS)));
+        assert!(done.iter().any(|line| line == &format!("rewrote {RIVER}.sppres")), "{done:?}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A file is written only when it is known to be as it was read, and what is left is said.
+    #[test]
+    fn a_song_file_with_no_stamp_to_go_by_is_not_written() {
+        let folder = two_songs("no-stamp");
+        let path = folder.join("Songs/river.sppres");
+        let held = read(path.clone());
+        let mut texts = SongFiles::at(&folder.join("Songs"), None);
+        let (mut keeper, mut done) = (Keeper { folder: folder.clone(), backup: true, done: Vec::new() }, Vec::new());
+        let mut file = SongFile::new(1, &path, None);
+        assert!(!file.rewrite(serde_json::json!({"id": HILLS}), &mut texts, &mut keeper, &mut done));
+        assert_eq!(read(path.clone()), held);
+        assert_eq!(done, ["river.sppres may have changed since it was read; left as it was"]);
+        file.was = outside::stamp(&path);
+        assert!(file.rewrite(serde_json::json!({"id": HILLS}), &mut texts, &mut keeper, &mut done));
+        assert_eq!(read(path)["id"], HILLS);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -287,6 +287,31 @@ fn a_text_read_before_the_songs_is_not_read_again() {
     library.assert_all_packed();
 }
 
+/// A file a sync program deletes or renames between the listing and its reading isn't said to be one
+/// that can't be read; a broken one is, and so is each while the whole folder is away.
+#[test]
+fn a_file_gone_since_the_listing_is_not_told_as_unreadable() {
+    let library = Library::uncopied("gone");
+    let mut start = SongFiles::at(&library.songs(), Some(&library.place()));
+    // Whether or not it was read before.
+    start.read_each(&[2], |_, text| assert!(text.is_ok()));
+    for n in [2, 3] {
+        std::fs::remove_file(library.file(n)).unwrap();
+    }
+    std::fs::rename(library.file(4), library.songs().join(format!("renamed.{SONG_EXTENSION}"))).unwrap();
+    std::fs::write(library.file(5), "{broken").unwrap();
+    let start = start.songs();
+    let told: Vec<_> = start.unreadable.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(told, [library.file(5)]);
+    assert_eq!(start.songs.len(), SONGS - 3);
+
+    let start = SongFiles::at(&library.songs(), Some(&library.place()));
+    let listed = start.files.len();
+    std::fs::rename(library.songs(), library.0.join("away")).unwrap();
+    let start = start.songs();
+    assert_eq!((start.songs.len(), start.unreadable.len()), (0, listed));
+}
+
 /// Files changed or added after a start has listed them, while a packed copy has their old words:
 /// the index never says the old song of the new file, a copy of a song given an id of its own isn't
 /// put back to its old words, and the index has no song the start doesn't.
