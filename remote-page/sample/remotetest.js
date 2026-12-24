@@ -590,6 +590,9 @@
       // moving: a place counted in the playlist as this page shows it
       s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('Move Up sends the item, by its own id, to the place before', words(s) === `playlist move ${uid(3)} to 2` && counts(s[0]) === 'playlist');
       s = await sent(() => line(M.item([key(3)]), 'Move Down').f()); ok('Move Down to the one after', words(s) === `playlist move ${uid(3)} to 4`);
+      { const menu = M.item([key(3)]), now = L => change({ playlist: { ...P, rev: 'e6', items: L.map((i, k) => ({ ...i, item: k + 1 })) } }), I = P.items;      // changed at the computer while the menu is open
+        now([I[2], I[0], I[1], ...I.slice(3)].reverse()); s = await sent(() => line(menu, 'Move Up').f()); ok('Move Up is one up from where the item is when it is pressed, not from where it was as the menu opened', words(s) === `playlist move ${uid(3)} to 5`);
+        const r0 = refusals; now([I[2], I[0], I[1], ...I.slice(3)]); s = await sent(() => line(menu, 'Move Up').f()); now(I.filter(i => i !== I[2])); s.push(...await sent(() => line(menu, 'Move Down').f())); ok('at the top by then, or gone, it stays and that is said', !s.length && refusals === r0 + 2 && /changed since/.test(hint())); change({ playlist: P }); }
       ok('the first goes no higher and the last no lower', line(M.item([key(1)]), 'Move Up').dim && line(M.item([key(6)]), 'Move Down').dim);
       state.itemPick = [key(2), key(3)]; s = await sent(() => line(M.item([key(2)]), 'Move 2 Down').f()); ok('two picked move together', words(s) === `playlist move #${uid(2)} #${uid(3)} to 3`);
       state.itemPick = [key(2), key(5)]; ok('two with others between them aren’t pushed together by one press', !line(M.item([key(2)]), 'Move 2')); state.itemPick = [];

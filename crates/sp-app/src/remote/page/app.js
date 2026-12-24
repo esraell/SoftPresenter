@@ -1585,7 +1585,8 @@ M.item = ([id]) => {
   const items = playlist().items, it = itemById(id), n = items.indexOf(it), s = it.song && songById(it.song);
   const pk = itemSel().includes(id) ? itemSel() : [id], sorted = items.filter(x => pk.includes(x.id));      // with several picked, the menu acts on all of them
   const first = items.indexOf(sorted[0]), apart = items.indexOf(sorted[sorted.length - 1]) - first >= sorted.length;      // picked with others between them
-  const move = by => { if (!apart) return moveItems(pk, first + by);
+  const move = by => { if (!apart) { const L = playlist().items, at = L.findIndex(i => i.id === sorted[0].id), to = at + by;      // counted when it is pressed: the app's changes come in while the menu is open
+      if (at < 0 || !sorted.every((x, k) => (L[at + k] || {}).id === x.id) || to < 0 || to + sorted.length > L.length) return refuse(CHANGED_SINCE); return moveItems(pk, to); }
     mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();      // each by one, and the ones between stay between
       for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } }); };
   const edgeUp = first === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1, moves = apart ? '' : 'change';      // the app moves several to one place, together
