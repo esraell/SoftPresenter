@@ -14,8 +14,8 @@ use std::path::Path;
 #[cfg(windows)]
 use crate::Frame;
 
-/// The PowerShell script. `SP_PDF_MODE` is `sizes` (print "pages N", then each page's width and
-/// height in device-independent pixels, a 96th of an inch) or `draw` (draw each page at the size
+/// The PowerShell script. `SP_PDF_MODE` is `sizes` (print "pages N of ALL", then the width and
+/// height of each of the N in device-independent pixels, a 96th of an inch) or `draw` (draw each page at the size
 /// given in `SP_PDF_SIZES`, "w,h;w,h…", into `SP_PDF_OUT` as 1.png, 2.png…, printing "page N" as
 /// each is done). A PDF locked with a password ends with "locked" on stderr and exit code 3.
 #[cfg(any(windows, test))]
@@ -42,7 +42,7 @@ try {
   $count = [Math]::Min([int]$document.PageCount, [int]$env:SP_PDF_MOST)
   $invariant = [Globalization.CultureInfo]::InvariantCulture
   if ($env:SP_PDF_MODE -eq 'sizes') {
-    [Console]::Out.WriteLine("pages $count")
+    [Console]::Out.WriteLine("pages $count of $($document.PageCount)")
     for ($at = 0; $at -lt $count; $at++) {
       $page = $document.GetPage($at)
       [Console]::Out.WriteLine($page.Size.Width.ToString($invariant) + ' ' + $page.Size.Height.ToString($invariant))
@@ -103,14 +103,16 @@ fn fitted(width: f64, height: f64, max_width: u32, max_height: u32) -> (u32, u32
     (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1))
 }
 
-/// The pages' sizes from what the script printed in its `sizes` mode, fitted to the box.
+/// The pages' sizes from what the script printed in its `sizes` mode, fitted to the box, and how
+/// many pages the PDF has in all.
 #[cfg(any(windows, test))]
-fn sizes_from(printed: &str, max_width: u32, max_height: u32) -> Result<Vec<(u32, u32)>, String> {
+fn sizes_from(printed: &str, max_width: u32, max_height: u32) -> Result<(Vec<(u32, u32)>, usize), String> {
     let mut lines = printed.lines().map(str::trim).filter(|line| !line.is_empty());
-    let count: usize = lines
+    let (count, all) = lines
         .next()
         .and_then(|line| line.strip_prefix("pages "))
-        .and_then(|n| n.trim().parse().ok())
+        .and_then(|numbers| numbers.split_once(" of "))
+        .and_then(|(count, all)| Some((count.parse::<usize>().ok()?, all.parse::<usize>().ok()?)))
         .ok_or("Windows' PDF reader said nothing about the pages.")?;
     let sizes: Vec<(u32, u32)> = lines
         .take(count)
@@ -122,7 +124,7 @@ fn sizes_from(printed: &str, max_width: u32, max_height: u32) -> Result<Vec<(u32
     if sizes.is_empty() {
         return Err("has no pages.".to_owned());
     }
-    Ok(sizes)
+    Ok((sizes, all))
 }
 
 #[cfg(windows)]
@@ -180,9 +182,15 @@ fn failed(path: &Path, code: Option<i32>, said: &str) -> String {
     }
 }
 
-/// The size of each page, as large as fits in the box (at most `most_pages` of them).
+/// The size of each page, as large as fits in the box (at most `most_pages` of them), and how many
+/// pages the PDF has in all.
 #[cfg(windows)]
-pub fn pdf_sizes(path: &Path, max_width: u32, max_height: u32, most_pages: usize) -> Result<Vec<(u32, u32)>, String> {
+pub fn pdf_sizes(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+    most_pages: usize,
+) -> Result<(Vec<(u32, u32)>, usize), String> {
     let full = plain_full(path);
     let out = powershell(SCRIPT)?
         .env("SP_PDF_MODE", "sizes")
@@ -213,7 +221,7 @@ pub fn pdf_draw(
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     // A PDF may have many pages; each takes well under a second.
     const TIME_ALLOWED: Duration = Duration::from_secs(15 * 60);
-    let sizes = pdf_sizes(path, max_width, max_height, most_pages)?;
+    let (sizes, _) = pdf_sizes(path, max_width, max_height, most_pages)?;
     let full = plain_full(path);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let folder = std::env::temp_dir().join(format!("softpresenter-pdf-{}-{nanos}", std::process::id()));
@@ -306,9 +314,17 @@ mod tests {
 
     #[test]
     fn the_sizes_the_script_prints_are_read_in_any_locale() {
-        let printed = "pages 2\r\n960 540\r\n612.5 792\r\n";
-        assert_eq!(sizes_from(printed, 1920, 1080), Ok(vec![(1920, 1080), (835, 1080)]));
-        assert!(sizes_from("pages 0\n", 1920, 1080).is_err());
+        let printed = "pages 2 of 2\r\n960 540\r\n612.5 792\r\n";
+        assert_eq!(sizes_from(printed, 1920, 1080), Ok((vec![(1920, 1080), (835, 1080)], 2)));
+        assert!(sizes_from("pages 0 of 0\n", 1920, 1080).is_err());
         assert!(sizes_from("", 1920, 1080).is_err());
+    }
+
+    #[test]
+    fn a_pdf_with_more_pages_than_are_asked_for_says_how_many_it_has() {
+        let printed = format!("pages 300 of 301\r\n{}", "960 540\r\n".repeat(300));
+        let (sizes, all) = sizes_from(&printed, 1920, 1080).unwrap();
+        assert_eq!((sizes.len(), all), (300, 301));
+        assert!(SCRIPT.contains("pages $count of $($document.PageCount)"), "what the script prints");
     }
 }

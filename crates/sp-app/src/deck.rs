@@ -6,6 +6,7 @@
 //! own: the operator's window and keys go on working meanwhile, even mid-service.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +18,8 @@ use sp_model::{Group, Object, Presentation, Uuid};
 pub const PDF_ENDING: &str = "pdf";
 /// Files presentation programs save, turned into a PDF by a program on this Mac first.
 pub const DECK_ENDINGS: [&str; 6] = ["pptx", "ppt", "pps", "ppsx", "key", "odp"];
-/// The most pages or pictures a deck makes slides of.
+/// The most slides, pages or pictures a deck makes slides of. What came in of one with more is
+/// said ([`first_came_in`]).
 const MOST_SLIDES: usize = 300;
 /// The largest PDF read.
 const LARGEST_PDF: u64 = 512 * 1024 * 1024;
@@ -234,7 +236,7 @@ pub fn ordered_pictures(files: Vec<PathBuf>) -> Source {
 pub struct Laid {
     pub presentation: Presentation,
     /// What to tell the person when it is not the usual "Made N slides from X" (a presentation
-    /// read as slides names the ones to check).
+    /// read as slides names the ones to check, and one with too many says how many came in).
     pub said: Option<String>,
     pending: Pending,
 }
@@ -267,8 +269,9 @@ pub enum Fill {
 
 /// Lays out the presentation for a deck, on the calling thread, quickly: its slides are there
 /// and each picture's file has its name, but a PDF's pages or a folder's pictures are made
-/// afterwards by [`fill`]. A presentation file read directly is whole at once.
-pub fn lay_out(source: &Source) -> Result<Laid, String> {
+/// afterwards by [`fill`]. A presentation file read directly is whole at once; that reading ends,
+/// with nothing made, once `stop` is set.
+pub fn lay_out(source: &Source, stop: &AtomicBool) -> Result<Laid, String> {
     let (title, pictures) = match source {
         Source::Pictures { title, files } => (title.clone(), files.clone()),
         Source::File(path) if path.is_dir() => {
@@ -278,7 +281,7 @@ pub fn lay_out(source: &Source) -> Result<Laid, String> {
             })?;
             (title, pictures)
         }
-        Source::Presentation { path, mode: ImportAs::Slides } => return lay_out_pptx(path),
+        Source::Presentation { path, mode: ImportAs::Slides } => return lay_out_pptx(path, stop),
         Source::Presentation { path, mode: ImportAs::Pictures } => return lay_out_by_program(path),
         Source::File(path) => {
             let title = path.file_stem().map_or_else(|| "Slides".to_owned(), |s| s.to_string_lossy().into_owned());
@@ -300,7 +303,8 @@ pub fn lay_out(source: &Source) -> Result<Laid, String> {
         files.push((picture.clone(), slide.id, file));
         slides.push(slide);
     }
-    Ok(Laid { presentation: presentation(title, slides), said: None, pending: Pending::Copies { files } })
+    let said = first_came_in(&title, Of::Pictures, slides.len(), pictures.len());
+    Ok(Laid { presentation: presentation(title, slides), said, pending: Pending::Copies { files } })
 }
 
 /// Makes the pictures a laid out deck waits for, as many at once as the computer has cores,
@@ -481,7 +485,6 @@ fn fill_copies(files: &[(PathBuf, Uuid, String)], folder: &Path, each: &(dyn Fn(
     std::thread::scope(|scope| {
         for _ in 0..threads().min(files.len().max(1)) {
             scope.spawn(|| {
-                use std::sync::atomic::Ordering::Relaxed;
                 loop {
                     let at = next.fetch_add(1, Relaxed);
                     let Some((from, slide, file)) = files.get(at) else { return };
@@ -506,13 +509,13 @@ fn fill_copies(files: &[(PathBuf, Uuid, String)], folder: &Path, each: &(dyn Fn(
 /// it returns). Each page or picture is saved in the Images folder, so the deck keeps working
 /// when the file is moved or deleted.
 pub fn make(source: &Source) -> Result<Finished, String> {
-    let (finished, pending) = lay_out(source)?.split();
+    let (finished, pending) = lay_out(source, &AtomicBool::new(false))?.split();
     fill(pending, source.key(), &source.name(), &|_| {});
     Ok(finished)
 }
 
 /// A `.pptx` read directly into slides.
-fn lay_out_pptx(path: &Path) -> Result<Laid, String> {
+fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let title = path.file_stem().map_or_else(|| "Slides".to_owned(), |s| s.to_string_lossy().into_owned());
     let unreadable = |e: std::io::Error| {
@@ -536,12 +539,35 @@ fn lay_out_pptx(path: &Path) -> Result<Laid, String> {
     std::fs::create_dir_all(&folder).map_err(|e| {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
-    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| keep_picture(&folder, bytes, ending, crop);
-    let read = crate::pptx::read(&bytes, &name, MOST_SLIDES, &mut save)?;
+    let read = read_pptx(&bytes, &name, &folder, &|| stop.load(Relaxed))?;
     let mut slides = read.slides;
     mark_to_check(&mut slides, &read.check);
-    let said = Some(came_in_note(&title, slides.len(), &read.check));
+    let cut = first_came_in(&title, Of::Slides, slides.len(), read.all);
+    let said = Some(came_in_note(&title, slides.len(), cut, &read.check));
     Ok(Laid { presentation: presentation(title, slides), said, pending: Pending::Nothing })
+}
+
+/// Reads a `.pptx` into slides, its pictures kept in `folder`: all of them, or none when it
+/// doesn't come in.
+pub(crate) fn read_pptx(
+    bytes: &[u8],
+    name: &str,
+    folder: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<crate::pptx::Read, String> {
+    let mut kept = Vec::new();
+    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| {
+        let (file, _, _) = keep_picture(folder, bytes, ending, crop)?;
+        let path = folder.join(&file);
+        let size = std::fs::metadata(&path).map_or(0, |about| about.len());
+        kept.push(path);
+        Ok((file, size))
+    };
+    crate::pptx::read(bytes, name, MOST_SLIDES, &mut save, stop).inspect_err(|_| {
+        for picture in &kept {
+            let _ = std::fs::remove_file(picture);
+        }
+    })
 }
 
 /// Gives each slide named its reasons to be looked at, kept with it until it is marked as checked.
@@ -557,15 +583,17 @@ pub fn mark_to_check(slides: &mut [sp_model::Slide], check: &[(usize, Vec<String
 /// check, with why: "“Sermon” came in as 24 slides. Check slides 3 and 7: a chart came in as
 /// its picture; a table came in as its picture." Reasons are named once
 /// however many slides have them; the slide's own tag says which it has.
-pub fn came_in_note(title: &str, count: usize, check: &[(usize, Vec<String>)]) -> String {
-    let quoted = crate::i18n::quoted(title);
-    let mut said = tn(
-        "notices.deck.came_in",
-        count as u64,
-        "{title} came in as {n} slide.",
-        "{title} came in as {n} slides.",
-        &[("title", &quoted)],
-    );
+/// `cut` is said in place of how many came in, when not all of them did ([`first_came_in`]).
+pub fn came_in_note(title: &str, count: usize, cut: Option<String>, check: &[(usize, Vec<String>)]) -> String {
+    let mut said = cut.unwrap_or_else(|| {
+        tn(
+            "notices.deck.came_in",
+            count as u64,
+            "{title} came in as {n} slide.",
+            "{title} came in as {n} slides.",
+            &[("title", &crate::i18n::quoted(title))],
+        )
+    });
     if check.is_empty() {
         return said;
     }
@@ -603,8 +631,43 @@ pub fn came_in_note(title: &str, count: usize, check: &[(usize, Vec<String>)]) -
     said
 }
 
+/// What the slides of a deck are in the file they come from, as its person knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Slides,
+    Pages,
+    Pictures,
+}
+
+/// What to say of a deck with more than [`MOST_SLIDES`]: how many came in, of how many, and how
+/// the rest can. `None` when all of them did.
+fn first_came_in(title: &str, of: Of, came: usize, all: usize) -> Option<String> {
+    if came >= all {
+        return None;
+    }
+    let (title, n, all) = (crate::i18n::quoted(title), crate::i18n::count(came as u64), crate::i18n::count(all as u64));
+    let with = [("n", n.as_str()), ("all", all.as_str()), ("title", title.as_str())];
+    Some(match of {
+        Of::Slides => tf(
+            "notices.deck.first_slides",
+            "The first {n} of {all} slides of {title} came in. Split the file into smaller ones to bring in the rest.",
+            &with,
+        ),
+        Of::Pages => tf(
+            "notices.deck.first_pages",
+            "The first {n} of {all} pages of {title} came in. Split the file into smaller ones to bring in the rest.",
+            &with,
+        ),
+        Of::Pictures => tf(
+            "notices.deck.first_pictures",
+            "The first {n} of {all} pictures of {title} came in. Import the rest by themselves.",
+            &with,
+        ),
+    })
+}
+
 /// The most pixels a picture taken from a presentation may have.
-const MOST_PIXELS: u64 = 64 * 1024 * 1024;
+pub(crate) const MOST_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// Keeps a picture from a presentation file in the Images folder, optionally cropped to the
 /// part the slide shows, and says its name and size. A picture with too many pixels, or in a
@@ -685,7 +748,7 @@ fn lay_out_pdf(path: &Path, title: String, then_delete: Option<PathBuf>) -> Resu
     if size > LARGEST_PDF {
         return Err(tf("notices.deck.pdf_too_large", "{title} is too large to make slides of.", &[("title", &title)]));
     }
-    let sizes = sp_video::pdf_sizes(path, PAGE_SIZE.0, PAGE_SIZE.1, MOST_SLIDES)?;
+    let (sizes, all) = sp_video::pdf_sizes(path, PAGE_SIZE.0, PAGE_SIZE.1, MOST_SLIDES)?;
     let mut slides = Vec::new();
     let mut files = Vec::new();
     for (at, (width, height)) in sizes.iter().enumerate() {
@@ -694,9 +757,12 @@ fn lay_out_pdf(path: &Path, title: String, then_delete: Option<PathBuf>) -> Resu
         files.push((slide.id, file));
         slides.push(slide);
     }
+    // A PDF made from a presentation file on the way (`then_delete`) has that file's slides.
+    let of = if then_delete.is_some() { Of::Slides } else { Of::Pages };
+    let said = first_came_in(&title, of, slides.len(), all);
     Ok(Laid {
         presentation: presentation(title, slides),
-        said: None,
+        said,
         pending: Pending::Pdf { path: path.to_owned(), files, then_delete },
     })
 }
@@ -760,13 +826,15 @@ pub struct Decks {
     fills_tx: Sender<Fill>,
     fills_rx: Receiver<Fill>,
     busy: Vec<PathBuf>,
+    /// Tells the presentation files being read to stop ([`Decks::stop_reading`]).
+    stop: Arc<AtomicBool>,
 }
 
 impl Default for Decks {
     fn default() -> Self {
         let (tx, rx) = channel();
         let (fills_tx, fills_rx) = channel();
-        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new() }
+        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new(), stop: Arc::default() }
     }
 }
 
@@ -796,7 +864,7 @@ impl Decks {
             return false;
         }
         self.busy.push(path.clone());
-        let (tx, fills) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()));
+        let (tx, fills, stop) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()), Arc::clone(&self.stop));
         let work = {
             let path = path.clone();
             move || {
@@ -804,7 +872,7 @@ impl Decks {
                 let mut hand_over =
                     HandOver { tx, path: path.clone(), name: source.name(), wake: wake.clone(), handed: false };
                 crate::file_import::pretend_import_panic(&source.name());
-                match lay_out(&source) {
+                match lay_out(&source, &stop) {
                     Ok(laid) => {
                         let (mut finished, pending) = laid.split();
                         finished.presentation.theme = theme;
@@ -829,6 +897,12 @@ impl Decks {
             self.busy.retain(|busy| *busy != path);
         }
         started
+    }
+
+    /// The app quits: the presentation files still being read end there, and nothing comes of them.
+    /// (Pictures still being drawn for a deck that is there already go on; see [`Decks::resume`].)
+    pub fn stop_reading(&mut self) {
+        std::mem::take(&mut self.stop).store(true, Relaxed);
     }
 
     /// Takes up the decks an earlier run left with pictures still to be drawn (it was quit before
@@ -1130,7 +1204,7 @@ mod tests {
         for n in 1..=12_u32 {
             std::fs::write(from.join(format!("Slide{n}.png")), rgb_png(10 + n, 6)).unwrap();
         }
-        let laid = lay_out(&Source::File(from)).unwrap();
+        let laid = lay_out(&Source::File(from), &AtomicBool::new(false)).unwrap();
         let slides: Vec<_> = laid.presentation.slides().map(|(_, slide)| slide.clone()).collect();
         assert_eq!(slides.len(), 12);
         let Pending::Copies { files } = &laid.pending else { panic!("pictures wait to be copied") };
@@ -1183,24 +1257,82 @@ mod tests {
 
     #[test]
     fn the_slides_to_check_are_named_in_a_sentence() {
-        let none = came_in_note("Sermon", 24, &[]);
+        let none = came_in_note("Sermon", 24, None, &[]);
         assert_eq!(none, "\u{201c}Sermon\u{201d} came in as 24 slides.");
-        let one = came_in_note("Talk", 1, &[(1, vec!["a chart came in as its picture".to_owned()])]);
+        let one = came_in_note("Talk", 1, None, &[(1, vec!["a chart came in as its picture".to_owned()])]);
         assert_eq!(one, "\u{201c}Talk\u{201d} came in as 1 slide. Check slide 1: a chart came in as its picture.");
         let chart = "a chart came in as its picture".to_owned();
         let mixed = vec!["a table came in as its picture".to_owned()];
-        let said = came_in_note("Sermon", 24, &[(3, vec![chart.clone()]), (7, mixed.clone())]);
+        let said = came_in_note("Sermon", 24, None, &[(3, vec![chart.clone()]), (7, mixed.clone())]);
         assert_eq!(
             said,
             "\u{201c}Sermon\u{201d} came in as 24 slides. Check slides 3 and 7: a chart came in as its picture; \
              a table came in as its picture."
         );
         let many: Vec<(usize, Vec<String>)> = (1..=10).map(|n| (n, vec![chart.clone()])).collect();
-        let said = came_in_note("Deck", 12, &many);
+        let said = came_in_note("Deck", 12, None, &many);
         assert!(
             said.contains("Check slides 1, 2, 3, 4, 5, 6, 7, 8 and 2 more: a chart came in as its picture."),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_folder_of_301_pictures_says_that_300_came_in_and_one_of_300_says_nothing() {
+        let folder = temp("many-pictures");
+        for n in 1..=300_u32 {
+            std::fs::write(folder.join(format!("P{n}.png")), rgb_png(2, 1)).unwrap();
+        }
+        let laid = |source: &Source| lay_out(source, &AtomicBool::new(false)).unwrap();
+        let all = laid(&Source::File(folder.clone()));
+        assert_eq!((all.presentation.slide_count(), all.said), (300, None));
+        std::fs::write(folder.join("P301.png"), rgb_png(2, 1)).unwrap();
+        let title = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let said =
+            format!("The first 300 of 301 pictures of \u{201c}{title}\u{201d} came in. Import the rest by themselves.");
+        let cut = laid(&Source::File(folder.clone()));
+        assert_eq!((cut.presentation.slide_count(), cut.said), (300, Some(said.clone())));
+        // Pictures chosen together say the same.
+        let chosen = laid(&chosen_pictures(pictures_in(&folder).unwrap()));
+        assert_eq!((chosen.presentation.slide_count(), chosen.said), (300, Some(said)));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_of_301_pages_says_that_300_came_in_and_one_of_300_says_nothing() {
+        let folder = temp("many-pages");
+        let pdf = folder.join("Year.pdf");
+        std::fs::write(&pdf, pdf_of(&[(96, 54); 300])).unwrap();
+        let all = lay_out_pdf(&pdf, "Year".to_owned(), None).unwrap();
+        assert_eq!((all.presentation.slide_count(), all.said), (300, None));
+        std::fs::write(&pdf, pdf_of(&[(96, 54); 301])).unwrap();
+        let cut = lay_out_pdf(&pdf, "Year".to_owned(), None).unwrap();
+        assert_eq!(cut.presentation.slide_count(), 300);
+        assert_eq!(
+            cut.said.as_deref(),
+            Some(
+                "The first 300 of 301 pages of \u{201c}Year\u{201d} came in. Split the file into smaller ones to bring \
+                 in the rest."
+            )
+        );
+        // The PDF a presentation file was turned into on the way: its slides.
+        let work = folder.join("work");
+        let slides = lay_out_pdf(&pdf, "Year".to_owned(), Some(work)).unwrap();
+        assert!(slides.said.unwrap().starts_with("The first 300 of 301 slides of "));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_presentation_with_too_many_slides_says_so_and_still_names_those_to_check() {
+        assert_eq!(first_came_in("Year", Of::Slides, 300, 300), None);
+        let cut = first_came_in("Year", Of::Slides, 300, 412);
+        let first = "The first 300 of 412 slides of \u{201c}Year\u{201d} came in. Split the file into smaller ones to \
+                     bring in the rest.";
+        assert_eq!(came_in_note("Year", 300, cut.clone(), &[]), first);
+        let check = [(3, vec!["a chart came in as its picture".to_owned()])];
+        let said = came_in_note("Year", 300, cut, &check);
+        assert_eq!(said, format!("{first} Check slide 3: a chart came in as its picture."));
     }
 
     /// Testing aid: `SP_TEST_PDF=<file>` and `SOFTPRESENTER_DATA=<empty folder>`.

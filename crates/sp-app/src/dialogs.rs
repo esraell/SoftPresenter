@@ -652,7 +652,7 @@ impl crate::App {
                     if let (Some(name), crate::deck::Source::Pictures { title, .. }) = (asked.name, &mut source) {
                         *title = name;
                     }
-                    self.start_deck_to(
+                    let _ = self.start_deck_to(
                         source,
                         &crate::SongsTo {
                             playlist: asked.playlist,

@@ -257,7 +257,7 @@ fn first_words(text: &str) -> String {
 /// A section's lines: line endings made plain, trailing spaces gone, chord lines taken out (and
 /// said), a first line that only names the section ("1 куплет:") left off, and no blank lines
 /// at either end. A blank line in the middle stays: it starts another slide.
-fn clean_lines(text: &str) -> (String, bool) {
+pub(super) fn clean_lines(text: &str) -> (String, bool) {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut chords = false;
     let mut lines: Vec<String> = Vec::new();
@@ -268,19 +268,14 @@ fn clean_lines(text: &str) -> (String, bool) {
         }
         lines.push(line.trim_end().to_owned());
     }
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
+    // The first line to keep, from one on, and the one after the last.
+    let written = |from: usize| (from..lines.len()).find(|at| !lines[*at].trim().is_empty());
+    let end = lines.iter().rposition(|line| !line.trim().is_empty()).map_or(0, |last| last + 1);
+    let mut start = written(0).unwrap_or(0);
+    if end - start > 1 && is_label(&lines[start]) {
+        start = written(start + 1).unwrap_or(end);
     }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
-    }
-    if lines.len() > 1 && is_label(&lines[0]) {
-        lines.remove(0);
-        while lines.first().is_some_and(|line| line.trim().is_empty()) {
-            lines.remove(0);
-        }
-    }
-    (lines.join("\n"), chords)
+    (lines[start..end].join("\n"), chords)
 }
 
 /// A line that only names the section, as translations often start one: at most three short

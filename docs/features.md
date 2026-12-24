@@ -557,7 +557,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   per page. Pictures selected together become one presentation at the place of the first picture
   selected, one slide per picture in selection order. A legacy presentation format (`.key`,
   `.odp`, `.ppt` or `.pps`) comes in as picture slides when a compatible app can open it.
-  `sp song import FILE --as slides|pictures` can specify the presentation format to use.
+  `sp song import FILE --as slides|pictures` can specify the presentation format to use. At most
+  300 slides, pages or pictures come in from one file, folder or selection; when there are more,
+  the notice says so ("The first 300 of 412 slides of “Sermons” came in. Split the file into
+  smaller ones to bring in the rest."), and so does the import's job for `sp` (`sp job N`, or
+  `--wait` on the import).
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
     alignment, line spacing and bullets most of a box's letters have), pictures (cropped as the
     slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
@@ -579,7 +583,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     in the slide's saved data, so the tag survives a restart until the slide is marked. The
     file is read with limits: bounded sizes and numbers of parts, overlapping parts refused, no
     document types or entities, bounded nesting, and a picture over 32 MB or 64 million pixels
-    left out. It takes a few milliseconds for a text deck, a fraction of a second with pictures.
+    left out. A deck that holds far more than any presentation is refused whole, with a notice. It takes a few milliseconds for a text deck, a fraction of a second with pictures.
   - **As Pictures** turns the file into a PDF with an app on the Mac that opens it (up to three
     are tried, best first, by the kind of file), so its slides look exactly as that app draws
     them. The app is started without a window and without coming to the front where it allows

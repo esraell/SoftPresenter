@@ -355,6 +355,7 @@ impl App {
     /// The app quits: what has come of the imports that wait for slides being made goes where it was
     /// asked for. Gives what the others are made from, for the next start to say.
     pub(crate) fn stop_file_imports(&mut self) -> Vec<String> {
+        self.decks.stop_reading();
         let lost = self.leave_out_of_imports(|entry| match entry {
             Entry::Pending { name, .. } => Some(name.clone()),
             _ => None,

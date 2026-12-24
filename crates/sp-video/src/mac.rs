@@ -1470,16 +1470,23 @@ fn open_pdf(
 
 /// The size each page of a PDF is drawn at by [`pdf_draw`] (as large as fits in `max_width` x
 /// `max_height`, turned as the page says and cut to its crop box), without drawing any: one for
-/// each of the first `most_pages` pages, so a deck can be laid out at once.
-pub fn pdf_sizes(path: &Path, max_width: u32, max_height: u32, most_pages: usize) -> Result<Vec<(u32, u32)>, String> {
+/// each of the first `most_pages` pages, so a deck can be laid out at once. With them, how many
+/// pages the PDF has in all.
+pub fn pdf_sizes(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+    most_pages: usize,
+) -> Result<(Vec<(u32, u32)>, usize), String> {
     let (document, pages) = open_pdf(path, most_pages)?;
-    Ok((1..=pages)
+    let sizes = (1..=pages)
         .map(|number| {
             CGPDFDocument::page(Some(&document), number)
                 .and_then(|page| fitted(&page, max_width, max_height))
                 .map_or((max_width, max_height), |(_, _, width, height, _)| (width as u32, height as u32))
         })
-        .collect())
+        .collect();
+    Ok((sizes, CGPDFDocument::number_of_pages(Some(&document))))
 }
 
 /// Draws the pages of a PDF on `threads` threads at once, each page as [`pdf_sizes`] says, on

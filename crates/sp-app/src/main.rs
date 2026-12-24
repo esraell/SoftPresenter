@@ -2342,6 +2342,8 @@ struct Imported {
     problems: Vec<String>,
     /// Presentations being made into slides.
     decks: Vec<String>,
+    /// For a command: their jobs.
+    deck_jobs: Vec<u64>,
     /// What each song pack opened brought in (or that it is being opened).
     packs: Vec<String>,
     /// What a bundle's song came without (pictures or videos missing or left out).
@@ -4735,6 +4737,9 @@ struct App {
     /// Which of them a page, a device or an assistant started: only its own kind is told what
     /// came of it (`App::ctl_job`).
     jobs_from_outside: Vec<(u64, outputs::Asked)>,
+    /// The imports among them that ended with slides still being made: the `jobs` and `so_far` of
+    /// their reply, by their job (`control::with_deck_jobs`), for whoever waits for them.
+    slides_after: Vec<(u64, serde_json::Map<String, serde_json::Value>)>,
     last_job: Option<u64>,
     /// What came of the packs in the command being carried out, when it names several files.
     packs_asked: control::PacksAsked,
@@ -4886,6 +4891,8 @@ struct App {
     decks_named: HashMap<PathBuf, String>,
     /// The files being made into slides that a page or `sp` asked for (`SongsTo::by_command`).
     decks_by_command: std::collections::HashSet<PathBuf>,
+    /// The jobs of those, by their file: each ends with what is said of its slides.
+    decks_jobs: HashMap<PathBuf, u64>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
@@ -13830,14 +13837,16 @@ impl App {
         Done(Ok(said))
     }
 
-    /// Numbers a song pack job started in the background (the last 50 are kept).
+    /// Numbers a song pack job started in the background (the last 50 are kept, and any older one
+    /// still going).
     fn start_job(&mut self) -> u64 {
         let job = self.jobs.last().map_or(1, |(last, _)| last + 1);
         self.jobs.push((job, None));
-        if self.jobs.len() > 50 {
-            let (gone, _) = self.jobs.remove(0);
+        for gone in control::forget_ended(&mut self.jobs) {
             self.jobs_from_outside.retain(|(have, _)| *have != gone);
+            self.slides_after.retain(|(have, _)| *have != gone);
         }
+        self.slides_after.retain(|(have, _)| *have != job);
         let asked = self.asked_by();
         self.jobs_from_outside.retain(|(have, _)| *have != job);
         if asked != outputs::Asked::Computer {
@@ -14146,7 +14155,7 @@ impl App {
                     deck::ImportAs::Slides => {
                         let source = deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Slides };
                         done.decks.push(source.name());
-                        self.start_deck_to(source, &deck_to);
+                        done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                     }
                     deck::ImportAs::Pictures => match convert::program_for(path) {
                         Some(_) => {
@@ -14157,7 +14166,7 @@ impl App {
                                 "{name} (as pictures)",
                                 &[("name", &source.name())],
                             ));
-                            self.start_deck_to(source, &deck_to);
+                            done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
                         }
                         None => done.problems.push(convert::none_installed(path)),
                     },
@@ -14166,7 +14175,7 @@ impl App {
                 let deck_to = next_deck_to();
                 let source = deck::Source::File(path.clone());
                 done.decks.push(source.name());
-                self.start_deck_to(source, &deck_to);
+                done.deck_jobs.extend(self.start_deck_to(source, &deck_to));
             } else {
                 songs.push(path.clone());
             }
@@ -14808,9 +14817,9 @@ impl App {
     }
 
     /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
-    /// `to` names one (it was dropped on it).
-    fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) {
-        let key = source.key();
+    /// `to` names one (it was dropped on it). For a command, gives its job.
+    fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) -> Option<u64> {
+        let (key, name) = (source.key(), source.name());
         if !self.decks.is_busy(&key) {
             match &to.playlist {
                 Some(spot) => self.decks_to.insert(key.clone(), spot.clone()),
@@ -14818,15 +14827,27 @@ impl App {
             };
             if to.by_command {
                 self.decks_by_command.insert(key.clone());
+                // Said by the reply that names it (`import_reply`), not as the command's one job.
+                let before = self.last_job.take();
+                let job = self.start_job();
+                self.last_job = before;
+                self.decks_jobs.insert(key.clone(), job);
             } else {
                 self.decks_by_command.remove(&key);
             }
             match &to.deck_name {
-                Some(name) => self.decks_named.insert(key, name.clone()),
+                Some(name) => self.decks_named.insert(key.clone(), name.clone()),
                 None => self.decks_named.remove(&key),
             };
         }
+        let job = self.decks_jobs.get(&key).copied().filter(|_| to.by_command);
         self.start_deck(source, to.deck_theme);
+        // The computer had no thread for it: nothing will be told of it.
+        if self.running.is_some() && !self.decks.is_busy(&key) {
+            let job = self.decks_jobs.remove(&key);
+            self.finish_job(job, Err(format!("Could not start making slides from {name}.")));
+        }
+        job
     }
 
     /// Starts making slides from a PDF or pictures, on a thread of its own; the presentation
@@ -14836,16 +14857,22 @@ impl App {
         let Some(running) = self.running.as_ref() else {
             // No window to wake: make it now.
             let named = self.decks_named.remove(&source.key());
-            match deck::make(&source) {
+            let job = self.decks_jobs.remove(&source.key());
+            let said = match deck::make(&source) {
                 Ok(mut made) => {
                     made.presentation.theme = theme;
                     if let Some(name) = named {
                         made.presentation.title = name;
                     }
+                    let count = made.presentation.slide_count();
                     self.add_song(made.presentation, false);
+                    Ok(made.said.unwrap_or_else(|| format!("Made {count} slides from {}.", source.name())))
                 }
-                Err(problem) => applog::event("slides", &problem),
-            }
+                Err(problem) => Err(problem),
+            };
+            let (Ok(text) | Err(text)) = &said;
+            applog::event("slides", text);
+            self.finish_job(job, said);
             return;
         };
         // The event loop is woken directly: a repaint request alone doesn't reach a window that is
@@ -14910,6 +14937,7 @@ impl App {
             let spot = self.decks_to.remove(&path);
             let named = self.decks_named.remove(&path);
             let by_command = self.decks_by_command.remove(&path);
+            let job = self.decks_jobs.remove(&path);
             let said = match made {
                 Ok(mut made) => {
                     if let Some(named) = named {
@@ -14948,6 +14976,7 @@ impl App {
                     Err(problem)
                 }
             };
+            self.finish_job(job, said.clone());
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.outcome(said);
                 running.home_window.request_redraw();
@@ -22310,6 +22339,7 @@ fn main() -> ExitCode {
         bible_rx,
         jobs: Vec::new(),
         jobs_from_outside: Vec::new(),
+        slides_after: Vec::new(),
         last_job: None,
         packs_asked: control::PacksAsked::default(),
         run_word: Uuid::new_v4().simple().to_string(),
@@ -22378,6 +22408,7 @@ fn main() -> ExitCode {
         coming_in: std::collections::VecDeque::new(),
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
+        decks_jobs: HashMap::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         bringing,

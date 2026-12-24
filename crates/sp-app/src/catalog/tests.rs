@@ -668,3 +668,29 @@ fn a_pack_bigger_than_allowed_or_cut_short_is_not_kept() {
     let big = catalog.download_from(&address, "ru", 0, None).unwrap_err();
     assert!(big.contains("bigger"), "{big}");
 }
+
+#[test]
+fn a_sections_words_lose_their_label_and_the_blank_lines_around_them() {
+    let blank = "\n".repeat(60_000);
+    let cases = [
+        ("", ""),
+        ("\n \n\t\n", ""),
+        ("One\nTwo", "One\nTwo"),
+        ("\r\n\r\nOne  \rTwo\r\n\r\n", "One\nTwo"),
+        ("One\n\nTwo\n", "One\n\nTwo"),
+        ("Verse 1:\nOne", "One"),
+        ("\nVerse 1:\n\n \nOne\n\nTwo\n", "One\n\nTwo"),
+        // A label with no words after it is all there is, and only one label is taken off.
+        ("Verse 1:\n\n", "Verse 1:"),
+        ("Verse 1:\nChorus:\nOne", "Chorus:\nOne"),
+    ];
+    for (given, words) in cases {
+        assert_eq!(read::clean_lines(given), (words.to_owned(), false), "{given:?}");
+        // The same with very many blank lines before and after.
+        let given = format!("{blank}{given}{blank}");
+        assert!(read::clean_lines(&given) == (words.to_owned(), false), "{words:?} among blank lines");
+    }
+    assert_eq!(read::clean_lines(".G  Am\nVerse 1:\n.C\nOne\n.G"), ("One".to_owned(), true));
+    let far = format!("Verse 1:{blank}One");
+    assert_eq!(read::clean_lines(&far).0, "One");
+}
