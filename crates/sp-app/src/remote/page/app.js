@@ -10461,7 +10461,7 @@ const remoteList = id => { const now = byId(DOC.playlists, id), p = now || (REMO
   return byNumber && Number.isSafeInteger(p.num) && okId(p.orderRev) ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
 // A song's page id ends in the library's rev, so its slides are read again when that changes. One chosen before the change, in a picker
 // or for a name sheet that was open, is still that song.
-const songBase = id => String(id).replace(/r[0-9a-fx]+(p\d+)?$/, ''), remoteSong = id => songById(id) || DOC.songs.find(s => /^(sg|is)/.test(id) && songBase(s.id) === songBase(id));
+const songBase = id => (/^(sg|is)[0-9a-f-]{36}r/.exec(id) || [''])[0], remoteSong = id => songById(id) || DOC.songs.find(s => songBase(id) && songBase(s.id) === songBase(id));
 const remoteSongIds = songs => songs.map(remoteSong).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
 const noSong = songs => refuse(songs.every(remoteSong) ? AT_THE_COMPUTER : CHANGED_SINCE);      // why there is nothing to send: a song the app can't be told of, or one that has gone
 // A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
