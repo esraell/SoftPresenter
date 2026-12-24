@@ -868,6 +868,9 @@ struct Round {
     /// True once the GPU has been too slow with a picture of this drawing: the pictures after
     /// it are not asked for.
     slow: bool,
+    /// True once a display has refused a picture of this drawing (`Round::refusal`): it is drawn
+    /// again as after a slow GPU, but the pictures of the other screens are still asked for.
+    refused: bool,
     /// True when any picture of this drawing was not painted.
     failed: bool,
     /// True when a picture of this drawing was shown in a window.
@@ -907,11 +910,19 @@ impl Round {
         }
     }
 
-    /// The drawing is over. After one the GPU was too slow in, a time is always set to draw
-    /// again, whatever the screens are doing: a fade or a build that draws them sooner begins
-    /// a drawing of its own, which takes the place of that one.
+    /// A display would not take a picture painted for it. Whatever its reason, the screen would
+    /// keep the picture before until something else is drawn, a Clear's too: it is tried again.
+    fn refusal(&mut self) {
+        self.failed = true;
+        self.refused = true;
+    }
+
+    /// The drawing is over. After one the GPU was too slow in, or in which a display refused a
+    /// picture, a time is always set to draw again, whatever the screens are doing: a fade or a
+    /// build that draws them sooner begins a drawing of its own, which takes the place of that
+    /// one.
     fn end(&mut self, now: Instant) -> Ended {
-        if !self.slow {
+        if !self.slow && !self.refused {
             if !self.part {
                 self.tries = 0;
             }
@@ -11758,6 +11769,32 @@ mod tests {
         round.note(&Ok(()));
         assert_eq!(round.end(now), Ended::Drawn);
         assert_eq!((round.tries, round.again_at), (0, None));
+    }
+
+    /// A display that won't take a picture is tried again as a slow GPU is, for as long as it
+    /// refuses, and holds no other screen's picture back.
+    #[test]
+    fn a_picture_a_display_refuses_is_tried_again_until_it_is_taken() {
+        let mut round = Round::default();
+        let now = Instant::now();
+        for tried in 0..DRAW_AGAIN_TRIES + 3 {
+            round.begin();
+            round.refusal();
+            assert!(!round.slow, "the other screens are still drawn");
+            round.note(&Ok(()));
+            let (ended, after) = match tried < DRAW_AGAIN_TRIES {
+                true => (Ended::TryAgain, DRAW_AGAIN_AFTER),
+                false => (Ended::GivenUp, GIVEN_UP_AGAIN_AFTER),
+            };
+            assert_eq!((round.end(now), round.again_at), (ended, Some(now + after)));
+        }
+        // Another picture (a Clear) gets all its tries, and one taken ends them.
+        round.new_picture();
+        round.begin();
+        round.refusal();
+        assert_eq!((round.end(now), round.again_at), (Ended::TryAgain, Some(now + DRAW_AGAIN_AFTER)));
+        round.begin();
+        assert_eq!((round.end(now), round.again_at, round.tries), (Ended::Drawn, None, 0));
     }
 
     #[test]

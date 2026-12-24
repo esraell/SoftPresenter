@@ -364,6 +364,9 @@ impl Output {
         let clear = see_through.is_some();
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return None };
         planes.screen.set_key_solid(!clear);
+        if refusal_asked() {
+            planes.screen.refuse_next();
+        }
         let target = &self.targets[index];
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let has_keys =
@@ -452,16 +455,20 @@ impl Output {
         }
         match shown {
             Ok(shown) => {
-                // The display would not take it: tried again as a picture the GPU was too slow
-                // with is, and said as one.
+                // The display would not take it, whatever its reason: tried again as a picture
+                // the GPU was too slow with is, and said as one.
                 if let Onto::Planes(planes) = &mut self.targets[index].onto {
                     planes.direct = true;
                 }
-                let shown = shown.map_err(|e| match e.raw_os_error() {
-                    Some(16) => PaintError::NotNow(format!("the display is still taking the picture before ({e})")),
-                    _ => PaintError::Failed(format!("the display did not take the picture ({e})")),
+                let shown = shown.map_err(|e| {
+                    PaintError::NotNow(match e.raw_os_error() {
+                        Some(16) => format!("the display is still taking the picture before ({e})"),
+                        _ => format!("the display did not take the picture ({e})"),
+                    })
                 });
-                self.round.note(&shown);
+                if shown.is_err() {
+                    self.round.refusal();
+                }
                 Some(shown)
             }
             Err(why) => {
@@ -1731,6 +1738,17 @@ impl Output {
         let front = self.live_preview.newest().0;
         self.live_preview.painted(front, false, false);
     }
+}
+
+/// Testing aid: SOFTPRESENTER_PLANES_REFUSE=FILE. A number written into the file, at any time,
+/// is how many of the next pictures the displays refuse; each is taken off it here. Whether this
+/// picture is one.
+fn refusal_asked() -> bool {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| crate::testing_aids::var_os("SOFTPRESENTER_PLANES_REFUSE").map(Into::into));
+    let Some(file) = file else { return false };
+    let left = std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse::<u32>().ok()).unwrap_or(0);
+    left > 0 && std::fs::write(file, (left - 1).to_string()).is_ok()
 }
 
 /// `show_in_window` for a screen on planes: the painted picture (made solid first when `solid`
