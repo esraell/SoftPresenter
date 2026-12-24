@@ -7279,8 +7279,20 @@ pub(crate) mod tests {
     /// graphics chip (`-xerror`, see [`Pictures::command`]): a run that ends part way with errors.
     pub(super) const STOPS_ON_THE_CHIP: &str = "stops on the chip";
 
+    /// Whether FFmpeg can set `decoder` up on this computer.
+    fn sets_up(decoder: &&'static str) -> bool {
+        let Some(ffmpeg) = tool("ffmpeg") else { return false };
+        let mut command = Command::new(ffmpeg);
+        command.args(["-v", "error", "-init_hw_device", *decoder, "-f", "lavfi", "-i", "color=s=64x36:d=0.1"]);
+        command.args(["-f", "null", "-"]).stdin(Stdio::null());
+        command.output().is_ok_and(|out| out.status.success())
+    }
+
     /// A video that loops from its start, and that FFmpeg gives up on the chip part way through, goes on
     /// on the processor from there: its first part isn't shown over and over.
+    ///
+    /// On Linux the graphics that draw choose the chip's decoder, and none draw in a test: the first
+    /// that FFmpeg can set up here is asked for, by its name.
     #[test]
     fn a_looping_video_the_chip_gives_up_in_the_middle_goes_on_past_it() {
         // Three seconds; the first damaged picture is the 21st.
@@ -7289,13 +7301,18 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a looping video the chip gives up wasn't checked");
             return;
         }
+        let chip = if cfg!(target_os = "linux") { linux_decoder::DECODERS.into_iter().find(sets_up) } else { HARDWARE };
+        if chip.is_none() {
+            crate::skipped_in_part(
+                "a looping video the graphics chip gives up in the middle: FFmpeg can set up no chip's decoder here",
+            );
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("softpresenter-loop-given-up-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("Loop that {STOPS_ON_THE_CHIP}.mkv"));
         std::fs::write(&path, DAMAGED).unwrap();
         let begin = Begin { looping: true, ..Begin::default() };
-        // Each system's own: Linux's is chosen by the graphics that draw, so any will do there.
-        let chip = HARDWARE.or(Some("vaapi"));
         let mut player =
             Player::open_with(&path, false, Arc::default(), begin, chip, Duration::ZERO).expect("it opens");
         player.play();
