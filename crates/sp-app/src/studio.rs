@@ -1752,18 +1752,19 @@ fn toolbar_at(
         let notices = Rect::from_min_size(pos2(left - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
         crate::notices::button(ui, state, notices, &form);
 
-        // The clock: the time of day to the second, in a black window of its own, on a 12-hour or
-        // a 24-hour clock as the computer is set, the figures alone (no AM or PM, as the design
-        // has it). Its window is as wide as its widest time (two figures for the hour), so
-        // nothing moves as time passes. It is drawn again when the next second starts, and for
-        // nothing else on its account.
-        let [hour, minute, second] = crate::when::hms(now);
+        // The clock: the time of day in hours and minutes, in a black window of its own, on a
+        // 12-hour or a 24-hour clock as the computer is set, the figures alone (no AM or PM, as
+        // the design has it). Its window is as wide as its widest time (two figures for the
+        // hour), so nothing moves as time passes. It is drawn again when the next minute starts,
+        // and for nothing else on its account: nothing else may count on that drawing, each
+        // thing that changes by itself asks for its own.
+        let [hour, minute, _] = crate::when::hms(now);
         let font = fixed(14.0);
-        let figures = spaced(ui, &form.figures(hour, minute, second), font.clone(), TEXT, 0.6);
-        let figures_wide = spaced(ui, &form.figures(0, 0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
+        let figures = spaced(ui, &form.hours_minutes(hour, minute), font.clone(), TEXT, 0.6);
+        let figures_wide = spaced(ui, &form.hours_minutes(0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
             .size()
             .x
-            .max(spaced(ui, &form.figures(10, 0, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
+            .max(spaced(ui, &form.hours_minutes(10, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
         let wide = figures_wide + 24.0;
         let clock =
             Rect::from_min_size(pos2(notices.min.x - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
@@ -1776,8 +1777,7 @@ fn toolbar_at(
         // It takes no click; pointed at with Quick Help on, it says what it is.
         ui.interact(clock, egui::Id::unique("top bar clock"), Sense::hover())
             .status(t("quickhelp.topbar.clock", "The time of day on this computer."));
-        let into_second = u64::from(now.subsec_nanosecond().unsigned_abs());
-        ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
+        ui.ctx().request_repaint_after(crate::clock::until_next_minute(now));
 
         // The search takes the room between the views and the clock, up to its full width. As
         // the room runs out it shrinks, saying its short words ("Find") where the usual ones
@@ -13235,18 +13235,87 @@ pub mod tests {
         time: f64,
         wide: f32,
     ) -> Option<std::time::Duration> {
+        // Keep the wall clock away from the next minute while egui's animation time advances.
+        toolbar_when(ctx, show, state, time, wide, jiff::civil::time(12, 0, 0, 0)).0
+    }
+
+    /// [`toolbar_in`] at a time of day (`now`), with the words it drew.
+    fn toolbar_when(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        time: f64,
+        wide: f32,
+        now: jiff::civil::Time,
+    ) -> (Option<std::time::Duration>, Vec<String>) {
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 700.0))),
             time: Some(time),
             ..RawInput::default()
         };
         let mut commands = Vec::new();
-        // Keep the wall clock away from the next second while egui's animation time advances.
-        let now = jiff::civil::time(12, 0, 0, 0);
         let output = ctx.run_ui(raw, |ui| toolbar_at(ui, show, state, &mut commands, now));
         let again = drawn_again_in(&output);
+        let words = texts(&output);
         output.drop_without_applying_deltas();
-        again
+        (again, words)
+    }
+
+    /// The clock in the bar has the hour and the minutes, never the seconds, on a 12-hour and on
+    /// a 24-hour clock.
+    #[test]
+    fn the_bars_clock_has_no_seconds() {
+        let show = Show::new(Vec::new());
+        let day = crate::clock::TimeForm::default();
+        let half = crate::clock::TimeForm { twelve: true, pad_hour: false, ..day.clone() };
+        for (form, wanted, never) in [(day, "15:04", "15:04:05"), (half, "3:04", "3:04:05")] {
+            let ctx = styled();
+            let clock = crate::clock::SystemClock::answered(form);
+            let mut state = HomeState { clock, ..HomeState::default() };
+            let now = jiff::civil::time(15, 4, 5, 0);
+            let (_, words) = toolbar_when(&ctx, &show, &mut state, 0.0, 1280.0, now);
+            assert!(words.iter().any(|word| word == wanted), "{wanted}: {words:?}");
+            assert!(!words.iter().any(|word| word.contains(never)), "{words:?}");
+        }
+    }
+
+    /// With nothing running, the bar asks to be drawn again as the next minute begins: not
+    /// sooner, not a moment before it, and not much after.
+    #[test]
+    fn the_bar_at_rest_asks_for_nothing_before_the_full_minute() {
+        let show = Show::new(Vec::new());
+        let ms = std::time::Duration::from_millis;
+        for (second, into, left) in [(0, 0, 60_000), (20, 250, 39_750), (59, 999, 1)] {
+            let ctx = styled();
+            let mut state = HomeState::default();
+            let now = jiff::civil::time(12, 0, second, into * 1_000_000);
+            let wait = (0..30)
+                .fold(None, |_, n| toolbar_when(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0, now).0)
+                .expect("the clock asks");
+            assert!(wait >= ms(left) && wait <= ms(left + 50), "at :{second}.{into}: {wait:?}, not {left} ms");
+        }
+    }
+
+    /// The bar with a running timer in it is drawn again when the timer's time next changes, by
+    /// the timer's own asking: within the second, for a length of time and for a time of day.
+    #[test]
+    fn a_running_timer_has_the_bar_drawn_again_at_its_next_second() {
+        let show = Show::new(Vec::new());
+        let second = Duration::from_secs(1);
+        for kind in [
+            crate::timers::Kind::Countdown { seconds: 600 },
+            crate::timers::Kind::Elapsed { start: 0, end: None },
+            // (The bar is drawn as at noon.)
+            crate::timers::Kind::CountdownTo { hour: 12, minute: 30, second: 0 },
+        ] {
+            let ctx = styled();
+            let mut state = HomeState::default();
+            let mut timer = Timer { kind, ..Timer::new("Sermon".to_owned()) };
+            timer.start(Instant::now());
+            state.timers.push(timer);
+            let again = (0..30).fold(None, |_, n| toolbar_in(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0));
+            assert!(again.is_some_and(|wait| wait <= second + crate::clock::LATE), "{kind:?}: {again:?}");
+        }
     }
 
     #[test]
@@ -13300,7 +13369,7 @@ pub mod tests {
         state.props_live.clear();
         settle(&mut state, "the prop off");
         // The top bar: a notice arrives and its lamp lights; the screens' key goes dark. Only
-        // the clock's next second is asked for.
+        // the clock's next minute is asked for.
         let mut bar = |state: &mut HomeState, what: &str| {
             let mut again = None;
             for _ in 0..16 {

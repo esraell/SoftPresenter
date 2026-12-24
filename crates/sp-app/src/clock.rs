@@ -18,6 +18,15 @@ use sp_model::{ClockFormat, ClockHours};
 /// ask for another at once.
 pub const LATE: Duration = Duration::from_millis(5);
 
+/// How long after `now` the window is drawn for a clock of hours and minutes: [`LATE`] after the
+/// next minute begins, so never at once, whatever the time. The time is asked anew at every
+/// drawing, so a clock set anew, daylight saving or a computer that slept are right again at the
+/// next one, a minute later at most.
+pub fn until_next_minute(now: jiff::civil::Time) -> Duration {
+    let into = Duration::new(u64::from(now.second().unsigned_abs()), now.subsec_nanosecond().unsigned_abs());
+    Duration::from_secs(60).saturating_sub(into) + LATE
+}
+
 /// A time of day and the computer's choice of 12- or 24-hour time for linked clocks.
 #[derive(Clone, Copy, Debug)]
 pub struct Reading {
@@ -427,6 +436,12 @@ impl Default for SystemClock {
 }
 
 impl SystemClock {
+    /// One that writes the time in this form (for tests, which read nothing of the computer).
+    #[cfg(test)]
+    pub fn answered(form: TimeForm) -> SystemClock {
+        SystemClock { form, ..SystemClock::default() }
+    }
+
     /// The way to write the time as last known, without reading the computer's setting (for a
     /// time written somewhere other than the clock).
     pub fn known(&self) -> &TimeForm {

@@ -166,11 +166,12 @@ fn press(at: Pos2, pressed: bool) -> Event {
     }
 }
 
-/// Whether `text` is the top bar's clock: the hour, minutes and seconds with the computer's mark
+/// Whether `text` is the top bar's clock: the hour and the minutes with the computer's mark
 /// between them. It follows the real time, not the test's.
 fn is_clock(text: &str) -> bool {
-    text.chars().filter(char::is_ascii_digit).count() >= 5
-        && text.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+    let figures =
+        |part: &str, least: usize| (least..=2).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit());
+    text.split_once([':', '.']).is_some_and(|(hour, minute)| figures(hour, 1) && figures(minute, 2))
 }
 
 /// When `words` were first drawn, at or after `from`.
@@ -307,6 +308,35 @@ fn a_hint_shows_a_tenth_of_a_second_after_a_click_when_the_pointer_comes_at_once
     let report = said("Settings key just after a click", shown, rest, &drawings);
     eprintln!("{report}");
     assert!(shown.is_some_and(|at| at <= click + 0.1 + 2.0 * NEXT_FRAME), "{report}");
+}
+
+/// The whole window at rest, nothing running and nothing on screen, asks for nothing before the
+/// clock's next minute: whatever is drawn in it that changes by itself asks only while it does.
+#[test]
+fn a_window_at_rest_asks_for_nothing_before_the_full_minute() {
+    let mut app = Loop::new(false);
+    // Past every animation a start has.
+    app.run(vec![], 5.0);
+    // (The window's clock is the real one: again, should a minute turn while it is drawn.)
+    for _ in 0..5 {
+        app.next = Some(10.0);
+        let before = crate::when::now().time();
+        let drawings = app.run(vec![], 10.0);
+        let after = crate::when::now().time();
+        if (before.hour(), before.minute()) != (after.hour(), after.minute()) {
+            continue;
+        }
+        let wait = app.next.expect("the clock asks") - 10.0;
+        let least = crate::clock::until_next_minute(after).as_secs_f64();
+        let most = crate::clock::until_next_minute(before).as_secs_f64();
+        let causes: Vec<&String> = drawings.iter().flat_map(|d| &d.causes).collect();
+        // (A frame, for a wait shorter than one is made one.)
+        let frame = crate::FRAME.as_secs_f64();
+        assert!(wait >= least - 0.001, "asks in {wait} s, {least} s before the minute: {causes:?}");
+        assert!(wait <= most + frame, "asks in {wait} s, {most} s before the minute: {causes:?}");
+        return;
+    }
+    panic!("a minute turned during each of five drawings");
 }
 
 #[test]

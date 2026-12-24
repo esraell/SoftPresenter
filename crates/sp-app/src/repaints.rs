@@ -12,7 +12,7 @@
 //! was told that the toolkit draws again for (the pointer moving, a key), or a time the window
 //! set itself to be drawn at and why. For a time the toolkit asked for, the places in the
 //! interface's code that asked for the soonest one stand in for it, as the toolkit names them
-//! (the clock asks for a drawing a second ahead on every drawing, so it is named only when it was
+//! (the clock asks for one at the next minute on every drawing, so it is named only when it was
 //! the soonest). Requests that come before one drawing are one drawing, so a drawing is counted
 //! once for each different thing that asked for it; one nothing asked for is the window system's
 //! own.
