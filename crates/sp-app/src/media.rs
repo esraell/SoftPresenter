@@ -1049,7 +1049,7 @@ fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
         Ok(needs) => {
             let system = sp_video::picture_size(path).ok();
             match system.and_then(|size| picture_reading::sized_otherwise(path, size)) {
-                Some(size) => systems_own(path, size, true, bounds),
+                Some(size) => systems_own(path, size, true, bounds).map(|need| need.max(needs)),
                 None => Ok(needs),
             }
         }

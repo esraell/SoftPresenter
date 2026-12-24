@@ -15,6 +15,12 @@ fn bounds(pixels: u64, memory: u64) -> Bounds {
     Bounds { pixels, side: u32::MAX, memory, free: || None, first: false, wanted: Wanted::default() }
 }
 
+/// What one picture may take on a Mac or a Windows computer that lets it have this much, whatever part of
+/// its memory that is.
+fn room(memory: u64) -> u64 {
+    share(memory * ONE_IN, true)
+}
+
 fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
     decode(Cursor::new(bytes), max_side, &bounds(MOST_PIXELS, 256 * MB))
 }
@@ -113,7 +119,7 @@ fn a_file_that_says_it_is_huge_is_refused_for_its_size() {
 #[test]
 fn a_picture_is_refused_for_what_it_costs() {
     let gb = 1024 * MB;
-    assert_eq!((share(4 * gb, false), share(4 * gb, true), share(gb / 2, true)), (3 * gb, 2 * gb, 768 * MB));
+    assert_eq!((share(4 * gb, false), room(2 * gb), share(gb / 2, true)), (3 * gb, 2 * gb, 768 * MB));
     let png = png_start(32_000, 25_000, 8, 2, 0);
     let jpeg = jpeg_start(0xC0, 32_000, 25_000, &[0x22, 0x11, 0x11], 3);
     let interlaced = png_start(32_000, 25_000, 8, 2, 1);
@@ -138,8 +144,8 @@ fn a_picture_is_refused_for_what_it_costs() {
     for bytes in [&png, &jpeg] {
         assert!(asked(bytes, Header::system_need, share(4 * gb, true)).unwrap() < 128 * MB);
     }
-    assert!(asked(&interlaced, Header::system_need, share(8 * gb, true)).is_ok());
-    assert!(asked(&interlaced, Header::system_need, share(4 * gb, true)).is_err());
+    assert!(asked(&interlaced, Header::system_need, room(4 * gb)).is_ok());
+    assert!(asked(&interlaced, Header::system_need, room(2 * gb)).is_err());
 }
 
 /// A TIFF's header with these entries: a tag, its kind (3 for shorts, 4 for longs) and its values, kept
@@ -183,7 +189,7 @@ fn a_kind_only_the_system_reads_is_bounded_as_any_other() {
     let large = (32_000, 25_000);
     let asked = |size, bytes: &[u8]| {
         let strips = strips(&mut Cursor::new(bytes), size);
-        system_need_for(size, strips, 4, &bounds(MOST_PIXELS, share(4 * gb, true)))
+        system_need_for(size, strips, 4, &bounds(MOST_PIXELS, room(2 * gb)))
     };
     let (wide, high): (Entry, Entry) = ((256, 4, &[32_000]), (257, 3, &[25_000]));
     let (deep, plain, squeezed): (Entry, Entry, Entry) = ((258, 3, &[8, 8, 8]), (259, 3, &[1]), (259, 3, &[8]));
@@ -225,14 +231,14 @@ fn a_kind_only_the_system_reads_is_bounded_as_any_other() {
     let most = Some(Strips { rows: u32::MAX, pixel: 512, plain: false });
     assert!(system_need_for((50_000, 40_000), most, 4, &bounds(MOST_PIXELS, u64::MAX)).unwrap() >= 2_048_000_000_000);
     // A phone's largest, on the smallest Mac.
-    asked((16_320, 12_240), b"").unwrap();
+    system_need_for((16_320, 12_240), None, 4, &bounds(MOST_PIXELS, share(4 * gb, true))).unwrap();
 }
 
-/// Whatever is held whole has the one bound, on a Mac too: 800 megapixels take 3.2 GB, more than half of a
-/// computer with 6 GB.
+/// Whatever is held whole has the one bound, on a Mac too: 800 megapixels take 3.2 GB, and are refused where
+/// a picture may have 2.
 #[test]
 fn every_kind_held_whole_has_the_same_bound() {
-    let small = share(6 * 1024 * MB, true);
+    let small = room(2 * 1024 * MB);
     let mut bmp = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
     bmp.extend(32_000_i32.to_le_bytes());
     bmp.extend(25_000_i32.to_le_bytes());
@@ -250,7 +256,7 @@ fn every_kind_held_whole_has_the_same_bound() {
     // The kinds only the system reads: sixteen bits a value take twice as much, floats four times.
     let depths = [Some(8), None, Some(10), Some(16), Some(32)];
     assert_eq!(depths.map(|depth| whole_pixel(depth, false)), [4, 4, 8, 8, 16]);
-    assert_eq!((whole_pixel(Some(8), true), whole_pixel(Some(32), true)), (8, 16));
+    assert_eq!((whole_pixel(Some(8), true), whole_pixel(Some(32), true)), (12, 16));
 }
 
 /// A GIF whose first picture says it is larger than the whole takes what that picture does.

@@ -258,14 +258,15 @@ pub fn system_need_for(
 }
 
 /// Bytes a pixel takes of a picture a Mac's own reader holds whole: four values, each as deep as the file
-/// has it (`depth` bits). One `misread` here may be of any kind, a JPEG in passes too: eight at least.
+/// has it (`depth` bits). One `misread` here may be of any kind, a JPEG in passes of four colours too, the
+/// costliest there is of eight bits: twelve at least.
 pub fn whole_pixel(depth: Option<u32>, misread: bool) -> u64 {
     let value = match depth.unwrap_or(8) {
         0..=8 => 1,
         9..=16 => 2,
         _ => 4,
     };
-    (value * 4).max(if misread { 8 } else { 4 })
+    (value * 4).max(if misread { 12 } else { 4 })
 }
 
 /// The larger of the two sizes, if a Mac's own reader finds another in a file (`system`, of its first
