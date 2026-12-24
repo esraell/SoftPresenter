@@ -27,6 +27,7 @@
   "ready.room_off": "{name}, das Gerät im anderen Raum, ist nicht verbunden. Prüfe, ob es eingeschaltet ist.",
   "ready.still_on": "{what} Wenn das nicht sein soll, drücke „Alles ausblenden“.",
   "ready.test_pattern": "Das Testbild ist auf den Bildschirmen. Nimm es rechts im Fenster weg.",
+  "ready.test_pattern_in_settings": "Das Testbild ist auf den Bildschirmen. Schalte es unter Einstellungen › Bildschirme aus.",
   "ready.identify": "Die Bildschirme zeigen ihre Namen. Schalte das rechts im Fenster aus.",
   "ready.no_sound": "Dieser Computer hat keine Tonausgabe. Schließe die Lautsprecher oder das Mischpult an.",
   "ready.sound_muted_named": "Der Ton dieses Computers ist stummgeschaltet ({name}). Schalte ihn in den Einstellungen des Computers ein.",

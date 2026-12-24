@@ -27,6 +27,7 @@
   "ready.room_off": "{name}, el equipo de la otra sala, no está conectado. Comprueba que está encendido.",
   "ready.still_on": "{what} Si no debería estar, pulsa Borrar todo.",
   "ready.test_pattern": "El patrón de prueba está en las pantallas. Quítalo a la derecha de la ventana.",
+  "ready.test_pattern_in_settings": "El patrón de prueba está en las pantallas. Quítalo en Ajustes › Pantallas.",
   "ready.identify": "Las pantallas muestran sus nombres. Quítalos a la derecha de la ventana.",
   "ready.no_sound": "Este ordenador no tiene salida de sonido. Conecta los altavoces o la mesa de sonido.",
   "ready.sound_muted_named": "El sonido de este ordenador está silenciado ({name}). Actívalo en los ajustes del ordenador.",

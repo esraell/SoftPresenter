@@ -356,9 +356,9 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
         Goto::CameraSettings => {
             state.camera.press(crate::camera_access::Act::Settings, &mut state.clear_all_asked);
         }
-        // The test pattern has its key at the right only while no video or Identify has that line.
+        // A video begun since the check has the line at the right that the test pattern had.
         Goto::Window(Control::Playing)
-            if state.test_pattern.is_some() && !state.identify && crate::studio::row_video(state).is_some() =>
+            if state.test_pattern.is_some() && !state.identify && !crate::studio::pattern_line_shows(state) =>
         {
             state.open_settings_at(Pane::Screens);
         }
@@ -577,6 +577,9 @@ mod tests {
             settings: sp_model::VideoSettings::default(),
         };
         let mut state = HomeState { test_pattern: bars, video_live: Some(video), ..HomeState::default() };
+        let output = frame(&ctx, &mut state, 0.9, None);
+        assert!(!texts(&output).iter().any(|(_, said, _)| said == "Off"), "the video has the line");
+        output.drop_without_applying_deltas();
         frame(&ctx, &mut state, 1.0, Some(Goto::Window(Control::Playing))).drop_without_applying_deltas();
         assert!(state.preferences_open && state.preferences_pane == Pane::Screens && state.pointed.is_none());
     }

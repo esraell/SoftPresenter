@@ -160,6 +160,43 @@ fn each_way_a_screen_cannot_show_is_found_and_a_good_one_is_not() {
     assert_eq!(said(&state, &off, nothing), (vec!["screen", "audience_off"], vec![]));
 }
 
+/// The test pattern's words say where it is turned off, and Go to It goes there: at the right of
+/// the window, or in Settings while a video or Identify has that line.
+#[test]
+fn the_test_pattern_is_said_to_be_turned_off_where_it_can_be() {
+    let show = Show::new(Vec::new());
+    let found = |state: &HomeState| {
+        let facts = part(&show, state, |gather| gather.screens(&[], crate::on_screen::OnScreen::NOTHING));
+        let finding = facts.report.findings.iter().find(|finding| finding.fault.code() == "test_pattern").unwrap();
+        (finding.fault.text(), finding.goto)
+    };
+    let mut state = HomeState { test_pattern: Some(crate::props::TestPattern::ColorBars), ..HomeState::default() };
+    let (words, goto) = found(&state);
+    assert!(words.contains("at the right of the window") && !words.contains("Settings"), "{words}");
+    assert_eq!(goto, Goto::Window(crate::ready::Control::Playing));
+
+    let in_settings = |state: &HomeState| {
+        let (words, goto) = found(state);
+        assert!(words.contains("Settings › Screens") && !words.contains("at the right"), "{words}");
+        assert_eq!(goto, Goto::Settings(crate::home::Pane::Screens));
+    };
+    state.identify = true;
+    in_settings(&state);
+    state.identify = false;
+    state.video_live = Some(crate::home::VideoLive {
+        name: "Walk-in".to_owned(),
+        position: 1.0,
+        duration: Some(10.0),
+        playing: true,
+        looping: false,
+        muted: false,
+        end_action: sp_model::VideoEnd::Stop,
+        in_playlist: false,
+        settings: sp_model::VideoSettings::default(),
+    });
+    in_settings(&state);
+}
+
 #[test]
 fn gear_that_is_set_up_and_not_connected_is_found_and_gear_nobody_has_is_not_named() {
     let (show, state) = (Show::new(Vec::new()), HomeState::default());

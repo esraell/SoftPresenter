@@ -527,7 +527,9 @@ impl Gather<'_> {
             self.found(Fault::StageOff, settings);
         }
         if state.test_pattern.is_some() {
-            self.found(Fault::TestPattern, Goto::Window(super::Control::Playing));
+            let at_the_right = crate::studio::pattern_line_shows(state);
+            let goto = if at_the_right { Goto::Window(super::Control::Playing) } else { settings };
+            self.found(Fault::TestPattern { at_the_right }, goto);
         }
         if state.identify {
             self.found(Fault::Identify, Goto::Window(super::Control::Playing));

@@ -7281,6 +7281,12 @@ pub(crate) fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::Vi
     }
 }
 
+/// Whether the row under the preview has the test pattern's line while one is on: Identify and a
+/// video take the row first.
+pub(crate) fn pattern_line_shows(state: &HomeState) -> bool {
+    !state.identify && row_video(state).is_none()
+}
+
 fn video_clock(seconds: f64) -> String {
     crate::audio::clock(std::time::Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or_default())
 }

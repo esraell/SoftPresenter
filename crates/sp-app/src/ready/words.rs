@@ -56,7 +56,11 @@ pub enum Fault {
     StillOn {
         what: String,
     },
-    TestPattern,
+    /// `at_the_right`: the window's line that takes it off is there. A video or Identify takes
+    /// that line, and then only Settings › Screens does.
+    TestPattern {
+        at_the_right: bool,
+    },
     Identify,
     NoSound,
     SoundMuted {
@@ -194,7 +198,7 @@ impl Fault {
             Fault::RoomNotConnected { .. } => "room_not_connected",
             Fault::RoomLacks { .. } => "room_lacks_files",
             Fault::StillOn { .. } => "still_on_screen",
-            Fault::TestPattern => "test_pattern",
+            Fault::TestPattern { .. } => "test_pattern",
             Fault::Identify => "identify",
             Fault::NoSound => "no_sound_output",
             Fault::SoundMuted { .. } => "sound_muted",
@@ -260,7 +264,7 @@ impl Fault {
             | Fault::RoomNotConnected { .. }
             | Fault::RoomLacks { .. }
             | Fault::StillOn { .. }
-            | Fault::TestPattern
+            | Fault::TestPattern { .. }
             | Fault::Identify
             | Fault::SwitcherOff => Area::Screens,
             Fault::NoSound
@@ -364,7 +368,12 @@ impl Fault {
             Fault::StillOn { what } => {
                 tf("ready.still_on", "{what} If it shouldn't be, press Clear All.", &[("what", what)])
             }
-            Fault::TestPattern => {
+            Fault::TestPattern { at_the_right: false } => t(
+                "ready.test_pattern_in_settings",
+                "The test pattern is on the screens. Turn it off in Settings › Screens.",
+            )
+            .to_owned(),
+            Fault::TestPattern { at_the_right: true } => {
                 t("ready.test_pattern", "The test pattern is on the screens. Take it off at the right of the window.")
                     .to_owned()
             }
