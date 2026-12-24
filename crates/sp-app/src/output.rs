@@ -4125,8 +4125,18 @@ fn run(
         let cuts_only = restarts.fade_panics >= 2;
         let switched_to_cuts = cuts_only && !output.cuts_only;
         let began = Instant::now();
-        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again(take_off, cuts_only)));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sp_render::drawing(|| output.start_again(take_off, cuts_only))
+        }));
         if !matches!(again, Ok(true)) {
+            // The device was lost meanwhile: they start over with the next one, with all they had.
+            if device_went(&rx) {
+                match wait_for_device(output, &rx) {
+                    Some(again) => output = again,
+                    None => return,
+                }
+                continue;
+            }
             crate::applog::problem(
                 "output",
                 "The screens stopped on an error and could not be started again. They keep what they show; \
@@ -4159,13 +4169,18 @@ fn run(
 }
 
 /// Whether the screens' work ended because its graphics device is lost, and not by a fault of the
-/// drawing. A driver can hold the thread for so long that the window has made another device
-/// meanwhile, and says no more that one is lost. What the thread then does with the device it has
-/// can panic all the same: the window's word of the loss is still waiting for it.
+/// drawing.
 fn ended_by_the_loss(served: &std::thread::Result<Served>, rx: &Inbox) -> bool {
-    matches!(served, Ok(Served::DeviceLost))
-        || sp_render::device_lost()
-        || (served.is_err() && rx.holds_another_device())
+    matches!(served, Ok(Served::DeviceLost)) || (served.is_err() && device_went(rx))
+}
+
+/// Whether the graphics device the screens have is lost. A driver can hold the thread for so long
+/// that the window has made another meanwhile, and says no more that one is lost. What the thread
+/// then does with the device it has can panic all the same: the window's word of the loss is still
+/// waiting for it.
+fn device_went(rx: &Inbox) -> bool {
+    // (In this order: the window sends its word before it says that none is lost.)
+    sp_render::device_lost() || rx.holds_another_device()
 }
 
 /// What the window sent, in order, with what was kept while there was nothing to draw with.
@@ -12247,11 +12262,13 @@ mod tests {
         let resized = |at: u32| OutputMsg::Resized(Uuid::nil(), at, at);
         window.send(resized(1)).unwrap();
         assert!(!ended_by_the_loss(&panicked(), &rx), "a fault of the drawing");
+        assert!(!device_went(&rx), "nor is it why the thread could not start over");
         let (gone, _let_go) = channel();
         window.send(OutputMsg::DeviceLost(gone)).unwrap();
         window.send(resized(2)).unwrap();
         assert!(!ended_by_the_loss(&Ok(Served::Closing), &rx), "the app closes");
         assert!(ended_by_the_loss(&panicked(), &rx));
+        assert!(device_went(&rx), "nor does a thread that could not start over stand still for it");
         // What was looked through is still read, each once and in its order, and what comes later
         // after it.
         window.send(resized(3)).unwrap();
