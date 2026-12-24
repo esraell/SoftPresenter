@@ -1690,7 +1690,18 @@ impl crate::App {
                 self.with_state(|state| state.media_request = Some(MediaRequest::Delete(places.clone())));
                 self.handle_media_request();
                 let gone = files.iter().filter(|path| std::fs::symlink_metadata(path).is_err()).count();
+                let later = files.iter().filter(|path| self.deletes_later(path)).count();
                 let mut reply = Reply::done(match names.as_slice() {
+                    [one] if later > 0 => tf(
+                        "remote.media.deleted_file_later",
+                        "Deleted {name} from the media bin. Its file can\u{2019}t be deleted from this computer just now: SoftPresenter tries again for a minute.",
+                        &[("name", one)],
+                    ),
+                    many if later > 0 => format!(
+                        "Deleted {} items from the media bin: {}. Files of {later} of them, sent from a page, can\u{2019}t be deleted from this computer just now: SoftPresenter tries again for a minute.",
+                        many.len(),
+                        many.join(", ")
+                    ),
                     [one] if gone > 0 => tf(
                         "remote.media.deleted_file",
                         "Deleted {name} from the media bin, and its file from this computer.",

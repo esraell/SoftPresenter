@@ -4457,6 +4457,58 @@ fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_ro
     copy.quit().assert_clean(&run);
 }
 
+/// A video that fails on the Announcements layer is refused as one that fails behind the words is: the
+/// bin says why beside its name, and `media show` too. Put right, it plays there again: by itself in a
+/// media playlist, though it is the only item, and once it is asked for when it plays alone.
+#[test]
+fn a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right() {
+    let name = "a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let whole = std::fs::read(&made).expect("the video");
+    let files = ["Junk one.mkv", "Junk two.mkv"];
+    // Testing aid: they decode fast enough, so a slow computer's "May stutter" isn't taken for the failure.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Junk one.mkv=9,Junk two.mkv=9")]);
+    for file in files {
+        std::fs::write(run.file(file), &whole).expect("a video");
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
+    bin_read(&run);
+    for file in files {
+        // (Looked at while it is whole: what the bin says of it from here on is that it failed.)
+        wait_for_log(&run, 0, &format!("{file} plays"), Duration::from_secs(40));
+    }
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "junk one", "to", "Alone"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media", "Junk two.mkv"]);
+    for (file, what) in files.into_iter().zip([["media-playlist", "Alone"], ["media", "junk two"]]) {
+        let path = run.file(file);
+        replace_file(&run, &path, b"not a video at all");
+        copy.ok(&["announce", what[0], what[1]]);
+        let marked = || copy.ok(&["media"]).text.contains(&format!("{file} ("));
+        wait_until(&run, "the bin saying that it failed", Duration::from_secs(30), marked);
+        copy.refused(&["media", "show", file], file);
+        // (Asked for, it is tried again, and fails again. Its playlist has looked at it by then too.)
+        std::thread::sleep(Duration::from_secs(10));
+        wait_until(&run, "it failing again", Duration::from_secs(30), marked);
+        let up = copy.status();
+        assert!(up["announcements"].as_str().is_some_and(|up| up.contains(file)), "it stays: {up}{}", run.context());
+        assert!(up["media"].is_null(), "it isn't put behind the words: {up}{}", run.context());
+        replace_file(&run, &path, &whole);
+        if what[0] == "media" {
+            // As a click on its tile does: it is up there already, but failed, so it is tried anew.
+            copy.ok(&["playlist", "go", "1", "1"]);
+        }
+        wait_until(&run, "it playing", Duration::from_secs(40), || {
+            copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64() > Some(0.0)
+        });
+        assert!(!marked(), "nothing is wrong with it now{}", run.context());
+        copy.ok(&["clear", "announcements"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A video that needs longer to its first picture than one is waited for (10 s) isn't passed over in
 /// silence: on either layer, a media playlist that goes on from it says so, naming it, once.
 #[test]
@@ -4485,6 +4537,59 @@ fn a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_la
         assert!(run.log().lines().any(gone_on), "{layer}: the log says why{}", run.context());
     }
     assert_eq!(not_started_notices(&copy), [said], "{}", run.context());
+    let listed = copy.ok(&["media"]).text;
+    assert!(!listed.contains("Slow.mkv ("), "slow isn't broken: {listed}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Two media playlists with one video that never starts, one on each layer: what is said of it for the
+/// one stays while the other says its own, round after round, and goes once that playlist is deleted.
+#[test]
+fn a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them() {
+    let name = "a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (stuck, picture) = (run.file("Stuck.mkv"), run.file("Blue.png"));
+    std::fs::copy(&made, &stuck).expect("the video that never starts");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: FFmpeg held back ten minutes for a file whose name says Stuck, and the most
+    // a video's first picture is waited for 1 s, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Stuck"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &stuck.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for list in ["Foyer", "Loop"] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", "stuck", "blue", "to", list]);
+    }
+    copy.ok(&["announce", "media-playlist", "Foyer"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let turns = |list: &str| run.log().matches(&format!("the media playlist {list} goes on to its next item")).count();
+    wait_until(&run, "each playlist going on from it", Duration::from_secs(60), || {
+        ["Foyer", "Loop"].into_iter().all(|list| turns(list) >= 1)
+    });
+    copy.ok(&["notices", "seen"]);
+    let before = ["Foyer", "Loop"].map(turns);
+    wait_until(&run, "each coming to it again", Duration::from_secs(90), || {
+        ["Foyer", "Loop"].map(turns).into_iter().zip(before).all(|(now, before)| now > before)
+    });
+    let listed = copy.ok(&["notices"]).data;
+    let about = |list: &str| -> Vec<Value> {
+        let of_it = |notice: &&Value| {
+            let text = notice["text"].as_str().unwrap_or_default();
+            text.starts_with("Stuck.mkv: ") && text.contains(&format!("\u{201c}{list}\u{201d}"))
+        };
+        listed.as_array().into_iter().flatten().filter(of_it).cloned().collect()
+    };
+    for list in ["Foyer", "Loop"] {
+        let about = about(list);
+        assert_eq!(about.len(), 1, "{list}: said once: {listed}{}", run.context());
+        assert_eq!(about[0]["seen"], true, "{list}: not raised again as new: {listed}{}", run.context());
+    }
+    copy.ok(&["media-playlist", "delete", "Foyer", "--yes"]);
+    wait_until(&run, "what was said of the deleted one gone", Duration::from_secs(15), || {
+        let said = not_started_notices(&copy);
+        said.len() == 1 && said[0].contains("\u{201c}Loop\u{201d}")
+    });
     copy.quit().assert_clean(&run);
 }
 
@@ -17765,13 +17870,14 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
 #[cfg(unix)]
 #[test]
 fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
     const PASSWORD: &str = "a password for this test";
     let name = "a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read";
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_of_length(&run, name, "Sent.mkv", 60) else { return };
     let bytes = std::fs::read(&video).expect("the video");
-    // Testing aid: the still is read fifteen seconds late, so the video plays first.
-    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "15000:Sent")]);
+    // Testing aid: the still is read twelve seconds late, so the video plays first.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "12000:Sent")]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
@@ -17810,7 +17916,7 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
                 copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
             });
             copy.ok(&show);
-            wait_until(&run, "it playing", Duration::from_secs(12), || place() > 0.2);
+            wait_until(&run, "it playing", Duration::from_secs(10), || place() > 0.2);
             // Its player has the video open; the reader finds a file that is no video.
             let broken = run.file("Broken.mkv");
             std::fs::write(&broken, [7u8; 4096]).expect("a broken file");
@@ -17825,10 +17931,26 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
         assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
         assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
-        // Out of the way for the next.
+        // Out of the way for the next. Its file can't be deleted at first, as on Windows while a player has
+        // it open: it goes once it can be. (Nothing keeps root from it, so for root the file goes at once.)
+        let folder = kept.parent().expect("its folder");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).expect("its folder's permissions");
         copy.ok(&["clear", "all"]);
-        copy.ok(&["media", "delete", "Sent.mkv", "--yes"]);
-        assert!(!kept.exists(), "a file sent goes with its item once nothing shows it");
+        let said = copy.ok(&["media", "delete", "Sent.mkv", "--yes"]).text;
+        let waits = kept.exists();
+        assert_eq!(waits, said.contains("tries again for a minute"), "{said}");
+        // Another file of the same name by then isn't the one to be deleted.
+        let another = waits && layer == "announcements";
+        if another {
+            std::fs::write(&kept, b"another file").expect("another file in its place");
+        }
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("its folder's permissions");
+        if another {
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(std::fs::read(&kept).expect("still there"), b"another file");
+        } else {
+            wait_until(&run, "the file gone, as its item has", Duration::from_secs(10), || !kept.exists());
+        }
     }
     copy.quit().assert_clean(&run);
 }
@@ -18156,6 +18278,48 @@ fn a_video_that_plays_stays_up_when_its_still_cant_be_read() {
     assert_eq!(status["media"], "Slow grey.mkv", "it plays on{}", run.context());
     assert!(!status["media_playlist"].is_null(), "{status}");
     copy.wait_for("the playlist's next", Duration::from_secs(40), |status| status["media"] == "Blue.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// A video whose check says that it plays can be shown while its still is read once more. That still
+/// being refused, before the video has given a picture, takes nothing off the screens: its media playlist
+/// waits for it (it was taken off, and the playlist started again).
+#[test]
+fn a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture() {
+    let name = "a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 5) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    std::fs::write(&video, "not a video at all").expect("junk");
+    // Testing aids: the bin's readers take 40 s for its still, FFmpeg never comes to play it, and the
+    // screens wait for it.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "40000:Slow"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "300000"),
+    ]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow grey.mkv"]);
+        wait_for_log(&run, 0, "marked Unreadable", Duration::from_secs(120));
+    });
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "to", "Alone"]);
+    // Whole, it is found to play once it is asked for, and its still is read again.
+    let from = run.log().len();
+    std::fs::write(&video, whole).expect("the video");
+    wait_until(&run, "it in the playlist", Duration::from_secs(60), || {
+        let _ = copy.sp(&["media", "show", "Slow grey.mkv"]);
+        copy.sp(&["media-playlist", "play", "Alone"]).ok
+    });
+    std::fs::write(&video, "not a video at all").expect("junk again");
+    let started = run.log().len();
+    wait_for_log(&run, from, "marked Unreadable", Duration::from_secs(120));
+    std::thread::sleep(Duration::from_secs(1));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it stays up{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "and so does its playlist: {status}{}", run.context());
+    let again = run.log()[started..].matches("playing media playlist").count();
+    assert_eq!(again, 0, "which isn't started again{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

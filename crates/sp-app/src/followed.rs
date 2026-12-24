@@ -144,7 +144,7 @@ pub enum OnLayer {
 }
 
 impl OnLayer {
-    const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
+    pub(crate) const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
 
     /// The log's name for what happens on it.
     fn area(self) -> &'static str {
@@ -434,6 +434,7 @@ impl crate::App {
                     Some(what @ Announce::MediaPlaylist(_)) => what,
                     _ => Announce::Media(item.id),
                 };
+                self.rounds_failed[layer as usize].start_over();
                 self.show_media_announcement(what, if from.round { at } else { 0 }, index);
             }
         }

@@ -25,6 +25,8 @@ struct Facts {
     picture: Option<Unavailable>,
     /// What its check found, once it has answered: no marks for a good one.
     check: Option<Marks>,
+    /// Its check had a picture of the video: it plays here, whether or not its tile has a still.
+    plays: bool,
     /// Why playing it on the screens failed.
     play: Option<String>,
 }
@@ -60,9 +62,17 @@ impl FileFacts {
         self.of.contains_key(path) && self.put(path, |facts| &mut facts.picture, None)
     }
 
-    /// What its check answered.
+    /// What its check answered. A video in which it found nothing that keeps it from being played can be
+    /// shown, though no still of it could be read.
     pub fn checked(&mut self, path: &Path, marks: Marks) {
+        self.put(path, |facts| &mut facts.plays, marks.cant.is_none());
         self.put(path, |facts| &mut facts.check, Some(marks));
+    }
+
+    /// Its check is over, and couldn't say whether it plays here.
+    pub fn check_gave_up(&mut self, path: &Path) {
+        self.put(path, |facts| &mut facts.plays, false);
+        self.put(path, |facts| &mut facts.check, Some(Marks::default()));
     }
 
     /// Playing it on the screens failed.
@@ -94,9 +104,17 @@ impl FileFacts {
         self.of.get(path).is_some_and(|facts| facts.play.is_some())
     }
 
-    /// Whether the file is missing or can't be read, for its tile and for what passes it over.
+    /// Whether the file is missing or can't be read, for its tile and for what passes it over. A video
+    /// that plays is neither, though no still of it could be read.
     pub fn unavailable(&self, path: &Path) -> Option<Unavailable> {
-        self.of.get(path)?.picture
+        let facts = self.of.get(path)?;
+        facts.picture.filter(|why| *why == Unavailable::Missing || !(facts.plays && is_video(path)))
+    }
+
+    /// Whether the file is there and no picture of it could be read, for reading it again: a video may
+    /// play all the same.
+    pub fn picture_refused(&self, path: &Path) -> bool {
+        self.of.get(path).is_some_and(|facts| facts.picture == Some(Unavailable::Unreadable))
     }
 
     /// What its check found wrong with it, if anything.
@@ -141,7 +159,7 @@ impl FileFacts {
     /// Why a file can't be shown now, in words, for the item called `name`; `None` when it can.
     pub fn refusal(&self, path: &Path, name: &str) -> Option<String> {
         let facts = self.of.get(path)?;
-        match facts.picture {
+        match self.unavailable(path) {
             Some(Unavailable::Unreadable) if self.unchecked(path) => Some(tf(
                 "notices.video.checking",
                 "{name} is still being checked, so it can't be shown yet.",
@@ -179,6 +197,31 @@ mod tests {
         assert!(said(&facts, video).expect("refused").contains("isn't on this computer"));
         assert!(facts.has_picture(video) && facts.forget_failure(video));
         assert_eq!(said(&facts, video), None, "a file whose picture was read can be shown, whatever its check says");
+    }
+
+    #[test]
+    fn a_video_that_plays_can_be_shown_though_no_still_of_it_can_be_read() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Unreadable), "not known yet");
+        facts.checked(video, Marks { slow: true, ..Marks::default() });
+        assert_eq!((facts.unavailable(video), said(&facts, video)), (None, None));
+        assert!(facts.picture_refused(video), "its still can be read again");
+        facts.play_failed(video, "It failed.".to_owned());
+        assert_eq!(said(&facts, video).as_deref(), Some("It failed."));
+        facts.forget_failure(video);
+        facts.no_picture(video, Unavailable::Missing);
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Missing), "whatever its check said before");
+        facts.no_picture(video, Unavailable::Unreadable);
+        facts.check_gave_up(video);
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Unreadable), "nothing is known of it");
+        assert!(!facts.unchecked(video), "and it isn't waited for");
+        // A picture is its file: there is nothing else of it to show.
+        let picture = Path::new("/a.png");
+        facts.no_picture(picture, Unavailable::Unreadable);
+        facts.checked(picture, Marks::default());
+        assert_eq!(facts.unavailable(picture), Some(Unavailable::Unreadable));
     }
 
     /// Whatever was wrong with a file that is there, asking for it has it looked at again: it may be

@@ -6008,7 +6008,7 @@ impl crate::App {
         let item = |id: &sp_model::Uuid| self.show.media().iter().find(|item| item.id == *id);
         match step {
             ShowAction::Media { id } => state.media_refusal(item(id)?),
-            ShowAction::Announce { what: Announced::Media { id } } => state.media_refusal(item(id)?),
+            ShowAction::Announce { what: Announced::Media { id } } => state.announcement_refusal(item(id)?),
             _ => None,
         }
     }

@@ -354,6 +354,24 @@ fn media_for_screens<V, F, M: Clone>(
     }
 }
 
+/// How long a file is, and when it was written: another of the same name differs in one of them.
+type FileThen = (u64, std::time::SystemTime);
+
+/// [`FileThen`] of a plain file; none for a link, a folder or nothing.
+fn file_then(path: &std::path::Path) -> Option<FileThen> {
+    let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A file sent from a page that couldn't be deleted yet, as it was then: tried again at `next`, `wait`
+/// after the last time.
+struct SentFile {
+    path: std::path::PathBuf,
+    then: FileThen,
+    next: Instant,
+    wait: Duration,
+}
+
 /// Waits, a second at most, until the video players let go have ended their FFmpeg, as the
 /// app quits; the log says if some hadn't.
 fn wait_for_videos_let_go() {
@@ -4492,11 +4510,12 @@ struct App {
     /// runs.
     videos_behind: std::collections::HashSet<std::path::PathBuf>,
     /// What the operator was told of videos a playing media playlist went on from because no
-    /// picture came in time, by their media bin item: taken back once that item plays.
-    skipped_videos: HashMap<Uuid, String>,
-    /// The videos in a row the playing media playlist has gone on from as they wouldn't play: a whole
-    /// round of them, and it stops going round.
-    cycle_failed: media::FailedRound,
+    /// picture came in time, by their media bin item and that playlist: each layer may play one of its
+    /// own. Taken back once the item plays there, or has left the playlist.
+    skipped_videos: HashMap<(Uuid, Uuid), String>,
+    /// For each of those layers, the videos in a row the media playlist on it has gone on from as they
+    /// wouldn't play: a whole round of them, and it stops going round.
+    rounds_failed: [media::FailedRound; 2],
     /// The media playlists read at the start, handed to the window's state once it is made.
     media_playlists: Vec<media::Playlist>,
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
@@ -4515,6 +4534,9 @@ struct App {
     /// couldn't be read since the last notice of them (`say_unread_with_songs`).
     came_with_songs: HashSet<Uuid>,
     unread_with_songs: Vec<String>,
+    /// Files sent from a page to be deleted that another program (or a player letting go of them) has
+    /// open, which Windows doesn't let go meanwhile (`tick_sent_files`).
+    sent_to_delete: Vec<SentFile>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -5498,7 +5520,7 @@ impl App {
             }
             return Err(why);
         };
-        self.cycle_failed = media::FailedRound::default();
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
             running.home_window.request_redraw();
@@ -5557,14 +5579,13 @@ impl App {
         }
     }
 
-    /// Whether `layer` itself has a player for this media bin item. A file's failure to play is one
-    /// record, wherever it failed (the other layer, a box on a slide or on a stage screen): it says
-    /// nothing of a player that has the file open already and plays on.
-    fn layer_plays(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+    /// The media bin item that `layer` itself shows.
+    fn shown_on(&self, layer: followed::OnLayer) -> Option<&MediaItem> {
         match layer {
-            followed::OnLayer::Media => self.video.as_ref().is_some_and(|(id, _)| *id == item),
+            followed::OnLayer::Media => self.show.live_media().and_then(|at| self.show.media().get(at)),
             followed::OnLayer::Announcements => {
-                self.announcing.as_ref().is_some_and(|on| on.item == Some(item) && on.video.is_some())
+                let shown = self.announcing.as_ref()?.item?;
+                self.show.media().iter().find(|item| item.id == shown)
             }
         }
     }
@@ -5584,14 +5605,14 @@ impl App {
     }
 
     /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read
-    /// and the layer doesn't show its video already, or playing it failed and the layer doesn't play it.
-    /// (One that failed on the Media layer itself is still the item shown until the playlist goes on from
-    /// it: a whole round of those stops it.)
+    /// and the layer doesn't show its video already, or playing it failed and it isn't what the layer shows.
+    /// (A file's failure to play is one record, wherever it failed: a player of the layer's own that has
+    /// the file open already plays on, and one that failed on the layer itself is still the item shown
+    /// until the playlist goes on from it: a whole round of those stops it.)
     fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
-        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
-        let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
+        let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
         state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
-            || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
+            || state.files.failed_to_play(&item.path) && !shown
     }
 
     /// The media bin places of a media playlist's files, in its order (as its view shows them), for
@@ -6087,7 +6108,7 @@ impl App {
             .show
             .media()
             .iter()
-            .filter(|item| files.unavailable(&item.path) == Some(media::Unavailable::Unreadable))
+            .filter(|item| files.picture_refused(&item.path))
             .map(|item| (item.id, item.path.clone()))
             .collect();
         for (id, path) in again {
@@ -6131,20 +6152,20 @@ impl App {
     /// wouldn't play (where the playlist stops going round instead, `say_none_would_play`). With
     /// `now`, only once the video has been up as long as a picture, when it goes on at once.
     fn playlist_goes_on_from_video(&self, layer: followed::OnLayer, now: bool) -> bool {
-        let (playlist, at, shown, since, failed) = match layer {
+        let (playlist, at, shown, since) = match layer {
             followed::OnLayer::Media => {
                 let Some(cycle) = self.media_cycle.as_ref() else { return false };
                 if self.show.live_media() != Some(cycle.shown) {
                     return false;
                 }
-                (cycle.playlist, cycle.at, cycle.shown, cycle.since, &self.cycle_failed)
+                (cycle.playlist, cycle.at, cycle.shown, cycle.since)
             }
             followed::OnLayer::Announcements => {
                 let Some(on) = self.announcing.as_ref() else { return false };
                 let announcements::Announce::MediaPlaylist(playlist) = on.what else { return false };
                 let shown = on.item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
                 let Some(shown) = shown else { return false };
-                (playlist, on.at, shown, on.since, &on.failed)
+                (playlist, on.at, shown, on.since)
             }
         };
         let (items, all) = match layer {
@@ -6157,7 +6178,7 @@ impl App {
         // One switched off while it is up isn't counted, so it never ends the round.
         self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path))
             && round.others()
-            && (!round.counts_toward_round() || failed.would_go_on(items.len()))
+            && (!round.counts_toward_round() || self.rounds_failed[layer as usize].would_go_on(items.len()))
             && (!now || since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
     }
 
@@ -6180,8 +6201,8 @@ impl App {
 
     /// The media playlist `playlist` goes on from a video of it (the item `item`) that gave no picture
     /// in time: said once however many turns it doesn't start (an entry already in the list, seen or
-    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`), as
-    /// it stays true when the playlist goes on.
+    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`) or has
+    /// left the playlist (`forget_skipped_gone`), as it stays true when the playlist goes on.
     fn say_video_skipped(
         &mut self,
         log: &str,
@@ -6190,8 +6211,9 @@ impl App {
         name: &str,
         (waited, limit): (Duration, Duration),
     ) {
-        let Some(running) = self.running.as_mut() else { return };
+        let Some(running) = self.running.as_ref() else { return };
         let playlists = &running.home_state.media_playlists;
+        let skipped = (item, playlist);
         let playlist = playlists.iter().find(|p| p.id == playlist).map(|p| p.name.clone()).unwrap_or_default();
         applog::event(
             log,
@@ -6202,20 +6224,57 @@ impl App {
             ),
         );
         let text = video_wait::skipped(name, &playlist, limit);
-        if let Some(before) = self.skipped_videos.insert(item, text.clone()).filter(|before| *before != text) {
-            running.home_state.notices.withdraw(&before);
+        // (In other words than before: the playlist has another name.)
+        if self.skipped_videos.get(&skipped).is_some_and(|before| *before != text) {
+            self.take_back_skipped(|said| said == skipped);
         }
-        running.home_state.notices.lasting_trouble(text);
+        self.skipped_videos.insert(skipped, text.clone());
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.lasting_trouble(text);
+        }
     }
 
-    /// An item a media playlist went on from before (`say_video_skipped`) plays now: what was said of
-    /// it is over.
-    fn video_starts_after_all(&mut self, log: &str, item: Uuid, name: &str) {
-        let Some(said) = self.skipped_videos.remove(&item) else { return };
-        applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.withdraw(&said);
+    /// An item a media playlist went on from before (`say_video_skipped`) plays now, in `playlist` or by
+    /// itself: what was said of it there, or of it anywhere, is over. (In another playlist it may still
+    /// start too late, on the other layer: what was said of it there stays.)
+    fn video_starts_after_all(&mut self, log: &str, item: Uuid, playlist: Option<Uuid>, name: &str) {
+        let over = |(of, by): (Uuid, Uuid)| of == item && playlist.is_none_or(|playlist| playlist == by);
+        if self.take_back_skipped(over) {
+            applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
         }
+    }
+
+    /// What was said of videos that have left the bin, or the playlist it was said of, is over, and
+    /// nothing more is kept of them. At each change of either.
+    fn forget_skipped_gone(&mut self) {
+        let Some(running) = self.running.as_ref().filter(|_| !self.skipped_videos.is_empty()) else { return };
+        let playlists = &running.home_state.media_playlists;
+        let there = |&(item, by): &(Uuid, Uuid)| {
+            let item = self.show.media().iter().find(|have| have.id == item);
+            item.is_some_and(|item| playlists.iter().any(|playlist| playlist.id == by && playlist.has(&item.path)))
+        };
+        let gone: Vec<(Uuid, Uuid)> = self.skipped_videos.keys().copied().filter(|skipped| !there(skipped)).collect();
+        self.take_back_skipped(|skipped| gone.contains(&skipped));
+    }
+
+    /// Lets go of what was said of the skipped videos (a media bin item, and its playlist) that are
+    /// `over`, and takes their notices back. True when there were any.
+    fn take_back_skipped(&mut self, over: impl Fn((Uuid, Uuid)) -> bool) -> bool {
+        let mut said = Vec::new();
+        self.skipped_videos.retain(|skipped, text| {
+            let over = over(*skipped);
+            if over {
+                said.push(std::mem::take(text));
+            }
+            !over
+        });
+        if let Some(running) = self.running.as_mut() {
+            // (Two playlists of one name say the same: one notice, for as long as it holds for either.)
+            for text in said.iter().filter(|text| !self.skipped_videos.values().any(|still| still == *text)) {
+                running.home_state.notices.withdraw(text);
+            }
+        }
+        !said.is_empty()
     }
 
     /// Whether a media playlist playing shows the media on screen (and so comes back to it each
@@ -6264,7 +6323,7 @@ impl App {
     /// told once.
     fn none_would_play(&mut self, playlist: Uuid) {
         self.stop_media_playlist();
-        self.cycle_failed = media::FailedRound::default();
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         self.say_none_would_play("media", playlist);
     }
 
@@ -6391,7 +6450,8 @@ impl App {
             // them, and says so once. A video switched off while it is up is no longer in the
             // round: it isn't counted, so the playlist goes on to those that are on.
             let failed = wont_play && round.counts_toward_round();
-            if self.cycle_failed.done(failed, items.len()) != media::AfterItem::GoesOn {
+            let counted = &mut self.rounds_failed[followed::OnLayer::Media as usize];
+            if counted.done(failed, items.len()) != media::AfterItem::GoesOn {
                 self.none_would_play(id);
                 return None;
             }
@@ -6783,7 +6843,7 @@ impl App {
             }
             Err(problem) => {
                 applog::event("video", &format!("could not open {}: {problem}", item.path.display()));
-                self.refuse_video(&item.path, problem);
+                self.refuse_video(followed::OnLayer::Media, &item.path, problem);
             }
         }
     }
@@ -6792,46 +6852,57 @@ impl App {
         self.running.as_ref().is_some_and(|running| running.home_state.files.failed_to_play(path))
     }
 
-    /// The video on the media layer can't be played, by the system or by FFmpeg: kept, with why, so
+    /// The video that `layer` shows can't be played, by the system or by FFmpeg: kept, with why, so
     /// it isn't opened again while it stays up and a playing media playlist goes on from it
-    /// (`tick_media_cycle`); and the operator is told.
-    fn refuse_video(&mut self, path: &std::path::Path, problem: String) {
+    /// (`tick_media_cycle`, `tick_announcements`); and the operator is told.
+    fn refuse_video(&mut self, layer: followed::OnLayer, path: &std::path::Path, problem: String) {
         // A file just taken out of a followed folder: the layer goes on to what is left (see
         // `followed`), with nothing to tell the operator.
         if self.gone_from_followed_folder(path) {
             return;
         }
+        // A media playlist comes back to it every round: said once.
+        let in_playlist = match layer {
+            followed::OnLayer::Media => self.playlist_shows_live_media(),
+            followed::OnLayer::Announcements => {
+                let what = self.announcing.as_ref().map(|on| on.what);
+                matches!(what, Some(announcements::Announce::MediaPlaylist(_)))
+            }
+        };
+        self.keep_failure(path, problem, in_playlist);
+    }
+
+    /// Puts it in the file's record that playing it failed, and tells the operator: the one way, for a
+    /// video on either layer or in a box. `once` for one that is come back to, and tried each time.
+    fn keep_failure(&mut self, path: &std::path::Path, problem: String, once: bool) {
         // FFmpeg missing: fetched again where it can be, and said so.
         let problem = self.video_problem(path, problem);
-        let in_playlist = self.playlist_shows_live_media();
         let Some(running) = self.running.as_mut() else { return };
         running.home_state.files.play_failed(path, problem.clone());
-        // A media playlist comes back to it every round: said once.
-        if in_playlist {
+        if once {
             running.home_state.notices.lasting_trouble(problem);
         } else {
             running.home_state.notices.trouble(problem);
         }
+        running.home_window.request_redraw();
     }
 
     /// The same for a video in a box on a slide, which comes back with its slide: said once.
     fn refuse_box_video(&mut self, path: &std::path::Path, problem: String) {
         applog::event("video", &format!("could not play {} in a box on the slide: {problem}", path.display()));
-        let problem = self.video_problem(path, problem);
-        let Some(running) = self.running.as_mut() else { return };
-        running.home_state.files.play_failed(path, problem.clone());
-        running.home_state.notices.lasting_trouble(problem);
+        self.keep_failure(path, problem, true);
     }
 
-    /// Lets go of the failures to play of files no longer up, on the media layer or in a box, so they
-    /// are tried again when they are next shown.
+    /// Lets go of the failures to play of files no longer up, on either layer or in a box, so they are
+    /// tried again when they are next shown.
     fn forget_failures_gone(&mut self) {
         if !self.running.as_ref().is_some_and(|running| running.home_state.files.any_failure()) {
             return;
         }
-        let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.path.clone());
+        let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
+        let on_layers = on_layers.map(|item| item.path.clone());
         let boxes = self.box_videos_up();
-        let up: Vec<_> = live.into_iter().chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
+        let up: Vec<_> = on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
         if let Some(running) = self.running.as_mut() {
             running.home_state.files.forget_failures_but(&up);
         }
@@ -8032,7 +8103,8 @@ impl App {
         let (item, name, problem) = (*item, file_name(player.path()), player.problem().is_some());
         let (waited_for, limit) = (wait.waited(now), wait.limit());
         if !problem && matches!(change, Change::Came | Change::CameLate) {
-            self.video_starts_after_all("video", item, &name);
+            let playlist = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown));
+            self.video_starts_after_all("video", item, playlist.map(|cycle| cycle.playlist), &name);
         }
         if change == Change::Came {
             return change;
@@ -8194,7 +8266,7 @@ impl App {
                     }
                     Err(problem) => {
                         running.home_state.video_live = None;
-                        self.refuse_video(&item.path, problem);
+                        self.refuse_video(followed::OnLayer::Media, &item.path, problem);
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -8208,7 +8280,7 @@ impl App {
             // it is opened.
             let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
             if let Some(path) = path {
-                self.refuse_video(&path, problem);
+                self.refuse_video(followed::OnLayer::Media, &path, problem);
             }
             return None;
         }
@@ -9508,6 +9580,7 @@ impl App {
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
         self.sync_slide_video();
+        self.sync_announcement_video();
         self.sync_web_pages();
         // VoxLive's live page just gone on the screens and not drawn yet (it is opened anew
         // each time it goes on them): the screens keep the slide they showed until it has, or
@@ -10601,6 +10674,15 @@ impl App {
                         {
                             self.unread_with_songs.push(item.name.clone());
                         }
+                        // A video its check has played can be shown without its still: it stays up, and
+                        // its media playlist goes on.
+                        let shows = self.running.as_ref().is_some_and(|running| {
+                            let item = self.show.media().get(index);
+                            item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
+                        });
+                        if shows {
+                            continue;
+                        }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off. Another
                         // asked for since still comes.
@@ -10724,19 +10806,68 @@ impl App {
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
     /// does, nor while a slide does (a video placed on one is named where it is), nor while it
     /// waits for FFmpeg to be added, and never through a link. A file anywhere else stays.
-    pub(crate) fn delete_sent_file(&self, path: &std::path::Path) {
+    /// One that can't be deleted yet is tried again for a while, and once as the app quits. If the
+    /// app ends before, the file stays, and the next start's log names it (`say_left_uploads`).
+    pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
+        let Some(then) = file_then(path) else { return };
+        if let Err(e) = self.try_delete_sent_file(path, then) {
+            applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
+            self.sent_to_delete.retain(|file| file.path != path);
+            let wait = Duration::from_secs(1);
+            self.sent_to_delete.push(SentFile { path: path.to_owned(), then, next: Instant::now() + wait, wait });
+        }
+    }
+
+    /// Whether this file is one of those tried again.
+    pub(crate) fn deletes_later(&self, path: &std::path::Path) -> bool {
+        self.sent_to_delete.iter().any(|file| file.path == path)
+    }
+
+    /// Tries again to delete the files sent from a page that couldn't be deleted as their items left the
+    /// bin: after 1, 2, 4, 8, 16 and 32 seconds, a minute in all, as each try may look through the whole
+    /// library on the window's thread. Says when to look again.
+    fn tick_sent_files(&mut self) -> Option<Instant> {
+        const LONGEST: Duration = Duration::from_secs(32);
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.sent_to_delete).into_iter().partition(|file| now >= file.next);
+        self.sent_to_delete = later;
+        for mut file in due {
+            let Err(e) = self.try_delete_sent_file(&file.path, file.then) else { continue };
+            if file.wait >= LONGEST {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+                continue;
+            }
+            file.wait *= 2;
+            file.next = now + file.wait;
+            self.sent_to_delete.push(file);
+        }
+        self.sent_to_delete.iter().map(|file| file.next).min()
+    }
+
+    /// The last try, as the app quits, once its players have let their files go.
+    fn delete_sent_files_left(&mut self) {
+        for file in std::mem::take(&mut self.sent_to_delete) {
+            if let Err(e) = self.try_delete_sent_file(&file.path, file.then) {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+            }
+        }
+    }
+
+    /// Fine too when it is to stay, has gone already, or is another file by now, of the same name. (The
+    /// look through the library comes last: it is the long one.)
+    fn try_delete_sent_file(&self, path: &std::path::Path, then: FileThen) -> std::io::Result<()> {
         if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
+            || file_then(path) != Some(then)
             || self.placed_somewhere(path)
-            || !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         {
-            return;
+            return Ok(());
         }
-        match std::fs::remove_file(path) {
-            Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
-            Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
-        }
+        std::fs::remove_file(path)?;
+        applog::event("media", &format!("deleted {}, sent from a page", path.display()));
+        Ok(())
     }
 
     /// Says in the log, at the start, which files sent from pages nothing uses, and how the
@@ -10832,6 +10963,7 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playlists_changed = false;
         }
+        self.forget_skipped_gone();
         match self.media_list_save() {
             Ok(save) => {
                 self.writer.write(save);
@@ -11339,7 +11471,8 @@ impl App {
             && let Some(item) = self.show.media().iter().find(|item| item.id == id)
         {
             let still = self.bin_pictures.small(id);
-            match images::for_the_editor(item, still, || state.media_refusal(item)) {
+            let without = state.files.picture_refused(&item.path);
+            match images::for_the_editor(item, still, without, || state.media_refusal(item)) {
                 Ok(picture) => state.picture_to_add.push(picture),
                 Err(problem) => state.notices.trouble(problem),
             }
@@ -19021,6 +19154,7 @@ impl App {
         self.remote.stop_announcing();
         reports::wait_saved();
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
         sp_video::web::shutdown_windows();
@@ -19206,6 +19340,7 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // A newer version the operator said yes to goes in once the app has gone.
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
@@ -20658,6 +20793,7 @@ impl App {
         let missing_at = self.tick_missing_media();
         // The pictures there was no memory for, tried again now and then.
         let short_at = self.tick_short_pictures();
+        let sent_at = self.tick_sent_files();
         // Videos new to the library, looked at whether they can be played here.
         let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
@@ -20774,6 +20910,7 @@ impl App {
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
             (short_at, "the pictures there was no memory for"),
+            (sent_at, "a file sent from a page to be deleted"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
         ];
@@ -21824,6 +21961,7 @@ fn main() -> ExitCode {
         unavailable_said: None,
         came_with_songs: HashSet::new(),
         unread_with_songs: Vec::new(),
+        sent_to_delete: Vec::new(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,
@@ -21851,7 +21989,7 @@ fn main() -> ExitCode {
         lined_up_wait: Default::default(),
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
-        cycle_failed: media::FailedRound::default(),
+        rounds_failed: Default::default(),
         unsaved_since: None,
         was_editing: false,
         theme: Arc::new(themes[songs_theme].clone()),

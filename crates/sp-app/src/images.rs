@@ -135,31 +135,38 @@ pub fn import_from_bin(item: &sp_model::MediaItem) -> Result<Imported, String> {
 
 /// An item of the media bin for the slide in the editor. A video stays where it is and takes the
 /// shape of its `still`, read when it came into the bin, so nothing of it is read now (that would
-/// start FFmpeg while the window and Clear wait); `why` says why it has none. A picture is brought
-/// in ([`import_from_bin`]).
+/// start FFmpeg while the window and Clear wait); `why` says why it can't be shown. One that plays
+/// `without` a still, as none could be read, takes the shape most videos have. A picture is brought in
+/// ([`import_from_bin`]).
 pub fn for_the_editor(
     item: &sp_model::MediaItem,
     still: Option<&sp_render::Picture>,
+    without: bool,
     why: impl FnOnce() -> Option<String>,
 ) -> Result<Imported, String> {
     if !crate::media::is_video(&item.path) {
         return import_from_bin(item);
     }
-    let still = still.ok_or_else(|| {
-        why().unwrap_or_else(|| {
-            tf(
-                "notices.images.not_read_yet",
-                "{name}: its picture hasn\u{2019}t been read yet. Try again in a moment.",
-                &[("name", &item.name)],
-            )
-        })
-    })?;
+    let (width, height) = match (still, why) {
+        (Some(still), _) => (still.width(), still.height()),
+        (None, why) => match why() {
+            Some(why) => return Err(why),
+            None if without => (1920, 1080),
+            None => {
+                return Err(tf(
+                    "notices.images.not_read_yet",
+                    "{name}: its picture hasn\u{2019}t been read yet. Try again in a moment.",
+                    &[("name", &item.name)],
+                ));
+            }
+        },
+    };
     Ok(Imported {
         file: item.path.to_string_lossy().into_owned(),
         name: item.name.clone(),
         file_name: Some(item.name.clone()),
-        width: still.width(),
-        height: still.height(),
+        width,
+        height,
     })
 }
 
@@ -268,13 +275,16 @@ mod tests {
         let path = PathBuf::from("/nowhere/Waves.mp4");
         let item = sp_model::MediaItem::new("Waves".to_owned(), path.clone());
         let still = sp_render::Picture::from_rgba(64, 36, vec![255; 64 * 36 * 4]).unwrap();
-        let video = for_the_editor(&item, Some(&still), || None).expect("nothing of it is read");
+        let video = for_the_editor(&item, Some(&still), false, || None).expect("nothing of it is read");
         assert_eq!((video.file.as_str(), video.name.as_str()), (path.to_str().unwrap(), "Waves"));
         assert_eq!((video.width, video.height, video.file_name.as_deref()), (64, 36, Some("Waves")));
-        // With no still there is no shape to give it: said, with why when that is known.
-        let known = for_the_editor(&item, None, || Some("Waves can't be read.".to_owned()));
+        // One that plays though no still of it can be read has the shape of most.
+        let plays = for_the_editor(&item, None, true, || None).expect("it can be shown");
+        assert_eq!((plays.width, plays.height), (1920, 1080));
+        // With no still yet there is no shape to give it: said, with why when that is known.
+        let known = for_the_editor(&item, None, true, || Some("Waves can't be read.".to_owned()));
         assert_eq!(known.unwrap_err(), "Waves can't be read.");
-        assert!(for_the_editor(&item, None, || None).unwrap_err().starts_with("Waves: "));
+        assert!(for_the_editor(&item, None, false, || None).unwrap_err().starts_with("Waves: "));
     }
 
     #[test]

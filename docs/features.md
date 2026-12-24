@@ -1469,8 +1469,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
   once however many rounds it doesn't play (taken back once it plays on a later turn). After a
   whole round in which nothing played, the playlist stops going round, on the last item, and a
-  notice says none of its videos would play. Known, to be fixed: a media playlist on the
-  Announcements layer still waits for good on a video of it that never starts or can't play.
+  notice says none of its videos would play. A media playlist on the Announcements layer does
+  the same, and there goes round again by itself once one of its files has been put right. On
+  either layer a video that failed says so on its tile while it is up, and asking for it again
+  has it tried anew (on the Announcements layer at once; the Media layer says first why it failed).
 - **Announcements layer**: anything that loops can play on it, over the slides and media and
   under props and messages, until it is cleared. **Play on Announcements Layer** is in the
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or

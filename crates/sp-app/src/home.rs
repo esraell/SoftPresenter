@@ -3032,6 +3032,12 @@ impl HomeState {
         })
     }
 
+    /// The same for playing it on the Announcements layer when someone asks for that: one that only
+    /// failed as it played isn't refused, as asking for it tries it anew (`App::start_announcement`).
+    pub fn announcement_refusal(&self, item: &sp_model::MediaItem) -> Option<String> {
+        self.media_refusal(item).filter(|_| item.ndi.is_some() || self.files.unavailable(&item.path).is_some())
+    }
+
     /// Someone asked for a file that is refused: it is looked at again (`App::look_at_refused_again`).
     pub fn asked_for_refused(&mut self, item: &sp_model::MediaItem) {
         if item.ndi.is_none() && self.files.to_look_at(&item.path) {
@@ -18179,7 +18185,7 @@ mod tests {
         for item in &items[1..] {
             state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
-        state.files.checked(&items[3].path, crate::media_check::Marks::default());
+        state.files.check_gave_up(&items[3].path);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();
