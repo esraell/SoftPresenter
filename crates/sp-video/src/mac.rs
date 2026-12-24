@@ -268,6 +268,12 @@ fn nominal_fps(asset: &AVAsset) -> f64 {
 ///
 /// It has to be asked: of such a file the player says that it is ready and reports no failure, its
 /// clock runs, and no picture ever comes (or, H.264 in 10 bits on an Intel Mac, broken ones do).
+///
+/// What is asked is whether the track is decodable. The system's other answer, playable, is no as
+/// well for one it decodes and expects to be slow with (HEVC in 4K on a Mac whose graphics chip doesn't
+/// decode it), and FFmpeg is slower still with that: on a Mac mini of 2014 its pictures fell twelve
+/// seconds and more behind the sound in a minute, while the system's player showed 95 in 100 of them.
+/// How fast it decodes is measured apart ([`decode_speed`]).
 fn pictures_play(asset: &AVAsset) -> Option<bool> {
     // SAFETY: reads a static the framework defines.
     let video = unsafe { AVMediaTypeVideo }?;
@@ -275,7 +281,7 @@ fn pictures_play(asset: &AVAsset) -> Option<bool> {
     #[allow(deprecated)]
     // SAFETY: plain getters on live objects.
     unsafe {
-        asset.tracksWithMediaType(video).firstObject().map(|track| track.isPlayable())
+        asset.tracksWithMediaType(video).firstObject().map(|track| track.isDecodable())
     }
 }
 
@@ -1745,6 +1751,28 @@ mod tests {
         let made = objc2::runtime::NSObject::new();
         LEFT.set(Some(Weak::from_retained(&made)));
         let _ = Retained::autorelease_ptr(made);
+    }
+
+    /// HEVC in 4K stays with the system's player on a Mac that says it isn't playable there, as its
+    /// graphics chip doesn't decode it, and yet decodes it: FFmpeg is slower with it. The same file marked
+    /// "hev1", which the system's player gives no picture of, goes to FFmpeg. (Only on such a Mac, a Mac
+    /// mini of 2014 for one, is the first more than a formality: on newer ones it is playable too.)
+    #[test]
+    fn a_video_the_system_decodes_slowly_is_its_own_to_play_and_one_it_cannot_decode_is_not() {
+        let hevc = include_bytes!("../samples/hevc-2160p.mp4");
+        let marked = |kind: &[u8; 4]| {
+            let mut bytes = hevc.to_vec();
+            let at = bytes.windows(4).position(|four| four == b"hvc1").expect("the sample names its codec");
+            bytes[at..at + 4].copy_from_slice(kind);
+            let name = String::from_utf8_lossy(kind);
+            let path = std::env::temp_dir().join(format!("softpresenter-decodes-{name}-{}.mp4", std::process::id()));
+            std::fs::write(&path, bytes).expect("the sample written");
+            let plays = plays(&path);
+            let _ = std::fs::remove_file(&path);
+            plays
+        };
+        assert_eq!(marked(b"hvc1"), Some(true), "HEVC in 4K");
+        assert_eq!(marked(b"hev1"), Some(false), "the same marked hev1");
     }
 
     /// The threads that read stills and pictures live as long as the app, and macOS empties such a
