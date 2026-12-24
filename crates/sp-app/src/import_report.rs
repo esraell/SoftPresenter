@@ -828,7 +828,7 @@ impl Whole {
 
     /// Puts its songs into their libraries again, each made again if it went with them; one the
     /// church had already and has deleted since stays gone.
-    pub fn into_libraries(&self, state: &mut HomeState) {
+    pub fn put_in_libraries(&self, state: &mut HomeState) {
         for into in self.libraries.iter().filter(|into| !into.songs.is_empty()) {
             let at = match state.libraries.iter().position(|have| have.id == into.id) {
                 Some(at) => at,
@@ -1147,7 +1147,7 @@ pub(crate) mod tests {
         again.out_of_libraries(&mut state);
         assert!(state.libraries.is_empty(), "nothing is left in it");
         // Redo brings back the songs there are.
-        again.into_libraries(&mut state);
+        again.put_in_libraries(&mut state);
         assert_eq!(state.libraries[0].songs, whole.libraries[0].songs);
         // With every song gone, the library goes still.
         Whole::of(&report, Vec::new(), &empty).out_of_libraries(&mut empty);
@@ -1162,13 +1162,13 @@ pub(crate) mod tests {
         let went = whole.only(&[1, 2, 3, 4], &state);
         went.out_of_libraries(&mut state);
         assert_eq!(state.libraries[0].songs, [state.song_keys[5].clone()]);
-        went.into_libraries(&mut state);
+        went.put_in_libraries(&mut state);
         assert_eq!(state.libraries[0].songs.len(), 5);
         // All go: the library too, and the list isn't left on it.
         state.library_shown = Some(id);
         whole.out_of_libraries(&mut state);
         assert!(state.libraries.is_empty() && state.library_shown.is_none());
-        whole.into_libraries(&mut state);
+        whole.put_in_libraries(&mut state);
         assert_eq!((state.libraries[0].id, state.libraries[0].songs.len()), (id, 5));
         // One the church has put a song of its own in stays, with that song.
         state.libraries[0].songs.push("own".to_owned());
@@ -1186,7 +1186,7 @@ pub(crate) mod tests {
         there.out_of_libraries(&mut state);
         assert_eq!(state.libraries.len(), 1);
         state.libraries.clear();
-        there.into_libraries(&mut state);
+        there.put_in_libraries(&mut state);
         assert!(state.libraries.is_empty());
     }
 

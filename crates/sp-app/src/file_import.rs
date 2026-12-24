@@ -836,7 +836,7 @@ fn songs_back(state: &mut HomeState, songs: &[usize], whole: Option<&Whole>) {
     let back: HashSet<usize> = songs.iter().copied().collect();
     state.removed_songs.retain(|at| !back.contains(at));
     if let Some(whole) = whole {
-        whole.only(songs, state).into_libraries(state);
+        whole.only(songs, state).put_in_libraries(state);
     }
 }
 

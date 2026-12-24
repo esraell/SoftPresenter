@@ -508,7 +508,7 @@ impl crate::App {
             self.redo_all_songs_import(&songs, true, None);
         }
         if let Some(running) = self.running.as_mut() {
-            back.into_libraries(&mut running.home_state);
+            back.put_in_libraries(&mut running.home_state);
             playlists_in::put_back(&mut running.home_state.services, &back.lists);
             running.home_window.request_redraw();
         }
