@@ -12,6 +12,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sp_model::{MediaItem, Uuid};
@@ -166,13 +167,14 @@ fn ask_to_show(system: System, file: &Path) -> Ask {
         System::Mac => Ask::new("open", [OsStr::new("-R"), file.as_os_str()]),
         System::Windows => Ask::new("explorer", [for_explorer("/select,", file)]),
         // The way every desktop's file manager that can do it is asked. An address holds no comma of a
-        // name, which would part it in two here.
+        // name, which would part it in two here. It waits for an answer for less than `Ask::run`'s while,
+        // so that a file manager that doesn't give one counts as a failure.
         System::Linux => Ask::new(
             "dbus-send",
             [
                 "--session".to_owned(),
                 "--print-reply".to_owned(),
-                "--reply-timeout=10000".to_owned(),
+                "--reply-timeout=5000".to_owned(),
                 "--type=method_call".to_owned(),
                 "--dest=org.freedesktop.FileManager1".to_owned(),
                 "/org/freedesktop/FileManager1".to_owned(),
@@ -322,12 +324,21 @@ impl App {
     }
 
     /// What shows the file that `find` gives, on a thread of its own, and tells the window what went
-    /// wrong. A test copy only writes it in its log.
+    /// wrong. A test copy only writes it in its log. While [`Looking::MOST`] are still at it (on a drive
+    /// that doesn't answer), another press starts none.
     fn file_shower(&self, name: String, find: impl FnOnce() -> PathBuf + Send + 'static) -> Box<dyn FnOnce() + Send> {
         let quiet = self.quiet() || crate::testing_aids::test_copy();
         let waker = self.waker.clone();
         Box::new(move || {
+            let Some(looking) = Looking::begin() else {
+                crate::applog::event(
+                    "files",
+                    "not showing a file: the ones asked for before still wait for their drive",
+                );
+                return;
+            };
             let work = move || {
+                let _looking = looking;
                 let file = find();
                 let does = if quiet { "would show" } else { "showing" };
                 crate::applog::event("files", &format!("{does} {}", file.display()));
@@ -345,6 +356,26 @@ impl App {
                 crate::applog::problem("files", &format!("could not start showing a file: {e}"));
             }
         })
+    }
+}
+
+/// One thread that is showing a file, counted until it is done.
+struct Looking;
+
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
+
+impl Looking {
+    const MOST: usize = 8;
+
+    fn begin() -> Option<Looking> {
+        let more = |now: usize| (now < Self::MOST).then_some(now + 1);
+        LOOKING.try_update(Ordering::Relaxed, Ordering::Relaxed, more).ok().map(|_| Looking)
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -432,7 +463,7 @@ mod tests {
 
     #[test]
     fn a_file_that_has_gone_leaves_its_folder_and_with_no_folder_that_is_said() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-file-window-{}", Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-file-window-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let (text, song) = (folder.join("Grace.txt"), folder.join("Grace.sppres"));
         assert_eq!(look_for(&text), Found::Folder(&folder), "not there");
@@ -449,6 +480,15 @@ mod tests {
             let said = Trouble::NotHere.words("Grace");
             assert!(said.contains("Grace") && said.contains("isn't on this computer now"), "{said}");
         });
+    }
+
+    #[test]
+    fn files_that_wait_for_their_drive_are_not_waited_for_without_end() {
+        let mut waiting: Vec<Looking> = std::iter::from_fn(Looking::begin).take(Looking::MOST + 1).collect();
+        assert!((1..=Looking::MOST).contains(&waiting.len()), "{} at once", waiting.len());
+        assert!(Looking::begin().is_none());
+        waiting.pop();
+        assert!(Looking::begin().is_some(), "one is done");
     }
 
     /// Nothing but the window's own row asks for a file to be shown: no command does, so no phone,
