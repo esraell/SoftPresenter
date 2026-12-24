@@ -4,7 +4,7 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
-## 1.0.2 — 28 December 2026
+## 1.0.2 — 24 December 2026
 
 SoftPresenter comprueba ahora cada vídeo que añades y te avisa si este ordenador no puede reproducir alguno, con el motivo. Los vídeos AV1 se reproducen en más ordenadores, y algunos vídeos MP4 y MOV que se quedaban en negro en un Mac ya se reproducen. Añadir muchas imágenes ya no detiene la ventana.
 

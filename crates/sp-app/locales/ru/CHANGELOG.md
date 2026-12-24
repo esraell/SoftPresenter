@@ -4,7 +4,7 @@
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Russian speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Russian when this file has it, and in English otherwise. See docs/translating.md.
 
-## 1.0.2 — 28 December 2026
+## 1.0.2 — 24 December 2026
 
 SoftPresenter теперь проверяет каждое видео, которое вы добавляете, и сообщает, если этот компьютер не может его воспроизвести, и почему. Видео AV1 играют на большем числе компьютеров, а некоторые видео MP4 и MOV, вместо которых на Mac был чёрный экран, теперь играют. Добавление многих картинок больше не останавливает окно.
 

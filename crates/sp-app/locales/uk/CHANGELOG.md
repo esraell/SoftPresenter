@@ -4,7 +4,7 @@
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Ukrainian speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Ukrainian when this file has it, and in English otherwise. See docs/translating.md.
 
-## 1.0.2 — 28 December 2026
+## 1.0.2 — 24 December 2026
 
 SoftPresenter тепер перевіряє кожне відео, яке ви додаєте, і повідомляє, якщо цей компʼютер не може його відтворити, і чому. Відео AV1 грають на більшій кількості компʼютерів, а деякі відео MP4 і MOV, замість яких на Mac був чорний екран, тепер грають. Додавання багатьох зображень більше не зупиняє вікно.
 

@@ -4,7 +4,7 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
-## 1.0.2 — 28 December 2026
+## 1.0.2 — 24 December 2026
 
 SoftPresenter prüft jetzt jedes Video, das du hinzufügst, und sagt dir, wenn dieser Computer eines nicht abspielen kann, und warum. AV1-Videos laufen auf mehr Computern, und manche MP4- und MOV-Videos, die auf einem Mac schwarz blieben, laufen jetzt. Viele Bilder hinzuzufügen hält das Fenster nicht mehr auf.
 

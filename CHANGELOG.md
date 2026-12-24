@@ -7,7 +7,7 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 Nothing yet.
 
-## 1.0.2 — 28 December 2026
+## 1.0.2 — 24 December 2026
 
 SoftPresenter now checks each video you add and tells you of any this computer can't play, with the reason. AV1 videos play on more computers, and some MP4 and MOV videos that stayed black on a Mac now play. Adding many pictures no longer holds up the window.
 
