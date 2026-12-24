@@ -1049,6 +1049,10 @@ fn ends_early<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
 /// things after it.
 const FILE_END: u64 = 16 * 1024;
 
+/// How many zeros at a file's end say that it may not be filled yet: some copiers give a file its full
+/// length first. A good picture can end so too (a BMP that is black at its top).
+const EMPTY_END: u64 = 16;
+
 /// Whether a picture's file surely goes as far as the picture does. One that doesn't may still be a good
 /// one (a JPEG with no end mark), or of a kind that doesn't say (a TIFF); or its copying has stood still.
 /// Only the file's heads and its last few kilobytes are read; not for the app's main thread all the same.
@@ -1067,8 +1071,13 @@ fn reaches_its_end<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
     source.read_exact(&mut start)?;
     let four = |at: usize| [start[at], start[at + 1], start[at + 2], start[at + 3]];
     let little = |at: usize| u64::from(u32::from_le_bytes(four(at)));
+    // Asked of the kinds that say their length, which a file not filled yet has already.
+    source.seek(SeekFrom::Start(length.saturating_sub(EMPTY_END)))?;
+    let mut end = Vec::new();
+    source.read_to_end(&mut end)?;
+    let filled = end.iter().any(|byte| *byte != 0);
     match &start {
-        [0x89, b'P', b'N', b'G', ..] => Ok(!ends_early(source)?),
+        [0x89, b'P', b'N', b'G', ..] => Ok(filled && !ends_early(source)?),
         [0xFF, 0xD8, 0xFF, ..] => jpeg_ends(source, length),
         [b'G', b'I', b'F', b'8', ..] => {
             source.seek(SeekFrom::Start(length.saturating_sub(FILE_END)))?;
@@ -1078,14 +1087,14 @@ fn reaches_its_end<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
             let last = end.iter().rposition(|byte| *byte != 0);
             Ok(last.is_some_and(|last| end[..=last].ends_with(&[0, b';'])))
         }
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => Ok(little(4) + 8 <= length),
-        [b'B', b'M', ..] => Ok((1..=length).contains(&little(2))),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => Ok(filled && little(4) + 8 <= length),
+        [b'B', b'M', ..] => Ok(filled && (1..=length).contains(&little(2))),
         // HEIC, AVIF and JPEG 2000: parts one after the other, each with its length.
         [_, _, _, _, b'f', b't', b'y', b'p', ..] | [_, _, _, _, b'j', b'P', b' ', b' ', ..] => {
             let mut at = 0u64;
             for _ in 0..1000 {
                 if at >= length {
-                    return Ok(at == length);
+                    return Ok(filled && at == length);
                 }
                 source.seek(SeekFrom::Start(at))?;
                 let (mut head, mut long) = ([0; 8], [0; 8]);

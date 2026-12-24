@@ -1036,9 +1036,14 @@ impl Worker {
         if !still && fresh(&job.path) {
             return self.still_copied(job, stamp, None, false);
         }
-        let looked = match crate::media::says_if_cut(&job.path) {
-            true => crate::picture_reading::cut_short(&job.path).map(|cut| (cut, true)),
-            false => crate::picture_reading::surely_whole(&job.path).map(|whole| (false, whole)),
+        let cut = match crate::media::says_if_cut(&job.path) {
+            true => crate::picture_reading::cut_short(&job.path),
+            false => Ok(false),
+        };
+        let looked = match cut {
+            Ok(true) => Ok((true, true)),
+            Ok(false) => crate::picture_reading::surely_whole(&job.path).map(|whole| (false, whole)),
+            Err(error) => Err(error),
         };
         let Ok((cut, says)) = looked else { return self.look_again(job) };
         self.say(Found::Quiet(job.path.clone(), stamp));
@@ -2715,6 +2720,30 @@ mod tests {
         assert_eq!(found.try_iter().count(), 0);
         std::fs::write(&photo, &whole).unwrap();
         assert_eq!(quiet_at_last(&mut worker, &found), quiet(&photo));
+        assert!(worker.later.is_empty() && worker.maybe_part.is_empty(), "whole: it is let be");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same of a PNG given its full length first, which has no sign of being cut short.
+    #[test]
+    fn a_png_not_filled_yet_is_read_again_when_it_is() {
+        let dir = folder("unfilled-png");
+        let photo = dir.join("photo.png");
+        image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8])).save(&photo).unwrap();
+        let whole = std::fs::read(&photo).unwrap();
+        let mut unfilled = whole.clone();
+        unfilled[whole.len() / 2..].fill(0);
+        std::fs::write(&photo, &unfilled).unwrap();
+        // (Its length stays the same: only its time says that it changed.)
+        let before = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(before).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        assert_eq!(quiet_at_last(&mut worker, &found).len(), 1);
+        assert_eq!(worker.later.len(), 1, "it is looked at again");
+        std::fs::write(&photo, &whole).unwrap();
+        let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
+        assert_eq!(quiet_at_last(&mut worker, &found), [quiet]);
         assert!(worker.later.is_empty() && worker.maybe_part.is_empty(), "whole: it is let be");
         let _ = std::fs::remove_dir_all(dir);
     }

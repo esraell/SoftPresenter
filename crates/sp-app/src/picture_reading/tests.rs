@@ -729,6 +729,10 @@ fn a_file_says_that_it_is_whole_only_when_it_is() {
         for keep in [1, 11, 40, picture.len() / 2, picture.len() - 1] {
             assert!(!whole(&picture[..keep]), "{format:?} cut at {keep} of {}", picture.len());
         }
+        let mut half_filled = picture;
+        let half = half_filled.len() / 2;
+        half_filled[half..].fill(0);
+        assert!(!whole(&half_filled), "{format:?} of its full length, and half filled");
     }
     let jpeg = sample(400, 300, ImageFormat::Jpeg);
     assert!(whole(&[&jpeg[..], &[7; 5000][..]].concat()), "more after its end");
@@ -738,6 +742,10 @@ fn a_file_says_that_it_is_whole_only_when_it_is() {
     assert!(whole(&with_small) && !whole(&with_small[..with_small.len() / 2]));
     let heic = [&[0, 0, 0, 16][..], b"ftypheic\0\0\0\0", &[0, 0, 0, 20], b"mdat", &[7; 12]].concat();
     assert!(whole(&heic) && !whole(&heic[..heic.len() - 1]) && !whole(&heic[..20]));
+    let empty = [&heic[..heic.len() - 12], &[0; 12]].concat();
+    assert!(whole(&empty), "a few zeros are nothing");
+    let empty = [&[0, 0, 0, 16][..], b"ftypheic\0\0\0\0", &[0, 0, 0, 28], b"mdat", &[0; 20]].concat();
+    assert!(!whole(&empty), "of its full length, and not filled");
     assert!(!whole(b"") && !whole(b"words that are no picture"));
 }
 
