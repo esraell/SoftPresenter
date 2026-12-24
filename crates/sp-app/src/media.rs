@@ -660,6 +660,15 @@ fn files_listed(
 /// it (`None` when it couldn't be read).
 pub type Listing = (Uuid, PathBuf, Option<Vec<(PathBuf, SystemTime)>>);
 
+/// The files of the `bin` in a followed folder that couldn't be read (its drive has gone): none of them
+/// can be had until it is back.
+pub fn away(listings: &[Listing], bin: &[(Uuid, PathBuf)]) -> Vec<PathBuf> {
+    let folders: Vec<&Path> =
+        listings.iter().filter(|(.., files)| files.is_none()).map(|(_, folder, _)| folder.as_path()).collect();
+    let in_one = |path: &Path| path.parent().is_some_and(|folder| folders.contains(&folder));
+    bin.iter().map(|(_, path)| path).filter(|path| in_one(path)).cloned().collect()
+}
+
 /// What a look at the followed folders asks for.
 #[derive(Debug, Default, PartialEq)]
 pub struct FolderChanges {
@@ -2446,6 +2455,11 @@ mod tests {
         assert!(notes.seen.contains_key(&folder.join("a.png")));
         // A real folder that can't be read is told from an empty one.
         assert!(folder_files(&folder).is_none());
+        // Its files in the bin are away with it, and no others.
+        let bin = [folder.join("Hall.jpg"), PathBuf::from("/elsewhere/Sea.jpg")].map(|path| (Uuid::new_v4(), path));
+        let look = |files| [(Uuid::new_v4(), folder.clone(), files)];
+        assert_eq!(away(&look(None), &bin), [folder.join("Hall.jpg")]);
+        assert!(away(&look(Some(Vec::new())), &bin).is_empty(), "emptied is not away");
     }
 
     /// A share that drops while its folder is read: the files not read are not gone from it.

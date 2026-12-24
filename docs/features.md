@@ -1746,7 +1746,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   takes over; only if none comes does the layer stop, and a notice says why. A file taken out
   just before its turn is passed over without a notice. A file that can't be
   read is tried again only once it changes, and a folder that can't be read (a drive not
-  plugged in) leaves the playlist as it was. The folder is looked at every few seconds on a
+  plugged in) leaves the playlist as it was. When its drive goes while its pictures go round, on
+  either layer, the picture up stays, for as long as it takes (never a grey box with a cross; a picture
+  goes on only once it has been read, as any media playlist's does): the folder's files are marked
+  Missing, one notice says how many, and once the drive is back they are read again, the notice goes and the
+  round goes on. The folder is looked at every few seconds on a
   thread of its own. **Play**, in the playlist's own view, shows its items in turn on the
   media layer (each picture for its time, videos to their end or for a time of their own), round and round, until other
   media is put on or cleared. The tile on screen shows how long it has left before the next

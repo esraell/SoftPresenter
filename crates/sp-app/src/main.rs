@@ -6362,6 +6362,16 @@ impl App {
         }
     }
 
+    /// Whether the picture a playing media playlist goes on to has been read, as far as it can be. The one
+    /// before stays up until then: its file may be on a drive that has gone, or is slow to answer.
+    fn next_is_read(&mut self, index: usize) -> bool {
+        let picture = |item: &&MediaItem| item.ndi.is_none() && !media::is_video(&item.path);
+        let Some(item) = self.show.media().get(index).filter(picture) else { return true };
+        let (id, path) = (item.id, item.path.clone());
+        self.bin_pictures.read_ahead(id, &path);
+        self.bin_pictures.settled(id, &path)
+    }
+
     fn stop_media_playlist(&mut self) {
         if self.media_cycle.take().is_some() {
             applog::event("media", "stopped the media playlist");
@@ -6398,14 +6408,23 @@ impl App {
         }
     }
 
+    /// Whether this is a picture that has been read, so that it can stay on the screens though its file
+    /// has gone since.
+    fn keeps_picture(&self, item: &MediaItem) -> bool {
+        !media::is_video(&item.path) && self.bin_pictures.small(item.id).is_some()
+    }
+
     /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read
-    /// and the layer doesn't show its video already, or playing it failed and it isn't what the layer shows.
+    /// and the layer doesn't show its picture or video already, or playing it failed and it isn't what the
+    /// layer shows.
     /// (A file's failure to play is one record, wherever it failed: a player of the layer's own that has
     /// the file open already plays on, and one that failed on the layer itself is still the item shown
     /// until the playlist goes on from it: a whole round of those stops it.)
     fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
         let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
-        state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
+        state.files.unavailable(&item.path).is_some()
+            && !(shown && self.keeps_picture(item))
+            && !self.layer_shows_video(layer, item.id)
             || state.files.failed_to_play(&item.path) && !shown
     }
 
@@ -7288,6 +7307,9 @@ impl App {
             (done, false, due)
         };
         if done && others {
+            if !self.next_is_read(items[round.next()]) {
+                return Some(Instant::now() + Duration::from_millis(250));
+            }
             // A whole round of items that wouldn't play: it stops going round, on the last of
             // them, and says so once. A video switched off while it is up is no longer in the
             // round: it isn't counted, so the playlist goes on to those that are on.
@@ -7388,6 +7410,7 @@ impl App {
         let in_use = self.media_in_use();
         let playlists = &running.home_state.media_playlists;
         let changes = self.folder_notes.look(&listings, &bin, playlists, &self.followed_items, &in_use);
+        let away = media::away(&listings, &bin);
         let mut changed_list = false;
         let mut media_changed = false;
         for (path, changed) in changes.read_new {
@@ -7433,6 +7456,7 @@ impl App {
                 changed_list = true;
             }
         }
+        self.note_away(&away);
         if media_changed {
             self.refresh_output();
         }
@@ -7444,6 +7468,23 @@ impl App {
         }
         if std::mem::take(&mut self.look_again) {
             self.check_folders(true);
+        }
+    }
+
+    /// Marks the files of a followed folder that can't be reached as missing: what is on the screens
+    /// stays, nothing goes on to them, one notice says how many, and they are looked for until they are
+    /// there again (`tick_missing_media`).
+    fn note_away(&mut self, away: &[std::path::PathBuf]) {
+        if let Some(running) = self.running.as_mut() {
+            let files = &mut running.home_state.files;
+            let new = away.iter().filter(|path| files.no_picture(path, media::Unavailable::Missing)).count();
+            if new > 0 {
+                applog::event("media", &format!("a followed folder can't be reached: {new} of its files are away"));
+                running.home_window.request_redraw();
+            }
+        }
+        if self.bin_started.is_none() {
+            self.say_unavailable_media();
         }
     }
 
@@ -11518,6 +11559,8 @@ impl App {
         // A media playlist whose picture was refused starts again once every item here has been dealt
         // with: it could otherwise come upon another that was refused too, and put it up without a picture.
         let mut start_again = None;
+        // A followed folder's file has gone: the look at the folder says whether it alone has, and is told of.
+        let mut folder_asked = false;
         let read: Vec<Uuid> = arrived
             .iter()
             .filter_map(|arrived| if let Arrived::Small(id) = arrived { Some(*id) } else { None })
@@ -11527,7 +11570,7 @@ impl App {
             // that can't be read is noted, and tried again only once it changes.
             let from_folder = match &arrived {
                 Arrived::Small(id) | Arrived::Refused(id, ..) => self.folder_notes.coming.remove(id).map(|f| (*id, f)),
-                Arrived::Full(_) | Arrived::Length(..) => None,
+                Arrived::Full(_) | Arrived::Gone(_) | Arrived::Length(..) => None,
             };
             if let Some((id, (path, changed))) = from_folder {
                 // (The reader logged why it was refused.)
@@ -11577,6 +11620,20 @@ impl App {
                         applog::event("media", &format!("full-size picture on screen {took:?} after it was asked for"));
                     }
                 }
+                // Its small copy is there still: marked missing, nothing goes on to it until its file is back.
+                Arrived::Gone(id) => {
+                    let Some(path) = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone())
+                    else {
+                        continue;
+                    };
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.files.no_picture(&path, media::Unavailable::Missing);
+                    }
+                    if self.listed_by_a_folder(&path) {
+                        folder_asked = true;
+                        self.check_folders(true);
+                    }
+                }
                 Arrived::Small(id) => {
                     self.added_by_hand.remove(&id);
                     self.upload_read(id, None);
@@ -11589,6 +11646,9 @@ impl App {
                     }
                     // Read anew, it may be another file than the one that failed as it played.
                     let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
+                    if let Some(path) = &path {
+                        self.read_again_on_layer(id, path);
+                    }
                     refresh |= path.is_some_and(|path| self.let_failure_go(&path));
                     // The screens take a new small copy only while it stands in for the full one.
                     if live == Some(id) {
@@ -11687,6 +11747,14 @@ impl App {
                             self.clear_media_for_asked();
                         }
                         start_again = playing.or(start_again);
+                    } else if !gone
+                        && !checked
+                        && let Some(item) = self.show.media().get(index)
+                        && let Some(running) = self.running.as_mut()
+                        && running.home_state.files.unavailable(&item.path).is_some()
+                    {
+                        // It was missing, and is there again, but can't be read: not looked for any more.
+                        running.home_state.files.no_picture(&item.path, media::Unavailable::Unreadable);
                     }
                 }
             }
@@ -11724,7 +11792,7 @@ impl App {
         // Once the bin's pictures have all been read (one notice for the start, not one an item:
         // the refusal of a missing file usually comes before the last picture is read), and at
         // each change after that: how many items can't be shown now (said only when it changed).
-        if self.bin_started.is_none() {
+        if self.bin_started.is_none() && !folder_asked {
             self.say_unavailable_media();
         }
         self.say_unread_with_songs();

@@ -72,7 +72,7 @@ struct Read {
     result: Result<(Picture, bool), Unread>,
     /// A video's length in seconds, read with its small copy, when it could be.
     length: Option<f64>,
-    /// A small copy that couldn't be read because its file isn't there to read: gone, or on a
+    /// A picture that couldn't be read because its file isn't there to read: gone, or on a
     /// drive or share that isn't reachable (looked at by the reader, never the window).
     gone: bool,
     /// For a small copy, the file as it was before it was read.
@@ -320,10 +320,10 @@ fn read_all(queue: &Mutex<Line>, reader: u64, first: bool, done: &Sender<Read>, 
                 std::panic::catch_unwind(|| crate::media::video_length(&job.path)).ok().flatten()
             })
             .flatten();
-        // Whether a small copy refused is a file that isn't there at all (a drive not plugged
+        // Whether a picture refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone =
-            job.want == Want::Small && result.is_err() && !matches!(at_file::ask(|| job.path.try_exists()), Ok(true));
+            job.want != Want::Length && result.is_err() && !matches!(at_file::ask(|| job.path.try_exists()), Ok(true));
         // (Asked only of one that is upright as it is shown: it means opening the file once more.)
         let upright = job.want == Want::Small && result.as_ref().is_ok_and(|(still, _)| still.height() > still.width());
         let stored = (upright && crate::media::is_video(&job.path))
@@ -349,6 +349,9 @@ pub enum Arrived {
     Refused(Uuid, String, bool),
     /// An item's full-size picture is there.
     Full(Uuid),
+    /// An item's full-size picture couldn't be read, as its file isn't there any more (its drive has
+    /// gone, say). Its small copy is still kept.
+    Gone(Uuid),
     /// An item's length in seconds, read with its new small copy (`None` for a picture, or a
     /// video whose length couldn't be read).
     Length(Uuid, Option<f64>),
@@ -732,6 +735,12 @@ impl BinPictures {
         self.full_reader.push(job, false, &self.done_tx, &self.wake);
     }
 
+    /// Whether the best there is to show of an item is there: its whole picture, or, where that can't
+    /// be read (or there is no memory for it just now), its small copy.
+    pub fn settled(&self, id: Uuid, path: &Path) -> bool {
+        self.has_full(id, path) || self.full_refused.contains(&id) || self.full_short_said == Some(id)
+    }
+
     /// Keeps a full-size picture, letting go of the one shown longest ago past [`FULL_KEPT`]
     /// (never the one on screen, nor this one).
     fn keep_full(&mut self, id: Uuid, picture: Picture, stamp: u64) {
@@ -778,6 +787,8 @@ impl BinPictures {
         match read.want {
             Want::Small => {
                 self.small_coming.remove(&id);
+                // The same file as the one its kept full-size picture was read from (its drive was away).
+                let same = read.file.is_some() && self.files.get(&id).copied() == read.file;
                 self.files.extend(read.file.map(|file| (id, file)));
                 self.stored.extend(read.stored.map(|size| (id, size)));
                 match read.result {
@@ -794,7 +805,9 @@ impl BinPictures {
                         }
                         // A full-size picture of the file as it was before is let go (the screens
                         // then take the new small copy, and the new full-size picture is read).
-                        if self.full.iter().any(|kept| kept.id == id && kept.stamp != read.stamp) {
+                        if same {
+                            self.full.iter_mut().filter(|kept| kept.id == id).for_each(|kept| kept.stamp = read.stamp);
+                        } else if self.full.iter().any(|kept| kept.id == id && kept.stamp != read.stamp) {
                             self.drop_full(id);
                         }
                         Some(Arrived::Small(id))
@@ -829,7 +842,7 @@ impl BinPictures {
                         if !problem.passing {
                             self.full_settled(id);
                             self.full_refused.insert(id);
-                            return None;
+                            return read.gone.then_some(Arrived::Gone(id));
                         }
                         self.full_short_said = Some(id);
                         if self.on_screen == Some(id) {
@@ -1223,6 +1236,50 @@ mod tests {
         assert!(pictures.full_refused.contains(&id));
         pictures.for_screens(Some((id, &broken)));
         assert!(!pictures.full_coming.contains(&id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A full-size picture whose file has gone is told of, for its item to be marked, and the one kept of
+    /// a file that comes back as it was stays: the screens don't go soft while it is read again.
+    #[test]
+    fn a_picture_whose_drive_has_gone_is_told_of_and_the_one_on_screen_stays_sharp_when_it_is_back() {
+        let dir = made_folder("away");
+        let file = dir.join("hall.png");
+        std::fs::write(&file, b"as it is").unwrap();
+        let mut pictures = quiet();
+        let (id, none) = (Uuid::new_v4(), Path::new("/x/none.png"));
+        let read = |pictures: &BinPictures, want, result, gone| Read {
+            id,
+            want,
+            stamp: pictures.stamps[&id].at,
+            result,
+            length: None,
+            gone,
+            stored: None,
+            file: Stamp::of(&file).filter(|_| want == Want::Small),
+        };
+        pictures.new_stamp(id);
+        let small = read(&pictures, Want::Small, Ok((picture(8), false)), false);
+        pictures.arrived(small);
+        assert!(!pictures.settled(id, none), "its full-size picture is still to be read");
+        let gone = read(&pictures, Want::FullAhead, Err("not there".to_owned().into()), true);
+        assert_eq!(pictures.arrived(gone), Some(Arrived::Gone(id)));
+        assert!(pictures.settled(id, none) && pictures.small(id).is_some());
+        // There again, with its full-size picture kept.
+        pictures.new_stamp(id);
+        pictures.stop_full_reads(id);
+        let full = read(&pictures, Want::FullNow, Ok((picture(9), false)), false);
+        pictures.arrived(full);
+        pictures.new_stamp(id);
+        let again = read(&pictures, Want::Small, Ok((picture(8), false)), false);
+        assert_eq!(pictures.arrived(again), Some(Arrived::Small(id)));
+        assert_eq!(pictures.full_kept(), [id], "the same file");
+        // Written over, it is let go as ever.
+        std::fs::write(&file, b"another picture").unwrap();
+        pictures.new_stamp(id);
+        let other = read(&pictures, Want::Small, Ok((picture(8), false)), false);
+        pictures.arrived(other);
+        assert!(pictures.full_kept().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

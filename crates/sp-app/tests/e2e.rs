@@ -6666,6 +6666,60 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// The drive a followed folder is on goes while its pictures go round on both layers: the picture up on each
+/// stays, one notice says so, and once the drive is back they go round again and the notice is gone.
+#[test]
+fn a_followed_folders_drive_that_goes_leaves_its_picture_up_until_it_is_back() {
+    let Some(run) = Run::new("a_followed_folders_drive_that_goes_leaves_its_picture_up_until_it_is_back") else {
+        return;
+    };
+    let (folder, away) = (run.file("Hall"), run.file("Unplugged"));
+    std::fs::create_dir_all(&folder).expect("the folder");
+    for (file, colour) in [("Red.png", [200, 40, 30]), ("Green.png", [30, 160, 60]), ("Blue.png", [30, 90, 200])] {
+        write_png(&folder.join(file), colour);
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    wait_until(&run, "the folder's pictures", Duration::from_secs(40), || {
+        let bin = copy.ok(&["media"]).data.to_string();
+        ["Red.png", "Green.png", "Blue.png"].iter().all(|file| bin.contains(file))
+    });
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let up = || {
+        let status = copy.status();
+        [status["announcements"].to_string(), status["media"].to_string()]
+    };
+    let goes_round = || {
+        for layer in 0..2 {
+            let first = up()[layer].clone();
+            wait_until(&run, "the next picture", Duration::from_secs(40), || up()[layer] != first);
+        }
+    };
+    goes_round();
+    let told = || notices_said(&copy).iter().filter(|text| text.contains("in the media bin")).count();
+    assert_eq!(told(), 0, "{:?}", notices_said(&copy));
+    std::fs::rename(&folder, &away).expect("the drive goes");
+    wait_until(&run, "the notice", Duration::from_secs(40), || {
+        notices_said(&copy).iter().any(|text| text.starts_with("3 pictures or videos in the media bin"))
+    });
+    let held = up();
+    assert!(held.iter().all(|up| up.contains(".png")), "{held:?}{}", run.context());
+    // Longer than each picture's time, and than an emptied folder's last picture is kept.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(10) {
+        assert_eq!(up(), held, "the picture stays{}", run.context());
+        assert_eq!(told(), 1, "{:?}", notices_said(&copy));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::fs::rename(&away, &folder).expect("the drive is back");
+    wait_until(&run, "the notice to go", Duration::from_secs(40), || told() == 0);
+    goes_round();
+    copy.quit().assert_clean(&run);
+}
+
 /// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
 /// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
 /// that was added to the bin by hand too.

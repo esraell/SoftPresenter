@@ -735,7 +735,11 @@ impl crate::App {
                 }
             }
         } else {
-            // A picture is read for the screens at once, so it goes on as soon as it can.
+            // A picture is read for the screens at once, so it goes on as soon as it can. The media bin's
+            // copy stands in until then, and if it can't be read any more.
+            if let Some(small) = self.bin_pictures.small(item.id) {
+                sp_render::stand_in(&name, small);
+            }
             sp_render::read_ahead(&slide);
         }
         let on_slide_screens = self.still_on_slide_screens(what);
@@ -929,6 +933,42 @@ impl crate::App {
         }
     }
 
+    /// Whether the picture a media playlist on the layer goes on to has been read, as far as it can be
+    /// (as `next_is_read` for the media layer). One the screens couldn't read is asked of the media bin's
+    /// reader, which says whether its file has gone.
+    fn next_is_read_for_layer(&mut self, index: usize) -> bool {
+        let picture = |item: &&sp_model::MediaItem| !crate::media::is_video(&item.path);
+        let Some(item) = self.show.media().get(index).filter(picture).cloned() else { return true };
+        let name = shown_name(&item.path);
+        match sp_render::picture_kept(&name) {
+            Some(true) => true,
+            None => {
+                sp_render::read_ahead(&media_slide(&name, &item.name, item.fit));
+                false
+            }
+            Some(false) => {
+                let read = self.next_is_read(index);
+                if read {
+                    sp_render::forget_unread(&name);
+                }
+                read
+            }
+        }
+    }
+
+    /// An item's file has been read anew: the screens read it again too if they couldn't before, at once
+    /// where the layer shows it.
+    pub(crate) fn read_again_on_layer(&mut self, id: Uuid, path: &std::path::Path) {
+        let name = shown_name(path);
+        if sp_render::picture_kept(&name) != Some(false) {
+            return;
+        }
+        sp_render::forget_unread(&name);
+        if let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
+            sp_render::read_ahead(&on.shown.slide);
+        }
+    }
+
     /// Moves the Announcements layer on: a song's slide or a playlist's picture when it has been
     /// up long enough, a playlist's video when it ends; keeps a video going, and has FFmpeg take
     /// over one the system's player can't play. Says when to look again.
@@ -958,11 +998,14 @@ impl crate::App {
             Announce::Media(id) => {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
-                // was found not to be there). A video on the screens plays on from the file it has open.
+                // was found not to be there). A video on the screens plays on from the file it has open, and
+                // a picture that was read stays though its drive has gone since.
                 let shown = self.layer_shows_video(OnLayer::Announcements, id);
                 let there = self.running.as_ref().is_some_and(|running| {
                     let item = self.show.media().iter().find(|have| have.id == id);
-                    item.is_some_and(|item| shown || running.home_state.files.unavailable(&item.path).is_none())
+                    item.is_some_and(|item| {
+                        shown || self.keeps_picture(item) || running.home_state.files.unavailable(&item.path).is_none()
+                    })
                 });
                 if !there {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
@@ -1037,6 +1080,14 @@ impl crate::App {
                     Some(round) => round.picture_done(since.elapsed(), seconds),
                     None => true,
                 };
+                // The one shown stays up until the next picture has been read.
+                let next = round.filter(|_| done && !items.is_empty()).map(|round| items[round.next()]);
+                if let Some(next) = next.filter(|next| Some(*next) != index)
+                    && !self.next_is_read_for_layer(next)
+                {
+                    let soon = Instant::now() + Duration::from_millis(250);
+                    return Some(self.tick_announcement_video().map_or(soon, |at| at.min(soon)));
+                }
                 // A whole round of videos that wouldn't play: it stays on the last of them, and says so.
                 let counts = wont_play && round.is_some_and(|round| round.counts_toward_round());
                 let after = done.then(|| self.rounds_failed[layer as usize].done(counts, items.len()));
