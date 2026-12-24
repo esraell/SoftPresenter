@@ -9070,9 +9070,11 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let samples_width = if samples { word_width(words) } else { 0.0 };
     // The keys beside it are as wide as their words want, but leave the place to click more than
     // half of a narrow strip (a small window), so its words are never cut off: the sample
-    // backgrounds' words wrap then. Never narrower than the video input's key needs.
+    // backgrounds' words wrap then. Never narrower than the video input's key needs, nor than
+    // the longest single word of the sample backgrounds' key, so no word is broken in two.
     let wanted = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
-    let least = word_width(ndi_words) + 2.0 * SIDE_KEY_PAD + apart;
+    let longest_word = if samples { words.split_whitespace().map(word_width).fold(0.0, f32::max) } else { 0.0 };
+    let least = word_width(ndi_words).max(longest_word + 1.0) + 2.0 * SIDE_KEY_PAD + apart;
     let beside = wanted.min((whole.width() * 0.45).max(least));
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
