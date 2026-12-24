@@ -2206,12 +2206,15 @@ impl Card {
 pub(crate) mod tests {
     use super::*;
 
-    /// A fresh folder under the system's temporary folder, removed when dropped.
+    /// A folder of its own under the system's temporary folder, removed when dropped. (`name` only
+    /// says whose it is: tests run at once, and two may give the same.)
     pub(crate) struct Tree(pub PathBuf);
 
     impl Tree {
         pub(crate) fn new(name: &str) -> Tree {
-            let dir = std::env::temp_dir().join(format!("sp-find-{}-{name}", std::process::id()));
+            static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("sp-find-{}-{n}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Tree(dir.canonicalize().unwrap())
