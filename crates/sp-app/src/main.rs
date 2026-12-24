@@ -7151,6 +7151,9 @@ impl App {
             };
             self.with_state(|state| state.notices.trouble(said));
         }
+        for said in whole_file::take_unsaid() {
+            self.with_state(|state| state.notices.trouble(said));
+        }
         tick.again
     }
 
@@ -18763,6 +18766,7 @@ impl App {
                             }
                         }),
                     );
+                    self.unread.extend(feed.take_unread());
                     running.home_state.live_values.set_pictures(feed.pictures.clone());
                     self.live_feed = Some(feed);
                 }
@@ -18770,12 +18774,15 @@ impl App {
                 // feeds them.
                 if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
                     let waker = std::sync::Mutex::new(waker);
-                    self.outputs = Some(outputs::Outputs::start(folder, move || {
+                    let mut outputs = outputs::Outputs::start(folder, move || {
                         if let Ok(waker) = waker.lock() {
                             let _ = waker.send_event(AppEvent::Outputs);
                         }
-                    }));
+                    });
+                    self.unread.extend(outputs.unread.take());
+                    self.outputs = Some(outputs);
                 }
+                self.unread.extend(self.gear.take_unread());
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -20849,6 +20856,7 @@ fn main() -> ExitCode {
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
     let quiet_run = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+    let gear = if options.list_displays { gear::Gear::none() } else { gear::Gear::for_app() };
     let mut app = App {
         options,
         waker: Some(waker.clone()),
@@ -20967,7 +20975,7 @@ fn main() -> ExitCode {
         ndi_drawn: None,
         voxlive,
         canva,
-        gear: gear::Gear::for_app(),
+        gear,
         catalog: catalog_cli::CatalogState::default(),
         free_songbooks: free_songbooks_cli::Installs::default(),
         finding: find_songs_cli::Finding::default(),

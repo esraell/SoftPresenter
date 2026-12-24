@@ -71,9 +71,20 @@ impl Gear {
         Gear::with(Connection::for_app(), Atem::for_app())
     }
 
+    /// None, for a run that only lists the displays: that may run beside the copy running, so it
+    /// neither reads their settings nor keeps a damaged file aside.
+    pub fn none() -> Gear {
+        Gear::with(Connection::new(None), Atem::new(None, std::sync::Arc::new(|_: &str| {})))
+    }
+
     pub fn with(mixer: Connection, atem: Atem) -> Gear {
         let was_armed = mixer.armed;
         Gear { mixer, atem, followed: None, was_armed, told: None, not_taken: Vec::new() }
+    }
+
+    /// The settings files that were there and couldn't be read: for the notices, once.
+    pub fn take_unread(&mut self) -> Vec<crate::whole_file::Unread> {
+        [self.mixer.unread.take(), self.atem.unread.take()].into_iter().flatten().collect()
     }
 
     /// As the app starts: each connects if it was left connected.

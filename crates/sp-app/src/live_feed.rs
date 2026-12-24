@@ -197,6 +197,11 @@ impl LiveFeed {
         }
     }
 
+    /// The sources' settings file, if it was there and couldn't be read: for the notices, once.
+    pub fn take_unread(&self) -> Option<crate::whole_file::Unread> {
+        self.sources.take_unread()
+    }
+
     /// What came since the last look, after the batches that couldn't be set yet (to try
     /// again); replies of tests that finished are sent.
     pub fn take(&mut self) -> Taken {

@@ -55,6 +55,7 @@ pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
 use crate::i18n::t;
+use crate::whole_file::{self, Unread, What};
 
 /// The port a switcher listens on.
 pub const PORT: u16 = 9910;
@@ -110,22 +111,17 @@ pub fn file() -> Option<PathBuf> {
 }
 
 /// What was kept; nothing kept (or a file that can't be read) is no switcher, every switch off.
-pub fn load(path: Option<&Path>) -> Config {
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// A file that can't be read is kept beside itself, and is the second given, for the operator to
+/// be told (`whole_file`).
+pub fn load(path: Option<&Path>) -> (Config, Option<Unread>) {
+    let Some(path) = path else { return (Config::default(), None) };
+    whole_file::read_or_default(path, What::Atem, |text| serde_json::from_str(text).map_err(|error| error.to_string()))
 }
 
 /// Keeps it. The error is a sentence.
 pub fn save(path: Option<&Path>, config: &Config) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| crate::notices::write_problem(&e))?;
-    }
-    let partial = path.with_extension("json.part");
-    std::fs::write(&partial, serde_json::to_string_pretty(config).unwrap_or_default())
-        .and_then(|()| std::fs::rename(&partial, path))
-        .map_err(|e| crate::notices::write_problem(&e))
+    whole_file::save_now(path, What::Atem, serde_json::to_string_pretty(config).unwrap_or_default().as_bytes())
 }
 
 /// The switcher's address from what was typed: an IP address, with a port after a colon if it
@@ -153,6 +149,8 @@ fn not_connected() -> String {
 /// The switcher, as the app holds it: what is kept, and the one connection.
 pub struct Atem {
     path: Option<PathBuf>,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<Unread>,
     config: Config,
     client: Option<client::Client>,
     timing: session::Timing,
@@ -162,8 +160,8 @@ pub struct Atem {
 impl Atem {
     /// Reads what was kept. Connects to nothing: [`Atem::start`] does.
     pub fn new(path: Option<PathBuf>, log: Log) -> Atem {
-        let config = load(path.as_deref());
-        Atem { path, config, client: None, timing: session::Timing::default(), log }
+        let (config, unread) = load(path.as_deref());
+        Atem { path, unread, config, client: None, timing: session::Timing::default(), log }
     }
 
     /// For the app: its data folder's file, and its log.
@@ -199,8 +197,10 @@ impl Atem {
         let to = address(typed)?;
         self.config.address = to.to_string();
         self.config.connect = true;
-        save(self.path.as_deref(), &self.config)?;
+        // Connected first: a file that can't be saved now leaves it connected until SoftPresenter
+        // quits.
         self.open(to)?;
+        save(self.path.as_deref(), &self.config)?;
         Ok(to)
     }
 
@@ -210,11 +210,14 @@ impl Atem {
         if !on {
             self.client = None;
         }
-        if self.config.connect != on {
-            self.config.connect = on;
-            save(self.path.as_deref(), &self.config)?;
+        let changed = self.config.connect != on;
+        self.config.connect = on;
+        let saved = if changed { save(self.path.as_deref(), &self.config) } else { Ok(()) };
+        // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
+        if on {
+            self.start()?;
         }
-        if on { self.start() } else { Ok(()) }
+        saved
     }
 
     /// Says goodbye and forgets the address, so nothing connects at the next start.

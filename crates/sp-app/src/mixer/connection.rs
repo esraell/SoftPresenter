@@ -56,6 +56,8 @@ impl Drop for Worker {
 /// The mixer, kept on the window's thread.
 pub struct Connection {
     file: Option<PathBuf>,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<crate::whole_file::Unread>,
     pub settings: Settings,
     pub status: Status,
     /// What the desk has said: replaced whole each time a connection is read, then kept up to date.
@@ -93,11 +95,12 @@ impl Connection {
     }
 
     pub fn with(file: Option<PathBuf>, timing: Timing) -> Connection {
-        let settings = store::load(file.as_deref());
+        let (settings, unread) = store::load(file.as_deref());
         let encoder = super::mixer_for(&settings.model).unwrap_or_else(|| Box::new(super::cq::Cq::new()));
         let armed = settings.automations;
         Connection {
             file,
+            unread,
             settings,
             status: Status::Off,
             state: State::default(),
@@ -192,10 +195,11 @@ impl Connection {
         self.save();
     }
 
-    /// Keeps the settings. A problem saving is said in the notices.
+    /// Keeps the settings. A problem saving is said in the log; that the file is not to be saved
+    /// over (`whole_file::refuses`) in the notices too.
     pub fn save(&mut self) {
         if let Err(problem) = store::save(self.file.as_deref(), &self.settings) {
-            crate::applog::event("mixer", &format!("the settings couldn't be saved: {problem}"));
+            crate::applog::problem("mixer", &problem);
         }
     }
 
