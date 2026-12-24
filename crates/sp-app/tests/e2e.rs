@@ -3764,8 +3764,10 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
     ));
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
+    // Not asserted on a Mac: Metal's own wait for a picture (up to a second, for a window that is
+    // covered, as a quiet copy's comes to be) can't be cut short, and is not the 150 ms played here.
     assert!(
-        slow <= 3 && asked >= 20 * slow,
+        cfg!(target_os = "macos") || (slow <= 3 && asked >= 20 * slow),
         "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
         run.context()
     );
