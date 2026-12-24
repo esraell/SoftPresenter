@@ -1,5 +1,5 @@
 {
-  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The media strip under the slides: its menus, the empty strip, and what adding pictures and videos says (a media playlist is a Medienliste).",
+  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The media strip under the slides: its menus, the empty strip, and what adding pictures and videos says (a media playlist is a Medienliste). New on 23 December 2026 and not yet read by a native speaker: media.too_large_sent.",
   "media.items": ["{n} Eintrag", "{n} Einträge"],
   "media.unfold": "Medienleiste anzeigen",
   "media.add": "Bilder oder Videos hinzufügen",
@@ -113,6 +113,7 @@
   "media.samples.no_place": "Auf diesem Computer wurde kein Ort zum Speichern von Bildern gefunden.",
   "media.empty_inside": "das Bild ist leer",
   "media.too_large": "{name}: zu groß, um es auf diesem Computer zu öffnen ({width} × {height} Pixel). Speichere eine Kopie mit höchstens {fit_width} × {fit_height} Pixeln und füge sie hinzu.",
+  "media.too_large_sent": "{name}: zu groß, um es von einer Seite zu senden ({width} × {height} Pixel; höchstens {most} Millionen insgesamt). Füge es am Computer hinzu oder sende eine kleinere Kopie.",
   "media.no_memory": "{name}: Dieser Computer hat nicht genug freien Speicher, um es zu öffnen (nötig sind {size}). Speichere eine Kopie mit höchstens {fit_width} × {fit_height} Pixeln und füge sie hinzu.",
   "media.unknown_inside": "kein Bild, das SoftPresenter lesen kann",
   "media.damaged_inside": "die Datei ist beschädigt oder unvollständig",

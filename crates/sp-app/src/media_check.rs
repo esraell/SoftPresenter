@@ -1384,6 +1384,12 @@ impl crate::App {
                 }
             }
         }
+        // A video asked for on a slide may have waited to hear that it plays without a still.
+        if !self.bringing.stills.is_empty()
+            && let Some(waker) = &self.waker
+        {
+            let _ = waker.send_event(crate::AppEvent::MediaRead);
+        }
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }

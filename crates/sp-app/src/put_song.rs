@@ -438,10 +438,6 @@ pub(crate) struct SlideId {
 impl SlideId {
     /// The slide open in the editor. `None` when that isn't a song's (a prop, a stage layout or a
     /// theme's template).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for pictures copied in the background: fix/no-files-on-window-1.1")
-    )]
     pub(crate) fn open(show: &Show, state: &HomeState) -> Option<SlideId> {
         let open = state.editing.as_ref().filter(|_| state.theme_edit.is_none())?;
         let song = show.presentations().get(open.at.presentation)?;
@@ -449,7 +445,7 @@ impl SlideId {
     }
 
     /// Where it is now: its song (not a deleted one) and its place there.
-    fn place(self, show: &Show, state: Option<&HomeState>) -> Option<SlideRef> {
+    pub(crate) fn place(self, show: &Show, state: Option<&HomeState>) -> Option<SlideRef> {
         let deleted = |at: usize| state.is_some_and(|state| state.removed_songs.contains(&at));
         let songs = show.presentations().iter().enumerate();
         songs
@@ -460,7 +456,6 @@ impl SlideId {
 
 /// What came of [`App::put_media_on_slide`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "for pictures copied in the background: fix/no-files-on-window-1.1"))]
 pub(crate) enum MediaPut {
     /// It is on the slide: the ids of the objects made, from the bottom up; for a picture put in a
     /// box, the box's own id. None of them is picked in the editor.
@@ -473,7 +468,6 @@ pub(crate) enum MediaPut {
 
 /// The change that puts `media` on the slide `to` ([`App::put_media_on_slide`]). A slide open in the
 /// editor has it in its draft already when this returns; the song is still to be put.
-#[cfg_attr(not(test), expect(dead_code, reason = "for pictures copied in the background: fix/no-files-on-window-1.1"))]
 fn media_change(
     desk: &mut Desk,
     to: SlideId,
@@ -576,7 +570,6 @@ impl App {
     /// picked from as it was, and what came isn't picked. `media` is called only once the slide (and
     /// the box) is found, so a copy nobody takes can delete itself. [`MediaPut::Done`] says which
     /// objects it is in, for a caller that picks them.
-    #[expect(dead_code, reason = "for pictures copied in the background: fix/no-files-on-window-1.1")]
     pub(crate) fn put_media_on_slide(
         &mut self,
         to: SlideId,

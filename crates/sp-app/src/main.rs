@@ -20,6 +20,7 @@ mod bible_language;
 mod bible_page;
 mod bible_store;
 mod bin_pictures;
+mod bringing;
 mod bundle;
 mod camera_access;
 mod cant_open;
@@ -32,6 +33,7 @@ mod cli_install;
 mod cli_timing;
 mod clock;
 mod close_button;
+mod coming_in;
 mod commands;
 mod control;
 mod convert;
@@ -58,6 +60,7 @@ mod host;
 mod i18n;
 mod icons;
 mod images;
+mod import_ahead;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -108,6 +111,7 @@ mod pack;
 mod pack_keep;
 mod picture_reading;
 mod pictures;
+mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
 mod pptx;
@@ -1233,8 +1237,8 @@ enum AppEvent {
     WindowPicture,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
-    /// The look at whether the cameras may be used has its answer (`camera_access`).
-    CameraLooked,
+    /// The person has answered the system's question about the cameras (`camera_access`).
+    CameraAnswered,
     /// (Boxed: a request is the largest of the events by far.)
     Control(Box<control::Incoming>),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
@@ -1325,7 +1329,7 @@ impl AppEvent {
             AppEvent::LivePreview => "LivePreview",
             AppEvent::WindowPicture => "WindowPicture",
             AppEvent::NdiNetwork => "NdiNetwork",
-            AppEvent::CameraLooked => "CameraLooked",
+            AppEvent::CameraAnswered => "CameraAnswered",
             AppEvent::Control(_) => "Control",
             AppEvent::Remote(_) => "Remote",
             AppEvent::Mirror => "Mirror",
@@ -1807,15 +1811,8 @@ struct BibleWork {
     kind: Option<String>,
 }
 
-/// A song pack written or read, or a song bundle read, on a thread of its own, for the app to
-/// finish. A bundle carries where its songs go, and the library named after the folder it was
-/// in, if any.
+/// A song pack written or read on a thread of its own, for the app to finish.
 enum PackJob {
-    /// A song bundle chosen or dropped with other files, opened for its import batch.
-    Import {
-        key: PathBuf,
-        result: Box<Result<file_import::OpenedBundle, String>>,
-    },
     Wrote {
         job: u64,
         result: Result<String, String>,
@@ -1828,13 +1825,6 @@ enum PackJob {
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
-    Bundle {
-        job: u64,
-        result: Box<Result<bundle::Opened, bundle::Refused>>,
-        path: PathBuf,
-        to: SongsTo,
-        library: Option<String>,
-    },
 }
 
 /// Where songs being imported go, besides the Songs folder: by default, the library shown (or,
@@ -1915,18 +1905,30 @@ pub(crate) fn put_in_playlist(
     spot: &PlaylistSpot,
     mut items: Vec<service::Item>,
 ) -> Option<String> {
-    let mut seen = Vec::new();
-    items.retain(|item| {
-        let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
-        seen.push(item.clone());
-        first
+    // (Songs, which can be thousands, are looked up by their keys: a song is the same by its key.)
+    let (mut keys, mut seen) = (HashSet::new(), Vec::new());
+    items.retain(|item| match item {
+        service::Item::Song { key, .. } => keys.insert(key.clone()),
+        _ => {
+            let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
+            seen.push(item.clone());
+            first
+        }
     });
     let at = spot.found_in(&state.services).filter(|_| !items.is_empty())?;
     let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
     let open = state.services.chosen;
+    let song = |item: &service::Item| match item {
+        service::Item::Song { key, .. } => Some(key.clone()),
+        _ => None,
+    };
+    let there: HashSet<String> = state.services.list[at].items.iter().filter_map(song).collect();
     let again: Vec<String> = items
         .iter()
-        .filter(|item| state.services.place_of(at, item).is_some())
+        .filter(|item| match item {
+            service::Item::Song { key, .. } => there.contains(key),
+            _ => state.services.place_of(at, item).is_some(),
+        })
         .map(|item| item.title().to_owned())
         .collect();
     let count = items.len();
@@ -2152,11 +2154,16 @@ enum SongRead {
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
-/// The largest picture or video a song document shows that is copied into the library as its
-/// song comes in. The copy is made on the window's thread, so a larger one (a long video) is
-/// shown from where it is, and the notice says so, rather than hold the window up while it
-/// copies.
-const MOST_COPIED: u64 = 300 * 1024 * 1024;
+/// Which library a song being imported goes into.
+#[derive(Clone, Copy)]
+struct IntoLibrary {
+    /// The one named (or none), for a folder's songs too.
+    chosen: Option<Option<Uuid>>,
+    /// The one shown as the import was asked for, for songs of no folder.
+    shown: Option<Uuid>,
+    /// A song that is here already isn't put into one (Settings › Song files' Find).
+    only_new: bool,
+}
 
 /// What a song being taken in brings with it: the pictures and videos of the bundle being
 /// taken in that its slides show (and the song as read from the bundle), or those a song
@@ -2216,8 +2223,6 @@ struct Imported {
     decks: Vec<String>,
     /// What each song pack opened brought in (or that it is being opened).
     packs: Vec<String>,
-    /// Song bundles being read on a thread of their own.
-    opening: Vec<String>,
     /// What a bundle's song came without (pictures or videos missing or left out).
     notes: Vec<String>,
     /// The libraries named after folders the songs went into.
@@ -2227,6 +2232,8 @@ struct Imported {
     first: Option<usize>,
     /// Every song imported or found here already, by its place, in order.
     landed: Vec<usize>,
+    /// Those of them that came in now.
+    came: Vec<usize>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -2234,12 +2241,16 @@ struct Imported {
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
+    /// Whether it has said that it copied as much as one import may.
+    copy_told: bool,
     /// How many files couldn't be read, and what the log says of each (its size and what its
     /// first bytes look like), by the sentence said of it.
     refused: usize,
     /// How many of those were empty: nothing in them comes across.
     empty: usize,
     kinds: HashMap<String, String>,
+    /// For a command: the library just before the songs came in.
+    before: Option<control::revs::Before>,
 }
 
 impl Imported {
@@ -2273,15 +2284,8 @@ fn unreadable_here() -> &'static str {
 
 /// The log's line for an import: the songs that came in, from how many files, how long it took
 /// and how many files couldn't be read (and how many of those were empty); then any songs the
-/// library had already and files still being read.
-fn imported_line(
-    songs: usize,
-    files: usize,
-    ms: u128,
-    (refused, empty): (usize, usize),
-    here: usize,
-    reading: usize,
-) -> String {
+/// library had already.
+fn imported_line(songs: usize, files: usize, ms: u128, (refused, empty): (usize, usize), here: usize) -> String {
     let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut line = format!(
         "imported {} from {} in {ms} ms ({} not imported",
@@ -2294,9 +2298,6 @@ fn imported_line(
     }
     if here > 0 {
         line.push_str(&format!(", {} already in the library", n(here, "song", "songs")));
-    }
-    if reading > 0 {
-        line.push_str(&format!(", {} still being read", n(reading, "file", "files")));
     }
     line.push(')');
     line
@@ -2323,10 +2324,6 @@ fn file_drop_pointer(window: &Window, ctx: &egui::Context, listening: &file_drop
     let inner = window.inner_position().ok()?;
     Some(file_drop::window_point(screen, (inner.x, inner.y), window.scale_factor(), ctx.pixels_per_point()))
 }
-
-/// A song pack is read at once (the reply waits for it) when its file is no bigger than this;
-/// a larger one, which holds videos, is read on a thread of its own.
-const PACK_READ_AT_ONCE: u64 = 64 * 1024 * 1024;
 
 /// What a theme calls its templates, in order.
 fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
@@ -4358,6 +4355,8 @@ struct App {
     /// While `sp song new` or `sp song import … --library NAME|none` runs: the library its songs
     /// (a folder's included) go into, or none ([`App::library_for_new`]).
     import_library_override: Option<Option<Uuid>>,
+    /// Counts Undo and Redo of the sample backgrounds: one put back late isn't, once taken away again.
+    samples_turn: u64,
     /// Files dropped on the window, waiting until all of one drop have come, and where the
     /// pointer was at the drop (see `finish_drop`).
     dropped: Vec<PathBuf>,
@@ -4480,6 +4479,8 @@ struct App {
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
     file_imports: Vec<file_import::Batch>,
+    /// The imports whose songs are coming into the library, the first of them now.
+    coming_in: std::collections::VecDeque<coming_in::ComingIn>,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
@@ -4490,6 +4491,10 @@ struct App {
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
+    /// Files being brought into the library, and what each is for (`bringing.rs`).
+    bringing: bringing::Bringing,
+    /// The piece of that work which makes the next backdrop, while it is copied.
+    backdrop_coming: Option<u64>,
     /// The Backdrop's picture, read on a thread of its own (`backdrop.rs`).
     backdrop_reader: backdrop::Reader,
     /// The backdrop the screens' thread was last told to draw, with its Size: none while none
@@ -4583,10 +4588,6 @@ struct App {
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
-    /// How much the import under way may still copy into the library (see
-    /// `bundle::MOST_COPIED_AT_ONCE`), and whether it has said it reached that.
-    copy_left: u64,
-    copy_told: bool,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Opening errors by page key. A box with a translated refusal can try again when reopened.
@@ -9466,6 +9467,14 @@ impl App {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
+        } else if let Some(due) =
+            self.bringing.reply_due.take().filter(|due| reply.ok && (from.is_none() || due.page_waits))
+        {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.bringing.hold(due, stated, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
         } else if let Some(adding) = self.adding_reply_due.take() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_media_add(adding, reply, stated, move |reply: control::Reply| {
@@ -10297,8 +10306,17 @@ impl App {
         let route = file_drop::route(files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
-        for path in &route.media {
-            self.add_dropped_media(path, &mut media_to);
+        if self.running.as_ref().is_some_and(|running| running.home_state.editing.is_some()) {
+            for path in &route.media {
+                applog::event("editor", &format!("dropped {} on the slide", path.display()));
+            }
+            if !route.media.is_empty() {
+                self.bring_to_the_editor(route.media.clone(), None);
+            }
+        } else {
+            for path in &route.media {
+                self.add_dropped_media(path, &mut media_to);
+            }
         }
         for path in &route.bibles {
             self.install_bible(path);
@@ -10308,7 +10326,7 @@ impl App {
         }
         if !route.slides.is_empty() {
             let to = self.songs_to(route.slides_to.as_ref());
-            self.import_songs_to(&route.slides, &to);
+            self.import_songs_to(&route.slides, &to, |_, _| {});
         }
         if !route.songs.is_empty() {
             let mut to = self.songs_to(route.songs_to.as_ref());
@@ -10319,7 +10337,7 @@ impl App {
             {
                 to.dropped = Some(running.home_state.dropped_songs.start());
             }
-            self.import_songs_to(&route.songs, &to);
+            self.import_songs_to(&route.songs, &to, |_, _| {});
         }
     }
 
@@ -10340,25 +10358,11 @@ impl App {
         }
     }
 
-    /// A picture or video dropped on the window: in the editor (a song's or a theme's), onto the
-    /// slide or the layout, as Media… puts it there; else into the media bin, and into the
-    /// playlist it was dropped on (`to`: the playlist, and the item it goes after, moved on past
-    /// it for the next).
+    /// A picture or video dropped on the window goes into the media bin, and into the playlist it
+    /// was dropped on (`to`: the playlist, and the item it goes after, moved on past it for the
+    /// next). In the editor (a song's or a theme's) it goes onto the slide or the layout instead,
+    /// as Media… puts it there ([`App::bring_to_the_editor`]).
     fn add_dropped_media(&mut self, path: &std::path::Path, to: &mut Option<(usize, Option<usize>)>) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.editing.is_some()
-        {
-            let state = &mut running.home_state;
-            match images::import(path) {
-                Ok(imported) => {
-                    applog::event("editor", &format!("dropped {} on the slide", path.display()));
-                    state.picture_to_add.push(imported);
-                }
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-            return;
-        }
         if self.add_media_file(path).is_err() {
             return;
         }
@@ -11120,9 +11124,9 @@ impl App {
     /// bin items by their place (the media playlist playing, the items picked out) along with
     /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
-        let Some((id, path)) = self.show.media().get(index).map(|item| (item.id, item.path.clone())) else {
-            return false;
-        };
+        let Some(item) = self.show.media().get(index).cloned() else { return false };
+        let (id, path) = (item.id, item.path.clone());
+        self.stand_ins_of_gone_item(&item);
         // One waited for on the screens: the wait ends at the next look (`tick_asked_picture`).
         if self.asked_picture().is_some_and(|asked| asked.id == id) {
             for held in &mut self.held_adding {
@@ -11563,45 +11567,26 @@ impl App {
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
     fn handle_picture_request(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        // What is chosen goes to the theme or slide open now, if it is still open then
-        // (`dialogs`).
-        if std::mem::take(&mut running.home_state.theme_picture_request) {
-            let Some(theme) = dialogs::theme_asked(running.home_state.theme_edit.as_ref()) else { return };
-            let window = dialogs::Files::new(
-                dialogs::Choose::File,
+        if let Some(id) = running.home_state.bin_picture_request.take() {
+            self.add_bin_item_to_the_editor(id);
+        }
+        // What is chosen goes to what is open now, whatever is open then (`placing`).
+        let Some(asked) = self.picture_asked_for() else { return };
+        let (title, filter, endings) = if asked.is_for_a_theme() {
+            (
                 crate::i18n::t("notices.dialog.theme_picture", "Choose a Picture for the Theme"),
+                crate::i18n::t("notices.dialog.filter.pictures", "Pictures"),
+                &media::PICTURES[..],
             )
-            .filter(crate::i18n::t("notices.dialog.filter.pictures", "Pictures"), &media::PICTURES);
-            self.ask(dialogs::For::ThemePicture { theme }, dialogs::Window::Files(window));
-            return;
-        }
-        let state = &mut running.home_state;
-        if let Some(id) = state.bin_picture_request.take()
-            && state.editing.is_some()
-            && let Some(item) = self.show.media().iter().find(|item| item.id == id)
-        {
-            let still = self.bin_pictures.small(id);
-            let without = state.files.picture_refused(&item.path);
-            match images::for_the_editor(item, still, without, || state.media_refusal(item)) {
-                Ok(picture) => state.picture_to_add.push(picture),
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-        }
-        let draft = state.editing.as_ref().map(|editing| editing.serial);
-        let replace = state.replace_picture_request.take().filter(|(serial, _)| Some(*serial) == draft);
-        if !std::mem::take(&mut state.picture_request) && replace.is_none() {
-            return;
-        }
-        let window = dialogs::Files::new(
-            dialogs::Choose::File,
-            crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
-        )
-        .filter(crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"), &media::PICTURE_ENDINGS);
-        self.ask(
-            dialogs::For::SlidePicture { draft, replace: replace.map(|(_, object)| object) },
-            dialogs::Window::Files(window),
-        );
+        } else {
+            (
+                crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
+                crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"),
+                &media::PICTURE_ENDINGS[..],
+            )
+        };
+        let window = dialogs::Files::new(dialogs::Choose::File, title).filter(filter, endings);
+        self.ask(dialogs::For::Picture(asked), dialogs::Window::Files(window));
     }
 
     /// A media playlist follows a folder (or none): its files come and go with the folder's.
@@ -11720,7 +11705,7 @@ impl App {
                 self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
-                if let Err(problem) = self.add_sample_backgrounds()
+                if let Err(problem) = self.add_sample_backgrounds(|_, _, _| {})
                     && let Some(running) = self.running.as_mut()
                 {
                     running.home_state.notices.refuse(problem);
@@ -11795,8 +11780,19 @@ impl App {
         self.put_own_song(&Change::new(at.presentation, edited, Kind::Slide));
     }
 
+    /// Makes a change that a command asked for a while ago, as whoever sent it made it: for the
+    /// history, which lets each undo their own.
+    pub(crate) fn changed_by<T>(&mut self, by: By, change: impl FnOnce(&mut App) -> T) -> T {
+        self.keep_removed();
+        let now = std::mem::replace(&mut self.history.by, by);
+        let done = change(self);
+        self.keep_removed();
+        self.history.by = now;
+        done
+    }
+
     /// Puts the editor's last change in its song, if it isn't there yet.
-    fn take_pending_edit(&mut self) {
+    pub(crate) fn take_pending_edit(&mut self) {
         if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
             self.apply_edit(at, slide);
         }
@@ -12944,15 +12940,10 @@ impl App {
         ))
     }
 
-    /// Writes a planned pack: at once when it holds no videos, else on a thread of its own (the
-    /// window says when it is done). Returns what was done, or is being done.
-    fn write_pack(&mut self, export: pack::Export, to: PathBuf) -> Result<String, String> {
-        if export.videos.is_empty() {
-            let said = export.write(&to)?;
-            applog::event("pack", &said);
-            return Ok(said);
-        }
-        let size = pack::size_words(export.video_bytes());
+    /// Writes a planned pack on a thread of its own; the window says when it is done. Returns
+    /// what is being done.
+    fn write_pack(&mut self, export: pack::Export, to: PathBuf) -> String {
+        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let name = to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
@@ -12962,11 +12953,18 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Ok(crate::i18n::tf(
-            "notices.pack.writing",
-            "Writing {name}, with its videos ({size}); the window says when it is done.",
-            &[("name", &name), ("size", &size)],
-        ))
+        match size {
+            Some(size) => crate::i18n::tf(
+                "notices.pack.writing",
+                "Writing {name}, with its videos ({size}); the window says when it is done.",
+                &[("name", &name), ("size", &size)],
+            ),
+            None => crate::i18n::tf(
+                "notices.pack.writing_songs",
+                "Writing {name}; the window says when it is done.",
+                &[("name", &name)],
+            ),
+        }
     }
 
     /// Makes a song pack from the window: asks whether to put the videos in (with their size)
@@ -13023,16 +13021,9 @@ impl App {
         self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
     }
 
-    /// Opens a song pack: at once when it is small (and returns what came in), else on a thread
-    /// of its own (and returns that it is under way). `same` says what to do with songs the
+    /// Opens a song pack on a thread of its own, and returns that it is under way. `same` says what to do with songs the
     /// library has already; `None` asks. Songs go into `library`, if one is named.
-    fn open_pack(
-        &mut self,
-        path: PathBuf,
-        same: Option<pack::Same>,
-        library: Option<Uuid>,
-        now: bool,
-    ) -> pack_keep::Step {
+    fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
@@ -13040,35 +13031,22 @@ impl App {
             ));
         };
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-        let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PACK_READ_AT_ONCE);
-        if now || small || self.running.is_none() {
-            return match pack::open(&path, &staging) {
-                // Some of its songs are here already: the window asks what to do with them, and
-                // the songs come in with the answer.
-                Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
-                    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    self.ask_pack_same(opened, library, None, already);
-                    Done(Ok(crate::i18n::tf(
-                        "notices.pack.opening",
-                        "Opening {name}; the window says when its songs are in.",
-                        &[("name", &name)],
-                    )))
-                }
-                Ok(opened) => {
-                    let step = self.bring_in_pack(opened, same, library, None);
-                    let (Done(Ok(said) | Err(said)) | pack_keep::Step::Copying(said)) = &step;
-                    applog::event("pack", said);
-                    step
-                }
-                Err(problem) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    applog::event("pack", &problem);
-                    Done(Err(problem))
-                }
+        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // With no window yet, there is nothing to keep going.
+        if self.running.is_none() {
+            let opened = pack::open(&path, &staging).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&staging);
+            });
+            let step = match opened {
+                Ok(opened) => self.bring_in_pack(opened, same, library, None),
+                Err(problem) => Done(Err(problem)),
             };
+            if let Done(Ok(said) | Err(said)) = &step {
+                applog::event("pack", said);
+            }
+            return step;
         }
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
-        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
         std::thread::spawn(move || {
             let result = pack::open(&path, &staging);
@@ -13133,16 +13111,7 @@ impl App {
     /// Finishes the song packs written or read on threads of their own since the last look.
     fn finish_packs(&mut self) {
         while let Ok(done) = self.pack_rx.try_recv() {
-            // A bundle's songs are said as any import's are (`say_imported`), once.
-            let mut said_already = false;
             let (job, result) = match done {
-                PackJob::Import { key, result } => {
-                    if let Some(entry) = self.file_imports.iter_mut().find_map(|batch| batch.pending(&key)) {
-                        *entry = file_import::Entry::Bundle(result);
-                    }
-                    self.finish_file_imports();
-                    continue;
-                }
                 PackJob::Wrote { job, result } => (job, result),
                 PackJob::Opened { job, result, same, library } => match *result {
                     // Some of its songs are here already: the job ends with the answer.
@@ -13158,45 +13127,21 @@ impl App {
                 },
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result, false);
+                        self.pack_finished(job, result);
                     }
                     continue;
                 }
-                PackJob::Bundle { job, result, path, to, library } => match *result {
-                    Ok(opened) => {
-                        let mut done = Imported::default();
-                        self.start_copying();
-                        self.take_songs(vec![SongRead::Bundle { opened, path, library }], &to, &mut done);
-                        let said = self.say_imported(&done);
-                        said_already = true;
-                        (job, if done.landed.is_empty() { Err(said) } else { Ok(said) })
-                    }
-                    Err(refused) => {
-                        // The window is told the sentence; the log also why, as an import's
-                        // line says it.
-                        let kind =
-                            applog::file_kind::with_cause(applog::file_kind::of(&path), refused.cause.as_deref());
-                        let logged = applog::file_kind::noted(&refused.said, kind.as_deref());
-                        applog::event("songs", &format!("not imported: {logged}"));
-                        (job, Err(refused.said))
-                    }
-                },
             };
-            self.pack_finished(Some(job), result, said_already);
+            self.pack_finished(Some(job), result);
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and (unless it has been said)
-    /// in the window.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, said_already: bool) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
-        if let Some((_, kept)) = job.and_then(|job| self.jobs.iter_mut().find(|(have, _)| *have == job)) {
-            *kept = Some(result.clone());
-        }
+        self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
-            if !said_already {
-                running.home_state.notices.outcome(result);
-            }
+            running.home_state.notices.outcome(result);
             running.home_window.request_redraw();
         }
     }
@@ -13249,7 +13194,7 @@ impl App {
             }
             // Read by the bin's readers, as for one added by hand. A video that can't be played here
             // comes in all the same, marked, and is told of.
-            if !media::is_video(&path) && !media::picture_opens_here(&path) {
+            if !media::is_video(&path) && !brought.picture_opens(&path) {
                 return None;
             }
             let mut name = entry.name.clone();
@@ -13279,6 +13224,7 @@ impl App {
         same: Option<pack::Same>,
         library: Option<Uuid>,
         kept: &pack_keep::Kept,
+        mut brought: pack::Brought,
     ) -> Result<String, String> {
         let Some(dir) = bible_store::data_dir() else {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
@@ -13330,7 +13276,6 @@ impl App {
         let macros: Vec<Uuid> =
             self.running.as_ref().map_or_else(Vec::new, |r| r.home_state.macros.iter().map(|m| m.id).collect());
         let mut media_seen = PackMedia::default();
-        let mut brought = pack::Brought::default();
         let mut themes_in: HashMap<Uuid, Uuid> = HashMap::new();
         let mut new_themes = 0;
         let mut lost_actions = 0;
@@ -13840,31 +13785,31 @@ impl App {
         (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call, begun))
     }
 
-    /// Imports songs from files and folders, as the File menu and the import button do (see
-    /// [`App::import_songs_to`]). Returns the titles imported, a plain sentence for each file
-    /// that wasn't, and what is being made into slides or opened in the background.
-    fn import_songs(&mut self, paths: &[PathBuf]) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let mut done = self.import_songs_to(paths, &SongsTo::default());
-        done.decks.append(&mut done.packs);
-        (done.titles, done.problems, done.decks)
-    }
-
     /// Imports songs from files and folders, as the File menu, a drop on the window and
     /// `sp song import` do. Each song goes into the Songs folder; a folder's songs go into a
     /// library named after it (made if there isn't one), and other songs into the library
     /// shown, if any, unless `to` names the library; `to` may also name a playlist they are
     /// added to. Each song in a song bundle comes in, in the bundle's order, and the pictures
-    /// and videos they show into the library's Media folder and the media bin; a large bundle is
-    /// read on a thread of its own, and its songs come in when it has been. The first song's
+    /// and videos they show into the library's Media folder and the media bin. The files are read
+    /// on a thread of their own (`import_ahead`), and `then` has what the import did. The first song's
     /// slides are shown, unless they were dropped on a playlist that isn't the one open in the
     /// left column ([`shown_where_dropped`]), or no playlist was named and the list in the left
     /// column isn't a library that shows it ([`home::HomeState::opens_made_song`]). A song the
     /// library already has, word for word under the same title, isn't added again (it still goes
     /// into the library or playlist named). The window's notice says what happened.
-    fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
-        let _stall = stall::inside(stall::Doing::Importing);
-        let started = Instant::now();
-        self.start_copying();
+    fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
+        let (songs, done) = self.start_decks(paths, to);
+        if songs.is_empty() {
+            self.say_imported(&done);
+            then(self, done);
+        } else {
+            self.read_songs(songs, to.clone(), done, move |app, _, done| then(app, done));
+        }
+    }
+
+    /// Starts opening the song packs of an import and making slides of what becomes slides, and
+    /// gives the files and folders of songs left to read, with what is to be said so far.
+    fn start_decks(&mut self, paths: &[PathBuf], to: &SongsTo) -> (Vec<PathBuf>, Imported) {
         let mut done = Imported::default();
         // PDFs, presentation files and folders of pictures become slides, made on threads of
         // their own. A presentation file needs a program on this Mac that opens it.
@@ -13889,7 +13834,7 @@ impl App {
         let mut songs = Vec::new();
         for path in paths {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, self.library_for(to), false).said() {
+                match self.open_pack(path.clone(), None, self.library_for(to)).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -13933,76 +13878,7 @@ impl App {
                 songs.push(path.clone());
             }
         }
-        self.import_song_documents(&songs, to, started, done)
-    }
-
-    fn import_song_documents(
-        &mut self,
-        songs: &[PathBuf],
-        to: &SongsTo,
-        started: Instant,
-        mut done: Imported,
-    ) -> Imported {
-        let files = load::files_to_import(songs);
-        // Each file is one song, but a songbook (SoftProjector's) is many, each going into a
-        // library named after its songbook.
-        let mut read: Vec<SongRead> = Vec::new();
-        for (path, library) in &files {
-            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            if load::is_songbook(path) {
-                match load::import_songbook(path) {
-                    Ok(book) => {
-                        read.extend(book.songs.into_iter().map(|(song, book)| SongRead::Song {
-                            song: Ok(song),
-                            path: path.clone(),
-                            library: book.or_else(|| library.clone()),
-                        }));
-                        // What the operator should know of it is said with the problems.
-                        read.extend(book.cautions.into_iter().map(|caution| SongRead::Song {
-                            song: Err(caution),
-                            path: path.clone(),
-                            library: None,
-                        }));
-                    }
-                    Err(problem) => {
-                        done.refuse(&problem, path);
-                        read.push(SongRead::Song { song: Err(problem), path: path.clone(), library: None });
-                    }
-                }
-                continue;
-            }
-            if bundle::is_bundle(path) {
-                if let Some(opened) = self.open_bundle(path, to, library.clone(), &mut done) {
-                    read.push(opened);
-                }
-                continue;
-            }
-            let song = if load::is_song_file(path) {
-                load::read_song_file(path)
-                    .map(load::ImportedFile::words)
-                    .map_err(|reason| load::NotImported::from(format!("{name}: {reason}")))
-            } else {
-                load::import_document_with(path, to.text_mode)
-            };
-            let (path, library) = (path.clone(), library.clone());
-            read.push(match song {
-                Ok(read) => SongRead::Document { read, path, library },
-                Err(refused) => {
-                    done.refuse(&refused.said, &path);
-                    done.empty += usize::from(refused.empty);
-                    SongRead::Song { song: Err(refused.said), path, library }
-                }
-            });
-        }
-        self.take_songs(read, to, &mut done);
-        let here = done.problems.iter().filter(|problem| problem.ends_with(already())).count();
-        let ms = started.elapsed().as_millis();
-        applog::event(
-            "songs",
-            &imported_line(done.titles.len(), files.len(), ms, (done.refused, done.empty), here, done.opening.len()),
-        );
-        self.say_imported(&done);
-        done
+        (songs, done)
     }
 
     /// The library songs imported go into, by what `to` says: the one it names (or none), else
@@ -14015,52 +13891,6 @@ impl App {
     pub(crate) fn library_for_new(&self) -> Option<Uuid> {
         self.import_library_override
             .unwrap_or_else(|| self.running.as_ref().and_then(|running| running.home_state.library_shown))
-    }
-
-    /// Opens a song bundle to import: at once when it is small (and returns it, to be taken in
-    /// with the other songs), else on a thread of its own, whose songs come in when it has been
-    /// read (see [`App::finish_packs`]).
-    fn open_bundle(
-        &mut self,
-        path: &std::path::Path,
-        to: &SongsTo,
-        library: Option<String>,
-        done: &mut Imported,
-    ) -> Option<SongRead> {
-        let Some(dir) = bible_store::data_dir() else {
-            done.problems
-                .push(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
-            return None;
-        };
-        // Beside the song packs being opened, so a folder left by a crash is tidied with theirs.
-        let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-        let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= PACK_READ_AT_ONCE);
-        if small || self.running.is_none() {
-            return match bundle::open(path, &staging) {
-                Ok(opened) => Some(SongRead::Bundle { opened, path: path.to_owned(), library }),
-                Err(refused) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    done.refuse_because(&refused.said, path, refused.cause.as_deref());
-                    done.problems.push(refused.said);
-                    None
-                }
-            };
-        }
-        let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
-        let job = self.start_job();
-        let (path, to) = (path.to_owned(), to.clone());
-        done.opening.push(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-        std::thread::spawn(move || {
-            let result = bundle::open(&path, &staging);
-            if result.is_err() {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            let _ = tx.send(PackJob::Bundle { job, result: Box::new(result), path, to, library });
-            if let Some(waker) = waker {
-                let _ = waker.send_event(AppEvent::PackDone);
-            }
-        });
-        None
     }
 
     /// The songs an import looks for a song being imported in, with their places: all but the
@@ -14083,116 +13913,22 @@ impl App {
         self.show.presentations().iter().map(|s| s.id).collect()
     }
 
-    /// Takes in the songs read for an import (see [`App::import_songs_to`]), noting in `done`
-    /// what came in, what was here already and what couldn't come.
-    fn take_songs(&mut self, read: Vec<SongRead>, to: &SongsTo, done: &mut Imported) {
-        // What the library has, looked up once rather than song by song.
-        let mut ids = self.import_ids();
-        let mut have: HashMap<(String, String), usize> =
-            self.import_compares_with().iter().map(|(at, s)| (import_key(s), *at)).collect();
-        let chosen_library = to.library.or(self.import_library_override);
-        if let Some(Some(id)) = to.library {
-            done.library = self.running.as_ref().and_then(|r| {
-                r.home_state.libraries.iter().find(|library| library.id == id).map(|library| library.name.clone())
-            });
-        }
-        for read in read {
-            match read {
-                SongRead::Song { song: Ok(song), path, library } => {
-                    self.take_song(
-                        song,
-                        &path,
-                        &library,
-                        None,
-                        &[],
-                        chosen_library,
-                        (&mut have, &mut ids),
-                        false,
-                        done,
-                    );
-                }
-                SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
-                SongRead::Document { read, path, library } => {
-                    let from = read_import_layout(read.shown.as_ref(), read.as_written);
-                    self.take_song(
-                        read.song,
-                        &path,
-                        &library,
-                        from,
-                        &read.other_keys,
-                        chosen_library,
-                        (&mut have, &mut ids),
-                        false,
-                        done,
-                    );
-                }
-                SongRead::Bundle { opened, path, library } => {
-                    // Its songs one after another, in its order, sharing its pictures and videos.
-                    let mut bringing = Bringing { opened: &opened, placed: bundle::Placed::new(), failed: Vec::new() };
-                    for read in &opened.songs {
-                        let from = Some(Bring::Bundle(&mut bringing, read));
-                        self.take_song(
-                            read.song.clone(),
-                            &path,
-                            &library,
-                            from,
-                            &[],
-                            chosen_library,
-                            (&mut have, &mut ids),
-                            false,
-                            done,
-                        );
-                    }
-                    // What the bundle left out, said once for it.
-                    let mut lost = opened.left_out.clone();
-                    lost.extend(bringing.failed);
-                    if !lost.is_empty() {
-                        for each in &lost {
-                            applog::event("songs", &format!("left out of {}: {each}", file_name(&path)));
-                        }
-                        const NAMED: usize = 10;
-                        let more = lost.len().saturating_sub(NAMED);
-                        lost.truncate(NAMED);
-                        let more = if more > 0 {
-                            crate::i18n::tf(
-                                "notices.bundle.more_in_log",
-                                " and {n} more (see the log)",
-                                &[("n", &crate::i18n::count(more as u64))],
-                            )
-                        } else {
-                            String::new()
-                        };
-                        done.notes.push(match opened.songs.as_slice() {
-                            [one] => crate::i18n::tf(
-                                "notices.bundle.left_out_song",
-                                "{title}: left out of the bundle: {list}{more}.",
-                                &[("title", &one.song.title), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                            _ => crate::i18n::tf(
-                                "notices.bundle.left_out",
-                                "Left out of {file}: {list}{more}.",
-                                &[("file", &file_name(&path)), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                        });
-                    }
-                    // Its own folder goes once its songs are in (or aren't coming).
-                    let _ = std::fs::remove_dir_all(&opened.staging);
-                }
-            }
-        }
-        let mut shown = self.add_imported_to_playlist(to, done);
+    /// Puts the songs that came in by an import where `to` says besides the library, and opens the
+    /// first of them, noting in `done` what it did.
+    fn put_where_asked(&mut self, to: &SongsTo, done: &mut Imported) {
+        let mut in_sight = self.add_imported_to_playlist(to, done);
         // With no playlist for them to go into, only in the library listed, when it shows them.
         if to.playlist.is_none()
             && let (Some(first), Some(running)) = (done.first, self.running.as_ref())
         {
-            shown = running.home_state.opens_made_song(first);
+            in_sight = running.home_state.opens_made_song(first);
         }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
         // in it now, and the notice says so. Songs a page or `sp` asked for aren't opened over
         // something unfinished in the window; the reply says so.
         let kept = to.by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
-        if to.quiet || !shown || kept {
+        if to.quiet || !in_sight || kept {
             return;
         }
         if let Some(at) = done.first {
@@ -14218,9 +13954,9 @@ impl App {
         library: &Option<String>,
         from: Option<Bring>,
         other_keys: &[(String, String)],
-        chosen_library: Option<Option<Uuid>>,
+        into: IntoLibrary,
         (have, ids): (&mut HashMap<(String, String), usize>, &mut std::collections::HashSet<Uuid>),
-        only_new: bool,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         // A song from another program's file comes in tidied, before it is looked for in the
@@ -14244,10 +13980,12 @@ impl App {
             // A song in two of the folders imported goes into both their libraries; one dropped
             // on a library goes into it. Settings › Song files' Find brings only new songs into
             // the library of their songbook (`only_new`).
-            if !only_new && let Some(running) = self.running.as_mut() {
+            if !into.only_new
+                && let Some(running) = self.running.as_mut()
+            {
                 let state = &mut running.home_state;
                 if let Some(key) = state.song_keys.get(at).cloned() {
-                    let into = state.libraries.iter_mut().find(|l| match chosen_library {
+                    let into = state.libraries.iter_mut().find(|l| match into.chosen {
                         Some(chosen) => Some(l.id) == chosen,
                         None => library.as_ref().is_some_and(|name| l.name == *name),
                     });
@@ -14268,11 +14006,11 @@ impl App {
         // The pictures and videos it shows come into the library, and its slides show them.
         let as_written = match from {
             Some(Bring::Bundle(bringing, read)) => {
-                self.bring_bundle_media(&mut song, bringing, read, done);
+                self.bring_bundle_media(&mut song, bringing, read, brought, done);
                 None
             }
             Some(Bring::Document(shown)) => {
-                self.bring_document_media(&mut song, shown, done);
+                self.bring_document_media(&mut song, shown, brought, done);
                 None
             }
             Some(Bring::AsWritten(written)) => Some(load::as_imported(*written, path)),
@@ -14287,9 +14025,10 @@ impl App {
         have.insert(look, index);
         done.first.get_or_insert(index);
         done.landed.push(index);
+        done.came.push(index);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
-            let into = match (library, chosen_library) {
+            let into = match (library, into.chosen) {
                 // `--library NAME|none` on the command line, or a drop on a library, decides for a
                 // folder's songs too.
                 (_, Some(chosen)) => chosen.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
@@ -14306,7 +14045,7 @@ impl App {
                     };
                     Some(at)
                 }
-                (None, None) => state.library_shown.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
+                (None, None) => into.shown.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
             };
             if let Some(at) = into {
                 state.libraries[at].songs.push(key);
@@ -14325,25 +14064,19 @@ impl App {
         song: &mut sp_model::Presentation,
         bringing: &mut Bringing,
         read: &bundle::Song,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         let title = song.title.clone();
         if let Some(dir) = bible_store::data_dir() {
-            let mut brought = pack::Brought::default();
-            // Its files are moved from the bundle's own folder; one that has to be copied
-            // instead counts against what the import may copy.
-            brought.copy_left = Some(self.copy_left);
+            brought.over_the_total = false;
             // Items added to the bin, pictures and videos.
             let mut added = (0, 0);
             let (show, pictures, came) = (&mut self.show, &mut self.bin_pictures, &mut self.came_with_songs);
             let (opened, placed) = (bringing.opened, &mut bringing.placed);
-            let failed = bundle::bring(song, &read.slides, opened, placed, &dir, &mut brought, |path, staged| {
+            let failed = bundle::bring(song, &read.slides, opened, placed, &dir, brought, |path, staged| {
                 if let Some(have) = show.media().iter().find(|item| item.path == path) {
                     return Some(have.id);
-                }
-                // As for a song pack's: a video that can't be played here comes in, marked.
-                if !media::is_video(path) && !media::picture_opens_here(path) {
-                    return None;
                 }
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());
                 item.looping = staged.looping;
@@ -14362,7 +14095,6 @@ impl App {
             if added != (0, 0) {
                 self.save_media_list();
             }
-            self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
             if brought.over_the_total {
                 self.say_copy_total(done);
             }
@@ -14382,7 +14114,7 @@ impl App {
     }
 
     /// Brings in what a song document's slides show (`shown`, as read with `song`), each file
-    /// copied into the library's Media folder as a bundle's are (see [`App::library_copy`]): the
+    /// copied into the library's Media folder as a bundle's are (`import_ahead`): the
     /// picture or video behind each slide into the media bin (the bin's own item when it has the
     /// copy already), read on the bin's readers; and each picture or video in a box pointed at
     /// its copy. A file that isn't on this computer is kept as the document names it, marked
@@ -14393,23 +14125,22 @@ impl App {
         &mut self,
         song: &mut sp_model::Presentation,
         shown: &pro_media::Shown,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         let dir = bible_store::data_dir().map(|dir| dir.join("Media"));
-        let mut room =
-            dir.as_deref().and_then(pack::free_space).map_or(u64::MAX, |free| free.saturating_sub(pack::KEEP_FREE));
-        let mut brought = pack::Brought::default();
         let mut not_copied: Vec<String> = Vec::new();
         let mut not_copied_seen = std::collections::HashSet::new();
         let mut over_the_total = false;
         // Where a file the document shows is used from: its copy in the library, else where it is.
         let mut copy_of = |app: &mut App, found: &pro_media::Found| -> (std::path::PathBuf, bool) {
-            let copy = dir
-                .as_deref()
-                .filter(|_| found.there)
-                .and_then(|dir| app.library_copy(found, dir, &mut room, &mut brought));
-            match copy {
-                Some(copy) => (copy, true),
+            brought.over_the_total = false;
+            let dir = dir.as_deref().filter(|_| found.there);
+            match dir.and_then(|dir| brought.placed(&found.path, dir).flatten()) {
+                Some(copy) => {
+                    app.document_copies.insert(found.path.clone(), copy.clone());
+                    (copy, true)
+                }
                 None => {
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
@@ -14543,53 +14274,10 @@ impl App {
         done.videos += added.1;
     }
 
-    /// The library's own copy of a picture or video a song document shows, in its Media folder
-    /// (`dir`): copied there as a bundle's files are put there (`bundle::place_file`), never
-    /// moved or changed, within [`MOST_COPIED`] and the room left on the disk (`room`, less what
-    /// is copied); or the file there already with the same contents, or the copy made of it
-    /// earlier in this run. `None` when it can't be, or it is a link.
-    fn library_copy(
-        &mut self,
-        found: &pro_media::Found,
-        dir: &std::path::Path,
-        room: &mut u64,
-        brought: &mut pack::Brought,
-    ) -> Option<std::path::PathBuf> {
-        brought.over_the_total = false;
-        let size = std::fs::symlink_metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
-        let made =
-            self.document_copies.get(&found.path).filter(|copy| std::fs::metadata(copy).is_ok_and(|m| m.len() == size));
-        if let Some(copy) = made {
-            return Some(copy.clone());
-        }
-        if size > MOST_COPIED || size > *room {
-            return None;
-        }
-        let before = (brought.pictures, brought.videos);
-        brought.copy_left = Some(self.copy_left);
-        let copy = bundle::place_file(&found.path, &found.name, found.video, dir, brought, bundle::Placing::Copy);
-        self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
-        let copy = copy?;
-        if (brought.pictures, brought.videos) != before {
-            *room = room.saturating_sub(size);
-        }
-        self.document_copies.insert(found.path.clone(), copy.clone());
-        Some(copy)
-    }
-
-    /// An import starts: it may copy up to `bundle::MOST_COPIED_AT_ONCE` into the library, and
-    /// what an earlier one's copies left part written in the Media folder goes.
-    fn start_copying(&mut self) {
-        (self.copy_left, self.copy_told) = (bundle::MOST_COPIED_AT_ONCE, false);
-        if let Some(dir) = bible_store::data_dir() {
-            bundle::tidy_copying(&dir.join("Media"));
-        }
-    }
-
     /// Says once an import, in `done`'s notes, that it copied as much as it may and shows the
     /// rest from where they are.
     fn say_copy_total(&mut self, done: &mut Imported) {
-        if std::mem::replace(&mut self.copy_told, true) {
+        if std::mem::replace(&mut done.copy_told, true) {
             return;
         }
         applog::event("songs", "copied the most an import copies; the rest are shown from where they are");
@@ -14620,10 +14308,10 @@ impl App {
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        let landed = match to.dropped {
+        let landed = home::keeping_open(state, to.quiet, |state| match to.dropped {
             Some(drop) => put_dropped_in_playlist(state, spot, items, drop),
             None => SongsLanded::Put(put_in_playlist(state, spot, items)),
-        };
+        });
         match landed {
             SongsLanded::Put(name) => {
                 if let Some(name) = name {
@@ -14655,7 +14343,7 @@ impl App {
                 &[("n", &crate::i18n::count(many.len() as u64))],
             ),
         };
-        let busy = !done.decks.is_empty() || !done.opening.is_empty() || !done.packs.is_empty();
+        let busy = !done.decks.is_empty() || !done.packs.is_empty();
         // Several songs here already (a bundle's, say) are said together.
         let all_here = done.problems.len() > 1 && done.problems.iter().all(|problem| problem.ends_with(already()));
         let said = match (done.titles.as_slice(), done.problems.as_slice()) {
@@ -14757,15 +14445,6 @@ impl App {
                 "notices.import.making_slides",
                 "Making slides from {names}\u{2026}",
                 &[("names", &done.decks.join(", "))],
-            ));
-        }
-        if !done.opening.is_empty() {
-            words.push(crate::i18n::tn(
-                "notices.import.opening",
-                done.opening.len() as u64,
-                "Opening {names}; the window says when its songs are in.",
-                "Opening {names}; the window says when their songs are in.",
-                &[("names", &done.opening.join(", "))],
             ));
         }
         let text = words.join(" ");
@@ -15019,7 +14698,11 @@ impl App {
     /// as the notices do.
     fn import_songs_chosen(&mut self, paths: &[PathBuf]) {
         let mark = self.running.as_ref().map_or(0, |r| r.home_state.notices.mark());
-        self.import_songs(paths);
+        self.import_songs_to(paths, &SongsTo::default(), move |app, _| app.setup_says_songs(mark));
+    }
+
+    /// The first-start setup says what the notices said since `mark` of the songs imported.
+    fn setup_says_songs(&mut self, mark: u64) {
         if let Some(running) = self.running.as_mut() {
             let said = running.home_state.notices.said_since(mark).map(str::to_owned);
             if let Some(setup) = running.home_state.setup.as_mut() {
@@ -15294,6 +14977,38 @@ impl App {
         }
     }
 
+    /// Takes the open theme as the Theme Editor has changed it, if it has since this was last asked.
+    pub(crate) fn take_theme_edit(&mut self) {
+        let Some(edit) = self.running.as_mut().and_then(|running| running.home_state.theme_edit.as_mut()) else {
+            return;
+        };
+        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
+        if changed {
+            let theme = edit.theme.clone();
+            self.hold_theme_for_output(index);
+            // In the main theme, another template for Bible slides (one marked, or the one
+            // marked removed) points the translations at its boxes, as when one is chosen.
+            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+            let bible_template_gone =
+                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
+            if let Some(slot) = self.themes.get_mut(index) {
+                *slot = theme;
+            }
+            if !self.themes_unsaved.contains(&index) {
+                self.themes_unsaved.push(index);
+            }
+            self.unsaved_since = Some(Instant::now());
+            self.themes_changed();
+            // The template Bible slides used was deleted: the translations are pointed at
+            // the boxes of the one that took its place, as when a template is chosen.
+            if bible_template_gone && let Some(running) = self.running.as_mut() {
+                running.home_state.bible.assign_boxes();
+            }
+            // The theme is written once the changes pause for a second, on leaving the editor,
+            // and on quitting.
+        }
+    }
+
     /// Carries out what the Theme menu, Bible Options and the Theme Editor asked for this frame.
     pub(crate) fn handle_themes(&mut self) {
         use home::ThemeRequest;
@@ -15464,34 +15179,10 @@ impl App {
         };
         // Asked to leave, or its draft gone without that (`HomeState::theme_editor_is_left`).
         let leave = running.home_state.theme_editor_is_left();
-        let Some(edit) = running.home_state.theme_edit.as_mut() else {
+        if running.home_state.theme_edit.is_none() {
             return;
-        };
-        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
-        if changed {
-            let theme = edit.theme.clone();
-            self.hold_theme_for_output(index);
-            // In the main theme, another template for Bible slides (one marked, or the one
-            // marked removed) points the translations at its boxes, as when one is chosen.
-            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
-            let bible_template_gone =
-                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
-            if let Some(slot) = self.themes.get_mut(index) {
-                *slot = theme;
-            }
-            if !self.themes_unsaved.contains(&index) {
-                self.themes_unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
-            self.themes_changed();
-            // The template Bible slides used was deleted: the translations are pointed at
-            // the boxes of the one that took its place, as when a template is chosen.
-            if bible_template_gone && let Some(running) = self.running.as_mut() {
-                running.home_state.bible.assign_boxes();
-            }
-            // The theme is written once the changes pause for a second, on leaving the editor,
-            // and on quitting.
         }
+        self.take_theme_edit();
         if leave {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.leave_theme_editor();
@@ -17769,8 +17460,12 @@ impl App {
                 }
                 // Testing aid: put a picture from a file on the slide, as Picture… does.
                 if let Some(path) = std::env::var_os("SOFTPRESENTER_CAPTURE_PICTURE") {
-                    match images::import(std::path::Path::new(&path)) {
-                        Ok(picture) => running.home_state.picture_to_add.push(picture),
+                    // (Read here and now: the run draws its picture and ends.)
+                    match images::bring(std::path::Path::new(&path), None) {
+                        Ok(picture) => {
+                            let picture = picture.keep();
+                            running.home_state.change_draft(|slide| editor::put_picture(slide, &picture));
+                        }
                         Err(problem) => eprintln!("{problem}"),
                     }
                 }
@@ -17998,35 +17693,35 @@ impl App {
                     applog::event("slides", &format!("{why}: nothing added"));
                     return;
                 }
-                // Pictures are brought into the library; a video is only linked to its bin item,
-                // nothing of it read here. One that can't be added is said, and the rest go in.
-                let media = self.show.media();
-                let dropped = items.iter().filter_map(|index| media.get(*index));
-                let (slides, problems) = images::dropped_media_slides(dropped, images::import_from_bin);
                 applog::event(
                     "slides",
                     &format!(
-                        "{} from the media bin dropped {} slide {} of a song of {}: {} slides made, {} could not be",
+                        "{} from the media bin dropped {} slide {} of a song of {}",
                         items.len(),
                         if *after { "after" } else { "before" },
                         at.slide + 1,
                         song.slide_count(),
-                        slides.len(),
-                        problems.len()
                     ),
                 );
-                if !problems.is_empty()
-                    && let Some(running) = self.running.as_mut()
-                {
-                    for problem in problems {
-                        running.home_state.notices.trouble(problem);
-                    }
-                    running.home_window.request_redraw();
+                // Pictures are brought into the library first, elsewhere; then the slides go in
+                // together (`InsertSlides`). A video is only linked to its bin item: at once when
+                // there are only those.
+                let media = self.show.media();
+                let dropped: Vec<MediaItem> = items.iter().filter_map(|index| media.get(*index)).cloned().collect();
+                if !dropped.iter().all(images::stays_linked) {
+                    self.bring_dropped_slides(dropped, at, *after);
+                    return;
                 }
+                let (slides, _) = images::dropped_media_slides(dropped.into_iter().map(|item| (item, None)));
+                self.insert_media_slides(at, slides, *after);
+                return;
+            }
+            SlideRequest::InsertSlides { slides, after } => {
+                applog::event("slides", &format!("{} slides made of media bin items", slides.len()));
                 if slides.is_empty() {
                     return;
                 }
-                song.with_slides_beside(at.slide, &slides, *after)
+                song.with_slides_beside(at.slide, slides, *after)
             }
             SlideRequest::Group(slides, name) => song.with_group_over(slides, name),
             SlideRequest::Edit(edits) => {
@@ -18045,7 +17740,7 @@ impl App {
                 && state.editing.as_ref().is_some_and(|draft| draft.at.presentation == at.presentation)
         });
         let inserted = match &request {
-            SlideRequest::InsertMedia { after, .. } => {
+            SlideRequest::InsertSlides { after, .. } => {
                 Some((at.slide + usize::from(*after), changed.slide_count() - song.slide_count()))
             }
             _ => None,
@@ -18073,6 +17768,17 @@ impl App {
             let made = sp_engine::SlideRef { slide: at.slide + 1, ..at };
             running.home_state.editing = EditDraft::of(&self.show, made);
             running.home_state.picked_slides.clear();
+        }
+    }
+
+    /// Puts slides made of media bin items beside the one at `at`, as one step for Undo.
+    pub(crate) fn insert_media_slides(&mut self, at: sp_engine::SlideRef, slides: Vec<Slide>, after: bool) {
+        let Some(running) = self.running.as_mut() else { return };
+        // (One asked for by a click meanwhile isn't lost: it goes next.)
+        let next = running.home_state.slide_request.replace((at, home::SlideRequest::InsertSlides { slides, after }));
+        self.handle_slide_request();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.slide_request = next;
         }
     }
 
@@ -19092,6 +18798,12 @@ impl App {
             feeding.stop_and_wait();
         }
         self.media_check.quit();
+        // A picture still being copied doesn't come: said at the next start, which also clears away
+        // what is left of one cut short.
+        // Nor do the songs of an import that aren't in the library yet.
+        let mut lost = self.stop_coming_in();
+        lost.extend(self.bringing.let_go());
+        self.with_state(|state| state.pictures_lost.extend(lost));
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -19500,6 +19212,7 @@ impl App {
         self.handle_media_request();
         self.handle_backdrop_request();
         self.handle_picture_request();
+        self.handle_prop_pictures();
         self.handle_bible_file_request();
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
@@ -19661,6 +19374,7 @@ impl App {
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                placing::say_what_quitting_lost(&mut running.home_state);
                 self.settle_own_songs(&mut running.home_state.own_songs);
                 // The copies of pictures that are the backdrop no longer (changed, removed, or
                 // not kept past the last quit) are deleted.
@@ -20066,7 +19780,11 @@ impl App {
                 }
                 return;
             }
-            AppEvent::NdiNetwork | AppEvent::CameraLooked => return,
+            AppEvent::NdiNetwork => return,
+            AppEvent::CameraAnswered => {
+                self.look_at_camera(false, false);
+                return;
+            }
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -20122,6 +19840,11 @@ impl App {
             }
             AppEvent::MediaRead => {
                 self.take_media_read();
+                if self.take_brought() {
+                    // The screens and the pages hear of it now, as after a command.
+                    self.sync_screens_and_show_notices(el);
+                    self.publish_remote_after_command();
+                }
                 return;
             }
             AppEvent::SlidePictureRead(file) => {
@@ -20789,6 +20512,7 @@ impl App {
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
         self.open_item_asked_by_a_test();
+        self.put_by_a_test();
         self.tick_advance();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
@@ -20821,6 +20545,12 @@ impl App {
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
         let find_at = self.tick_find_songs();
+        let (coming_at, came_in) = self.tick_coming_in();
+        if came_in {
+            // The screens and the pages hear of it now, as after a command.
+            self.sync_screens_and_show_notices(el);
+            self.publish_remote_after_command();
+        }
         self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
         let keychain_at = self.tick_keychain_notices();
@@ -20887,6 +20617,7 @@ impl App {
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
         let adding_replies_at = self.answer_adding(false);
+        let copying_replies_at = self.tick_bringing();
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -20968,6 +20699,7 @@ impl App {
             (catalog_at, "the song catalog"),
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
+            (coming_at, "songs coming in"),
             (timelychurch_at, "TimelyChurch"),
             (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
@@ -20982,6 +20714,7 @@ impl App {
             (mixer_replies_at, "mixer replies"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
+            (copying_replies_at, "replies about pictures being copied"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
             (streamdeck_at, "a Stream Deck's keys"),
@@ -21877,6 +21610,44 @@ fn main() -> ExitCode {
             }
         })
     };
+    // The person's answer to the system's question about the cameras is looked at as it comes: the
+    // window may not be told that it came to the front again.
+    {
+        let proxy = std::sync::Mutex::new(waker.clone());
+        sp_capture::when_answered(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::CameraAnswered);
+            }
+        });
+    }
+    // A file brought into the library wakes it too. What copies cut short left there goes first.
+    let bringing = {
+        let proxy = std::sync::Mutex::new(waker.clone());
+        let mut bringing = bringing::Bringing::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::MediaRead);
+            }
+        });
+        if !options.list_displays
+            && let Some(images) = images::folder()
+        {
+            let start = std::time::SystemTime::now();
+            let clear = move || {
+                images::clear_cut_short(&images);
+                if let Some(library) = images.parent() {
+                    bundle::tidy_copying(&library.join("Media"), start);
+                }
+                Ok(())
+            };
+            bringing.start(Vec::new(), clear, |_, _, _| {});
+        }
+        bringing
+    };
+    // The computer's names, that the window asks for: a program says them on a Mac.
+    let _ = std::thread::Builder::new().name("computer's name".to_owned()).spawn(|| {
+        mirror::default_name();
+        remote::cert::own_name();
+    });
     start_steps::mark("picture readers started");
     let voxlive = {
         let proxy = std::sync::Mutex::new(waker.clone());
@@ -21927,6 +21698,7 @@ fn main() -> ExitCode {
         packs_asked: control::PacksAsked::default(),
         run_word: Uuid::new_v4().simple().to_string(),
         import_library_override: None,
+        samples_turn: 0,
         dropped: Vec::new(),
         drop_pointer: None,
         drop_came: None,
@@ -21982,10 +21754,13 @@ fn main() -> ExitCode {
         decks_resumed: false,
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
+        coming_in: std::collections::VecDeque::new(),
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
+        bringing,
+        backdrop_coming: None,
         backdrop_reader,
         backdrop_sent: None,
         room_screen: room_screen::Kept::default(),
@@ -22015,8 +21790,6 @@ fn main() -> ExitCode {
         video_opening_said: false,
         slide_videos: Vec::new(),
         document_copies: HashMap::new(),
-        copy_left: bundle::MOST_COPIED_AT_ONCE,
-        copy_told: false,
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
@@ -22150,6 +21923,7 @@ fn main() -> ExitCode {
         app.gear.start();
     }
     app.start_outside_look();
+    bringing::this_is_the_windows_thread();
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);
@@ -23194,23 +22968,23 @@ mod tests {
     #[test]
     fn the_logs_line_for_an_import_counts_songs_and_files_each_in_its_own_words() {
         assert_eq!(
-            super::imported_line(3095, 1, 170, (0, 0), 0, 0),
+            super::imported_line(3095, 1, 170, (0, 0), 0),
             "imported 3095 songs from 1 file in 170 ms (0 files not imported)"
         );
         assert_eq!(
-            super::imported_line(1, 3, 12, (1, 0), 0, 0),
+            super::imported_line(1, 3, 12, (1, 0), 0),
             "imported 1 song from 3 files in 12 ms (1 file not imported)"
         );
         assert_eq!(
-            super::imported_line(0, 2, 40, (0, 0), 3095, 1),
-            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library, 1 file still being read)"
+            super::imported_line(0, 2, 40, (0, 0), 3095),
+            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library)"
         );
         assert_eq!(
-            super::imported_line(4, 1, 9, (0, 0), 1, 0),
+            super::imported_line(4, 1, 9, (0, 0), 1),
             "imported 4 songs from 1 file in 9 ms (0 files not imported, 1 song already in the library)"
         );
         assert_eq!(
-            super::imported_line(21, 34, 80, (13, 13), 0, 0),
+            super::imported_line(21, 34, 80, (13, 13), 0),
             "imported 21 songs from 34 files in 80 ms (13 files not imported, 13 of them empty)"
         );
     }
@@ -23733,11 +23507,18 @@ mod tests {
         }
         // The picture as the library would keep it; the video is never read.
         let kept = |item: &MediaItem| {
-            assert!(!media::is_video(&item.path), "{} is read", item.name);
             let name = item.name.clone();
-            Ok(images::Imported { file: name.clone(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+            let kept = images::Imported {
+                file: name.clone(),
+                name: name.clone(),
+                file_name: Some(name),
+                width: 16,
+                height: 9,
+            };
+            (!images::stays_linked(item)).then(|| Ok(images::Brought::from(kept)))
         };
-        let (added, problems) = images::dropped_media_slides(show.media(), kept);
+        let (added, problems) =
+            images::dropped_media_slides(show.media().iter().map(|item| (item.clone(), kept(item))));
         assert!(problems.is_empty());
         for count in 1..=added.len() {
             let changed = Arc::new(song.with_slides_beside(1, &added[..count], false).unwrap());

@@ -1038,23 +1038,6 @@ impl EditDraft {
         self.also.clear();
     }
 
-    /// Puts several pictures or videos on the slide, as [`EditDraft::add_image`] does each, in
-    /// the order given (dropped together, say): the first is the lowest, and the last is picked.
-    pub fn add_images(&mut self, pictures: &[crate::images::Imported]) {
-        for picture in pictures {
-            self.add_image(picture);
-        }
-    }
-
-    /// Changes the media in one box, leaving its frame and look as they were.
-    pub fn replace_image(&mut self, id: Uuid, picture: crate::images::Imported) {
-        let before = self.slide.clone();
-        if change_picture(&mut self.slide, id, &picture) {
-            self.record_slide(before);
-            self.break_run();
-        }
-    }
-
     /// Puts an object on the slide, in front of everything, selected.
     pub fn add(&mut self, object: Object) {
         self.record();
@@ -2376,7 +2359,7 @@ mod tests {
                 height: 600,
             })
             .collect();
-        d.add_images(&dropped);
+        dropped.iter().for_each(|picture| d.add_image(picture));
         let names: Vec<&str> = d.slide.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(&names[..3], ["one", "two", "three"]);
         for (object, picture) in d.slide.objects.iter().zip(&dropped) {

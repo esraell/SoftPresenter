@@ -160,18 +160,30 @@ fn makes_slides(path: &std::path::Path) -> bool {
         || (path.is_dir() && crate::deck::pictures_in(path).is_some())
 }
 
+/// Where `song import … --playlist P [at N]` puts what it imports.
+pub(crate) struct ImportPlace {
+    list: usize,
+    /// Counted from 1.
+    place: usize,
+    name: String,
+    /// Slides being made, which go in at its end by themselves.
+    slides: bool,
+}
+
 impl crate::App {
     /// `song import FILE… --playlist P [at N] --name NAME --theme THEME`: the import `sp` does,
     /// with what New Presentation › Files gives it (one file's name, the theme slides made from
     /// files take) and the playlist its songs go into, at the place asked (at the end unless one
     /// is given), not opened. Slides made from a file are made in the background, and go in at
-    /// the playlist's end once made, so a place is for song files only.
+    /// the playlist's end once made, so a place is for song files only. Gives where the import
+    /// puts its slides, and the place its songs are to be put at once they are in
+    /// ([`App::put_at_place`]).
     pub(crate) fn import_into(
-        &mut self,
+        &self,
         paths: &[std::path::PathBuf],
         options: &ImportOptions,
         to: crate::SongsTo,
-    ) -> Result<(crate::Imported, Option<String>), String> {
+    ) -> Result<(crate::SongsTo, Option<ImportPlace>), String> {
         let decks = paths.iter().filter(|path| makes_slides(path)).count();
         if (options.name.is_some() || options.theme.is_some()) && decks < paths.len() {
             return Err("--name and --theme are for slides made from a presentation file, a PDF or a folder of pictures,                         as New Presentation's Files makes them."
@@ -211,30 +223,41 @@ impl crate::App {
             drop: None,
         });
         let to = crate::SongsTo { playlist: deck_spot, deck_name: options.name.clone(), deck_theme: theme, ..to };
-        let done = self.import_songs_to(paths, &to);
-        let said = match spot {
-            Some((list, place, name)) if decks == 0 && !done.landed.is_empty() => {
-                let titles: Vec<String> = done
-                    .landed
-                    .iter()
-                    .filter_map(|&at| Some(self.show.presentations().get(at)?.title.clone()))
-                    .collect();
-                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                let mut put = 0;
-                for (&at, title) in done.landed.iter().zip(titles) {
-                    let Some(key) = state.song_keys.get(at).cloned() else { continue };
-                    let item = crate::service::Item::song(key, title);
-                    crate::service_cli::put_without_opening(state, list, place - 1 + put, item);
-                    put += 1;
-                }
-                Some(format!("Put {put} at place {place} in {name}."))
-            }
-            Some((_, _, name)) if decks > 0 => {
-                Some(format!("The slides go into {name}, at its end, once they are made."))
-            }
-            _ => None,
+        Ok((to, spot.map(|(list, place, name)| ImportPlace { list, place, name, slides: decks > 0 })))
+    }
+
+    /// Puts the songs an import brought in where it was asked, and says so.
+    pub(crate) fn put_at_place(&mut self, done: &crate::Imported, at: ImportPlace) -> Option<String> {
+        let ImportPlace { list, place, name, slides } = at;
+        if slides {
+            return Some(format!("The slides go into {name}, at its end, once they are made."));
+        }
+        if done.landed.is_empty() {
+            return None;
+        }
+        let titles: Vec<String> =
+            done.landed.iter().filter_map(|&at| Some(self.show.presentations().get(at)?.title.clone())).collect();
+        let state = &mut self.running.as_mut()?.home_state;
+        // The playlists may have moved while the songs were read, and it may be gone.
+        let named = |list: &crate::service::Service| list.name == name;
+        let list = if state.services.list.get(list).is_some_and(named) {
+            Some(list)
+        } else {
+            state.services.list.iter().position(named)
         };
-        Ok((done, said))
+        let Some(list) = list else {
+            return Some(format!("There is no playlist {name} any more: they are in the library only."));
+        };
+        let place = place.min(state.services.list[list].items.len() + 1);
+        let items: Vec<_> = done
+            .landed
+            .iter()
+            .zip(titles)
+            .filter_map(|(&at, title)| Some(crate::service::Item::song(state.song_keys.get(at)?.clone(), title)))
+            .collect();
+        let put = items.len();
+        crate::service_cli::put_all_without_opening(state, list, place - 1, items);
+        Some(format!("Put {put} at place {place} in {name}."))
     }
 }
 

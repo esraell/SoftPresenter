@@ -6719,13 +6719,16 @@ fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
     };
     access("not_asked");
     assert_eq!(answered(), "not-asked", "listing the inputs asks nothing");
-    copy.ok(&["media", "input", "add", "Desk Camera"]);
-    copy.ok(&["media", "input", "add", "Side Camera"]);
-    access("asking");
+    let first = unhurried(&copy, &token, &["media", "input", "add", "Desk Camera"]);
+    assert_eq!((&first["ok"], &first["data"]["camera_access"]), (&json!(true), &json!("asking")), "{first}");
+    assert!(first["text"].as_str().is_some_and(|text| text.contains("The computer is asking")), "{first}");
+    let second = copy.ok(&["media", "input", "add", "Side Camera"]);
+    assert_eq!(second.data()["camera_access"], "asking", "{}", second.reply);
     assert_eq!(answered(), "asking", "adding one does");
     notices(0);
-    // The person refuses: the camera they added says so by itself.
+    // The person refuses: the camera they added says so by itself, with nothing asked again.
     answer("refused");
+    notices(1);
     let said = access("denied");
     assert!(said["text"].as_str().is_some_and(|text| text.contains("At the computer")), "{said}");
     for what in ["Desk Camera", "Side Camera"] {

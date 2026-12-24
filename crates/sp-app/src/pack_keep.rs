@@ -10,7 +10,7 @@
 //! meanwhile is copied again first, a song that can't be copied isn't replaced, and a file
 //! changed outside after its copy isn't written over ([`App::pack_guard`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -194,14 +194,16 @@ pub struct Waiting {
     same: Option<pack::Same>,
     library: Option<Uuid>,
     kept: Kept,
+    /// Its pictures and videos, once a thread has put them in the library.
+    brought: Option<pack::Brought>,
 }
 
 /// How far bringing a pack in got.
 pub enum Step {
     /// It is in (or refused): the sentence that says so.
     Done(Result<String, String>),
-    /// The songs it goes over are being copied; [`PackJob::Kept`] follows. The sentence for the
-    /// window meanwhile.
+    /// Its files are being put in the library, or the songs it goes over copied;
+    /// [`PackJob::Kept`] follows. The sentence for the window meanwhile, if there is one.
     Copying(String),
 }
 
@@ -216,8 +218,8 @@ impl Step {
 }
 
 impl App {
-    /// Brings an opened pack in, once the songs it goes over are copied: at once when it goes over
-    /// none, else after a thread has made the copies.
+    /// Brings an opened pack in, once a thread has put its pictures and videos in the library and
+    /// copied the songs it goes over.
     pub(crate) fn bring_in_pack(
         &mut self,
         opened: pack::Opened,
@@ -225,7 +227,14 @@ impl App {
         library: Option<Uuid>,
         job: Option<u64>,
     ) -> Step {
-        self.go_on_with_pack(Waiting { job, opened: Box::new(opened), same, library, kept: Kept::default() })
+        self.go_on_with_pack(Waiting {
+            job,
+            opened: Box::new(opened),
+            same,
+            library,
+            kept: Kept::default(),
+            brought: None,
+        })
     }
 
     /// A thread has made a pack's copies: what to do next.
@@ -244,6 +253,7 @@ impl App {
     }
 
     fn go_on_with_pack(&mut self, mut waiting: Waiting) -> Step {
+        let Some(brought) = waiting.brought.take() else { return self.put_pack_files(waiting) };
         self.finish_saves();
         let mut wanted = self.songs_to_copy(&waiting);
         // With no window yet, there is nothing to keep going: copied here.
@@ -264,6 +274,7 @@ impl App {
                 }
             }
             if self.running.is_some() && waiting.kept.folder.is_some() {
+                waiting.brought = Some(brought);
                 return self.copy_on_a_thread(waiting, wanted);
             }
             waiting.kept.copy(wanted, &AtomicBool::new(false));
@@ -281,7 +292,7 @@ impl App {
             let _ = std::fs::remove_dir_all(folder);
         }
         let began = Instant::now();
-        let result = self.apply_pack(*opened, same, library, &kept);
+        let result = self.apply_pack(*opened, same, library, &kept, brought);
         if let Some((songs @ 1.., folder, took)) = copied {
             applog::event(
                 "songs",
@@ -313,10 +324,46 @@ impl App {
             running.home_state.notices.info(said.clone());
             running.home_window.request_redraw();
         }
+        self.on_a_thread(waiting, |waiting, stop| waiting.kept.copy(wanted, stop));
+        Step::Copying(said)
+    }
+
+    /// The pack's pictures and videos are put in the library, on a thread (here, when there is no
+    /// window yet to keep going).
+    fn put_pack_files(&mut self, mut waiting: Waiting) -> Step {
+        let items: HashSet<Uuid> = self.show.media().iter().map(|item| item.id).collect();
+        let themes: HashSet<Uuid> = self.themes.iter().map(|theme| theme.id).collect();
+        let data = crate::bible_store::data_dir();
+        let put = move |waiting: &mut Waiting, stop: &AtomicBool| {
+            let opened = &waiting.opened;
+            let put = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                data.map(|data| crate::import_ahead::pack_files(opened, &items, &themes, &data, stop))
+            }));
+            if put.is_err() {
+                applog::problem("pack", "putting the pack's pictures and videos in the library went wrong");
+            }
+            let none = || {
+                let mut none = pack::Brought::ahead();
+                none.settle();
+                none
+            };
+            waiting.brought = Some(put.ok().flatten().unwrap_or_else(none));
+        };
+        if self.running.is_none() {
+            put(&mut waiting, &AtomicBool::new(false));
+            return self.go_on_with_pack(waiting);
+        }
+        waiting.job = waiting.job.or_else(|| Some(self.start_job()));
+        self.on_a_thread(waiting, put);
+        Step::Copying(String::new())
+    }
+
+    /// Does a part of bringing a pack in on a thread; [`App::pack_songs_copied`] goes on with it.
+    fn on_a_thread(&mut self, mut waiting: Waiting, work: impl FnOnce(&mut Waiting, &AtomicBool) + Send + 'static) {
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());
         let thread = std::thread::spawn(move || {
-            waiting.kept.copy(wanted, &stopped);
+            work(&mut waiting, &stopped);
             if stopped.load(Relaxed) {
                 let _ = std::fs::remove_dir_all(&waiting.opened.staging);
                 waiting.kept.discard();
@@ -328,7 +375,6 @@ impl App {
             }
         });
         self.packs_copying.push(Copying { stop, thread: Some(thread) });
-        Step::Copying(said)
     }
 
     /// The songs this pack is to go over that have no copy, or one that is no longer what the app
