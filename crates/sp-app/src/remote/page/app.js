@@ -1492,7 +1492,7 @@ function renderShowLeft() {
     rows = listed.length ? listed.map(s =>
       html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
-    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>` : ''}`;
+    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Song or New Slides: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
   put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span>${hasMenu('importMenu') ? html`<button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button>` : ''}</div>
@@ -1693,43 +1693,45 @@ function songText(s) {
   s.slides.forEach((sl, k) => { if (k > 0) out += '\n'; if (sl.group !== last) out += `[${sl.group}]\n`; last = sl.group; const tr = slideWords(sl, 'translation'); out += slideWords(sl) + '\n' + (sl.objects.some(o => o.role === 'translation') && tr ? `--\n${tr}\n` : ''); });
   return out;
 }
-/* New Presentation, as the app's window (home/new_sheet.rs on int/dev35), in the dashboard's look. The owner, 11 December: "the app
+/* New Song and New Slides, as the app's window (home/new_sheet.rs on int/dev35), in the dashboard's look. The owner, 11 December: "the app
    updated the command n feature, it nolonger imports as song its now multiple, and were now going form the perspective of
    presentation becuse song is not alwyas needed to be made". The app's parts, words and behaviour:
-   - 600 pt wide. Name, filled with a name nothing has ("New Presentation", "New Presentation 2") and selected.
-   - "Start with": three cards of one size, the one chosen ringed. Words / Blank slides / Files.
+   - 600 pt wide. Name, filled with a name nothing has ("New Song", "New Song 2"; "New Slides" for the other two) and selected. The title says the same.
+   - "Start with": three cards of one size, the one chosen ringed. Song / Blank slides / Files.
    - Under them a part of one fixed height (284 pt), so the window never changes size:
-     Words: the words (seven rows), the line about the format, Theme; Author and CCLI song number only once there are words.
+     Song: the words (seven rows), the line about the format, Theme; Author and CCLI song number only once there are words.
      Blank slides: Theme, Template (a switch while there are four or fewer, a menu otherwise; none with one template), a line.
      Files: Theme, two cards that each open the file window, a line. The name is then the file's unless one is typed; no Create.
    - Theme: Blank, a line, Main Theme (where it starts), then the themes.
    - Cancel and Create (96 pt), Create idle with no name. Enter in the name creates; Escape cancels. Command-N opens it.
    The look: the dark module, headings' type for the title and labels, dark wells, the cards as keys with a lamp, Create in orange. */
-const NP_STARTS = [['words', 'Words', 'Type or paste them. They are split into slides and parts, as a song’s are', 'Start from words you type or paste.'],
+const NP_STARTS = [['words', 'Song', 'Type or paste the words. They are split into slides and parts', 'Start from words you type or paste.'],
   ['blank', 'Blank slides', 'An empty slide to lay out yourself', 'Start with one empty slide.'],
   ['files', 'Files', 'Pictures, a PDF or a presentation file: each one becomes a slide', 'Start from pictures, a PDF or a presentation file.']];
 // On a page connected to the app the sheet has the app's themes, and what the app can be asked for from there: no Blank theme, no
 // template to pick (the theme's first one is taken) and no files (they are chosen at the computer).
 const npTemplates = theme => { if (theme === 'blank' || onApp()) return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
   const th = themeFor(null, theme || null); return (th ? th.templates : []).filter(t => t.for !== 'bible' && !t.version); };
-const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with.">${onApp() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(onApp() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
+const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme its slides are drawn with.">${onApp() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(onApp() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
 const npTemplateRow = () => { const p = state.newP, tp = npTemplates(p.theme), now = tp.some(t => t.id === p.template) ? p.template : tp[0] && tp[0].id;
-  return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the new presentation’s first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
+  return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
 A.npTemplate = ([id]) => { state.newP.template = id; put('npTplRow', npTemplateRow()); };
-A.npStart = ([k]) => { const p = state.newP; p.start = k;
+const npMakes = k => k === 'words' ? 'New Song' : 'New Slides';
+A.npStart = ([k]) => { const p = state.newP, name = $('npName'), was = p.names[npMakes(p.start)]; p.start = k;
+  document.querySelector('#sheet .ui-sh b').textContent = npMakes(k); if (name.value === was) name.value = p.names[npMakes(k)];      // the title says what it makes, and a name still as offered goes with it
   if (!p.themeSet) { p.theme = k === 'blank' && !onApp() ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
   for (const c of document.querySelectorAll('#sheet .np-card')) { const on = c.dataset.a === `npStart:${k}`; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
   for (const e of document.querySelectorAll('#sheet [data-np]')) e.hidden = !e.dataset.np.split(' ').includes(k);
   const create = $('npCreate'); if (create) { create.hidden = k === 'files'; create.disabled = !$('npName').value.trim(); } if (k !== 'files') $('npName').focus(); };
 A.npFiles = ([kind]) => { const p = state.newP, name = $('npFile').value.trim(); state.newFiles = { name: name || null, theme: p.theme || null }; closeSheet(); if (kind === 'pictures') A.importDo(['pictures']); else A.importPres(); };
-A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let title = 'New Presentation'; for (let n = 2; taken(title); n++) title = `New Presentation ${n}`;
-  const p = state.newP = { start: 'words', theme: '', template: null };
+A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n), free = name => { let title = UI.say(name); for (let n = 2; taken(title); n++) title = `${UI.say(name)} ${n}`; return title; };
+  const p = state.newP = { start: 'words', theme: '', template: null, names: { 'New Song': free('New Song'), 'New Slides': free('New Slides') } }, title = p.names['New Song'];
   const make = () => {
     const title = $('npName').value.trim(); if (!title || p.start === 'files') return false;
     return newSongMake({ title, start: p.start, theme: p.theme, template: p.template, words: p.start === 'words' ? $('npWords').value : '', author: $('npAuthor').value.trim(), ccli: $('npCcli').value.trim() });
   };
-  openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
-    body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name.">${onApp() ? '' : html`<input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name.">`}</span></div>
+  openSheet({ title: 'New Song', cls: 'dk-sheet np-sheet',
+    body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="Its name in the library.">${onApp() ? '' : html`<input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name.">`}</span></div>
       <span class="cap np-sw">Start with</span>
       <div class="np-cards ${onApp() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !onApp()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
       <div class="np-under">
@@ -1744,7 +1746,7 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
           <p class="np-note">Either opens a window to choose the files in. A name typed above is used when one presentation is made.</p></div>`}
       </div>`,
     buttons: [{ t: 'Cancel' }, { t: 'Create', primary: true, f: make }] });
-  const sh = $('sheet'), t = $('npName'), create = [...sh.querySelectorAll('.ui-sf .btn')].pop(); create.id = 'npCreate'; create.title = 'Make the presentation and open its slides.'; t.select();
+  const sh = $('sheet'), t = $('npName'), create = [...sh.querySelectorAll('.ui-sf .btn')].pop(); create.id = 'npCreate'; create.title = 'Make it and open its slides.'; t.select();
   t.addEventListener('input', () => { create.disabled = !t.value.trim(); });
   t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && t.value.trim()) { e.preventDefault(); create.click(); } });
   $('npWords').addEventListener('input', () => { const has = !!$('npWords').value.trim(); for (const e of sh.querySelectorAll('[data-nw]')) e.hidden = !has; });
@@ -6181,7 +6183,7 @@ const REMOTE_WORDS = {
    "New library": "Neue Bibliothek",
    "New Media Playlist…": "Neue Medienliste…",
    "New playlist": "Neuer Ablauf",
-   "New Presentation: from words, blank slides or files": "Neue Präsentation: aus Text, leeren Folien oder Dateien",
+   "New Song or New Slides: from words, blank slides or files": "Neues Lied oder neue Folien: aus Text, leeren Folien oder Dateien",
    "New song": "Neues Lied",
    "Next": "Weiter",
    "Next at the end of a song goes on to the next song": "„Weiter“ am Ende eines Lieds geht zum nächsten Lied",
@@ -6578,7 +6580,8 @@ const REMOTE_WORDS = {
    "Remove": "Entfernen",
    "Delete Playlist": "Ablauf löschen",
    "Create": "Erstellen",
-   "New Presentation": "Neue Präsentation",
+   "New Song": "Neues Lied",
+   "New Slides": "Neue Folien",
    "Start with": "Beginnen mit",
    "Blank slides": "Leere Folien",
    "Main Theme": "Hauptdesign",
@@ -6607,10 +6610,10 @@ const REMOTE_WORDS = {
    "Move down": "Nach unten",
    "Nothing in this service yet.": "In diesem Gottesdienst ist noch nichts.",
    "An empty slide to lay out yourself": "Eine leere Folie, die du selbst gestaltest",
-   "Type or paste them. They are split into slides and parts, as a song’s are": "Tippe ihn oder füge ihn ein. Er wird wie ein Liedtext in Folien und Teile geteilt",
-   "The new presentation’s name.": "Der Name der neuen Präsentation.",
-   "The theme the new presentation is drawn with.": "Das Design, in dem die neue Präsentation gezeigt wird.",
-   "Make the presentation and open its slides.": "Die Präsentation erstellen und ihre Folien öffnen.",
+   "Type or paste the words. They are split into slides and parts": "Tippe den Text oder füge ihn ein. Er wird in Folien und Teile aufgeteilt",
+   "Its name in the library.": "Der Name in der Bibliothek.",
+   "The theme its slides are drawn with.": "Das Design, mit dem die Folien gezeigt werden.",
+   "Make it and open its slides.": "Erstellen und die Folien öffnen.",
    "Worship": {
     "in": [
      [
@@ -7226,7 +7229,7 @@ const REMOTE_WORDS = {
    "New library": "Biblioteca nueva",
    "New Media Playlist…": "Lista multimedia nueva…",
    "New playlist": "Lista nueva",
-   "New Presentation: from words, blank slides or files": "Presentación nueva: a partir de un texto, de diapositivas en blanco o de archivos",
+   "New Song or New Slides: from words, blank slides or files": "Canción o diapositivas nuevas: a partir de una letra, de diapositivas en blanco o de archivos",
    "New song": "Canción nueva",
    "Next": "Siguiente",
    "Next at the end of a song goes on to the next song": "Al final de una canción, Siguiente pasa a la siguiente canción",
@@ -7623,7 +7626,8 @@ const REMOTE_WORDS = {
    "Remove": "Quitar",
    "Delete Playlist": "Eliminar lista",
    "Create": "Crear",
-   "New Presentation": "Presentación nueva",
+   "New Song": "Canción nueva",
+   "New Slides": "Diapositivas nuevas",
    "Start with": "Empezar con",
    "Blank slides": "Diapositivas en blanco",
    "Main Theme": "Tema principal",
@@ -7652,10 +7656,10 @@ const REMOTE_WORDS = {
    "Move down": "Bajar",
    "Nothing in this service yet.": "Todavía no hay nada en este culto.",
    "An empty slide to lay out yourself": "Una diapositiva vacía que compones a tu gusto",
-   "Type or paste them. They are split into slides and parts, as a song’s are": "Escríbela o pégala. Se divide en diapositivas y partes, como la de una canción",
-   "The new presentation’s name.": "El nombre de la presentación nueva.",
-   "The theme the new presentation is drawn with.": "El tema con el que se muestra la presentación nueva.",
-   "Make the presentation and open its slides.": "Crear la presentación y abrir sus diapositivas.",
+   "Type or paste the words. They are split into slides and parts": "Escribe la letra o pégala. Se reparte en diapositivas y partes",
+   "Its name in the library.": "Su nombre en la biblioteca.",
+   "The theme its slides are drawn with.": "El tema con el que se dibujan las diapositivas.",
+   "Make it and open its slides.": "Crear y abrir las diapositivas.",
    "Worship": {
     "in": [
      [
@@ -8271,7 +8275,7 @@ const REMOTE_WORDS = {
    "New library": "Новая библиотека",
    "New Media Playlist…": "Новый медиасписок…",
    "New playlist": "Новый список",
-   "New Presentation: from words, blank slides or files": "Новая презентация: из текста, пустых слайдов или файлов",
+   "New Song or New Slides: from words, blank slides or files": "Новая песня или слайды: из текста, пустых слайдов или файлов",
    "New song": "Новая песня",
    "Next": "Далее",
    "Next at the end of a song goes on to the next song": "«Далее» в конце песни переходит к следующей песне",
@@ -8668,7 +8672,8 @@ const REMOTE_WORDS = {
    "Remove": "Убрать",
    "Delete Playlist": "Удалить список",
    "Create": "Создать",
-   "New Presentation": "Новая презентация",
+   "New Song": "Новая песня",
+   "New Slides": "Новые слайды",
    "Start with": "С чего начать",
    "Blank slides": "Пустые слайды",
    "Main Theme": "Основная тема",
@@ -8697,10 +8702,10 @@ const REMOTE_WORDS = {
    "Move down": "Переместить вниз",
    "Nothing in this service yet.": "В этом служении пока ничего нет.",
    "An empty slide to lay out yourself": "Пустой слайд, который вы оформите сами",
-   "Type or paste them. They are split into slides and parts, as a song’s are": "Введите или вставьте их. Они разделятся на слайды и части, как в песне",
-   "The new presentation’s name.": "Название новой презентации.",
-   "The theme the new presentation is drawn with.": "Тема, в которой показывается новая презентация.",
-   "Make the presentation and open its slides.": "Создать презентацию и открыть её слайды.",
+   "Type or paste the words. They are split into slides and parts": "Введите слова или вставьте их. Они делятся на слайды и части",
+   "Its name in the library.": "Название в библиотеке.",
+   "The theme its slides are drawn with.": "Тема, в которой будут показываться слайды.",
+   "Make it and open its slides.": "Создать и открыть слайды.",
    "Worship": {
     "in": [
      [
@@ -9316,7 +9321,7 @@ const REMOTE_WORDS = {
    "New library": "Нова бібліотека",
    "New Media Playlist…": "Новий медіасписок…",
    "New playlist": "Новий список",
-   "New Presentation: from words, blank slides or files": "Нова презентація: з тексту, порожніх слайдів або файлів",
+   "New Song or New Slides: from words, blank slides or files": "Нова пісня або слайди: з тексту, порожніх слайдів або файлів",
    "New song": "Нова пісня",
    "Next": "Далі",
    "Next at the end of a song goes on to the next song": "«Далі» в кінці пісні переходить до наступної пісні",
@@ -9713,7 +9718,8 @@ const REMOTE_WORDS = {
    "Remove": "Вилучити",
    "Delete Playlist": "Видалити список",
    "Create": "Створити",
-   "New Presentation": "Нова презентація",
+   "New Song": "Нова пісня",
+   "New Slides": "Нові слайди",
    "Start with": "З чого почати",
    "Blank slides": "Порожні слайди",
    "Main Theme": "Основна тема",
@@ -9742,10 +9748,10 @@ const REMOTE_WORDS = {
    "Move down": "Перемістити нижче",
    "Nothing in this service yet.": "У цьому служінні поки нічого немає.",
    "An empty slide to lay out yourself": "Порожній слайд, який ви оформите самі",
-   "Type or paste them. They are split into slides and parts, as a song’s are": "Введіть або вставте їх. Вони поділяться на слайди й частини, як у пісні",
-   "The new presentation’s name.": "Назва нової презентації.",
-   "The theme the new presentation is drawn with.": "Тема, у якій показується нова презентація.",
-   "Make the presentation and open its slides.": "Створити презентацію й відкрити її слайди.",
+   "Type or paste the words. They are split into slides and parts": "Введіть слова або вставте їх. Вони діляться на слайди й частини",
+   "Its name in the library.": "Назва в бібліотеці.",
+   "The theme its slides are drawn with.": "Тема, з якою малюватимуться слайди.",
+   "Make it and open its slides.": "Створити й відкрити слайди.",
    "Worship": {
     "in": [
      [
@@ -10942,7 +10948,7 @@ remoteWrap('songLook', (orig, s) => {
   });
   return [theme, trans, loop];
 });
-// New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
+// New Song and New Slides: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
 remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); const into = { ...state.src }; remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; REMOTE.newInto = into; orig([]); } }); });      // into the list that is open as the key is pressed, whatever is in front by the time it is made
 remoteWrap('newSongMake', (orig, a) => {
   const src = REMOTE.newInto || state.src, pl = src.type === 'pl' ? byId(DOC.playlists, src.id) : null, lib = src.type === 'lib' && src.id !== 'all' ? byId(DOC.libraries, src.id) : null, has = a.words.trim();
@@ -11931,7 +11937,7 @@ document.addEventListener('keydown', e => {
   // The show's keys go by their place on the keyboard, not the letter it types, so they work with any layout (C is the chorus
   // with a Russian layout too, where it types "с"); typing a reference in Bible still takes the letter typed.
   const pk = /^Key[A-Z]$/.test(e.code || '') ? e.code.slice(3).toLowerCase() : e.code === 'Slash' ? '/' : /^Digit[0-9]$/.test(e.code || '') ? e.code.slice(5) : k;
-  // Command-N opens New Presentation, wherever the keyboard is not in a field (the app's rule). A browser keeps Command-N for its own new window, so in a browser tab this page never hears it: there Control-N does it, and the New key over the list
+  // Command-N opens New Song, wherever the keyboard is not in a field (the app's rule). A browser keeps Command-N for its own new window, so in a browser tab this page never hears it: there Control-N does it, and the New key over the list
   if (cmd && pk === 'n' && !e.shiftKey && !e.altKey && !state.sheet && !state.menu && state.mode !== 'settings' && !(el.matches && el.matches('input, textarea, select, [contenteditable]'))) { e.preventDefault(); return A.newSong(); }
   if (state.menu) {       // a menu is open: the arrows move in it, Enter chooses, Esc closes
     const items = [...document.querySelectorAll('#menu .ui-mi:not(.dim)')], at = items.indexOf(document.activeElement);

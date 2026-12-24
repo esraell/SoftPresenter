@@ -681,7 +681,7 @@ pub fn fixed_keys() -> Vec<(&'static str, Vec<Row>)> {
                         "Delete what is picked: what Undo brings back goes at once (playlist items, slides, a media playlist's items); presentations in a library, pictures in the bin and screens ask first",
                     ),
                 ),
-                row(one(&m("N")), t("keys.changing.4", "A new presentation")),
+                row(one(&m("N")), t("keys.changing.4", "A new song")),
                 row(vec!["T".to_owned(), m("A")], t("keys.changing.8", "In Edit: a new text box, pick everything")),
                 row(
                     one(t("keys.cap.arrows", "Arrows")),

@@ -1,5 +1,6 @@
-//! The **New Presentation** window (Command-N): a name, then how to start. **Words** typed or
-//! pasted (split into slides and parts, as an imported song's are), **Blank slides** (an empty
+//! The window that New Song (Command-N) and New Slides open: a name, then how to start. **Song**:
+//! words typed or pasted (split into slides and parts, as an imported song's are; a reading or a
+//! prayer too). New Song opens it there, New Slides at the next one. **Blank slides** (an empty
 //! slide with a template if the theme offers one), or **Files** (pictures, a presentation file
 //! or a PDF). A song's details (its author and CCLI song number) are asked for only once there
 //! are words. Enter in the name creates. Escape or Cancel closes.
@@ -15,7 +16,7 @@ use crate::quick_help::Hint;
 use crate::studio::{TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, paint_spaced};
 use crate::theme_store::{BLANK_THEME_ID, blank_theme_name, template_name};
 
-/// What kind of files to choose from New Presentation.
+/// What kind of files to choose from New Slides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlidesChoice {
     Pictures,
@@ -35,7 +36,16 @@ pub enum NewStart {
 }
 
 impl NewSong {
+    /// The name offered for what `start` makes.
+    pub(crate) fn name_for(&self, start: NewStart) -> &String {
+        &self.names[usize::from(start != NewStart::Words)]
+    }
+
+    /// Chooses how it starts. A name that is still the one offered goes with it.
     pub(crate) fn choose_start(&mut self, start: NewStart) {
+        if self.title == *self.name_for(self.start) {
+            self.title = self.name_for(start).clone();
+        }
         self.start = start;
         if !self.theme_set {
             self.theme = (start == NewStart::Blank).then_some(BLANK_THEME_ID);
@@ -61,11 +71,24 @@ impl NewStart {
         }
     }
 
+    /// What the window makes: its title, and the first name offered.
+    pub(crate) fn makes(self) -> &'static str {
+        match self {
+            NewStart::Words => new_song_words(),
+            NewStart::Blank | NewStart::Files => t("dialogs.new.slides", "New Slides"),
+        }
+    }
+
     /// Whether what it makes is a song as the library's Songs lists them (`kept::is_song`):
     /// only words make one.
     fn makes_a_song(self, has_words: bool) -> bool {
         self == NewStart::Words && has_words
     }
+}
+
+/// New Song's name: the window's, the key's under the list, and the first way to begin.
+pub(crate) fn new_song_words() -> &'static str {
+    t("dialogs.new.song", "New Song")
 }
 
 /// What the Files start asks of the slides made from the files chosen: the name typed, if one
@@ -101,6 +124,12 @@ const AFTER_NAME: f32 = 26.0;
 const AFTER_START: f32 = 18.0;
 const AFTER_CARDS: f32 = 24.0;
 const AFTER_UNDER: f32 = 18.0;
+/// The window's height with all of that, the room kept round it, and how far over the middle it
+/// stands where there is room. In a lower window the part under the cards is lower, and scrolls.
+const TALL: f32 = 620.0;
+const ROUND: f32 = 8.0;
+const LIFT: f32 = 30.0;
+const UNDER_LEAST: f32 = 120.0;
 /// How far what is under the cards may reach past its part before it scrolls: a song's three
 /// rows end 2 below it, in the design too, in the room before the keys at the foot.
 const UNDER_SPARE: f32 = 4.0;
@@ -139,7 +168,7 @@ fn theme_choices<'a>(ids: &'a [Uuid], names: &'a [String]) -> impl Iterator<Item
     fixed.into_iter().chain(ids.iter().zip(names).map(|(&id, name)| (Some(id), name.as_str())))
 }
 
-/// The New Presentation sheet, while it is open.
+/// The New Song and New Slides sheet, while it is open.
 pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
     if state.new_song_sheet.is_none() {
         return;
@@ -151,10 +180,13 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
     let mut decided = None;
     let mut files = None;
     // The page behind is dimmed, and a click on it does nothing, while the window is open.
-    kit::sheet(ui.ctx(), egui::Id::unique("New Presentation"), vec2(0.0, -30.0), |ui| {
+    let room = ui.ctx().content_rect().height() - 2.0 * ROUND;
+    let under_tall = (UNDER - (TALL - room).max(0.0)).max(UNDER_LEAST);
+    let lift = ((room - TALL) / 2.0).clamp(0.0, LIFT);
+    kit::sheet(ui.ctx(), egui::Id::unique("New Presentation"), vec2(0.0, -lift), |ui| {
         ui.set_width(WIDE);
         ui.spacing_mut().item_spacing = vec2(BETWEEN, 0.0);
-        if sheet_title_row(ui) {
+        if sheet_title_row(ui, sheet.start.makes()) {
             decided = Some(false);
         }
         ui.add_space(AFTER_TITLE);
@@ -170,7 +202,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 ));
             } else {
                 let name = text_field(ui, "title", &mut sheet.title, "")
-                    .hint(t("quickhelp.new.name", "The new presentation\u{2019}s name."));
+                    .hint(t("quickhelp.new.name", "Its name in the library."));
                 if std::mem::take(&mut sheet.focus) {
                     kit::select_all(ui, name.id, &sheet.title);
                 }
@@ -188,11 +220,8 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
         let cards = [
             (
-                t("dialogs.new.words", "Words"),
-                t(
-                    "dialogs.new.words.line",
-                    "Type or paste them. They are split into slides and parts, as a song\u{2019}s are",
-                ),
+                t("dialogs.new.card.song", "Song"),
+                t("dialogs.new.card.song.line", "Type or paste the words. They are split into slides and parts"),
                 t("quickhelp.new.start.words", "Start from words you type or paste."),
             ),
             (
@@ -216,7 +245,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             }
         }
         ui.add_space(AFTER_CARDS);
-        let (under, _) = ui.allocate_exact_size(vec2(WIDE, UNDER), Sense::hover());
+        let (under, _) = ui.allocate_exact_size(vec2(WIDE, under_tall), Sense::hover());
         let reach = under.with_max_y(under.max.y + UNDER_SPARE);
         let mut body = ui.new_child(
             egui::UiBuilder::new().id_salt("new start body").max_rect(reach).layout(Layout::top_down(Align::Min)),
@@ -366,7 +395,7 @@ fn choice(ui: &mut egui::Ui, salt: &str, shown: &str, hint: &str) -> egui::Respo
 fn theme_row(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>, &str)]) {
     row_name(ui, t("dialogs.new_song.theme", "Theme"));
     let shown = choices.iter().find(|(id, _)| *id == sheet.theme).map(|(_, name)| *name).unwrap_or(main_theme_name());
-    let hint = t("quickhelp.new.theme", "The theme the new presentation is drawn with.");
+    let hint = t("quickhelp.new.theme", "The theme its slides are drawn with.");
     let opener = choice(ui, "new theme", shown, hint);
     choices_menu(&opener, |ui| {
         for &(id, name) in choices {
@@ -478,7 +507,7 @@ fn blank_start(
     choices: &[(Option<Uuid>, &str)],
     templates: impl Fn(Option<Uuid>) -> Vec<(Uuid, String)>,
 ) {
-    let hint = t("quickhelp.new.template", "The template the new presentation\u{2019}s first slide is drawn with.");
+    let hint = t("quickhelp.new.template", "The template the first slide is drawn with.");
     rows(ui, "new blank", |ui| {
         theme_row(ui, sheet, choices);
         let templates = templates(sheet.theme);
@@ -602,9 +631,9 @@ fn card_in(ui: &egui::Ui, rect: Rect, title: &str, line: &str, selected: Option<
     response.hint(hint).clicked()
 }
 
-fn sheet_title_row(ui: &mut egui::Ui) -> bool {
+fn sheet_title_row(ui: &mut egui::Ui, title: &str) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(WIDE, 30.0), Sense::hover());
-    kit::sheet_title(ui, row.left_center(), t("dialogs.new", "New Presentation"));
+    kit::sheet_title(ui, row.left_center(), title);
     let close = Rect::from_min_size(row.right_top() - vec2(24.0, 0.0), vec2(30.0, 30.0));
     let response = kit::sheet_close(ui, close, ui.scope_id().with("close"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
@@ -643,7 +672,7 @@ fn footer(ui: &mut egui::Ui, sheet: &NewSong) -> Option<bool> {
         let rect = Rect::from_min_size(pos2(right - FOOT_KEY, row.min.y), size);
         let ready = !sheet.title.trim().is_empty();
         if footer_key(ui, rect, t("dialogs.new_song.create", "Create"), true, ready)
-            .hint(t("quickhelp.new.create", "Make the presentation and open its slides."))
+            .hint(t("quickhelp.new.create", "Make it and open its slides."))
             .clicked()
         {
             return Some(true);
@@ -761,7 +790,7 @@ mod tests {
                     (start != NewStart::Files).then_some(vec2(96.0, 32.0)),
                 );
                 let text_at = |label: &str| drawn.words.iter().find(|(said, _)| said == label).expect(label).1;
-                let [words, blank, files] = ["WORDS", "BLANK SLIDES", "FILES"].map(text_at);
+                let [words, blank, files] = ["SONG", "BLANK SLIDES", "FILES"].map(text_at);
                 assert!(words.x < blank.x && blank.x < files.x);
                 assert_eq!(words.y, blank.y);
                 assert_eq!(words.y, files.y);
@@ -818,6 +847,11 @@ mod tests {
 
     /// The window drawn with `sheet` in it, once it has settled, and its frame's dark face.
     fn parts_of(sheet: NewSong) -> (Parts, Rect) {
+        parts_in(sheet, vec2(1440.0, 900.0))
+    }
+
+    /// The same in an operator's window of `screen`.
+    fn parts_in(sheet: NewSong, screen: egui::Vec2) -> (Parts, Rect) {
         let ctx = egui::Context::default();
         crate::studio::apply_style(&ctx);
         let (two, one) = (Uuid::new_v4(), Uuid::new_v4());
@@ -829,7 +863,7 @@ mod tests {
         let mut parts = Parts::default();
         for _ in 0..4 {
             let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| new_sheet(ui, &mut state));
@@ -863,8 +897,9 @@ mod tests {
                 let middle = |rect: Rect| rect.center().y - face.min.y;
                 assert_eq!(face.size(), vec2(636.0, 618.0), "{start:?}");
                 // The title, and the close key 12 from the right.
-                assert!(near(at(parts.said("NEW PRESENTATION")).x, 18.0));
-                assert!(near(middle(parts.said("NEW PRESENTATION")), 29.0));
+                let title = if start == NewStart::Words { "NEW SONG" } else { "NEW SLIDES" };
+                assert!(near(at(parts.said(title)).x, 18.0));
+                assert!(near(middle(parts.said(title)), 29.0));
                 // The name: its row's name at the left, its field 452 wide from 166.
                 assert!(near(middle(parts.said("NAME")), 75.0));
                 let name = parts.rect(kit::SOCKET, vec2(452.0, 34.0));
@@ -877,12 +912,12 @@ mod tests {
                     .rects
                     .iter()
                     .map(|(rect, _)| *rect)
-                    .find(|rect| near(rect.height(), 96.0) && rect.contains(name_of("WORDS").center()))
-                    .expect("the Words card");
+                    .find(|rect| near(rect.height(), 96.0) && rect.contains(name_of("SONG").center()))
+                    .expect("the Song card");
                 assert_eq!(at(card), vec2(18.0, 148.0));
-                assert!(near(name_of("WORDS").center().y - card.min.y, 18.5));
-                assert!(near(name_of("WORDS").min.x - card.min.x, 29.0));
-                assert_eq!(name_of("Type or paste them").min - card.min, vec2(14.0, 32.0));
+                assert!(near(name_of("SONG").center().y - card.min.y, 18.5));
+                assert!(near(name_of("SONG").min.x - card.min.x, 29.0));
+                assert_eq!(name_of("Type or paste the words").min - card.min, vec2(14.0, 32.0));
                 // The keys at the foot, 16 above the face's foot, whatever is under the cards.
                 let cancel = parts.said("CANCEL");
                 assert!(near(middle(cancel), 586.0), "{start:?}: {}", middle(cancel));
@@ -936,6 +971,55 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// New Song and New Slides are one window: its title and the name offered say what the card
+    /// chosen makes. A name typed stays.
+    #[test]
+    fn the_title_and_the_name_offered_go_with_the_card_chosen() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let names = ["New Song 2".to_owned(), "New Slides".to_owned()];
+            let mut sheet = NewSong { title: names[0].clone(), names, ..Default::default() };
+            for (start, name, title) in [
+                (NewStart::Blank, "New Slides", "NEW SLIDES"),
+                (NewStart::Files, "New Slides", "NEW SLIDES"),
+                (NewStart::Words, "New Song 2", "NEW SONG"),
+            ] {
+                sheet.choose_start(start);
+                assert_eq!(sheet.title, name, "{start:?}");
+                let (parts, face) = parts_of(sheet.clone());
+                assert!(face.contains_rect(parts.said(title)), "{start:?}");
+            }
+            sheet.title = "Harvest".to_owned();
+            for start in NewStart::ALL {
+                sheet.choose_start(start);
+                assert_eq!(sheet.title, "Harvest", "{start:?}");
+            }
+        });
+    }
+
+    /// The smallest window the app is used in (951 × 540, laid out at 90%): the whole sheet is in
+    /// it for every start and in every language, its title and its foot's keys too.
+    #[test]
+    fn the_window_is_whole_in_the_smallest_operators_window() {
+        use crate::i18n::{Language, with_language};
+        let screen = vec2(951.0, 540.0) / 0.9;
+        for language in Language::ALL {
+            with_language(language, || {
+                for start in NewStart::ALL {
+                    let mut sheet =
+                        NewSong { title: "Example".to_owned(), words: "A line".to_owned(), ..Default::default() };
+                    sheet.choose_start(start);
+                    let (parts, face) = parts_in(sheet, screen);
+                    let what = format!("{language:?} {start:?}");
+                    assert!(Rect::from_min_size(egui::Pos2::ZERO, screen).contains_rect(face), "{what}: {face:?}");
+                    for words in [start.makes(), t("dialogs.new_song.cancel", "Cancel")] {
+                        let said = parts.said(&words.to_uppercase());
+                        assert!(face.contains_rect(said), "{what}: {words} at {said:?} in {face:?}");
+                    }
+                }
+            });
+        }
     }
 
     /// The page behind is dimmed: 60% black over the whole of the operator's window, drawn

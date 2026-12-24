@@ -1,6 +1,6 @@
 {
   "_note": "Español de España; see topbar.json. The Edit view as home.rs draws it: the empty Props view, the Objects list, the status line (An and Al for width and height), the canvas's menu, the object tools, the theme and stage titles and tools, the lists of songs, slides and props and their keys, the Edit Words window, and why a key is greyed. Rows of lang-tables.js of the design were used where they exist (Fit, Lock, Copy style, Paste style, Web Page, NDI Source, Add ▾, Duplicate, Delete, Move up, Move down).",
-  "edit.no_song": "Aún no hay nada que editar. Crea una presentación con Presentación nueva ({key}) o importa canciones o diapositivas.",
+  "edit.no_song": "Aún no hay nada que editar. Crea una canción con Canción nueva ({key}) o importa canciones o diapositivas.",
   "edit.objects": "Objetos",
   "edit.objects.none_on_layout": "Aún no hay nada en este diseño",
   "edit.objects.none_on_slide": "Esta diapositiva está vacía",

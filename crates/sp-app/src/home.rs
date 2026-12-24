@@ -29,8 +29,8 @@ mod new_sheet;
 pub(crate) mod pack_sheet;
 pub(crate) mod settings;
 mod slides;
-pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
+pub(crate) use new_sheet::{new_song_words, playlist_listed};
 mod ready_sheet;
 mod song_report_sheet;
 pub use ready_sheet::{ReadyAsk, ReadySheet, ready_hint, ready_name};
@@ -323,7 +323,7 @@ pub struct HomeState {
     /// True on the frame a rename began in the Objects list, so its field takes the keyboard.
     pub rename_started: bool,
     /// Set when a new song is asked for (Command-N). The app makes it and clears this.
-    pub new_song: bool,
+    pub new_song: Option<NewStart>,
     /// The New Song sheet while it is open, and a song it asked to be made.
     pub new_song_sheet: Option<NewSong>,
     pub new_song_request: Option<NewSong>,
@@ -3162,7 +3162,7 @@ impl Default for HomeState {
             transition: sp_model::Transition::default(),
             media_transition: sp_model::Transition::default(),
             rename_started: false,
-            new_song: false,
+            new_song: None,
             new_song_sheet: None,
             new_song_request: None,
             renaming_song: None,
@@ -5734,19 +5734,28 @@ fn home_view(
     }
     // Command-N makes a new song, wherever the keyboard is not in a field.
     if !ui.ctx().text_edit_focused() && ui.input(|input| command_key(input, egui::Key::N, false)) {
-        state.new_song = true;
+        state.new_song = Some(NewStart::Words);
     }
-    // New Song, from anywhere, opens the sheet that asks for the song's title, theme and words;
+    // New Song and New Slides, from anywhere, open the sheet that asks for a name and how to start;
     // not over the window that chooses a video input or a song pack's, where the asking is dropped
     // (never kept for when that window closes).
-    if std::mem::take(&mut state.new_song) && state.choosing_input.is_none() && !state.pack_sheet_open() {
+    if let Some(start) = state.new_song.take()
+        && state.choosing_input.is_none()
+        && !state.pack_sheet_open()
+    {
         let taken = |name: &str| show.presentations().iter().any(|song| song.title == name);
-        let base = t("dialogs.new.untitled", "New Presentation");
-        let title = std::iter::once(base.to_owned())
-            .chain((2..).map(|n| format!("{base} {n}")))
-            .find(|name| !taken(name))
-            .unwrap_or_default();
-        state.new_song_sheet = Some(NewSong { title, focus: true, ..NewSong::default() });
+        let free = |start: NewStart| {
+            let base = start.makes();
+            std::iter::once(base.to_owned())
+                .chain((2..).map(|n| format!("{base} {n}")))
+                .find(|name| !taken(name))
+                .unwrap_or_default()
+        };
+        let mut sheet =
+            NewSong { names: [free(NewStart::Words), free(NewStart::Blank)], focus: true, ..NewSong::default() };
+        sheet.title.clone_from(sheet.name_for(NewStart::Words));
+        sheet.choose_start(start);
+        state.new_song_sheet = Some(sheet);
     }
     new_sheet::new_sheet(ui, state);
     // The window that chooses a video input, from the Add Video Input tile or a tile's menu.
@@ -8439,6 +8448,8 @@ pub struct NewSong {
     pub words: String,
     /// How it starts: from the words, as blank slides, or from files.
     pub start: NewStart,
+    /// The names offered, which nothing has yet: a song's, and slides'.
+    pub names: [String; 2],
     /// The operator picked a theme, so changing the start keeps their choice.
     pub theme_set: bool,
     /// Blank slides: the template of the theme the first slide is drawn with, by its id
@@ -17675,6 +17686,105 @@ mod tests {
         }
         let problems = problems.into_inner();
         assert!(problems.is_empty(), "{} things are wrong:\n{}", problems.len(), problems.join("\n"));
+    }
+
+    /// A library with nothing in it, the first start's: the ways to get songs are keys with their
+    /// names, whole in the slides' column and clear of each other in every window and language.
+    /// In a window with the room each says what it does. Each opens what it names, and with a
+    /// presentation in the library they are gone.
+    #[test]
+    fn an_empty_librarys_ways_to_begin_are_whole_and_open_what_they_name() {
+        use crate::i18n::{Language, t, with_language};
+        use crate::interface_size::{InterfaceSize, home_zoom};
+        use crate::menubar::Action;
+        let empty = Show::new(Vec::new());
+        let ways = || {
+            [
+                new_song_words(),
+                t("settings.find.title", "Find songs on this computer"),
+                t("setup.songs.free", "Free songbooks"),
+                t("left.import", "Import files"),
+            ]
+        };
+        let line = || t("slides.begin.song", "Type the words, or paste them");
+        // One frame of the page: the words in the slides' column, by the name's place.
+        let frame = |ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2, events| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            let columns = column_plates_in(&output.shapes, size);
+            let mut texts: Vec<(String, Rect, f32)> = Vec::new();
+            output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
+            output.drop_without_applying_deltas();
+            let slides = columns.get(1).copied().expect("the slides\u{2019} column");
+            texts.retain(|(_, drawn, _)| slides.contains(drawn.center()));
+            (slides, texts)
+        };
+        for language in Language::ALL {
+            with_language(language, || {
+                for (w, h) in SMALL_WINDOWS.into_iter().chain([(1280.0, 800.0)]) {
+                    let what = format!("{language:?} {w} × {h}");
+                    let zoom = home_zoom(InterfaceSize::Automatic, egui::vec2(w, h));
+                    let size = egui::vec2(w, h) / zoom;
+                    let ctx = egui::Context::default();
+                    crate::studio::apply_style(&ctx);
+                    ctx.options_mut(|options| options.zoom_factor = zoom);
+                    let mut state = HomeState::default();
+                    for _ in 0..2 {
+                        frame(&ctx, &empty, &mut state, size, Vec::new());
+                    }
+                    let (slides, texts) = frame(&ctx, &empty, &mut state, size, Vec::new());
+                    let names = ways().map(|name| {
+                        let found = texts.iter().find(|(words, ..)| words == name);
+                        found.unwrap_or_else(|| panic!("{what}: {name} is drawn: {texts:?}")).1
+                    });
+                    assert!(names.iter().all(|name| slides.shrink(8.0).contains_rect(*name)), "{what}: {names:?}");
+                    for pair in names.windows(2) {
+                        assert!(pair[0].max.y <= pair[1].min.y, "{what}: one under another: {names:?}");
+                    }
+                    if h >= 800.0 {
+                        assert!(texts.iter().any(|(words, ..)| words == line()), "{what}: each says what it does");
+                    }
+                }
+            });
+        }
+        with_language(Language::English, || {
+            let size = egui::vec2(1280.0, 800.0);
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = HomeState::default();
+            for (place, name) in ways().into_iter().enumerate() {
+                frame(&ctx, &empty, &mut state, size, Vec::new());
+                let (_, texts) = frame(&ctx, &empty, &mut state, size, Vec::new());
+                let pos = texts.iter().find(|(words, ..)| words == name).expect(name).1.center();
+                let press = |pressed| Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                for event in [Event::PointerMoved(pos), press(true), press(false)] {
+                    frame(&ctx, &empty, &mut state, size, vec![event]);
+                }
+                match place {
+                    // Asked for and opened within the frame of the click, or in the one after.
+                    0 => assert!(state.new_song == Some(NewStart::Words) || state.new_song_sheet.is_some()),
+                    1 => assert!(state.preferences_open && state.preferences_pane == Pane::SongFiles),
+                    2 => assert!(state.free_songbooks.open),
+                    _ => assert_eq!(state.menu_asked, Some(Action::Import)),
+                }
+                state = HomeState::default();
+            }
+            let show = three_songs();
+            frame(&ctx, &show, &mut state, size, Vec::new());
+            let (_, texts) = frame(&ctx, &show, &mut state, size, Vec::new());
+            assert!(!texts.iter().any(|(words, ..)| words == line()), "with songs they are gone");
+        });
     }
 
     #[test]

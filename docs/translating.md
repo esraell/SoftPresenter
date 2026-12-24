@@ -128,7 +128,7 @@ start with `_` (`"_note"`) are comments.
 | `ready` | "Ready for the service?": its key and window, each thing it finds with what to do, and what couldn't be checked |
 | `inspector` | the inspector at the right of the Edit view: its tabs, sections, fields and menus |
 | `editor` | the Edit view's slide editing (`editor.rs`) and its stage layouts' parts (`stage_editor.rs`) |
-| `import` | New Presentation's choice of files: pictures as slides, or a presentation |
+| `import` | New Slides' choice of files: pictures as slides, or a presentation |
 | `tools` | the right column's tool tabs: Timers, Messages, Props, Macros, Stage, Audio and Translation; macros' steps and the stage layouts' items |
 | `settings` | Settings, in the main window: its list of pages in four groups and what each row says, Screens, Slides, Groups, Language, Keys, Command line, Song files, About |
 | `edit` | the Edit view: its kinds, the slides and props lists, the object tools, Edit Words, why a key is greyed |

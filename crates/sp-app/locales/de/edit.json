@@ -1,6 +1,6 @@
 {
   "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The Edit view (Editor): its kinds (Folien, Designs, Grafiken, Bühne), the slides and props lists and their keys (Add is „Neu“ there and on the stage's Add ▾, for room), the Objects list, the canvas's menu, the object tools (short nouns: Textfeld, Formen, Medien, Webseite, NDI-Quelle), the status line (B and H for width and height), Edit Words and why a key is greyed.",
-  "edit.no_song": "Es gibt noch nichts zum Bearbeiten. Erstelle eine Präsentation mit „Neue Präsentation“ ({key}) oder importiere Lieder oder Folien.",
+  "edit.no_song": "Es gibt noch nichts zum Bearbeiten. Erstelle ein Lied mit „Neues Lied“ ({key}) oder importiere Lieder oder Folien.",
   "edit.objects": "Objekte",
   "edit.objects.none_on_layout": "Noch nichts in diesem Layout",
   "edit.objects.none_on_slide": "Diese Folie ist leer",

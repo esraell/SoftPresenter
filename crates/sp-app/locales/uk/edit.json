@@ -1,6 +1,6 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The Edit view (Редактор) as home.rs draws it: the empty Props view, the Objects list, the status line (Ш and В for width and height), the canvas's menu, the object tools, the theme and stage titles and tools, the lists of songs, slides and props and their keys, the Edit Words window, and why a key is greyed. A text box is текстове поле, any other box (a picture's, a web page's, an NDI source's) рамка. A count said without a plural form is put after a colon.",
-  "edit.no_song": "Поки нічого редагувати. Створіть презентацію через «Нова презентація» ({key}) або імпортуйте пісні чи слайди.",
+  "edit.no_song": "Поки нічого редагувати. Створіть пісню кнопкою «Нова пісня» ({key}) або імпортуйте пісні чи слайди.",
   "edit.objects": "Обʼєкти",
   "edit.objects.none_on_layout": "На цьому макеті поки нічого немає",
   "edit.objects.none_on_slide": "Цей слайд порожній",

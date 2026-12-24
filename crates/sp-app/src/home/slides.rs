@@ -3544,10 +3544,86 @@ fn paint_fade(ui: &egui::Ui, area: Rect) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// What the middle says when there is nothing to show: an empty playlist, or no song.
+/// With no presentation in the library, the ways to get the first ones, each a key with its name
+/// and a line on what it does. They go away with the first presentation. In a low window the lines
+/// go (pointing at a key says it), then the title: every key stands whole over the media strip.
+fn ways_to_begin(ui: &mut egui::Ui, state: &mut HomeState) {
+    use crate::menubar::Action;
+    // The keys: the room at their sides, how wide at the most, and how tall with a line and without.
+    const MARGIN: f32 = 16.0;
+    const WIDE: f32 = 420.0;
+    const TALL: f32 = 48.0;
+    const LOW: f32 = 32.0;
+    const BETWEEN: f32 = 7.0;
+    const UNDER_TITLE: f32 = 14.0;
+    const LEAST_OVER: f32 = 12.0;
+    const UNDER: f32 = 8.0;
+    let ways = [
+        (new_song_words(), t("slides.begin.song", "Type the words, or paste them")),
+        (
+            t("settings.find.title", "Find songs on this computer"),
+            t("slides.begin.find", "Songs from other programs, and song files"),
+        ),
+        (
+            t("setup.songs.free", "Free songbooks"),
+            t("slides.begin.free", "Shared by churches; each comes in as a library of its own"),
+        ),
+        (
+            t("left.import", "Import files"),
+            t("slides.begin.import", "Song files, slides, a PDF or a presentation file"),
+        ),
+    ];
+    let area = ui.available_rect_before_wrap();
+    let wide = (area.width() - 2.0 * MARGIN).clamp(0.0, WIDE);
+    let title = t("slides.empty.no_songs", "No presentations yet").to_owned();
+    let title = ui.painter().layout(title, semibold(20.0), TEXT, wide);
+    let room = area.height() - LEAST_OVER - UNDER;
+    let keys_at = |tall: f32| ways.len() as f32 * (tall + BETWEEN) - BETWEEN;
+    let headed = title.size().y + UNDER_TITLE;
+    let tall = if headed + keys_at(TALL) <= room { TALL } else { LOW };
+    let with_title = headed + keys_at(tall) <= room;
+    let all = keys_at(tall) + if with_title { headed } else { 0.0 };
+    let mut top = area.min.y + ((area.height() - all) * 0.42).max(LEAST_OVER);
+    if with_title {
+        let at = pos2(area.center().x - title.size().x / 2.0, top);
+        ui.painter().galley(at, title, TEXT);
+        top += headed;
+    }
+    for (place, (name, line)) in ways.into_iter().enumerate() {
+        let key = Rect::from_min_size(pos2(area.center().x - wide / 2.0, top), vec2(wide, tall));
+        let response = ui.interact(key, ui.scope_id().with(("way to begin", place)), Sense::click());
+        ui.painter().rect_filled(key, 9.0, if response.hovered() { crate::studio::BUTTON_HOVER } else { CARD });
+        let inside = wide - 28.0;
+        let name_set = crate::live_tabs::fitted(ui, name, semibold(13.0), TEXT, inside, 1);
+        let line_set =
+            (tall == TALL).then(|| crate::live_tabs::fitted(ui, line, FontId::proportional(12.0), TEXT_DIM, inside, 1));
+        let words = name_set.size().y + line_set.as_ref().map_or(0.0, |line| line.size().y + 1.0);
+        let at = pos2(key.min.x + 14.0, key.center().y - words / 2.0);
+        let line_at = at + vec2(0.0, name_set.size().y + 1.0);
+        ui.painter().galley(at, name_set, TEXT);
+        if let Some(line_set) = line_set {
+            ui.painter().galley(line_at, line_set, TEXT_DIM);
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if response.hint(line).clicked() {
+            match place {
+                0 => state.new_song = Some(NewStart::Words),
+                1 => state.open_settings_at(Pane::SongFiles),
+                2 => state.free_songbooks.open = true,
+                _ => state.menu_asked = Some(Action::Import),
+            }
+        }
+        top += tall + BETWEEN;
+    }
+}
+
+/// What the middle says when there is nothing to show: an empty playlist, or no song open.
 fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     use crate::menubar::Action;
     let playlist = state.playlist_open;
+    if !playlist && show.presentations().is_empty() {
+        return ways_to_begin(ui, state);
+    }
     let (title, words) = if playlist {
         (
             tf("slides.empty.playlist", "{list} is empty", &[("list", &state.services.front().name)]),
@@ -3555,11 +3631,6 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 "slides.empty.playlist.about",
                 "A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.",
             ),
-        )
-    } else if show.presentations().is_empty() {
-        (
-            t("slides.empty.no_songs", "No presentations yet").to_owned(),
-            t("slides.empty.no_songs.about", "Make one, or import songs or slides."),
         )
     } else {
         (
@@ -3572,7 +3643,7 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let keys: Vec<&str> = if playlist {
         vec![t("slides.empty.add_bible", "Add a Bible passage"), t("slides.empty.add_header", "Add a header"), import]
     } else {
-        vec![t("left.new_presentation", "New presentation"), import]
+        vec![new_song_words(), import]
     };
     let hint =
         t("slides.empty.add_hint", "Presentations are added with Add to playlist, at the foot of the left column.");
@@ -3651,12 +3722,8 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                     let at = state.services.front().items.len() - 1;
                     state.rename_item(at);
                 }
-            } else if ui
-                .button(t("left.new_presentation", "New presentation"))
-                .hint(crate::keys::hint(t("left.new_presentation", "New presentation"), "N", false))
-                .clicked()
-            {
-                state.new_song = true;
+            } else if ui.button(new_song_words()).hint(crate::keys::hint(new_song_words(), "N", false)).clicked() {
+                state.new_song = Some(NewStart::Words);
             }
             if ui.button(import).hint(t("left.import", "Import files")).clicked() {
                 state.menu_asked = Some(Action::Import);

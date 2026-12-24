@@ -390,7 +390,7 @@ fn cases() -> Vec<(String, Drawn)> {
         (NewStart::Files, None),
     ] {
         let asked = crate::home::NewSong {
-            title: "New Presentation".to_owned(),
+            title: "New Song".to_owned(),
             words: "Words\n".to_owned(),
             start,
             theme,
@@ -401,7 +401,7 @@ fn cases() -> Vec<(String, Drawn)> {
             new_song_sheet: Some(asked),
             ..HomeState::default()
         };
-        case(&format!("New Presentation, {start:?}, theme {theme:?}"), home(&show, &mut state));
+        case(&format!("New Song, {start:?}, theme {theme:?}"), home(&show, &mut state));
     }
     // The Song Report window: on This month, and on Custom range with its date fields, with
     // dates it can use and with dates it can't (Save CSV… greyed).

@@ -22,7 +22,8 @@ song-use report.
 | the thing | presentation | presentación | презентация | презентація | Präsentation |
 | the library's whole list | All Presentations | Todas las presentaciones | Все презентации | Усі презентації | Alle Präsentationen |
 | …where it must be short | (never) | Todas | Все | Усі | Alle |
-| Command-N | New Presentation | Presentación nueva | Новая презентация | Нова презентація | Neue Präsentation |
+| Command-N (24 December 2026: two keys, §3) | New Song | Canción nueva | Новая песня | Нова пісня | Neues Lied |
+| its other key | New Slides | Diapositivas nuevas (the key: Diapositivas) | Новые слайды | Нові слайди | Neue Folien |
 | the copy | Duplicate (as now) | Duplicar | Дублировать | Дублювати | Duplizieren |
 | "Delete {n} presentations?" | | ¿Eliminar {n} presentaciones? | Удалить {n} презентаций? | Видалити {n} презентацій? | {n} Präsentationen löschen? |
 | the filter | All · Songs · Other | Todas · Canciones · Otras | Все · Песни · Другие | Усі · Пісні · Інші | Alle · Lieder · Andere |
@@ -49,13 +50,19 @@ file's slides (their text boxes are not Main or Translation boxes) or blank slid
 is saved in the file: the kind is read from what is there, so it follows the presentation as it is
 edited (blank slides given a Main box with words become a song).
 
-## 3. The New window (Command-N, File › New, the library's New presentation key)
+## 3. The New window (Command-N, File › New Song… and New Slides…, the library's two keys)
+
+Since 24 December 2026 (the owner, from the pictures of a first look at the app) New Presentation
+is two keys with words, **New Song** and **New Slides**, on the same window. New Song opens it at
+its first card, called Song (it was Words); New Slides at Blank slides, with Files beside it. The
+title, and the name offered until one is typed, say what the card chosen makes. `sp menu "New
+Presentation"` still opens New Song.
 
 One sheet, in the look of the import sheets, the same size whatever is chosen:
 
-- **Name**, with "New Presentation" (then "New Presentation 2"…) ready to type over. Enter creates.
+- **Name**, with "New Song" (then "New Song 2"…; "New Slides" for the other two cards) ready to type over. Enter creates.
 - **Start with**: three cards of one size, the chosen one ringed.
-  - **Words** (chosen at first): the box to type or paste into, with the same example and the
+  - **Song** (chosen at first): the box to type or paste into, with the same example and the
     same rules as New Song had (a line in square brackets starts a group, a blank line a new
     slide, `--` a translation). **Theme** under it. Once there are words, two more rows appear:
     **Author** and **CCLI song number**; they fill the song's details unless the words pasted
@@ -82,7 +89,8 @@ the others do (Import › Slides… itself still brings them into the library on
 ## 4. The library
 
 - The list of everything is **All Presentations** (heading, the chooser's first row).
-- The foot's key is **New presentation**.
+- The foot's keys are **New Song** and **New Slides**. A library with nothing in it says so there, and the
+  middle has the ways to begin: New Song, Find songs on this computer, Free songbooks, Import files.
 - Above **Order**, a row **Show: All · Songs · Other**, a switch like Order's. It is there only
   when the library listed has both kinds; a library of songs alone (most song libraries, every
   songbook) looks as it does today. **Other** is what isn't a song: pictures, PDFs, presentation
@@ -202,7 +210,7 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `integrations.timelychurch.no_song` | TimelyChurch's answer wasn't a song. | stays |
 | `keys.add.none` | Open a song in a library, or a passage in Bible, to add it to the playlist. | **→** Open a presentation in a library, or a passage in Bible, to add it to the playlist. |
 | `keys.changing.3` | Delete what is picked: what Undo brings back goes at once (playlist items, slides, a media playlist's items); songs in a library, pictures in the bin and screens ask first | **→** … presentations in a library, pictures in the bin and screens ask first |
-| `keys.changing.4` | A new song | **→** A new presentation |
+| `keys.changing.4` | A new song | **→** A new presentation; since 24 December A new song again |
 | `keys.changing.7` | Duplicate the picked slides or the open song (objects in Edit) | **→** Duplicate the picked slides or the open presentation (objects in Edit) |
 | `keys.list.add_to_playlist` | Add the open song, or the passage, to the playlist | **→** Add the open presentation, or the passage, to the playlist |
 | `keys.list.first` | First slide of the song, or verse in Bible | **→** First slide of the presentation, or verse in Bible |
@@ -248,7 +256,7 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `mcp.level.prepare.about` | Songs, Bible and playlists. The screens stay as they are | stays (doubtful, D5) |
 | `media.add_as_slide` | Add to Song as Slide | **→** Add to Presentation as Slide |
 | `media.add_as_slide.hint` | A slide that shows this when it goes on screen, after the song's chosen slide | **→** … after the presentation’s chosen slide |
-| `menubar.file.new_song` | New Song | **→** New Presentation… |
+| `menubar.file.new_song` | New Song | **→** New Presentation…; since 24 December New Song… and New Slides… |
 | `notices.ask.a_song` | A song | stays |
 | `notices.bundle.no_song` | {name} has no song in it. | stays |
 | `notices.bundle.none_read` | None of the songs in {name} could be read: {list}. | stays |
@@ -448,7 +456,7 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `slides.empty.no_song_open` | No song is open | **→** Nothing is open |
 | `slides.empty.no_song_open.about` | Pick a song on the left to see its slides. | **→** Pick a presentation on the left to see its slides. |
 | `slides.empty.no_songs` | No songs yet | **→** No presentations yet |
-| `slides.empty.no_songs.about` | Make a song, or import some. | **→** Make one, or import songs or slides. |
+| `slides.empty.no_songs.about` | Make a song, or import some. | **→** Make one, or import songs or slides. Gone since 24 December (four keys instead) |
 | `slides.empty.playlist.about` | A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come. | stays |
 | `slides.menu.one_slide` | A song always keeps one slide | **→** A presentation always keeps one slide |
 | `slides.note.missing` | This song is not in the library any more. | **→** This presentation is not in the library any more. |
@@ -541,7 +549,7 @@ yet for any changed string: §1's table is the glossary they follow.
 
 | Place | Now | Call |
 |---|---|---|
-| Menu bar, File | New Song (the test `menubar.rs` names it) | **→** New Presentation… |
+| Menu bar, File | New Song (the test `menubar.rs` names it) | **→** New Presentation…; since 24 December New Song… and New Slides… |
 | Menu bar, File › Import Songs › Song Files…, A Song Bundle… | | stay |
 | `sp songs` | lists every presentation already | stays, with `sp presentations` beside it |
 | `sp song new, rename, duplicate, delete, theme, transition, reload, keep, export, import` | | `sp presentation …` documented, `sp song …` kept as aliases |
@@ -567,7 +575,7 @@ Done as the inventory called it, in English, Spanish, Russian, Ukrainian and Ger
   layouts and the command line know the item by that name.
 - **A playlist item's kind** is not told apart: its menu is **Presentation** for all. The find
   box does tell them apart: SONG for a song, SLIDES for anything else.
-- **The menu bar** says New Presentation….
+- **The menu bar** says New Presentation… (New Song… and New Slides… since 24 December).
 - **The command line**: `sp presentation …` and `sp presentations` are turned into `song …` and
   `songs` by the `sp` program itself, so the app, the phone page's rules and the assistants'
   rules still know one word for each command. `song new TITLE --blank` is new. Replies in words

@@ -2062,7 +2062,7 @@ fn open_edit_kind(show: &Show, state: &mut HomeState) {
 fn no_song_to_edit() -> String {
     tf(
         "edit.no_song",
-        "There is nothing to edit yet. Make a presentation with New Presentation ({key}), or import songs or slides.",
+        "There is nothing to edit yet. Make a song with New Song ({key}), or import songs or slides.",
         &[("key", &crate::keys::hint_key("N"))],
     )
 }
@@ -2723,6 +2723,14 @@ pub fn paint_tally(painter: &egui::Painter, centre: egui::Pos2) {
     painter.circle_filled(centre, 4.0, TALLY);
 }
 
+/// The room a labelled button's mark takes before its words.
+const LABEL_MARK: f32 = 12.0 + 7.0;
+
+/// A labelled button's words, as it sets them.
+fn labelled_button_words(ui: &egui::Ui, label: &str) -> Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.5), TEXT)
+}
+
 /// A flat button with its words in the middle and an icon before them if one is given. `on`
 /// gives it the lighter grey of a choice that is on.
 pub fn labelled_button(
@@ -2742,8 +2750,8 @@ pub fn labelled_button(
     } else {
         painter.rect_filled(rect, 9.0, if response.hovered() || open { BUTTON_HOVER } else { BUTTON });
     }
-    let words = painter.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), TEXT);
-    let mark = if icon.is_some() { 12.0 + 7.0 } else { 0.0 };
+    let words = labelled_button_words(ui, label);
+    let mark = if icon.is_some() { LABEL_MARK } else { 0.0 };
     let left = rect.center().x - (words.size().x + mark) / 2.0;
     if let Some(icon) = icon {
         icons::paint(painter, icon, Rect::from_center_size(pos2(left + 6.0, rect.center().y), vec2(12.0, 12.0)), TEXT);
@@ -3699,8 +3707,8 @@ fn source_name(state: &HomeState) -> String {
     }
 }
 
-/// The foot of the left column: for a library the order its songs are listed in and New song,
-/// for a playlist Add to playlist; then the filter.
+/// The foot of the left column: for a library the order its songs are listed in, New Song and New
+/// Slides, for a playlist Add to playlist; then the filter.
 fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     let library = !state.playlist_open;
     // With songs and presentations that aren't songs both listed, one kind can be listed alone;
@@ -3781,17 +3789,7 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
         }
         let add = Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), 30.0));
         if library {
-            let button = labelled_button(
-                ui,
-                add,
-                ui.scope_id().with("new song"),
-                t("left.new_presentation_button", "New"),
-                Some(Icon::Plus),
-                false,
-            );
-            if button.hint(crate::keys::hint(t("left.new_presentation", "New presentation"), "N", false)).clicked() {
-                state.new_song = true;
-            }
+            new_keys(ui, add, state);
         } else {
             let button = labelled_button(
                 ui,
@@ -3842,12 +3840,47 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
     });
 }
 
-/// What Add to playlist offers: a song, a Bible passage (looked up on the Bible page), a
-/// header, a placeholder, a picture or video, a media playlist, and the VoxLive item once
+/// The room either side of the words in the two keys under a library's list, at the least.
+const NEW_KEY_PAD: f32 = 5.0;
+
+/// The two keys under a library's list, New Song and New Slides, each as wide as its words ask.
+fn new_keys(ui: &egui::Ui, row: Rect, state: &mut HomeState) {
+    use crate::home::NewStart;
+    const BETWEEN: f32 = 8.0;
+    let (song, slides) = (crate::home::new_song_words(), t("left.new_slides", "New Slides"));
+    let wide = |words: &str| labelled_button_words(ui, words).size().x + 2.0 * NEW_KEY_PAD;
+    // The song's mark is before its words; the rest of the row is shared.
+    let needs = [LABEL_MARK + wide(song), wide(slides)];
+    let spare = (row.width() - BETWEEN - needs[0] - needs[1]) / 2.0;
+    let first = Rect::from_min_size(row.min, vec2(needs[0] + spare, row.height()));
+    let second = Rect::from_min_max(pos2(first.max.x + BETWEEN, row.min.y), row.max);
+    let id = ui.scope_id();
+    let hint = t("left.new_song.hint", "Type or paste the words of a song, a reading or a prayer");
+    let key = labelled_button(ui, first, id.with("new song"), song, Some(Icon::Plus), false);
+    if key.hint(crate::keys::hint(hint, "N", false)).clicked() {
+        state.new_song = Some(NewStart::Words);
+    }
+    let hint = t("left.new_slides.hint", "Blank slides, or slides from pictures, a PDF or a presentation file");
+    if labelled_button(ui, second, id.with("new slides"), slides, None, false).hint(hint).clicked() {
+        state.new_song = Some(NewStart::Blank);
+    }
+}
+
+/// What Add to playlist offers: a new song, one there is, a Bible passage (looked up on the Bible
+/// page), a header, a placeholder, a picture or video, a media playlist, and the VoxLive item once
 /// VoxLive is connected. What is added goes after the open item, or at the end.
 fn add_to_playlist_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     use crate::service::Item;
     let mut made: Option<(Item, bool)> = None;
+    // It goes into this playlist once it is made, as any made while a playlist is listed.
+    if ui
+        .button(t("menubar.file.new_song", "New Song\u{2026}"))
+        .hint(crate::keys::hint(t("left.add.new_song.hint", "Make a song and put it in this playlist"), "N", false))
+        .clicked()
+    {
+        state.new_song = Some(crate::home::NewStart::Words);
+        ui.close();
+    }
     ui.menu_button(t("left.add.song", "A Presentation"), |ui| {
         if let Some(song) = song_picker(ui, show, state)
             && let (Some(key), Some(found)) = (state.song_keys.get(song), show.presentations().get(song))
@@ -4809,10 +4842,10 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             let empty = if in_library {
                 t(
                     "left.empty.library",
-                    "Nothing here yet. Make a presentation, import some, or drag them onto this library\u{2019}s name.",
+                    "Nothing here yet. Make a song, import some, or drag them onto this library\u{2019}s name.",
                 )
             } else {
-                t("left.empty.all", "Nothing here yet. Make a presentation, or import songs or slides.")
+                t("left.empty.all", "Nothing here yet.")
             };
             ui.add_space(12.0);
             ui.label(egui::RichText::new(empty).size(12.5).color(TEXT_FAINT));
@@ -14889,6 +14922,70 @@ pub mod tests {
     /// at): the column is never wider than a quarter of the layout unless its words need it,
     /// the middle column is the wider of the two, and every key in it is whole, with its name
     /// at 10 points or more, none touching another.
+    /// New Song and New Slides, side by side under a library's list: each has its words whole
+    /// with room at both sides, in every language, and opens the window at its own start.
+    #[test]
+    fn the_two_new_keys_have_their_words_whole_in_every_language() {
+        use crate::home::NewStart;
+        use crate::i18n::{Language, with_language};
+        fn texts(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, into)),
+                _ => {}
+            }
+        }
+        let row = Rect::from_min_size(pos2(10.0, 10.0), vec2(LEFT_WIDTH - 20.0, 30.0));
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = egui::Context::default();
+                apply_style(&ctx);
+                let mut state = HomeState::default();
+                let frame = |state: &mut HomeState, events: Vec<egui::Event>| {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))),
+                        events,
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| new_keys(ui, row, state));
+                    let mut drawn = Vec::new();
+                    output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut drawn));
+                    output.drop_without_applying_deltas();
+                    drawn
+                };
+                frame(&mut state, Vec::new());
+                let drawn = frame(&mut state, Vec::new());
+                let at = |words: &str| {
+                    let found = drawn.iter().find(|(said, _)| said == words);
+                    found.unwrap_or_else(|| panic!("{language:?}: {words} is drawn: {drawn:?}")).1
+                };
+                let (song, slides) = (at(crate::home::new_song_words()), at(t("left.new_slides", "New Slides")));
+                assert!(song.min.x - LABEL_MARK - NEW_KEY_PAD >= row.min.x - 0.1, "{language:?}: {song:?} in {row:?}");
+                assert!(slides.max.x + NEW_KEY_PAD <= row.max.x + 0.1, "{language:?}: {slides:?} in {row:?}");
+                // Their two paddings and the 8 between the keys.
+                assert!(
+                    slides.min.x - song.max.x >= 2.0 * NEW_KEY_PAD + 8.0 - 0.1,
+                    "{language:?}: {song:?} {slides:?}"
+                );
+                for (place, start) in [(song, NewStart::Words), (slides, NewStart::Blank)] {
+                    let pos = place.center();
+                    let press = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(&mut state, vec![egui::Event::PointerMoved(pos)]);
+                    frame(&mut state, vec![press(true)]);
+                    frame(&mut state, vec![press(false)]);
+                    assert_eq!(state.new_song.take(), Some(start), "{language:?}");
+                }
+            });
+        }
+    }
+
     #[test]
     fn the_right_column_is_only_as_wide_as_what_stands_in_it_needs_in_every_language() {
         use crate::i18n::{Language, with_language};

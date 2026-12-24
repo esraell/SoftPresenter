@@ -18,6 +18,7 @@ pub enum Action {
     SetUp,
     Quit,
     NewSong,
+    NewSlides,
     ImportLibraryFolder,
     FreeSongbooks,
     NewSlide,
@@ -199,7 +200,8 @@ pub const COMMANDS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Do(Action::NewSong, "New Presentation\u{2026}", cmd('N')),
+            Do(Action::NewSong, "New Song\u{2026}", cmd('N')),
+            Do(Action::NewSlides, "New Slides\u{2026}", None),
             Do(Action::NewSlide, "Add Slide", shift_cmd('N')),
             Do(Action::Import, "Import…", None),
             Do(Action::ImportLibraryFolder, "Import Folder…", None),
@@ -400,7 +402,8 @@ pub const MENUS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Do(Action::NewSong, "New Presentation\u{2026}", cmd('N')),
+            Do(Action::NewSong, "New Song\u{2026}", cmd('N')),
+            Do(Action::NewSlides, "New Slides\u{2026}", None),
             Do(Action::Import, "Import…", None),
             Do(Action::ImportLibraryFolder, "Import Folder…", None),
             Do(Action::FreeSongbooks, "Free Songbooks…", None),
@@ -539,7 +542,8 @@ fn item_words(action: Action) -> Option<Words> {
         A::Settings => tk("menubar.app.settings", "Settings…"),
         A::ConfigureScreens => tk("menubar.screens.configure", "Configure Screens…"),
         A::Quit => tk("menubar.app.quit", "Quit SoftPresenter"),
-        A::NewSong => tk("menubar.file.new_song", "New Presentation\u{2026}"),
+        A::NewSong => tk("menubar.file.new_song", "New Song\u{2026}"),
+        A::NewSlides => tk("menubar.file.new_slides", "New Slides\u{2026}"),
         A::Import => tk("menubar.file.import", "Import…"),
         A::ImportLibraryFolder => tk("menubar.file.import_folder", "Import Folder…"),
         A::FreeSongbooks => tk("menubar.file.free_songbooks", "Free Songbooks…"),
@@ -617,7 +621,8 @@ pub fn id_of(action: Action) -> String {
 pub fn chosen(typed: &str) -> Option<Action> {
     // A typed ' is taken for the ’ the words are written with.
     let plain = |words: &str| words.trim_end_matches('…').replace('\u{2019}', "'");
-    if plain(typed).eq_ignore_ascii_case("New Song") {
+    // The name New Song had until 1.1.
+    if plain(typed).eq_ignore_ascii_case("New Presentation") {
         return Some(Action::NewSong);
     }
     labelled_items()
@@ -1160,7 +1165,8 @@ mod tests {
         assert_eq!(
             labels("File"),
             [
-                "New Presentation\u{2026}",
+                "New Song\u{2026}",
+                "New Slides\u{2026}",
                 "Import\u{2026}",
                 "Import Folder…",
                 "Free Songbooks…",
@@ -1252,9 +1258,12 @@ mod tests {
     }
 
     #[test]
-    fn sp_menu_keeps_the_old_new_song_label_as_an_alias() {
+    fn sp_menu_keeps_new_presentation_as_an_alias_of_new_song() {
         for typed in ["New Song", "new song…", "NewSong", "New Presentation…"] {
             assert_eq!(chosen(typed), Some(Action::NewSong), "{typed}");
+        }
+        for typed in ["New Slides", "new slides…", "NewSlides"] {
+            assert_eq!(chosen(typed), Some(Action::NewSlides), "{typed}");
         }
     }
 

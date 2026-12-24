@@ -18639,7 +18639,7 @@ impl App {
             // =files with that start chosen in the window, =song with a song's words typed in it,
             // =blank-theme with blank slides chosen and then Main Theme picked by hand.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_NEW_SONG").is_some() {
-                running.home_state.new_song = true;
+                running.home_state.new_song = Some(home::NewStart::Words);
             }
             if running.frames == GO_LIVE_AT + 4
                 && let Ok(start) = std::env::var("SOFTPRESENTER_NEW_SONG")
@@ -19539,7 +19539,8 @@ impl App {
                 state.setup = Some(setup::Setup::new());
             }
             A::StageLayouts => state.edit_kind_request = Some(home::EditKind::Stage),
-            A::NewSong => state.new_song = true,
+            A::NewSong => state.new_song = Some(home::NewStart::Words),
+            A::NewSlides => state.new_song = Some(home::NewStart::Blank),
             // Handled above, before the window's state is borrowed.
             A::CheckForUpdates
             | A::Import
@@ -29223,10 +29224,10 @@ mod tests {
         keyboard.draw();
         assert!(keyboard.state.new_song_sheet.is_none(), "Command-N over the window");
         // New Song from the menu bar, or a key of the page: the same.
-        keyboard.state.new_song = true;
+        keyboard.state.new_song = Some(home::NewStart::Words);
         keyboard.draw();
         assert!(keyboard.state.new_song_sheet.is_none(), "New Song from the menu");
-        assert!(!keyboard.state.new_song, "the asking is dropped, not kept");
+        assert!(keyboard.state.new_song.is_none(), "the asking is dropped, not kept");
         assert!(keyboard.state.choosing_input.is_some(), "the window is still open");
         // The window closed: no sheet comes after it, and Command-N opens one as always.
         keyboard.press(Key::Named(NamedKey::Escape));
@@ -29236,7 +29237,7 @@ mod tests {
         assert!(keyboard.state.new_song_sheet.is_none(), "none pops up once the window is closed");
         keyboard.press_key(command("n"), false);
         keyboard.draw();
-        assert!(keyboard.state.new_song_sheet.is_some(), "Command-N opens New Presentation");
+        assert!(keyboard.state.new_song_sheet.is_some(), "Command-N opens New Song");
     }
 
     #[test]
@@ -31296,7 +31297,7 @@ mod tests {
         let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
         keyboard.press_key(Pressed { held, ..Pressed::from(Key::Character("n".into())) }, false);
         keyboard.draw();
-        keyboard.state.new_song_sheet.as_mut().expect("Command-N opens New Presentation").title = title.to_owned();
+        keyboard.state.new_song_sheet.as_mut().expect("Command-N opens New Song").title = title.to_owned();
         keyboard.draw();
         if create {
             let words = &keyboard.words;
@@ -31321,7 +31322,7 @@ mod tests {
             let mut keyboard = listed_keyboard(|_| {});
             let clear = keyboard.ctx.read_response(egui::Id::unique("clear all")).expect("Clear All is drawn");
             let clear = clear.rect.center();
-            keyboard.state.new_song = true;
+            keyboard.state.new_song = Some(home::NewStart::Words);
             keyboard.draw();
             keyboard.draw();
             assert!(keyboard.state.new_song_sheet.is_some());
@@ -31329,7 +31330,7 @@ mod tests {
             let said = |keyboard: &Keyboard, label: &str| {
                 keyboard.words.iter().rfind(|(said, _)| said == label).map(|(_, rect)| *rect).expect(label)
             };
-            let sheet = said(&keyboard, "NEW PRESENTATION").union(said(&keyboard, "CREATE")).expand(20.0);
+            let sheet = said(&keyboard, "NEW SONG").union(said(&keyboard, "CREATE")).expand(20.0);
             let screen = keyboard.ctx.content_rect();
             assert!(screen.contains_rect(sheet), "the window is inside the operator\u{2019}s window");
             // A slide beside the window that isn't the one on screen: a click would put it there.
@@ -31364,7 +31365,7 @@ mod tests {
             keyboard.state.open_find();
             keyboard.draw();
             assert!(keyboard.state.library_search.is_none(), "no search opens under the window");
-            let name = said(&keyboard, "New Presentation").center();
+            let name = said(&keyboard, "New Song").center();
             keyboard.click(name);
             keyboard.draw();
             assert!(keyboard.ctx.text_edit_focused(), "the window\u{2019}s name takes the keyboard");
@@ -31385,7 +31386,7 @@ mod tests {
     fn blank_slides_default_to_blank_and_keep_a_theme_picked_by_hand() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let state = home::HomeState {
-                new_song: true,
+                new_song: Some(home::NewStart::Words),
                 template_names: vec![template_names(&Theme::builtin())],
                 ..home::HomeState::default()
             };
@@ -31412,7 +31413,7 @@ mod tests {
             assert!(find(&keyboard, "TEMPLATE").is_some());
             assert!(find(&keyboard, "One language").is_some());
 
-            click(&mut keyboard, "WORDS");
+            click(&mut keyboard, "SONG");
             let sheet = keyboard.state.new_song_sheet.as_ref().expect("sheet is open");
             assert_eq!((sheet.start, sheet.theme), (home::NewStart::Words, None));
             click(&mut keyboard, "BLANK SLIDES");

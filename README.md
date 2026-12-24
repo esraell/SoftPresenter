@@ -139,7 +139,7 @@ under Settings › About › What's new. In short:
    display, where you work, is never filled; on a Mac with one display, the screen opens in a
    window. Later, Settings › Screens (Option-Command-1) changes them and adds more, including
    screens sent over NDI. Identify Screens shows each screen's name on it.
-2. **Bring in the songs.** New Presentation (Command-N) takes the words pasted in: a line in square
+2. **Bring in the songs.** New Song (Command-N) takes the words pasted in: a line in square
    brackets starts a group, a blank line starts a new slide, and a line with only `--`
    separates the main language from the translation. Songs you already have come in with the
    Import files button over the left column (File › Import… on a Mac) or by dropping their files
@@ -304,7 +304,7 @@ Step by step, one task a page: **[How to…](docs/help/README.md)**
 | C, X, Z | jump to Chorus 1, 2, 3 |
 | B, N, M | jump to Bridge 1, 2, 3 |
 | P, T, I, E, O | Pre-chorus, Tag, Intro, Ending, Outro |
-| Cmd+N | new presentation |
+| Cmd+N | new song |
 | / or Cmd+F | find a song (title or words) or a Bible passage or verse; after a drag from the results, the keys run the slides again and / (or a click in the box) searches again |
 | Cmd+, | Settings |
 | Option+Cmd+1 | Screens |

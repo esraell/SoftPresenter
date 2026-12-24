@@ -443,7 +443,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   out wait underneath, under "Not in this arrangement", fainter and still there to click.
   Under an arrangement a slide is dragged only among its own group.
 - **The chorus after each verse**, as SoftProjector sings a song. A song made from words pasted
-  into New Presentation, imported as text (a text file, a lyric file, ChordPro, song text, a
+  into New Song, imported as text (a text file, a lyric file, ChordPro, song text, a
   SoftProjector songbook), or whose words are changed in Edit Words or by `sp song text`, that
   has a verse and a chorus comes with the arrangement "Chorus after each verse" (named in the
   app's language when it is made) and plays it, unless another arrangement was chosen. The
@@ -487,12 +487,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   author or CCLI number, an arrangement, the catalog it came from). Slides made from pictures, a
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
   songs. A presentation saved without slides opens with no slides and can still have slides added.
-- New Presentation (Command-N, or New under the library's list) asks for a name, how to start
-  and a theme. While it is open the window behind it is dimmed and takes no clicks; Escape,
-  Cancel or its close key put it away. Words and Files start with Main Theme, and Blank slides starts with Blank. A
+- New Song (Command-N) and New Slides, two keys under the library's list and two lines of the
+  File menu, open one window: it asks for a name, how to start and a theme. New Song opens it at
+  **Song**, New Slides at **Blank slides**, with **Files** beside it. Its title and the name it
+  offers go with the card chosen; a name typed stays. A playlist's Add to playlist menu begins
+  with New Song… too. While it is open the window behind it is dimmed and takes no clicks; Escape,
+  Cancel or its close key put it away. Song and Files start with Main Theme, and Blank slides starts with Blank. A
   theme picked by hand stays selected when switching starts. **Blank** is first in both Theme
   menus, in the sheet and in the left column. It draws on plain black with the built-in text
-  styles and keeps that look when the main theme changes. **Words** can be pasted in (a line
+  styles and keeps that look when the main theme changes. **Song**: words can be typed or pasted in (a line
   in square brackets starts a group, a blank line a new slide; a lyric file pasted in whole
   gives its sections and details, as an import does; a song with a verse and a chorus sings the chorus after each
   verse, see above); once there are words it also asks for the author and the CCLI song number.
@@ -510,6 +513,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A playlist listed stays open on what it had; so it does with `sp song duplicate`, `sp song
   import`, Import Folder… and the first start's song files. With a library listed that has the new
   song, the song opens there.
+- **A library with nothing in it** has the ways to begin in the middle, four keys that each say
+  what they do: **New Song**, **Find songs on this computer** (Settings › Song files), **Free
+  songbooks** and **Import files**. They go away with the first presentation.
 - **Importing files.** The **Import files** button and File › **Import…** (on a Mac) open the
   same file chooser. Choose songs, songbooks, song packs, presentations, PDFs, pictures or videos
   together and each comes in according to its format. Imported items go into the playlist listed
@@ -1018,7 +1024,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   are listed in (**As listed, A–Z, Longest**, kept between runs; As listed is the library's own
   order, a songbook's by number; A–Z goes by each alphabet's own order, Ё with Е, Ґ after Г, Є
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
-  **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
+  **New Song** and **New Slides**, and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
   while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
   every word typed, in any order, in a song's title and its words, over the end of a line too, and so
@@ -1609,7 +1615,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   empty bin has an Add Video Input key beside its file picker. Neither tile has a number, can be
   dragged, or counts as media.
   - **The window** is 760 points wide and the same size whatever is found. The page behind it
-    is dimmed and takes no clicks, as behind New Presentation. It has one grid of the
+    is dimmed and takes no clicks, as behind New Song. It has one grid of the
     inputs found, four across; more than two rows scroll. Each card is a key with the input's live
     picture (its light stream, sampled four times a second), its name beside a lamp that is red
     while it has a picture, and "NDI · " with its computer (a device of this computer: how it is
@@ -1624,7 +1630,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     on while it is open: a clicker's Page Down and Page Up, the Clear keys and the F rows do
     what they always do, from the home window and the screens' windows. In the home window,
     Escape, Return, Space, ← and → are the window's own, as under a menu; in a screen's window
-    they run the show as always. Find (Command-F) and New Presentation
+    they run the show as always. Find (Command-F) and New Song
     (Command-N) do nothing until it is closed.
   - **An NDI input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
     left on a dark plate, has a red lamp and NDI, with "· muted" when its sound is off. With no
@@ -4244,7 +4250,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the slide, stage layouts and Edit Words), the Themes view, the
   find box's results, Settings (every page and what each row of its list says), the screen editor in Settings › Screens (the list, each screen's output,
   look, background, key and DeckLink rows, and what each screen is doing, which `sp screens`
-  gives in English), the first-start setup, the New Presentation sheet, the confirmation
+  gives in English), the first-start setup, the New Song and New Slides sheet, the confirmation
   sheets, the notices list and everything said in it, and the Mac's menu bar (it changes with the
   language at once; `sp menu` keeps the English names). Still English: what NDI, the DeckLink
   driver or a video file says in its own words when something fails, shown as it comes; a word
@@ -5387,7 +5393,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its version, and the About panel leaves out the bundle's number after it, so it reads 0.9.0-dev.15
   alone.
 - A Mac's menu bar has six short menus, only what a Mac user expects: SoftPresenter (About,
-  Check for Updates…, Settings…, Services, Hide, Quit), File (New Presentation…, Import…, Import Folder…, Free Songbooks…,
+  Check for Updates…, Settings…, Services, Hide, Quit), File (New Song…, New Slides…, Import…, Import Folder…, Free Songbooks…,
   Close Window), Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Delete,
   Select All, Find…), View (Service, Bible, Edit, with ⌘1, ⌘2, ⌘3, and Enter Full Screen), Window
   (the system's) and Help (SoftPresenter Help, What's New in SoftPresenter, Keys…, Report an

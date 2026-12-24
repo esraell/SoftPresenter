@@ -1,6 +1,6 @@
 {
   "_note": "Russian; see topbar.json. The Edit view («Редактор»): its kinds (Slides, Themes, Props, Stage), the slides and props lists, the objects list and the canvas's menu, the object tools, Edit Words, why a key is greyed.",
-  "edit.no_song": "Пока нечего изменять. Создайте презентацию кнопкой «Новая презентация» ({key}) или импортируйте песни или слайды.",
+  "edit.no_song": "Пока нечего изменять. Создайте песню кнопкой «Новая песня» ({key}) или импортируйте песни или слайды.",
   "edit.objects": "Объекты",
   "edit.objects.none_on_layout": "В этом макете пока ничего нет",
   "edit.objects.none_on_slide": "Этот слайд пуст",

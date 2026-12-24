@@ -784,7 +784,7 @@ remoteWrap('songLook', (orig, s) => {
   });
   return [theme, trans, loop];
 });
-// New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
+// New Song and New Slides: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
 remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); const into = { ...state.src }; remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; REMOTE.newInto = into; orig([]); } }); });      // into the list that is open as the key is pressed, whatever is in front by the time it is made
 remoteWrap('newSongMake', (orig, a) => {
   const src = REMOTE.newInto || state.src, pl = src.type === 'pl' ? byId(DOC.playlists, src.id) : null, lib = src.type === 'lib' && src.id !== 'all' ? byId(DOC.libraries, src.id) : null, has = a.words.trim();

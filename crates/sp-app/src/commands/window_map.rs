@@ -183,6 +183,8 @@ routes! {
         Menu::Quit => Settings, Missing("only `menu Quit`: a `quit` at the computer");
         // part: the sheet's theme, author, CCLI number and playlist take more commands (L1).
         Menu::NewSong => Songs, Command("song.new");
+        // part: from files is `song import`.
+        Menu::NewSlides => Songs, Command("song.new-blank");
         Menu::ImportLibraryFolder => Import, Command("song.import");
         Menu::FreeSongbooks => Songs, Command("songbooks");
         // part: needs words, and copies the last slide's layout (D3).
