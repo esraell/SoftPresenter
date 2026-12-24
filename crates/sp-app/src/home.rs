@@ -7043,7 +7043,9 @@ fn slide_list(
                 .iter()
                 .enumerate()
                 .flat_map(|(at, group)| group.slides.iter().map(move |slide| (at, group, slide)));
+            let mut earlier = slides::Earlier::default();
             for (index, (group_index, group, slide)) in slides.enumerate() {
+                let which = earlier.next(slide.id);
                 let here = SlideRef { presentation: at.presentation, slide: index };
                 let name = slides::strip_name(group, slide);
                 let look = ListPicture {
@@ -7056,7 +7058,7 @@ fn slide_list(
                     renaming: renaming_on == Some(index),
                     hint: t("quickhelp.edit.slide", "Edit this slide. Drag it to another place in the presentation."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, which, &look);
                 rows.push(response.rect);
                 // Only the pictures in sight are drawn, or asked for.
                 if ui.is_rect_visible(places.picture) {
@@ -7285,7 +7287,7 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                     renaming,
                     hint: t("quickhelp.edit.prop", "Edit this prop. Its menu is on a right-click."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, prop.id, &look);
                 rows.push(response.rect);
                 if response.dragged() {
                     dragging = Some(index);
@@ -15125,7 +15127,8 @@ mod tests {
         let show = Show::new((0..12).map(|n| Arc::new(parse_song_text(&format!("Song {n:02}"), &words))).collect());
         let at = SlideRef { presentation: 11, slide: 39 };
         let song = &show.presentations()[at.presentation];
-        let picture = egui::Id::unique(("edit slide pictures", song.id)).with(("picture", at.slide));
+        let picture = egui::Id::unique(("edit slide pictures", song.id))
+            .with(("picture", (song.slide(at.slide).map(|(_, slide)| slide.id).expect("the slide"), 0_usize)));
         for playlist_open in [false, true] {
             let ctx = crate::studio::tests::styled();
             let mut state = HomeState { editing: EditDraft::of(&show, at), playlist_open, ..HomeState::default() };
@@ -19558,6 +19561,26 @@ mod tests {
         let keys = slide_column_place(&ctx, &show, &mut state, "Duplicate");
         drag_slides(&ctx, &show, &mut state, third - vec2(0.0, 60.0), keys, false).drop_without_applying_deltas();
         assert_eq!(state.slide_request, None, "let go over the keys above the list");
+    }
+
+    /// A slide's menu stays on that slide when a command deletes one before it: what is chosen
+    /// there is done to the slide it was opened on.
+    #[test]
+    fn a_slides_open_menu_stays_on_its_slide_when_a_command_deletes_another() {
+        let ctx = crate::studio::tests::styled();
+        let (mut show, mut state) = song_open(&[("Verse 1", 4)], 3);
+        let at = slide_column_place(&ctx, &show, &mut state, "03") - vec2(0.0, 60.0);
+        for events in crate::studio::tests::click_frames(at, egui::PointerButton::Secondary) {
+            slide_column(&ctx, &show, &mut state, events).0.drop_without_applying_deltas();
+        }
+        let was = show.presentations()[0].clone();
+        let mut song = (*was).clone();
+        song.groups[0].slides.remove(0);
+        crate::slide_cli::put_following(&mut show, 0, song);
+        state.slides_follow_song(&was, &show, 0);
+        click_slide_words(&ctx, &show, &mut state, "Move Up");
+        let asked = state.slide_request.take().map(|(_, request)| request);
+        assert_eq!(asked, Some(SlideRequest::Move { slides: vec![1], to: 0, after: false }), "the third, now second");
     }
 
     #[test]
