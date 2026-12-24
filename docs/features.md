@@ -4245,7 +4245,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   display, or one whose theme layout has such a box, counts as VoxLive's captions too.
 
 ## Remote Control
-- **Settings › Phone remote** is four cards in the look of the rest of Settings, every hint a
+- **Settings › Phone remote** is five cards in the look of the rest of Settings, every hint a
   line on the page: **Remote Control** (Turn on Remote Control, greyed with "Set a password
   first" until there is one; while on, Open with the address in the fixed-width face and Copy,
   the address by figures under it, on a line of its own where the window is too narrow; and,
@@ -4253,7 +4253,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Make a New Certificate); **Password** (Set or Not set yet: once set, one row with Change
   Password…, which opens the two fields with Cancel and Change Password; with none, the two
   fields and Set Password; a saved password too short to be safe, in amber, and wrong passwords
-  or pairing codes tried in the last hour, amber from three); **Connected now**; and **Devices remembered**.
+  or pairing codes tried in the last hour, amber from three); **Connected now**; **Devices remembered**;
+  and **Overlays** (further down).
 - **Run the show from another device** on the church's network: a computer, tablet or phone
   opens the address Settings › Phone remote shows (`https://` the computer's address and the
   port, 4316 unless changed; 1024 up) and signs in with a password of at least ten characters.
@@ -4329,7 +4330,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   how much has gone, and lands in the media bin as a file dropped on the window does. It works on
   any computer with Remote Control on, a room's box among them, from a page signed in with the
   password or the room's phone (not a program paired for buttons). One file at a time from a
-  device, of any size as long as 2 GB stay free on the disk; a file whose first bytes aren't the
+  device, of any size as long as 2 GB stay free on the disk (a picture of 200 megapixels at most); a file whose first bytes aren't the
   kind its name says is refused, and the refusal says why in the app's language before the file
   is sent. Files go into the library's Media folder, in `Uploads`, under a name not taken; that
   folder holds only files sent from pages, and deleting one's item from the media bin (from the
