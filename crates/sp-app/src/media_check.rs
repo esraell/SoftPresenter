@@ -269,14 +269,14 @@ impl What {
 
 /// A file as it was when it was looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub struct Stamp {
     len: u64,
     /// Its time of change, in nanoseconds since 1970.
     changed: u64,
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Stamp> {
+    pub fn of(path: &Path) -> Option<Stamp> {
         let meta = std::fs::metadata(path).ok()?;
         let changed = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         Some(Stamp { len: meta.len(), changed: u64::try_from(changed.as_nanos()).unwrap_or(u64::MAX) })
@@ -485,8 +485,8 @@ enum Found {
     Unknown(PathBuf),
     /// What is so of a video, or a picture, now.
     Video { path: PathBuf, marks: Marks },
-    /// A picture that was cut short is whole now: what was read of it was a part.
-    Whole(PathBuf),
+    /// A picture's file is quiet, and as this says: one read before it was so is read again.
+    Quiet(PathBuf, Stamp),
     /// What is to be told now, of all that was waiting: several are told together.
     Tell(Vec<(PathBuf, What)>),
 }
@@ -833,24 +833,27 @@ impl Worker {
         }
     }
 
-    /// Looks whether a picture's file is cut short. One still being copied looks the same: it counts only
-    /// once the file has stopped changing. One that can't be read for now (its drive or share went, or
-    /// another program has it to itself) is looked at again, and what was said of it stays.
+    /// Waits until a picture's file has stopped changing, says how it is then, and looks whether it is
+    /// cut short, which one still being copied is as well. One that can't be read for now (its drive or
+    /// share went, or another program has it to itself) is looked at again, and what was said of it stays.
     fn look_at_picture(&mut self, job: Job, stamp: Stamp) {
-        let Ok(cut) = crate::picture_reading::cut_short(&job.path) else { return self.look_again(job, None) };
-        let same = Stamp::of(&job.path) == Some(stamp);
-        if cut && job.was != Some(stamp) && (!same || fresh(&job.path)) {
+        if job.was != Some(stamp) && fresh(&job.path) {
             return self.look_again(job, Some(stamp));
         }
+        let cut = match crate::media::says_if_cut(&job.path) {
+            true => crate::picture_reading::cut_short(&job.path),
+            false => Ok(false),
+        };
+        let Ok(cut) = cut else { return self.look_again(job, None) };
+        self.say(Found::Quiet(job.path.clone(), stamp));
         let before = self.kept.remove(&job.path);
         if !cut {
             self.changed |= before.is_some();
             for untold in &mut self.untold {
                 untold.retain(|(path, _)| *path != job.path);
             }
-            self.say(Found::Video { path: job.path.clone(), marks: Marks::default() });
-            if job.was.is_some() || before.is_some_and(|kept| kept.cut) {
-                self.say(Found::Whole(job.path));
+            if before.is_some() {
+                self.say(Found::Video { path: job.path, marks: Marks::default() });
             }
             return;
         }
@@ -1196,8 +1199,8 @@ fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl
 impl crate::App {
     /// Every video the library names: the media bin's, and those in boxes on slides, themes,
     /// props and stage layouts. One whose file is known to be away is left out until it is back. And the
-    /// bin's pictures whose files can say that they are cut short, once they have been read or refused:
-    /// at a start all together, when the last has been, so what is wrong with them is told as one.
+    /// bin's pictures, for whether they were read whole, once they have been read or refused: at a start
+    /// all together, when the last has been, so what is wrong with them is told as one.
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
@@ -1209,7 +1212,7 @@ impl crate::App {
             .filter(|item| {
                 let picture = || {
                     let refused = state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable);
-                    crate::media::says_if_cut(&item.path) && (self.bin_pictures.small(item.id).is_some() || refused)
+                    self.bin_pictures.small(item.id).is_some() || refused
                 };
                 let read = self.bin_started.is_none();
                 item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(item.id) || read && picture())
@@ -1337,9 +1340,9 @@ impl crate::App {
                     state.video_checks.remove(&path);
                     state.videos_checked.insert(path);
                 }
-                Found::Whole(path) => {
+                Found::Quiet(path, now) => {
                     if let Some(item) = self.show.media().iter().find(|item| item.path == path) {
-                        self.bin_pictures.read(item.id, &path);
+                        self.bin_pictures.read_if_changed(item.id, &path, now);
                     }
                 }
                 Found::Tell(mut told) => {
@@ -1466,7 +1469,7 @@ mod tests {
     fn last_marks(found: &[Found]) -> Marks {
         let of = |found: &Found| match found {
             Found::Video { marks, .. } => Some(marks.clone()),
-            Found::Tell(_) | Found::Unknown(_) | Found::Whole(_) => None,
+            Found::Tell(_) | Found::Unknown(_) | Found::Quiet(..) => None,
         };
         found.iter().rev().find_map(of).unwrap_or_default()
     }
@@ -1476,7 +1479,7 @@ mod tests {
             .iter()
             .flat_map(|found| match found {
                 Found::Tell(told) => told.iter().map(|(_, what)| what.clone()).collect(),
-                Found::Video { .. } | Found::Unknown(_) | Found::Whole(_) => Vec::new(),
+                Found::Video { .. } | Found::Unknown(_) | Found::Quiet(..) => Vec::new(),
             })
             .collect()
     }
@@ -1744,15 +1747,20 @@ mod tests {
             allowed(0o000);
             assert!(std::fs::File::open(&picture).is_err(), "this test can't run as root");
             run.asks.send(Ask::Now(picture.clone())).expect("asked");
-            let found = run.all(QUIET);
+            let found = run.all(SETTLE + QUIET);
             assert!(found.is_empty(), "{found:?}");
             allowed(0o644);
         }
         std::fs::write(&picture, &whole).unwrap();
         run.asks.send(Ask::Now(picture.clone())).expect("asked");
-        let found = run.all(QUIET);
-        assert_eq!(last_marks(&found), Marks::default(), "{found:?}");
-        assert!(found.contains(&Found::Whole(picture)), "{found:?}");
+        let found = run.all(SETTLE + QUIET);
+        let quiet = Found::Quiet(picture.clone(), Stamp::of(&picture).unwrap());
+        assert_eq!(found, [quiet, Found::Video { path: picture, marks: Marks::default() }]);
+        // Any other kind says when it is quiet, and nothing else.
+        let photo = old_file(&dir, "photo.jpg");
+        run.new_file(&photo);
+        let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
+        assert_eq!(run.all(SETTLE + QUIET), [quiet]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }

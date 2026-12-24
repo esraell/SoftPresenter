@@ -11326,6 +11326,42 @@ fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture added while its file is still being copied, and read as far as it was there, is read again
+/// by itself once the whole file is there, with nothing said of it; and only then.
+fn a_picture_copied_in_two_halves_is_read_again(run: &Run, name: &str) {
+    let picture = run.file(name);
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    image::RgbImage::from_fn(640, 360, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&picture, &whole).expect("all of it");
+    let again = || run.log().matches("changed after it was read: it is read again").count();
+    wait_until(run, "the picture read again", Duration::from_secs(20), || again() == 1);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(again(), 1, "read again once");
+    assert!(copy.ok(&["media"]).text.trim_end().ends_with(name), "not marked");
+    let notices = copy.ok(&["notices"]).text;
+    assert!(!notices.contains(name), "{notices}");
+    copy.quit().assert_clean(run);
+}
+
+#[test]
+fn a_jpeg_copied_in_two_halves_is_read_again() {
+    let Some(run) = Run::new("a_jpeg_copied_in_two_halves_is_read_again") else { return };
+    a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.jpg");
+}
+
+/// (Elsewhere a PNG that is half there can't be read, and is turned away as it is added.)
+#[cfg(target_os = "macos")]
+#[test]
+fn a_png_copied_in_two_halves_is_read_again() {
+    let Some(run) = Run::new("a_png_copied_in_two_halves_is_read_again") else { return };
+    a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.png");
+}
+
 /// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one
 /// of them is read long after the others.
 #[cfg(target_os = "macos")]
