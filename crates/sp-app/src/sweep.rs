@@ -686,6 +686,10 @@ fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), Strin
 /// video's, or half a song pack, would only stop it day after day.
 fn may_name_something(leftover: &Path) -> bool {
     let ending = |path: &Path| path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // These two stand in place of the file's own ending, and are only ever made of the app's own files.
+    if ["ids-part", "renaming"].contains(&ending(leftover).as_str()) {
+        return true;
+    }
     let of = if LEFTOVER_ENDINGS.contains(&ending(leftover).as_str()) {
         becomes(leftover).unwrap_or_else(|| leftover.with_extension(""))
     } else {
@@ -1059,13 +1063,9 @@ mod tests {
     #[test]
     fn a_leftover_too_large_to_read_may_name_something_only_if_it_is_of_the_apps_own() {
         let changed = format!("services{}2026-12-23 23.20.05).json", crate::whole_file::CHANGED_ELSEWHERE);
-        for name in [
-            "services.json.part",
-            ".Song.sppres.saving",
-            "media (could not be read).json",
-            &changed,
-            ".Song.sppres.ids-part",
-        ] {
+        for name in
+            ["services.json.part", ".Song.sppres.saving", "media (could not be read).json", &changed, "Song.ids-part"]
+        {
             assert!(kind_of(Path::new(name)) == Kind::Leftover && may_name_something(Path::new(name)), "{name}");
         }
         for name in ["Sermon.mp4.part", ".Sermon.mov.4321.part", "Sunday.sppack.part", "a.part"] {
