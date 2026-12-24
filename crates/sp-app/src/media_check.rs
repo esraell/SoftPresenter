@@ -845,7 +845,9 @@ impl Worker {
             return;
         }
         let same = Stamp::of(&job.path) == Some(stamp);
-        let went_on = self.kept.get(&job.path).is_some_and(|kept| kept.used && kept.stamp != stamp);
+        let known = self.kept.get(&job.path).filter(|kept| kept.used);
+        let went_on = known.is_some_and(|kept| kept.stamp != stamp);
+        let blamed = known.is_some_and(|kept| kept.stamp == stamp && kept.cant.is_some());
         let cant = match &check.picture {
             Err(Why::Unfinished) if stop.load(Ordering::SeqCst) => {
                 let line = if job.library { &mut self.library } else { &mut self.new };
@@ -879,6 +881,8 @@ impl Worker {
             Err(why) if why.may_be_half_copied() => {
                 let still = match job.copied {
                     Some(copied) => copied.damaged.unwrap_or(FRESH),
+                    // Blamed as it is now already: that holds, and the looks at it go on getting rarer.
+                    None if blamed => Duration::ZERO,
                     None if !same || went_on || fresh(&job.path) => FRESH,
                     None if job.library => Duration::ZERO,
                     // Old by its own times, which a share's clock may have wrong: seen twice.
@@ -1455,10 +1459,8 @@ impl crate::App {
                 Found::NotCopying(path) => {
                     // Its tile is read once more, which says whether the file is there at all.
                     if let Some(id) = no_picture(&path)
-                        && let Some(mark) = state.media_unavailable.get_mut(&id)
-                        && *mark == Unavailable::Copying
+                        && state.copying_is_over(id)
                     {
-                        *mark = Unavailable::Unreadable;
                         self.bin_pictures.read(id, &path);
                     }
                 }
@@ -1499,9 +1501,8 @@ impl crate::App {
                         state.notices.withdraw(&said);
                     }
                     state.video_checks.remove(&path);
-                    let mark = no_picture(&path).and_then(|id| state.media_unavailable.get_mut(&id));
-                    if let Some(mark) = mark.filter(|mark| **mark == Unavailable::Copying) {
-                        *mark = Unavailable::Unreadable;
+                    if let Some(id) = no_picture(&path) {
+                        state.copying_is_over(id);
                     }
                     state.videos_checked.insert(path);
                 }
@@ -1582,6 +1583,12 @@ mod tests {
 
     impl Run {
         fn new(tools: Tools, file: Option<PathBuf>) -> Run {
+            let (worker, flags, asks, found) = Run::worker(tools, file);
+            Run { flags, asks, found, thread: std::thread::spawn(move || worker.run()) }
+        }
+
+        /// The worker with no thread of its own.
+        fn worker(tools: Tools, file: Option<PathBuf>) -> (Worker, Arc<Flags>, Sender<Ask>, Receiver<Found>) {
             let (asks, asked) = channel();
             let (found, taken) = channel();
             let flags = Arc::<Flags>::default();
@@ -1607,7 +1614,7 @@ mod tests {
                 untold: Default::default(),
                 rest: None,
             };
-            Run { flags, asks, found: taken, thread: std::thread::spawn(move || worker.run()) }
+            (worker, flags, asks, taken)
         }
 
         fn new_file(&self, path: &Path) {
@@ -2206,6 +2213,57 @@ mod tests {
         assert_eq!(last_marks(&run.all(QUIET)), Marks::default());
         run.end();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nobody asking for it, it is looked at ever less often, and let be in the end; though its own times say
+    /// that it is new at every look, as those of a file from a computer with a wrong clock do.
+    #[test]
+    fn a_video_the_app_may_not_open_is_looked_at_ever_less_often_and_let_be() {
+        let dir = folder("let-be");
+        let video = old_file(&dir, "video.mp4");
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&video).unwrap().set_modified(ahead).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| cant(Why::NotAllowed), 9.0), None);
+        worker.take(Ask::New(vec![video.clone()]));
+        let mut waits = Vec::new();
+        while let Some(mut job) = worker.new.pop_front().or_else(|| worker.later.pop().map(|(_, job)| job)) {
+            // Its time has come.
+            if let Some(copied) = &mut job.copied {
+                copied.since -= FRESH;
+            }
+            worker.look(job);
+            waits.extend(worker.later.first().map(|(at, _)| at.saturating_duration_since(Instant::now())));
+            assert!(waits.len() < 40, "it never ends: {waits:?}");
+        }
+        // The first is for it to stand still.
+        let waits = &waits[1..];
+        assert_eq!(waits.len(), TRIES as usize, "{waits:?}");
+        let rarer = |two: &[Duration]| two[1] + Duration::from_secs(1) >= two[0];
+        assert!(waits.windows(2).all(rarer) && waits[0] < AGAIN * 2 && waits[4] > AGAIN * 10, "{waits:?}");
+        let copying = found.try_iter().filter(|found| *found == Found::Copying(video.clone())).count();
+        assert_eq!(copying, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When nothing can be said of a video in the end, its tile doesn't go on saying that it is being copied:
+    /// it is one that can't be read, and is looked at again when someone tries to show it.
+    #[test]
+    fn a_video_nothing_can_be_said_of_isnt_being_copied_any_more() {
+        let item = sp_model::MediaItem::new("a.mp4".to_owned(), PathBuf::from("/a.mp4"));
+        let mut state = crate::home::HomeState::default();
+        assert!(!state.copying_is_over(item.id), "it has its picture");
+        assert!(state.media_unavailable.is_empty());
+        state.media_unavailable.insert(item.id, Unavailable::Missing);
+        assert!(!state.copying_is_over(item.id));
+        assert_eq!(state.media_unavailable[&item.id], Unavailable::Missing, "one that is away stays so");
+        state.media_unavailable.insert(item.id, Unavailable::Copying);
+        assert!(state.copying_is_over(item.id));
+        state.videos_checked.insert(item.path.clone());
+        assert!(!state.video_copying(&item) && !state.video_unchecked(&item) && state.video_to_look_at(&item));
+        with_language(Language::English, || {
+            let said = state.media_refusal(&item);
+            assert!(said.as_ref().is_some_and(|said| said.contains("can't be read")), "{said:?}");
+        });
     }
 
     /// A file that is there and can't be opened for another reason: nothing is told, and its tile doesn't

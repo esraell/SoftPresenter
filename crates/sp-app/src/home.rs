@@ -2935,6 +2935,14 @@ impl HomeState {
         self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Copying)
     }
 
+    /// Its check has ended the copying of a video, with nothing found of it: its tile is only one whose
+    /// picture couldn't be read. False when it wasn't said to be copied.
+    pub fn copying_is_over(&mut self, id: sp_model::Uuid) -> bool {
+        use crate::media::Unavailable;
+        let mark = self.media_unavailable.get_mut(&id).filter(|mark| **mark == Unavailable::Copying);
+        mark.map(|mark| *mark = Unavailable::Unreadable).is_some()
+    }
+
     /// Whether trying to show this video is to have it looked at again: it was still being copied, its
     /// picture couldn't be read and its check hasn't said why, the app wasn't allowed to open its file and may be by now, or the file
     /// was damaged, as one is whose copy stood still, and may be whole by now (for one that hasn't changed,
