@@ -199,6 +199,8 @@
   "tools.audio.track_name": "Track",
   "tools.audio.no_output": "Die Tonausgabe des Computers konnte nicht geöffnet werden: {error}",
   "tools.audio.no_output.none": "Keine Tonausgabe.",
+  "tools.audio.no_output.only_keys": "Auf Monitoren sind nur Keys, und der Monitor eines Keys gibt nie den Ton aus. Die Audiowiedergabe geht weiter, sobald ein Fill auf einem ist.",
+  "tools.audio.no_output.waiting": "Dieser Computer hat gerade keine Tonausgabe. Die Audiowiedergabe geht weiter, sobald es eine gibt.",
   "tools.audio.not_opened": "{name} konnte nicht geöffnet werden: {error}",
   "tools.audio.not_playable": "{name}: kein Audio, das SoftPresenter abspielen kann ({error}).",
   "tools.audio.not_saved": "Die Audioliste konnte nicht gespeichert werden: {error}",

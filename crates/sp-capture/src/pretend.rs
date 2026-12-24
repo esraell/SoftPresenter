@@ -7,14 +7,17 @@
 //! What a real device can do to the app, a made-up one does while a file named for it is in the
 //! test copy's data folder, under `pretend-capture/`: `<name>.unplugged` (it isn't there),
 //! `<name>.in-use` (another program holds it), `<name>.refused` (the person hasn't allowed
-//! cameras) and `<name>.no-signal` (open, and sending nothing).
+//! cameras) and `<name>.no-signal` (open, and sending nothing). A file named `access` there
+//! stands for the person's answer about all of them: `not-asked` (opening one brings up the
+//! question, a made-up one: the file then says `asking`), `asking`, `refused`, `restricted` or
+//! `allowed`; read at each look, so a test can change the answer while the copy runs.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Device, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
+use crate::{Access, Device, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
 
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
@@ -43,6 +46,12 @@ impl Pretend {
         (!names.is_empty()).then_some(Pretend { names, folder })
     }
 
+    /// Those named, answering by the files in `folder`: for tests.
+    #[cfg(test)]
+    pub(crate) fn of(names: &[&str], folder: PathBuf) -> Pretend {
+        Pretend { names: names.iter().map(|&name| name.to_owned()).collect(), folder: Some(folder) }
+    }
+
     fn says(&self, name: &str, what: &str) -> bool {
         says(self.folder.as_ref(), name, what)
     }
@@ -52,7 +61,40 @@ fn says(folder: Option<&PathBuf>, name: &str, what: &str) -> bool {
     folder.is_some_and(|folder| folder.join(format!("{name}.{what}")).exists())
 }
 
+/// The person's made-up answer, in the file `access`.
+fn answer(folder: Option<&PathBuf>) -> Access {
+    let said = folder.and_then(|folder| std::fs::read_to_string(folder.join("access")).ok());
+    match said.as_deref().map(str::trim) {
+        Some("not-asked") => Access::NotAsked,
+        Some("asking") => Access::Asking,
+        Some("refused") => Access::Refused,
+        Some("restricted") => Access::Restricted,
+        Some("allowed") => Access::Allowed,
+        _ => Access::Unknown,
+    }
+}
+
 impl System for Pretend {
+    fn access(&self, _: bool) -> Access {
+        answer(self.folder.as_ref())
+    }
+
+    fn ask(&self) {
+        if self.access(false) == Access::NotAsked
+            && let Some(folder) = &self.folder
+        {
+            let _ = std::fs::write(folder.join("access"), "asking");
+            // As the system does, it tells once the question has been answered.
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                while answer(Some(&folder)) == Access::Asking {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                crate::answered();
+            });
+        }
+    }
+
     fn devices(&self) -> Vec<Device> {
         (self.names.iter().filter(|name| !self.says(name, "unplugged")))
             .map(|name| Device { id: format!("{ID}{name}"), name: name.clone(), how: How::Usb, sound: false })
@@ -60,6 +102,8 @@ impl System for Pretend {
     }
 
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem> {
+        self.ask();
+        self.access(false).problem().map_or(Ok(()), Err)?;
         if self.says(&device.name, "in-use") {
             return Err(Problem::InUse);
         }
@@ -113,6 +157,10 @@ impl Source for Pattern {
         if says(self.folder.as_ref(), &self.name, "in-use") {
             return Read::Failed(Problem::InUse);
         }
+        // Taken back while it is open, as Windows does.
+        if let Some(problem) = answer(self.folder.as_ref()).problem() {
+            return Read::Failed(problem);
+        }
         if says(self.folder.as_ref(), &self.name, "no-signal") {
             return Read::Nothing;
         }
@@ -165,6 +213,7 @@ mod scripted {
         fail_open: Option<Problem>,
         lacks: Option<Problem>,
         asked: usize,
+        questions: usize,
         opened: usize,
         closed: usize,
         /// What tells the open device's read to hand on a picture (`true`) or that it has gone.
@@ -218,6 +267,11 @@ mod scripted {
             self.0.lock().unwrap().asked
         }
 
+        /// How often the system was told to ask the person.
+        pub(crate) fn questions(&self) -> usize {
+            self.0.lock().unwrap().questions
+        }
+
         pub(crate) fn opened(&self) -> usize {
             self.0.lock().unwrap().opened
         }
@@ -240,6 +294,10 @@ mod scripted {
     }
 
     impl System for Scripted {
+        fn ask(&self) {
+            self.0.lock().unwrap().questions += 1;
+        }
+
         fn lacks(&self) -> Option<Problem> {
             self.0.lock().unwrap().lacks.clone()
         }

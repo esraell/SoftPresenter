@@ -45,17 +45,19 @@ choice is kept and always wins, wherever the computer is taken.
 - The app's version and which exact build it is (the commit it was made from, the same for everyone
   with that build), and the system (macOS, Windows or Linux, and its version).
 - The kind of computer: the processor's name, architecture and number of cores, the memory in
-  gigabytes, the graphics card, its driver, the graphics library it draws with and its kind, and
+  gigabytes, the graphics card, its driver, the graphics library it draws with and its kind, how
+  many graphics cards of each kind there are, how pictures wait for the display, and
   each display's size, scale and refresh rate and which is the main one.
 - How many screens are set up and on, and whether they go to a display, a window, NDI or a
   DeckLink card; whether NDI, DeckLink and FFmpeg are there; the app's language.
 - For each minute it ran: how much processor and memory the app and the video player used, how
   busy the whole computer's processor was and the least free memory, which view was open, how many
-  screens were on, how long the window and the screens took to draw, how many pictures they drew
-  and how many weren't shown, how many keys, clicks and Remote Control actions (counts
+  screens were on and how many of them filled a display or were in a window, how long the window and the screens took to draw, how many pictures they drew
+  and how many weren't shown and why, how many keys, clicks and Remote Control actions (counts
   only), and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
   `video_1080p30`, `prop`.
-- Things that happened, as codes with a number: a slow frame and how long it took, a freeze, a
+- Things that happened, as codes with a number: a slow frame, how long it took and which step of
+  drawing took longest, a freeze, a
   display plugged in, that a notice was shown (never its words).
 - That the app stopped last time without quitting, and how: after a crash, while it was starting,
   while it was frozen, or unknown. Unknown can be Force Quit, a crash in a driver, a shut-down or a

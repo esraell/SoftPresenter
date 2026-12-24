@@ -24,6 +24,16 @@ pub const BLOCK: usize = 256;
 /// How long a fade that only keeps a change from clicking lasts: 10 ms.
 const DECLICK: Duration = Duration::from_millis(10);
 
+/// What sound does while nobody hears it, the computer having no sound output just now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Keeps {
+    /// A track: it waits where it is, and goes on from there.
+    Place,
+    /// Live sound: it goes on, and what is heard next is what comes then. Held back, it would come
+    /// that much after its pictures.
+    Now,
+}
+
 /// What the window asks of the deck.
 pub enum Order {
     /// Play this track from now: what plays fades out (over `fade`, or a moment) once this one
@@ -147,6 +157,9 @@ pub struct Deck {
     returned: SyncSender<Arc<Shared>>,
     controls: Arc<Controls>,
     rate: u32,
+    keeps: Keeps,
+    /// The frames what plays had waiting after the last block that was heard.
+    waited: usize,
     current: Option<Voice>,
     /// A track asked to play, waiting for its first frames.
     waiting: Option<(Arc<Shared>, Duration)>,
@@ -164,7 +177,13 @@ pub struct Deck {
 impl Deck {
     /// A deck playing at `rate`; one whose controls say paused begins paused, silent from its
     /// first block (with no fade out of what it hasn't played).
-    pub fn new(rate: u32, orders: Receiver<Order>, returned: SyncSender<Arc<Shared>>, controls: Arc<Controls>) -> Deck {
+    pub fn new(
+        rate: u32,
+        keeps: Keeps,
+        orders: Receiver<Order>,
+        returned: SyncSender<Arc<Shared>>,
+        controls: Arc<Controls>,
+    ) -> Deck {
         let level = controls.volume();
         let unpaused = if controls.paused() { 0.0 } else { 1.0 };
         Deck {
@@ -172,6 +191,8 @@ impl Deck {
             returned,
             controls,
             rate: rate.max(1),
+            keeps,
+            waited: 0,
             current: None,
             waiting: None,
             then: None,
@@ -248,6 +269,7 @@ impl Deck {
                 self.fade_out(old, fade);
             }
             let length = self.frames(fade.max(DECLICK));
+            self.waited = 0;
             self.current = Some(Voice { stream, ramp: Ramp::In { length, done: 0 } });
         }
     }
@@ -274,10 +296,27 @@ impl Deck {
         self.current = Some(Voice { stream, ramp });
     }
 
+    /// Whether nothing is to be taken of what nobody hears. Of live sound let go of at once, as
+    /// much is kept as waited before (or as it begins with): its ring holds only so much, and what
+    /// came first of a long stretch has made room already.
+    fn waits_unheard(&self) -> bool {
+        match (self.keeps, &self.current) {
+            (Keeps::Place, _) => true,
+            (Keeps::Now, Some(Voice { stream, .. })) if sp_video::sound::catching_up() => {
+                stream.ring.len() <= if self.waited > 0 { self.waited } else { stream.start_level }
+            }
+            (Keeps::Now, _) => false,
+        }
+    }
+
     /// Makes the next block.
     fn fill(&mut self) {
         self.obey();
         self.block = [[0.0; 2]; BLOCK];
+        if sp_video::sound::unheard() && self.waits_unheard() {
+            self.unpaused = 0.0;
+            return;
+        }
         let paused = self.controls.paused();
         if paused && self.unpaused <= 0.0 {
             // Paused: silence, and the tracks wait where they are.
@@ -381,6 +420,9 @@ impl Deck {
             frame[1] *= gain;
         }
         self.level = volume;
+        if !sp_video::sound::unheard() {
+            self.waited = self.current.as_ref().map_or(0, |current| current.stream.ring.len());
+        }
     }
 }
 
@@ -443,7 +485,7 @@ mod tests {
         let (returned, returned_in) = sync_channel(32);
         let controls = Arc::new(Controls::default());
         Rig {
-            deck: Deck::new(RATE, orders_in, returned, controls.clone()),
+            deck: Deck::new(RATE, Keeps::Place, orders_in, returned, controls.clone()),
             orders,
             controls,
             _returned: returned_in,
@@ -573,6 +615,34 @@ mod tests {
         assert!(out[declick + BLOCK..].iter().all(|frame| (frame[0] - 0.5).abs() < 1e-6));
     }
 
+    /// With no sound output to play through, a track stays where it is, orders are still taken,
+    /// and it goes on from the very next frame, coming in from silence, once there is one.
+    #[test]
+    fn a_track_waits_where_it_is_while_there_is_no_sound_output() {
+        let (orders, orders_in) = std::sync::mpsc::sync_channel(8);
+        let (returned_out, _returned) = std::sync::mpsc::sync_channel(8);
+        let mut deck = Deck::new(48_000, Keeps::Place, orders_in, returned_out, Arc::new(Controls::default()));
+        let stream = Arc::new(Shared::new(Duration::ZERO, 48_000));
+        let frames: Vec<Frame> = (1..=BLOCK * 8).map(|at| [at as f32, 1.0]).collect();
+        assert_eq!(stream.ring.put(&frames), frames.len());
+        stream.mark_decoded();
+        orders.try_send(Order::Play { stream: stream.clone(), fade: Duration::ZERO }).unwrap();
+        let mut take = || -> Vec<Frame> { (0..BLOCK).map(|_| [deck.next().unwrap(), deck.next().unwrap()]).collect() };
+        let silent = |block: &[Frame]| block.iter().all(|frame| *frame == [0.0; 2]);
+        assert!(silent(&sp_video::sound::while_unheard(&mut take)));
+        assert!(!stream.began.load(Ordering::Acquire), "asked for with no output, it hasn't begun");
+        for _ in 0..4 {
+            take();
+        }
+        let played = stream.played.load(Ordering::Relaxed);
+        assert_eq!(played, BLOCK as u64 * 4);
+        assert!((0..50).all(|_| silent(&sp_video::sound::while_unheard(&mut take))));
+        assert_eq!(stream.played.load(Ordering::Relaxed), played, "it waited");
+        let on = take();
+        assert!(on[0][1] < 0.01 && on.windows(2).all(|two| (two[1][1] - two[0][1]).abs() < 0.01), "no click");
+        assert_eq!((on[9][0] / on[9][1]).round() as u64, played + 10, "from the frame it stopped at");
+    }
+
     /// A deck made paused (a track asked for while the sound output was waited for, and paused
     /// meanwhile) plays nothing of a track, not even a fade out, until it is played on.
     #[test]
@@ -581,7 +651,7 @@ mod tests {
         let (returned, _returned) = sync_channel(32);
         let controls = Arc::new(Controls::default());
         controls.set_paused(true);
-        let mut deck = Deck::new(RATE, orders_in, returned, controls.clone());
+        let mut deck = Deck::new(RATE, Keeps::Place, orders_in, returned, controls.clone());
         let long = track(48_000, 0.5);
         orders.send(Order::Play { stream: long.clone(), fade: Duration::ZERO }).unwrap();
         let out = take(&mut deck, 4800);

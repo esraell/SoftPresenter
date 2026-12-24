@@ -1,7 +1,8 @@
 //! The person's yes in SoftPresenter's own window, for an AI assistant's command that needs one
 //! there: one that can't be undone (the window has a question for it: a deletion, a removal, a
-//! disconnection, a song's version read again or written over its file), at whatever level lets
-//! it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
+//! disconnection, a song's version read again or written over its file) or that everyone watching
+//! sees at once (the switcher's stream started or stopped, one of its own macros run, its recording
+//! stopped), at whatever level lets it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
 //! holds (`App::changes_whats_up`: what puts up, moves on or takes off, a deletion, a screen's
 //! setup, an edit to what is up).
 //!
@@ -21,6 +22,9 @@
 //! - is made only for a command every other check let by (the level, the never-list, Hold, the
 //!   rate), so a question is never asked about something refused anyway. A dry run is told that
 //!   it needs one, with the question, and no token is made and nothing is asked in the window.
+//!
+//! Where there is no window to ask in (a copy that runs its screens only), such a command is refused
+//! with the reason: a question nobody sees is no question.
 //!
 //! The questions are answered in the window (the notice's keys), or at the computer with
 //! `sp notices answer N agent:allow|agent:deny`; no page and no assistant can answer one (the
@@ -59,7 +63,8 @@ pub(super) const SHOWN_MOST: usize = 300;
 /// Why a command needs the person's yes in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It can't be undone.
+    /// The window has its own question for it: it can't be undone, or everyone watching the
+    /// switcher's stream sees it at once.
     Irreversible,
     /// Live lock is on, and it changes what is up.
     LiveLock,
@@ -264,6 +269,11 @@ impl Asks {
         });
     }
 
+    /// When the first of the open questions runs out of time: the loop wakes for it then.
+    pub fn next_end(&self) -> Option<Instant> {
+        self.list.iter().filter_map(|ask| ask.at.checked_add(ask.lasts)).min()
+    }
+
     /// The questions whose notices are to come out of the window's list now, each once.
     pub fn take_ended(&mut self, now: Instant) -> Vec<u64> {
         self.forget_expired(now);
@@ -272,6 +282,21 @@ impl Asks {
         ended.dedup();
         ended
     }
+}
+
+/// Takes out of the window's list the notices of assistants' questions that were answered, ended
+/// or ran out of time by `now`, and those that said an assistant has full control, once it is
+/// over. Gives when the next question runs out. The one place that does it: the loop calls it at
+/// every pass and wakes for the time it gives, whether the window is drawn or not, and a command
+/// that ends a question calls it so that its reply already finds the list right.
+pub(crate) fn settle_notices(state: &mut crate::home::HomeState, now: Instant) -> Option<Instant> {
+    for number in state.mcp.take_ended_asks(now) {
+        state.notices.settle(crate::outside::Waiting::Agent(number));
+    }
+    for words in state.mcp.take_withdrawn() {
+        state.notices.withdraw_warning(&words);
+    }
+    state.mcp.next_ask_end()
 }
 
 /// How long a question is good for: two minutes, one for Live lock's; in a test copy, the
@@ -325,6 +350,9 @@ pub const CHANGED: &str = "What the person was asked about has changed since (wh
 /// The refusal of a command sent with a token that is no open question about it.
 pub const SPENT: &str = "That confirm token isn't good for this: it was used already, its time ran out, the person's answer ended it, or it was for other words. Nothing was done. Send the command again without confirm to ask again.";
 
+/// The refusal of a command that needs the person's yes at a copy with no window to ask it in.
+pub const NOBODY_TO_ASK: &str = "This needs the person's yes in SoftPresenter's window, and this SoftPresenter runs its screens only, with no window to ask in. Nothing was asked or done; it is done at the computer.";
+
 /// Who asks, as a question names them: the name the assistant gave, quoted, or "An AI
 /// assistant".
 fn asker(who: Option<&Who>) -> String {
@@ -338,7 +366,8 @@ fn asker(who: Option<&Who>) -> String {
 
 impl crate::App {
     /// Why an assistant's command of this kind needs the person's yes in this window, if it
-    /// does: it can't be undone (the window has a question for it), or Live lock is on and it
+    /// does: the window has a question for it (it can't be undone, or everyone watching the
+    /// switcher's stream sees it at once), or Live lock is on and it
     /// changes the screens as Hold counts it (`App::changes_whats_up`).
     pub(crate) fn window_yes_needed(&self, kind: Kind, args: &[String]) -> Option<Why> {
         if crate::remote::asks::asks_in_window(args) {
@@ -494,7 +523,7 @@ impl crate::App {
         reader: Reader,
     ) -> Result<(String, String, bool), Reply> {
         let name = asker(who);
-        match why {
+        let asked = match why {
             Why::Irreversible => {
                 let Some(ask) = crate::remote::asks::assistant_asks(self, args) else {
                     return Err(Reply::refused(Code::RefusedHere, super::policy::NOT_UNDOABLE));
@@ -528,7 +557,7 @@ impl crate::App {
                 let question =
                     tf("mcp.confirm.asks", "{name} asks: {question}", &[("name", &name), ("question", &ask.question)]);
                 let seal = format!("{target}\n{}\n{question}", revs.join(","));
-                Ok((question, seal, ask.window_only()))
+                (question, seal, ask.window_only())
             }
             Why::LiveLock => {
                 // Words too long to show whole aren't asked about, so what is allowed is what was
@@ -559,9 +588,13 @@ impl crate::App {
                     &[("name", &name), ("command", &said)],
                 );
                 let seal = format!("{}\n{}\n{tie}\n{question}", json!(args), self.named_now(args).join("\n"));
-                Ok((question, seal, true))
+                (question, seal, true)
             }
+        };
+        if crate::screens_only::on() {
+            return Err(Reply::refused(Code::RefusedHere, NOBODY_TO_ASK));
         }
+        Ok(asked)
     }
 
     /// The person's yes in this window for an assistant's command that needs one
@@ -590,9 +623,7 @@ impl crate::App {
         };
         let state = &mut running.home_state;
         let met = state.mcp.meet_ask(&who.id, &words, &seal, &question, why, call.confirm.as_deref(), now);
-        for number in state.mcp.take_ended_asks(now) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        settle_notices(state, now);
         match met.map_err(Reply::failed)? {
             Met::Allowed if why == Why::Irreversible => {
                 let mut words = words;
@@ -643,9 +674,7 @@ impl crate::App {
         let state = &mut running.home_state;
         let now = Instant::now();
         let open = state.mcp.answer_ask(number, yes, now);
-        for number in state.mcp.take_ended_asks(now) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        settle_notices(state, now);
         running.home_window.request_redraw();
         let said = match (open, yes) {
             (true, true) => "allowed in the window",
@@ -834,6 +863,35 @@ mod tests {
         asks.end_session("s1");
         assert_eq!(asks.take_ended(now), [6]);
         assert_eq!(asks.list.len(), 1);
+    }
+
+    /// A question nobody answers leaves the window's list when its time is up, with nothing
+    /// drawn: the loop is told when that is, wakes for it, and takes the notice out.
+    #[test]
+    fn a_question_out_of_time_leaves_the_list_with_no_drawing() {
+        let mut state = crate::home::HomeState::default();
+        let now = Instant::now();
+        let ask = |state: &mut crate::home::HomeState, line: &str, why, at| {
+            let met = state.mcp.meet_ask("s1", &words(line), "seal", "q", why, None, at).unwrap();
+            let Met::Ask { new: Some(number), question, .. } = met else { panic!("nothing asked for {line}") };
+            state.notices.ask_for_agent(number, question);
+            crate::outside::Waiting::Agent(number)
+        };
+        assert_eq!(settle_notices(&mut state, now), None, "nothing asked: nothing to wake for");
+        let delete = ask(&mut state, "song delete River", Why::Irreversible, now);
+        let next = ask(&mut state, "next", Why::LiveLock, now);
+        let first = settle_notices(&mut state, now).expect("a time to wake at");
+        assert_eq!(first, now + lifetime(Why::LiveLock), "the one that ends first");
+        assert!(state.notices.asks_about(next) && state.notices.asks_about(delete));
+        let shown = state.notices.shown();
+        // The loop's pass at that time: one goes, the window has something new to show, and the
+        // other's time is given.
+        let second = settle_notices(&mut state, first).expect("the other's time");
+        assert!(!state.notices.asks_about(next) && state.notices.asks_about(delete));
+        assert_ne!(state.notices.shown(), shown, "the window is drawn for it");
+        assert_eq!(second, now + lifetime(Why::Irreversible));
+        assert_eq!(settle_notices(&mut state, second), None);
+        assert!(!state.notices.asks_about(delete));
     }
 
     /// A session has at most a few questions open: a new one takes its oldest's place.

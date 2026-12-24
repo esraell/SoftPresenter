@@ -8,6 +8,11 @@ pub fn picture(_path: &Path, _max_side: u32) -> Result<Frame, String> {
     Err("This picture format can be opened on macOS only, for now.".to_owned())
 }
 
+/// The system's own reader of pictures: on macOS only, for now.
+pub fn picture_size(_path: &Path) -> Result<(u32, u32), String> {
+    Err("This picture format can be opened on macOS only, for now.".to_owned())
+}
+
 #[cfg(not(windows))]
 const NO_PDF: &str =
     "PDF files can be turned into slides on macOS and Windows only, for now. Export the slides as pictures instead.";

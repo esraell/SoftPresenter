@@ -26,7 +26,8 @@ first, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
   Homebrew records for that file) before it is built. Nothing in it is changed for the Mac.
 - **LGPL 2.1 or later:** configured without `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, and with `--disable-autodetect`, so no outside library (GPL or otherwise)
-  is picked up. The script refuses a build whose configuration says `gpl` or `nonfree`.
+  is picked up; the one added by name is dav1d (BSD 2-clause, below). The script refuses a build
+  whose configuration says `gpl` or `nonfree`.
 - **Nothing but macOS:** linked statically; the only libraries it uses are macOS's own (the
   system library, zlib, bzip2, and the VideoToolbox, AudioToolbox and Core Media frameworks).
   The script refuses a build that needs anything else, or that has a folder of the building
@@ -35,15 +36,14 @@ first, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
   reading; for writing, only raw pictures and raw 32-bit float sound, which it pipes to the
   app; only the `file` and `pipe` protocols, and no network.
 - **For every Mac:** built twice from the same source with the same options, for Apple silicon
-  (arm64) and for Intel (x86_64, with FFmpeg's x86 assembly when `nasm` is installed), each for
+  (arm64) and for Intel (x86_64, with FFmpeg's x86 assembly, which `nasm` builds), each for
   macOS 11 and later, and joined with `lipo` into programs that run on both. `SOURCE.txt` gives
   both configurations. A newer macOS call FFmpeg makes (one, in macOS 12) is checked for as it
   runs, by FFmpeg itself.
 
 Decoding H.264, HEVC, VP8, VP9, MPEG-1, MPEG-2, MPEG-4, WMV, ProRes, AAC, MP3, Opus, Vorbis,
 AC-3, WMA and the rest is FFmpeg's own code. AV1 is decoded by FFmpeg through the Mac's video
-hardware, which M3 and later Macs have; an older Mac, and every Intel Mac, would need the dav1d
-decoder (BSD licence) added to the build.
+hardware, which M3 and later Macs have, and by dav1d on an older Mac and every Intel Mac.
 
 What the LGPL asks, and how the app meets it:
 
@@ -51,9 +51,43 @@ What the LGPL asks, and how the app meets it:
 - **The source is available:** `SOURCE.txt` names the exact file, its checksum, any patches with
   their checksums, and the configuration. FFmpeg's own site keeps its releases. A public release should also keep a copy
   of that file with the release, or offer it in writing, in case the link ever goes.
+- **dav1d's source** is named there in the same way, and a copy of it belongs beside FFmpeg's.
 - **It can be replaced:** the programs are separate files, run as separate processes; anyone can
   put their own build of `ffmpeg` and `ffprobe` in their place.
 - **No FFmpeg code is in SoftPresenter itself**, so SoftPresenter's licence is its own.
+
+## dav1d, the AV1 decoder in the Mac build
+
+FFmpeg's own AV1 decoder works only through video hardware. So for the Mac and for Windows
+`scripts/build-ffmpeg.sh` builds dav1d, VideoLAN's AV1 decoder, first, and links it into both
+programs (`--enable-libdav1d`), so AV1 plays on the processor where the hardware doesn't take it.
+**The Mac app has it. The Windows package doesn't yet:** it carries the build published as
+`ffmpeg-windows-9.0.2-1` (below), which was made before dav1d. The Linux build is without it.
+
+- **The source:** dav1d 1.5.4 as VideoLAN publishes it, unchanged,
+  <https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz>, checked against
+  the SHA-256 VideoLAN publishes beside it. That file comes from the same server; VideoLAN's
+  signature of the archive (`.asc`) has not been checked.
+- **How it is built:** a static library with its assembly, for 8, 10 and 12 bits, without its own
+  programs and tests (so its test library, checkasm, isn't fetched or used).
+- **What builds it:** Meson 1.13.1 and Ninja 1.13.2 (both Apache 2.0), the wheels published on
+  PyPI, each checked against its SHA-256, used from the build folder and not installed. Nothing of
+  theirs is in the programs.
+- **Its licence:** BSD 2-clause ("Copyright © 2018-2025, VideoLAN and dav1d authors"), which may be
+  linked into an LGPL program; the build stays LGPL 2.1 or later. Every source file built has it
+  but `src/ext/x86/x86inc.asm`, from the x264 project, which is under the ISC licence, not x264's
+  GPL (FFmpeg carries the same file).
+- **What it asks:** a program that carries it reproduces its copyright notice, conditions and
+  disclaimer in what comes with it; x86inc.asm's notice stays with copies. dav1d also comes with
+  the Alliance for Open Media's patent licence for AV1 (`doc/PATENTS`), which asks to be included
+  in what comes with the programs.
+- **How the app meets it:** `SOURCE.txt` names dav1d's exact source, checksum and options, and
+  holds those three texts whole. It goes wherever the programs go: the Mac app's
+  `Contents/Resources/FFmpeg`, and, once a Windows build with dav1d is published, its zip, the
+  Windows package's `Licences` and the user's own FFmpeg folder on Windows.
+- **Which decoder is used:** asked for the graphics chip (`-hwaccel`), FFmpeg takes its own `av1`
+  decoder, which works through the chip; not asked, it takes dav1d. The app asks for the chip
+  first, and without it as soon as FFmpeg says the chip can't (`av1_needs_a_chip` in `crates/sp-video/src/ffmpeg.rs`).
 
 ## In the Windows package
 
@@ -90,14 +124,14 @@ fetches the zip instead of copying).
 
 - **LGPL 2.1 or later,** as on the Mac: no `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, `--disable-autodetect`, and the script refuses a build that says otherwise.
+- **dav1d** is linked into a build made now, as on the Mac, but isn't in the published one.
+  `--pkg-config=pkg-config` in the configuration only says which program finds it.
 - **Needs nothing but Windows:** linked statically (`-static`), so the only DLLs are Windows' own
   (the Universal C Runtime, `KERNEL32`, `bcrypt` and a few more). The script refuses a build that
   needs the toolchain's own DLLs.
 - **Hardware decoding:** Direct3D 11 and DXVA2 decoders for H.264, HEVC, VP9 and AV1 are built
   in; they use Windows' own headers only.
-- **Without nasm** (not installed on the building Mac) the build has no hand-written x86
-  assembly (`--disable-x86asm`): it works the same, but scales and decodes more slowly. With
-  nasm installed the script uses it.
+- **nasm** is needed to build it: FFmpeg's and dav1d's x86 assembly is made with it.
 - **No zlib or bzip2** (the toolchain has neither, and `--disable-autodetect` leaves outside
   libraries out), so the few Matroska files with compressed headers, and PNG pictures inside a
   video, don't play. Ordinary video and sound don't need them.
@@ -129,7 +163,8 @@ configuration) and `nv-codec-headers.txt` (below).
     `libnvcuvid.so.1`) where NVIDIA's driver is installed. Nothing of NVIDIA's driver is in the
     package, and the package doesn't depend on it. The headers' README asks for driver 530.41 or
     newer. NVDEC has decoded with driver 595 on an RTX 2080 Ti; older drivers haven't been tried.
-  - **The app doesn't ask for either yet:** on Linux it still decodes on the processor.
+  - **The app asks for them** for videos larger than 1080p and for AV1
+    (`crates/sp-video/src/ffmpeg/linux_decoder.rs`); the rest is decoded on the processor.
 - **Needs only what every Linux has, and VA-API's libraries:** FFmpeg's own libraries are built
   into the two programs. From the system they need only the C library, zlib, bzip2, libva,
   libva-drm and libdrm. The script refuses a build that needs anything else, or that lacks the
@@ -144,5 +179,5 @@ configuration) and `nv-codec-headers.txt` (below).
 
 - Never copy Homebrew's FFmpeg into the app: it is a GPL build (with x264, x265 and others) and
   depends on Homebrew's own libraries.
-- Adding an outside library to the build (dav1d, say) means reading its licence first, adding it
+- Adding an outside library to the build (as dav1d was) means reading its licence first, adding it
   here, and keeping the build LGPL.

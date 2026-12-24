@@ -364,51 +364,6 @@ impl crate::App {
         let rev = crate::control::revs::song_rev(&presentation);
         Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text, "rev": rev})))
     }
-
-    /// Puts a song changed from the command line in its place, as a change in the window is
-    /// put: it can be undone (from the Service view, or the Edit view's undo), it is saved, its
-    /// pictures are drawn again, an editor open on it shows it, and the screens show it at once
-    /// (a change to the objects of its slides, or to its words, goes through `put_song_as_edited`,
-    /// which follows Live Edit). The slide on screen stays on screen wherever it now is, found by
-    /// its id, and comes off when the song hasn't it any more.
-    pub(crate) fn change_song(&mut self, at: usize, song: Presentation) {
-        let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
-        self.remember_for_undo(at);
-        self.note_song_step();
-        put_following(&mut self.show, at, song);
-        if !self.unsaved.contains(&at) {
-            self.unsaved.push(at);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            let open = running.home_state.editing.as_ref().map(|draft| draft.at).filter(|open| open.presentation == at);
-            if let Some(open) = open {
-                running.home_state.editing = crate::editor::EditDraft::of(&self.show, open);
-            }
-            running.home_window.request_redraw();
-        }
-        self.refresh_output();
-    }
-}
-
-/// A song changed put in its place, the screens and the cursor staying on their slides by id. A
-/// version made anew (a newer one from where it came from), whose slides all have ids of their
-/// own, keeps them by place: no slide in it is known to be the same.
-pub(crate) fn put_following(show: &mut sp_engine::Show, at: usize, song: Presentation) {
-    if show.presentations().get(at).is_some_and(|now| share_slides(now, &song)) {
-        show.replace_presentation_following(at, Arc::new(song));
-    } else {
-        show.replace_presentation(at, Arc::new(song));
-    }
-}
-
-/// Whether two versions of a song have any slide in common, by its id.
-pub(crate) fn share_slides(now: &Presentation, after: &Presentation) -> bool {
-    let ids: std::collections::HashSet<sp_model::Uuid> = now.slides().map(|(_, slide)| slide.id).collect();
-    after.slides().any(|(_, slide)| ids.contains(&slide.id))
 }
 
 const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=, slide link SONG N|all OBJECT fields|picture|fill|show-when|off …";

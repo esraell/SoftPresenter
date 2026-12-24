@@ -7,9 +7,11 @@
 //! - **One at a time.** A new link from the main replaces the one before (the same main back after
 //!   a dropped network, its old socket not yet given up on).
 //! - **What it reads.** A `hello` within 10 s (another protocol version: `refused`, then 4426),
-//!   then theme documents and states, each at most [`wire::MOST_TEXT_BYTES`]; more than 50
-//!   states a second, a larger message, or one it can't read closes the link with 4413. States are
-//!   read here, on the server's thread, into [`Follower`]; the main thread is only woken.
+//!   then theme documents and states, each at most [`wire::MOST_TEXT_BYTES`]; a larger message, or
+//!   one it can't read, closes the link with 4413. Of more than 50 states a second (what a
+//!   network that stood still delivers at once) only the newest is applied, as soon as the limit
+//!   lets it. States are read here, on the server's thread, into [`Follower`]; the main thread is
+//!   only woken.
 //! - **Signed out.** Forgetting the main at the box, a new password or Forget All closes the link
 //!   with 4401, as it closes a page.
 
@@ -29,14 +31,14 @@ use super::{
     gate, origin_allowed, plain, say,
 };
 use crate::room::follow::MainSeen;
-use crate::room::wire::{self, MOST_TEXT_BYTES, PainterInfo, RoomMsg};
+use crate::room::wire::{self, MOST_TEXT_BYTES, PainterInfo, RoomMsg, RoomState, SkippedObjects};
 
 /// What a main computer the room's admin disconnected is told (as its link closes, and while it
 /// tries again).
 const MAIN_OFF_WORDS: &str =
     "The room's admin disconnected this main computer; it follows again once an admin turns that back on.";
 
-/// States a second a main may send, and at most at once.
+/// States a second the box applies, and at most at once: of more, the newest.
 pub const STATES_A_SECOND: f64 = 50.0;
 /// The largest message the socket takes in at all: past [`MOST_TEXT_BYTES`], the box still reads
 /// it whole to close the link with 4413 and say why; past this, the socket gives up on it.
@@ -161,6 +163,21 @@ async fn next_text(socket: &mut WebSocket) -> Option<Result<String, ()>> {
     }
 }
 
+/// A state as it was read: with its text, and the objects skipped in it.
+type StateIn = (RoomState, String, SkippedObjects);
+
+/// Applies a state; the status to answer it with.
+fn apply(shared: &Shared, (state, text, skipped): StateIn) -> Option<RoomMsg> {
+    let mut follow = shared.follow.lock().ok()?;
+    let applied = follow.take_state(state, &text, skipped);
+    let status = follow.status();
+    drop(follow);
+    if applied {
+        shared.backend.room_changed();
+    }
+    Some(status)
+}
+
 fn text(message: &RoomMsg) -> Message {
     Message::text(serde_json::to_string(message).unwrap_or_default())
 }
@@ -240,6 +257,10 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
     shared.backend.room_changed();
     shared.backend.log(&format!("The main computer {main_name} ({name}, {ip}) connected."));
     let mut states = Bucket::new(STATES_A_SECOND, STATES_A_SECOND);
+    // The newest state past the limit, applied (and answered) once the limit lets it, unless a
+    // newer one comes first; and whether that was logged on this link.
+    let mut held: Option<StateIn> = None;
+    let mut said_held = false;
     let mut heard = Instant::now();
     let mut beat = tokio::time::interval(BEAT_EVERY);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -260,6 +281,16 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                 close_with(&mut socket, close::SWITCHED_OFF, "Remote Control was switched off.").await;
                 break;
             }
+            _ = tokio::time::sleep(states.wait()), if held.is_some() => {
+                if states.take()
+                    && let Some(state) = held.take()
+                {
+                    let Some(status) = apply(&shared, state) else { break };
+                    if !say(&mut socket, text(&status)).await {
+                        break;
+                    }
+                }
+            }
             message = socket.recv() => {
                 let Some(Ok(message)) = message else { break };
                 heard = Instant::now();
@@ -271,6 +302,10 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                     }
                     Message::Close(frame) => {
                         gone.goodbye = true;
+                        // What the main showed last stays on the screens.
+                        if let Some(state) = held.take() {
+                            let _ = apply(&shared, state);
+                        }
                         // The main let go of the room: said in the box's status, and the room
                         // phone may take over, as when the main has gone.
                         if frame.is_some_and(|frame| frame.code == close::LET_GO) {
@@ -303,19 +338,19 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                         }
                     }
                     Ok((RoomMsg::State(state), skipped)) => {
-                        if !states.take() {
-                            shared.backend.log("The main computer sent more than 50 states a second; the link is closed.");
-                            close_with(&mut socket, close::TOO_MUCH, "More than 50 states a second.").await;
-                            break;
+                        let state = (state, text_in.to_owned(), skipped);
+                        if states.take() {
+                            // (Newer than one held back.)
+                            held = None;
+                            let Some(status) = apply(&shared, state) else { break };
+                            Some(status)
+                        } else {
+                            if !std::mem::replace(&mut said_held, true) {
+                                shared.backend.log("The main computer sent more than 50 states a second; only the newest are followed.");
+                            }
+                            held = Some(state);
+                            None
                         }
-                        let Ok(mut follow) = shared.follow.lock() else { break };
-                        let applied = follow.take_state(state, text_in, skipped);
-                        let status = follow.status();
-                        drop(follow);
-                        if applied {
-                            shared.backend.room_changed();
-                        }
-                        Some(status)
                     }
                     Ok((RoomMsg::Detach, _)) => {
                         if let Ok(mut store) = shared.store.lock() {

@@ -322,8 +322,16 @@ impl Worker {
             asked.again(ahead, newest);
             return false;
         }
-        if let Some(job) = state.asked.iter_mut().find(|job| job.key == key) {
-            job.asked.again(ahead, newest);
+        if let Some(at) = state.asked.iter().position(|job| job.key == key) {
+            let waited_for = state.asked[at].asked.now == newest.now;
+            state.asked[at].asked.again(ahead, newest);
+            // One that waited only as painted ahead, or for an earlier drawing, is wanted now.
+            if !ahead
+                && !waited_for
+                && let Some(job) = state.asked.remove(at)
+            {
+                put_in_line(&mut state.asked, job, newest);
+            }
             return false;
         }
         let (scene, moving) = scene();
@@ -331,7 +339,7 @@ impl Worker {
         state.asked.retain(|job| job.asked.wanted(newest));
         let mut asked = Asked::default();
         asked.again(ahead, newest);
-        state.asked.push_back(Job { key, scene, w, h, see_through, moving, asked });
+        put_in_line(&mut state.asked, Job { key, scene, w, h, see_through, moving, asked }, newest);
         drop(state);
         self.shared.asked.notify_one();
         false
@@ -362,6 +370,16 @@ impl Drop for Worker {
         state.asked.clear();
         drop(state);
         self.shared.asked.notify_one();
+    }
+}
+
+/// Puts a scene in line: one wanted now after the others wanted now and before every one
+/// painted ahead, so that a slide or a Clear waits at most for the picture being painted.
+fn put_in_line(line: &mut VecDeque<Job>, job: Job, newest: Asked) {
+    let ahead_from = line.iter().position(|waiting| waiting.asked.now != newest.now);
+    match ahead_from {
+        Some(at) if job.asked.now == newest.now => line.insert(at, job),
+        _ => line.push_back(job),
     }
 }
 
@@ -669,6 +687,48 @@ mod tests {
         assert!(worker.finished(key_of_frame(40)).is_none() && worker.finished(key_of_frame(39)).is_none());
         assert!(worker.finished(next_key).is_some(), "the slide painted ahead stays");
         assert!(worker.finished(shown_key).is_none(), "the asker's own picture was never asked for");
+    }
+
+    /// What is wanted now is painted before what is painted ahead, whenever it was asked for: a
+    /// Clear and then a slide, while the next slide waits for each of three screens. So is one
+    /// that already waits as painted ahead, once it is wanted now.
+    #[test]
+    fn what_is_wanted_now_goes_before_what_is_painted_ahead() {
+        // The thread is held in its wake after each picture until it is let on.
+        let (woken, wakes) = mpsc::channel();
+        let (on, held) = mpsc::channel::<()>();
+        let (woken, held) = (Mutex::new(woken), Mutex::new(held));
+        let worker = Worker::start(move || {
+            let _ = woken.lock().unwrap_or_else(PoisonError::into_inner).send(());
+            let _ = held.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        })
+        .expect("a thread");
+        let scenes: Vec<Scene> = (0..6u8).map(|n| square(100 + n, 10.0)).collect();
+        let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
+        let ask = |at: usize, ahead: bool| {
+            assert!(!worker.ask(keys[at], (64, 48, false), ahead, || (scenes[at].clone(), Vec::new())));
+        };
+        let wake = || wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
+        // The slide on screen is painted, then the next for three screens is asked for ahead.
+        ask(0, false);
+        wake();
+        worker.anew(true);
+        (1..=3).for_each(|at| ask(at, true));
+        // The screens as they are cleared, two of them, and with them the last one painted ahead.
+        worker.anew(false);
+        [4, 5, 3].into_iter().for_each(|at| ask(at, false));
+        // (Asked for again while it waits, it keeps its place.)
+        ask(4, false);
+        let mut order = Vec::new();
+        for _ in 0..5 {
+            on.send(()).expect("the thread is there");
+            wake();
+            let finished = (1..6).filter(|&at| worker.finished(keys[at]).is_some());
+            let new: Vec<usize> = finished.filter(|at| !order.contains(at)).collect();
+            order.extend(new);
+        }
+        assert_eq!(order, [4, 5, 3, 1, 2]);
+        drop(on);
     }
 
     /// With the screens still, what nobody asked for in the newest askings goes.

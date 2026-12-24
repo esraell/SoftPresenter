@@ -52,6 +52,7 @@
   "sources.trouble.closed": "Cerró la conexión.",
   "sources.trouble.idle": "No llegó nada de ella durante demasiado tiempo.",
   "sources.trouble.no_file": "No se pudo leer el archivo.",
+  "sources.trouble.missing": "Campos que no se encontraron en lo que envió: {count}.",
   "sources.trouble.network": "La conexión falló.",
   "sources.list_usage": "sources muestra las fuentes; source add, edit y las demás las cambian.",
   "sources.test_quit": "La prueba se detuvo: SoftPresenter se está cerrando.",

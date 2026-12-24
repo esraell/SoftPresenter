@@ -822,6 +822,8 @@ struct Flips {
     posted: u64,
     taken: u64,
     refused: Option<io::Error>,
+    /// Testing aid: the next look asked for is refused ([`Screen::refuse_next`]).
+    refuse_next: bool,
     /// When the display showed each of the last looks asked for (`Screen::asked_shown`).
     asked_flips: plan::AskedFlips,
     /// The video's picture the lower plane shows (or will), and the one it stops showing when
@@ -1058,7 +1060,10 @@ impl Flips {
         if !asked && picture.is_none() {
             return;
         }
-        let done = self.commit(card, look, picture);
+        let done = match asked && std::mem::take(&mut self.refuse_next) {
+            true => Err(io::Error::from_raw_os_error(12)),
+            false => self.commit(card, look, picture),
+        };
         if asked {
             // (The first commit sets the mode and waits for it: no flip says when it was shown.)
             if let (Ok(()), Some(made)) = (&done, self.in_flight) {
@@ -1966,6 +1971,7 @@ impl Screen {
                 posted: 0,
                 taken: 0,
                 refused: None,
+                refuse_next: false,
                 asked_flips: plan::AskedFlips::default(),
                 on_plane: None,
                 leaving: None,
@@ -2109,6 +2115,12 @@ impl Screen {
     /// flips heard more than half a refresh late; commits the display never answered.
     pub fn held_up(&self) -> [u64; 4] {
         self.stage.lock().held_up
+    }
+
+    /// Testing aid: the display refuses the next look asked for, as the kernel does when it has
+    /// no memory for it.
+    pub fn refuse_next(&self) {
+        self.stage.lock().refuse_next = true;
     }
 
     /// For videos' players: where they put each picture out for this screen, apart from the

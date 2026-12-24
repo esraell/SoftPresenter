@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::whole_file::{Unread, What};
+
 use crate::i18n::{t, tf};
 use crate::sources::net::{Scheme, Url, UrlProblem, local_host};
 
@@ -139,7 +141,9 @@ pub struct OutputConfig {
     /// (`timer.*`). `None` is every event; an empty list none (OSC only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// It doesn't run at this computer. Kept for each computer by itself (`gear::here`), so never
+    /// written to the settings, and what they say of it isn't read.
+    #[serde(skip)]
     pub paused: bool,
     /// Where it sends was chosen from a remote page (signed in with the password), not at the
     /// computer: it never sends to this computer itself, whatever its name resolves to
@@ -407,6 +411,8 @@ pub struct Loaded {
     /// Some in the file were left out: the file was kept beside itself, and `outputs` are to be
     /// saved in its place.
     pub left_out: bool,
+    /// The file was there and couldn't be read at all: for the operator to be told.
+    pub unread: Option<Unread>,
 }
 
 /// The outputs saved in `folder`, read as the sources' file is (`sources::config::load`): none
@@ -415,45 +421,37 @@ pub struct Loaded {
 /// the file kept beside itself, so it is never saved over. The log says only how many.
 pub fn load(folder: &Path) -> Loaded {
     let path = path_in(folder);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
-        Err(e) => {
-            crate::applog::event("outputs", &format!("{FILE_NAME} couldn't be read: {}", e.kind()));
-            return Loaded::default();
-        }
-    };
     keep_private(&path);
-    match serde_json::from_slice::<Saved>(&bytes) {
-        Ok(saved) => {
-            let listed = saved.outputs.len();
-            let mut outputs: Vec<OutputConfig> = Vec::new();
-            for output in saved.outputs {
-                if outputs.len() < MOST_OUTPUTS
-                    && output.check().is_ok()
-                    && !outputs.iter().any(|other| other.id == output.id)
-                {
-                    outputs.push(output);
-                }
-            }
-            let left_out = outputs.len() < listed;
-            if left_out {
-                let why = format!(
-                    "{FILE_NAME} has {} of its {listed} outputs that can't be used, or one too many; they were left out.",
-                    listed - outputs.len()
-                );
-                if crate::whole_file::set_aside(&path, Some(&bytes), &why).is_err() {
-                    return Loaded { outputs, left_out: false };
-                }
-            }
-            Loaded { outputs, left_out }
-        }
-        Err(e) => {
-            let why = format!("{FILE_NAME} couldn't be read as settings (line {}, column {}).", e.line(), e.column());
-            let _ = crate::whole_file::set_aside(&path, Some(&bytes), &why);
-            Loaded::default()
+    // What is wrong is said by its place only: the text beside it may be a key.
+    let read = crate::whole_file::read(&path, What::Outputs, |text| {
+        serde_json::from_str::<Saved>(text)
+            .map(|saved| (saved, text.to_owned()))
+            .map_err(|e| format!("it couldn't be read as settings (line {}, column {})", e.line(), e.column()))
+    });
+    let (saved, text) = match read {
+        Ok(Some(read)) => read,
+        Ok(None) => return Loaded::default(),
+        Err(unread) => return Loaded { unread: Some(unread), ..Loaded::default() },
+    };
+    let listed = saved.outputs.len();
+    let mut outputs: Vec<OutputConfig> = Vec::new();
+    for output in saved.outputs {
+        if outputs.len() < MOST_OUTPUTS && output.check().is_ok() && !outputs.iter().any(|other| other.id == output.id)
+        {
+            outputs.push(output);
         }
     }
+    let left_out = outputs.len() < listed;
+    if left_out {
+        let why = format!(
+            "{FILE_NAME} has {} of its {listed} outputs that can't be used, or one too many; they were left out.",
+            listed - outputs.len()
+        );
+        if crate::whole_file::set_aside(&path, Some(text.as_bytes()), &why).is_err() {
+            return Loaded { outputs, left_out: false, unread: None };
+        }
+    }
+    Loaded { outputs, left_out, unread: None }
 }
 
 /// The settings file's bytes for `outputs`.
@@ -520,6 +518,18 @@ mod tests {
 
     fn osc(target: &str) -> OutputConfig {
         OutputConfig::new("osc-1".to_owned(), Kind::Osc, target.to_owned())
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_kept_aside_and_told() {
+        let good = to_bytes(&[osc("192.168.1.2:9000")]);
+        crate::whole_file::tests::check_loader(
+            FILE_NAME,
+            What::Outputs,
+            &good,
+            |path| load(path.parent().expect("a folder")).unread,
+            |path| write(path.parent().expect("a folder"), &to_bytes(&[])).expect("written"),
+        );
     }
 
     #[test]
@@ -661,7 +671,7 @@ mod tests {
         one.keys = vec!["words".into()];
         write(&folder, &to_bytes(std::slice::from_ref(&one))).expect("written");
         write(&folder, &to_bytes(std::slice::from_ref(&one))).expect("written again");
-        assert_eq!(load(&folder), Loaded { outputs: vec![one], left_out: false });
+        assert_eq!(load(&folder), Loaded { outputs: vec![one], left_out: false, unread: None });
         let names: Vec<String> = std::fs::read_dir(&folder)
             .expect("the folder")
             .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
@@ -675,7 +685,9 @@ mod tests {
         }
         // A damaged file is kept aside, not saved over.
         std::fs::write(path_in(&folder), b"{ not json").expect("written");
-        assert_eq!(load(&folder), Loaded::default());
+        let loaded = load(&folder);
+        assert!(loaded.outputs.is_empty() && !loaded.left_out);
+        assert!(loaded.unread.is_some_and(|unread| unread.kept.is_ok()), "told");
         assert!(!path_in(&folder).exists(), "moved aside");
         // An output that couldn't be added is left out, and the file kept as it was.
         let text = r#"{"version": 1, "outputs": [

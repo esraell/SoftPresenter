@@ -509,7 +509,7 @@ yet for any changed string: §1's table is the glossary they follow.
 | `notices.catalog.updated` | {n} song from {source} brought up to date | stays |
 | `notices.dialog.import_words` | Import Words from Text | stays |
 | `notices.import.imported_one` | Imported {title}{into}. | stays |
-| `notices.import.opening` | Opening {names}; the window says when its songs are in. | stays |
+| `notices.import.takes_long` | {name} is still being read. Its songs come in as soon as it has been. | stays |
 | `notices.pack.ask_same` | {n} song in the pack is already here. Replace them with the pack's, keep both, or skip them? | stays |
 | `notices.pack.imported` | Imported {n} song: {names}. | stays |
 | `notices.pack.no_room` | Could not make room for the pack: {error} | the English has no "song"; a translation does: read each again in phase 2 |

@@ -14,5 +14,5 @@ fail-fast = false
 failure-output = "immediate-final"
 
 [[profile.ci.overrides]]
-filter = "package(sp-video) | package(sp-ndi)"
+filter = "package(sp-video) | package(sp-ndi) | package(sp-app)"
 success-output = "final"

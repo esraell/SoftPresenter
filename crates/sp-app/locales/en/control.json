@@ -4,6 +4,8 @@
   "control.audio.replaced": "{name} didn't start because a new request to play {next} came while it was opening.",
   "control.audio.still_opening": "{name} is still opening. It plays once it is open; if it can't be played, SoftPresenter says so in its notices.",
   "control.audio.stopped": "{name} didn't start because Stop was asked for while it was opening.",
+  "control.audio.waiting_for_a_fill": "{name} is waiting: only keys are on displays, and a key's display never carries the sound. It plays once a fill is on one.",
+  "control.audio.waiting_for_a_fill_paused": "{name} is waiting for a fill to be on a display, as a key's display never carries the sound, and is paused.",
   "control.audio.waiting_for_output": "{name} is waiting for the sound output to start. It plays once the output starts.",
   "control.audio.waiting_for_output_paused": "{name} is waiting for the sound output to start, and is paused.",
   "control.audio.without_wait": "Started opening {name}. With {limit} audio replies already waiting, this reply comes before the outcome.",

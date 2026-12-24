@@ -83,7 +83,7 @@ impl Pace {
         if self.known.is_none_or(|(_, asked)| now.saturating_duration_since(asked) >= REFRESH_ASKED_EVERY) {
             // A display that says nothing usable (0, on one that isn't real) is one that
             // doesn't say. From 20 Hz, so that a paced window is never passed over (`ASKED_WAIT`).
-            let said = (self.refresh)().filter(|refresh| (20_001..=1_000_000).contains(refresh));
+            let said = (self.refresh)().map(whole_rate).filter(|refresh| (20_001..=1_000_000).contains(refresh));
             // While it doesn't say (the window is shown on no display now), what it said last holds.
             self.known = said.or(before).map(|refresh| (refresh, now));
         }
@@ -92,6 +92,30 @@ impl Pace {
         let (wait, given) = paced(self.last, pace, now);
         self.last = Some(given);
         (wait, refresh.filter(|_| refresh != before))
+    }
+}
+
+/// Whether a screen's window set up with `mode` has its pictures paced here (see
+/// [`NextPicture::new`]): one whose surface never waits for its display. `asked` is the testing
+/// aid SOFTPRESENTER_SCREEN_PACE: 1 paces the others too, to compare the two on one computer with
+/// no new build. An Intel Mac's surface, which doesn't keep to its display, was paced so for a
+/// while: on an iMac of 2015 a slide's dissolve then drew about 35 pictures a second, where its
+/// display shows 59.
+pub(super) fn paced_here(mode: wgpu::PresentMode, asked: Option<&str>) -> bool {
+    mode == wgpu::PresentMode::Mailbox || asked.is_some_and(|asked| asked.trim() != "0")
+}
+
+/// The refresh to pace a window to, for one the window system tells (both in thousandths of a
+/// hertz). For a display whose mode doesn't say its rate, a Mac's comes with what follows the
+/// point cut off: 59 for 59.94, and for 59.99 too. Paced to that, a window would lose a picture
+/// a second of a video at the display's own rate. So one short of a rate displays have counts as
+/// that rate: 0.1 % too fast at most, where the display itself still paces the window.
+fn whole_rate(told: u32) -> u32 {
+    let next = told.saturating_add(1000);
+    if [24_000, 30_000, 48_000, 50_000, 60_000, 100_000, 120_000, 144_000, 240_000].contains(&next) {
+        next
+    } else {
+        told
     }
 }
 
@@ -119,7 +143,7 @@ pub(super) fn wait_for(waiting: bool, until: Option<Instant>, now: Instant) -> D
 }
 
 /// What came of looking for a window's next picture.
-pub(super) enum Next<P = Option<wgpu::CurrentSurfaceTexture>> {
+pub(crate) enum Next<P = Option<wgpu::CurrentSurfaceTexture>> {
     /// What the window system gave: a picture, or why there is none. `None` when the window's
     /// surface isn't set up (see `super::next_texture`).
     Came(P),
@@ -129,7 +153,7 @@ pub(super) enum Next<P = Option<wgpu::CurrentSurfaceTexture>> {
 
 /// A window's surface, and its next picture, asked for on a thread of its own. The surface
 /// and the picture are wgpu's, but for the tests.
-pub(super) struct NextPicture<S = wgpu::Surface<'static>, P = Option<wgpu::CurrentSurfaceTexture>> {
+pub(crate) struct NextPicture<S = wgpu::Surface<'static>, P = Option<wgpu::CurrentSurfaceTexture>> {
     // A picture that came after the screens' thread stopped waiting for it waits in the asker
     // until taken, and wgpu panics when one is let go after its surface (it looks the surface
     // up to give the picture back). Without care, the screens' thread panicked now and then
@@ -157,8 +181,9 @@ impl NextPicture {
     ///
     /// With `refresh`, which says how often the display the window is on refreshes (in
     /// thousandths of a hertz, `None` while that isn't known), a picture is given no sooner
-    /// than one such refresh after the one before. It is for a surface that gives its next picture at once however many it has been given (a
-    /// Wayland window's, see `surface_setup::present_mode`): the wait for the next picture is
+    /// than one such refresh after the one before. It is for a surface that gives its next
+    /// picture at once however many it has been given (a Wayland window's, see
+    /// `surface_setup::present_mode`, and a Mac's): the wait for the next picture is
     /// what paces a fade to the display, and there the window's thread keeps it, here, where
     /// it holds nothing up but this window.
     pub(super) fn new(
@@ -193,8 +218,8 @@ impl NextPicture {
 
 impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
     /// Starts the window's thread, which gets each picture asked for with `ask`; `came` as for
-    /// [`NextPicture::new`].
-    fn asking(
+    /// [`NextPicture::new`]. A Mac's operator's window asks this way too (`surface_setup`).
+    pub(crate) fn asking(
         surface: Arc<S>,
         ask: impl Fn(&S) -> P + Send + Sync + 'static,
         came: impl Fn() + Send + 'static,
@@ -203,20 +228,54 @@ impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
         NextPicture { asker: Asker::new("window pictures", move || ask(&theirs), came), surface }
     }
 
+    /// The same with no thread, as the operator's window asks: each picture is asked for by whoever
+    /// takes it, on their thread, and waited for as long as it takes.
+    pub(crate) fn asked_here(surface: Arc<S>, ask: impl Fn(&S) -> P + Send + Sync + 'static) -> NextPicture<S, P> {
+        let theirs = surface.clone();
+        NextPicture { asker: Asker::here(How::Whole(Arc::new(move || ask(&theirs)))), surface }
+    }
+
+    /// The same with no thread and no long wait: whoever takes a picture looks for it on their
+    /// own thread, for as long as they can wait, and again later if it hasn't come. `look` says
+    /// what came, or `None` for not yet, with nothing taken from the window system.
+    pub(crate) fn looked_for_here(
+        surface: Arc<S>,
+        look: impl Fn(&S, Look) -> Option<P> + Send + Sync + 'static,
+    ) -> NextPicture<S, P> {
+        let theirs = surface.clone();
+        NextPicture { asker: Asker::here(How::Briefly(Box::new(move |how| look(&theirs, how)))), surface }
+    }
+
+    /// For one [`NextPicture::looked_for_here`]: a picture not come yet is asked for afresh next
+    /// time.
+    pub(crate) fn forget(&mut self) {
+        if matches!(self.asker.how, How::Briefly(_)) {
+            (self.asker.asked, self.asker.since) = (false, None);
+        }
+    }
+
+    /// True when each picture is asked for on a thread of the window's own: one not come in
+    /// time is then still on its way there, with the surface in that thread's hands, and nothing
+    /// else may be asked of the surface until it has come. False too where that thread could
+    /// not be started, and whoever takes a picture asks for it themselves.
+    pub(crate) fn on_a_thread(&self) -> bool {
+        self.asker.thread.is_some()
+    }
+
     /// The surface the window is drawn on.
-    pub(super) fn surface(&self) -> &S {
+    pub(crate) fn surface(&self) -> &S {
         &self.surface
     }
 
     /// True while a picture asked for hasn't come. The surface is not set up again meanwhile:
     /// that would wait for it.
-    pub(super) fn waiting(&self) -> bool {
+    pub(crate) fn waiting(&self) -> bool {
         self.asker.waiting()
     }
 
     /// Asks for the window's next picture, unless one is asked for already, and waits for it
     /// at most `wait`.
-    pub(super) fn take(&mut self, wait: Duration) -> Next<P> {
+    pub(crate) fn take(&mut self, wait: Duration) -> Next<P> {
         match self.asker.take(wait) {
             Some(came) => Next::Came(came),
             None => Next::NotYet,
@@ -224,9 +283,30 @@ impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
     }
 }
 
+/// One look for a picture on the thread that wants it ([`NextPicture::looked_for_here`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    /// The first for this picture.
+    pub(crate) first: bool,
+    /// How long ago the first was.
+    pub(crate) since: Duration,
+    /// How long this one may wait.
+    pub(crate) wait: Duration,
+}
+
+/// How something is asked for where there is no thread for it, or none could be started.
+enum How<T> {
+    /// Waited for as long as it takes.
+    Whole(Arc<dyn Fn() -> T + Send + Sync>),
+    /// Looked for as long as whoever wants it can wait, time after time.
+    Briefly(Box<dyn Fn(Look) -> Option<T> + Send + Sync>),
+}
+
 /// Something asked for on a thread of its own, one at a time, and waited for a while at most.
 struct Asker<T> {
-    ask: Arc<dyn Fn() -> T + Send + Sync>,
+    how: How<T>,
+    /// Since when it is looked for, while it is [`How::Briefly`].
+    since: Option<Instant>,
     /// Where the thread is asked, and where it gives what came; `None` when the thread could not
     /// be started, and it is asked here.
     thread: Option<(Sender<()>, Receiver<T>)>,
@@ -243,6 +323,12 @@ struct Asker<T> {
     /// look under it too, one of them comes first: if the thread's look is first it gave before
     /// the asker's look, which then finds it; if the asker's is first, the thread sees this set.
     tell: Arc<Mutex<bool>>,
+}
+
+impl<T> Asker<T> {
+    fn here(how: How<T>) -> Asker<T> {
+        Asker { how, since: None, thread: None, asked: false, tell: Arc::new(Mutex::new(false)) }
+    }
 }
 
 impl<T: Send + 'static> Asker<T> {
@@ -284,21 +370,38 @@ impl<T: Send + 'static> Asker<T> {
                 None
             }
         };
-        Asker { ask, thread, asked: false, tell }
+        Asker { how: How::Whole(ask), since: None, thread, asked: false, tell }
     }
 
     fn waiting(&self) -> bool {
         self.asked
     }
 
+    /// Asked for here, on the thread that wants it.
+    fn ask_here(&mut self, wait: Duration) -> Option<T> {
+        match &self.how {
+            How::Whole(ask) => Some(ask()),
+            How::Briefly(look) => {
+                let first = self.since.is_none();
+                let since = self.since.get_or_insert_with(Instant::now).elapsed();
+                let came = look(Look { first, since, wait });
+                self.asked = came.is_none();
+                if came.is_some() {
+                    self.since = None;
+                }
+                came
+            }
+        }
+    }
+
     /// What was asked for, once it has come; asked for now unless it is already, and waited for
     /// at most `wait`. `None` while it hasn't come.
     fn take(&mut self, wait: Duration) -> Option<T> {
-        let Some((asks, given)) = &self.thread else { return Some((self.ask)()) };
+        let Some((asks, given)) = &self.thread else { return self.ask_here(wait) };
         if !self.asked {
             if asks.send(()).is_err() {
                 // The thread has gone (it never ends while this is kept): asked here.
-                return Some((self.ask)());
+                return self.ask_here(wait);
             }
             self.asked = true;
         }
@@ -322,7 +425,7 @@ impl<T: Send + 'static> Asker<T> {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 self.asked = false;
-                Some((self.ask)())
+                self.ask_here(wait)
             }
         }
     }
@@ -362,6 +465,49 @@ mod tests {
         assert_eq!(paced(Some(now), pace, now + ms(4)), (pace - ms(4), now + pace));
         // One asked for a little late is given at once, and the next is still due on the beat.
         assert_eq!(paced(Some(now), pace, now + ms(20)), (Duration::ZERO, now + pace));
+    }
+
+    #[test]
+    fn a_screens_window_is_paced_here_only_where_nothing_else_paces_it() {
+        use wgpu::PresentMode::{Fifo, FifoRelaxed, Mailbox};
+        assert!(paced_here(Mailbox, None), "a Wayland desktop's");
+        assert!(!paced_here(Fifo, None) && !paced_here(FifoRelaxed, None), "one that waits for its display");
+        // The testing aid paces the others too, and leaves a Wayland desktop's as it is.
+        assert!(paced_here(Fifo, Some("1")));
+        assert!(!paced_here(Fifo, Some("0")));
+        assert!(paced_here(Mailbox, Some("0")));
+    }
+
+    #[test]
+    fn a_window_is_never_paced_slower_than_its_display_refreshes() {
+        // What the window system tells, and what the display really does, in thousandths of a
+        // hertz. Those told in whole hertz are a Mac's whose display's mode says 0.
+        for (told, real) in [
+            (Some(0), 60_000),
+            (None, 60_000),
+            (Some(60_000), 60_000),
+            (Some(59_940), 59_940),
+            (Some(59_000), 59_940),
+            (Some(59_000), 59_998),
+            (Some(50_000), 50_000),
+            (Some(49_000), 49_990),
+            (Some(29_970), 29_970),
+            (Some(29_000), 29_970),
+            (Some(23_976), 23_976),
+            (Some(23_000), 23_976),
+            (Some(24_000), 24_000),
+        ] {
+            let began = Instant::now();
+            let (mut pace, mut now, mut pictures) = (Pace::new(move || told), began, 0_u32);
+            // A minute of pictures asked for the moment the one before was given.
+            while now < began + Duration::from_secs(60) {
+                now += pace.next(now).0;
+                pictures += 1;
+            }
+            let shown = real * 60 / 1000;
+            assert!(pictures >= shown, "told {told:?}: {pictures} pictures a minute, where {shown} are shown");
+            assert!(pictures <= shown + shown / 900 + 3, "told {told:?}: {pictures} pictures a minute for {shown}");
+        }
     }
 
     #[test]

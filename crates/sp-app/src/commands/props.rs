@@ -243,6 +243,9 @@ pub(crate) fn plan_on(state: Option<&HomeState>, words: &[String]) -> Result<Pla
     let state = state.ok_or("The app isn't ready.")?;
     let at = at.unwrap_or_default();
     let prop = state.props.get(at).ok_or("That prop is gone.")?;
+    if matches!(change, Change::Delete) {
+        state.leaves_open_item(prop.id, &prop.name)?;
+    }
     let among = if matches!(change, Change::Show(_)) { Vec::new() } else { state.props.clone() };
     Ok(Planned {
         change,
@@ -340,6 +343,9 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Result<Reply, String> 
             return Ok(Reply::done(crate::make_cli::prop_made(was, "its name in words")));
         }
         Change::Delete => {
+            if let Some(id) = planned.id {
+                state.leaves_open_item(id, was)?;
+            }
             let gone = state.delete_prop(at).ok_or("That prop is gone.")?;
             return Ok(Reply::done(format!("Deleted the prop {}.", gone.name)));
         }
@@ -592,5 +598,37 @@ mod tests {
             assert!(refused.starts_with(refusal), "{line}: {refused}");
         }
         assert_eq!(plan_on(None, &words("prop show Logo")).expect_err("not ready"), "The app isn't ready.");
+    }
+
+    /// The prop open in the editor isn't deleted by a command, nor by an undo or a redo of one;
+    /// another is, and the operator types on.
+    #[test]
+    fn the_prop_open_in_the_editor_is_not_deleted_by_a_command() {
+        let mut state = a_bench();
+        let typed = sp_model::Object::text(sp_model::Role::primary(), "Words being typed");
+        let was = state.props[1].slide.clone();
+        state.props[1].slide.objects.push(typed.clone());
+        let (early, banner) = (planned(&state, "prop delete Banner"), state.props[1].clone());
+        let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
+        (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
+        state.editing = Some(draft);
+        let why =
+            "Banner is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
+        assert_eq!(plan_on(Some(&state), &words("prop delete Banner")).expect_err("open"), why);
+        assert_eq!(carry_out(&mut state, &early).expect_err("open"), why);
+        let again = crate::removed::Removed::Prop { at: 1, prop: banner.clone() };
+        assert_eq!(again.leaves_open(&state, &[], false).expect_err("a redo of its deletion"), why);
+        assert!(again.leaves_open(&state, &[], true).is_ok());
+        let now = Box::new(banner.slide.clone());
+        let of = crate::removed::ObjectsOf::Prop { prop: banner.id, was: Box::new(was), now };
+        let added = crate::removed::Removed::Objects { name: "Banner".to_owned(), of: Box::new(of) };
+        assert!(added.leaves_open(&state, &[], true).is_err_and(|why| why.contains("is being edited")));
+        assert_eq!(names(&state), ["Logo", "Banner", "Clock"]);
+        for line in ["prop delete Clock", "prop delete Logo"] {
+            let plan = planned(&state, line);
+            carry_out(&mut state, &plan).unwrap_or_else(|refused| panic!("{line}: {refused}"));
+        }
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!((draft.typing, draft.at.slide), (Some(typed.id), 0), "still typing");
     }
 }

@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  linux:
-    name: Build, tests and lints on Linux
+  build-lints-and-tests:
+    name: Linux build, lints and tests, all but the end-to-end ones
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -46,6 +46,7 @@ jobs:
       # Saved from master only; a pull request reads master's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
@@ -64,18 +65,6 @@ jobs:
       - name: Documentation tests
         if: success() || failure()
         run: cargo test --workspace --exclude sp-render --doc --no-fail-fast
-      # The end-to-end tests (crates/sp-app/tests/e2e.rs) start the app, on a virtual display.
-      # Without a display they fail here, as a skip nobody chose is a failure on GitHub (on a
-      # computer they skip, saying so). One copy at a time, as the harness's own lock keeps them
-      # under cargo test: --no-capture runs the tests one after another (nextest's processes are
-      # out of that lock's reach), and passes their output straight through, notices and
-      # timings. The same packages as the step above, so nothing is built again.
-      - name: End-to-end tests (on a virtual display)
-        if: success() || failure()
-        run: >-
-          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
-          cargo nextest run --profile ci --workspace --exclude sp-render --test e2e --no-fail-fast
-          --no-capture
       - name: Tests (sp-render, without the picture tests)
         if: success() || failure()
         run: cargo nextest run --profile ci -p sp-render --lib --no-fail-fast
@@ -88,3 +77,69 @@ jobs:
           echo "::notice title=Picture tests skipped::crates/sp-render/tests/golden.rs compares
           against pictures made on the maintainer's Mac with its GPU and fonts, so it runs there,
           not here."
+
+  # Beside the job above, in parts, so that no job comes near its hour.
+  end-to-end:
+    name: Linux end-to-end tests, part ${{ matrix.part }} of 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      # Each part runs to its end whatever the others do.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      SOFTPRESENTER_QUIET: "1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The same as in the job above, which says what each is for.
+      - name: Install the system's libraries, a font, FFmpeg and a virtual display
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends
+          pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev
+          libx11-dev libxcursor-dev libxrandr-dev libxi-dev fonts-dejavu-core ffmpeg
+          xvfb xauth libxkbcommon-x11-0 libx11-xcb1 mesa-vulkan-drivers libvulkan1 libegl1
+          libgl1-mesa-dri libwebkit2gtk-4.1-dev
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        with:
+          tool: cargo-nextest@0.9.152
+      # The end-to-end tests (crates/sp-app/tests/e2e.rs) start the app, on a virtual display.
+      # Without a display they fail here, as a skip nobody chose is a failure on GitHub (on a
+      # computer they skip, saying so). One copy at a time, as the harness's own lock keeps them
+      # under cargo test: --no-capture runs the tests one after another (nextest's processes are
+      # out of that lock's reach), and passes their output straight through, notices and
+      # timings. The same packages as the job above, so the app is built with the same features.
+      # The parts are dealt out in turn from the tests in name order.
+      - name: End-to-end tests (on a virtual display)
+        run: >-
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
+          cargo nextest run --profile ci --workspace --exclude sp-render --test e2e --no-fail-fast
+          --no-capture --partition slice:${{ matrix.part }}/3
+
+  # The name the earlier runs had, so anything that waits on this check by name still finds it.
+  linux:
+    name: Build, tests and lints on Linux
+    needs: [build-lints-and-tests, end-to-end]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every Linux job passed
+        env:
+          RESULTS: ${{ needs.build-lints-and-tests.result }} ${{ needs.end-to-end.result }}
+        run: |
+          echo "Build, lints and tests, end-to-end tests: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error title=Linux checks::A Linux job did not pass ($RESULTS)."
+              exit 1
+            fi
+          done
