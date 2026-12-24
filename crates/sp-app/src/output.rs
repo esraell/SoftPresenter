@@ -12057,6 +12057,7 @@ mod tests {
         assert_eq!(refusals_left(&output, 0), MANY - 1);
         let now = Instant::now();
         for _ in 0..debt::DRAW_AGAIN_TRIES {
+            output.targets[0].debt.take_due(now + GIVEN_UP_AGAIN_AFTER);
             output.targets[0].debt.hear(Err(Why::Refused), Pace::Whole, now);
         }
         let again = output.targets[0].debt.again_at();
@@ -12902,10 +12903,13 @@ mod tests {
         let told = |window: Debt, ndi: Debt| worst_undrawn([window.told(), ndi.told()]);
         assert_eq!(told(window, ndi), None);
         // Too slow: nothing is said while it is still being tried, then that it was not in time.
+        // (Each try at its time, which the drawing that makes it takes.)
         for _ in 0..debt::DRAW_AGAIN_TRIES {
+            window.take_due(now + GIVEN_UP_AGAIN_AFTER);
             window.hear(Err(Why::Slow), Pace::Whole, now);
             assert_eq!(told(window, ndi), None);
         }
+        window.take_due(now + GIVEN_UP_AGAIN_AFTER);
         window.hear(Err(Why::Slow), Pace::Whole, now);
         assert_eq!(told(window, ndi), Some(Undrawn::NotInTime));
         // Too heavy is said at once, and is worse.
