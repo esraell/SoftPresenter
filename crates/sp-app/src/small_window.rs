@@ -381,7 +381,9 @@ mod tests {
             let mut last = right(800.0, tall).0;
             for wide in 801..=1700 {
                 let width = right(wide as f32, tall).0;
-                assert!((width - last).abs() <= 0.26, "{wide} x {tall}: {last} to {width}");
+                // (A quarter of the layout's width; where the middle column holds it narrower,
+                // half of what the window gains.)
+                assert!((width - last).abs() <= 0.51, "{wide} x {tall}: {last} to {width}");
                 last = width;
             }
         }

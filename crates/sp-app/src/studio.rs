@@ -14341,10 +14341,13 @@ pub mod tests {
                     } else {
                         let after =
                             |rect: &Rect| rect.min.x > stage.max.x && (rect.center().y - stage.center().y).abs() < 6.0;
-                        let (said, said_at) = drawn
+                        // (Other words may stand on that line further right, in the top bar of
+                        // a narrow window: the head's are its own three wordings, or one cut short.)
+                        let on_line: Vec<&(String, Rect)> = drawn.iter().filter(|(_, rect)| after(rect)).collect();
+                        let (said, said_at) = on_line
                             .iter()
-                            .find(|(_, rect)| after(rect))
-                            .unwrap_or_else(|| panic!("{what}: the head's words"));
+                            .find(|(said, _)| head.contains(said) || said.ends_with('\u{2026}'))
+                            .unwrap_or_else(|| panic!("{what}: the head's words among {on_line:?}"));
                         assert!(held || head.contains(said), "{what}: the head says {said}, whole");
                         assert!(said_at.min.x >= stage.max.x + HEAD_BETWEEN - 0.01, "{what}: {stage:?}, {said_at:?}");
                         assert!(said_at.max.x <= clear.max.x, "{what}: {said_at:?}");
