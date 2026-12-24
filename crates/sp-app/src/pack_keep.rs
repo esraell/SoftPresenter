@@ -71,6 +71,16 @@ impl Kept {
         folder.file_name().map(|name| name.to_string_lossy().into_owned())
     }
 
+    /// Where the copies are, in words, if any song was copied.
+    pub(crate) fn where_words(&self) -> Option<String> {
+        let folder = self.folder_name()?;
+        Some(crate::i18n::tf(
+            "notices.pack.kept",
+            "The songs as they were are in the library's folder, in {folder}.",
+            &[("folder", &folder)],
+        ))
+    }
+
     /// Why songs couldn't be copied: the first one's reason (a full disk is all of theirs).
     pub fn why(&self) -> String {
         self.why.clone().unwrap_or_default()
@@ -299,11 +309,16 @@ impl App {
         let mut said = crate::file_import::went_wrong(&pack::shown(&name));
         if waiting.going.came() > 0 {
             self.pack_pass_over(&mut waiting.going);
+            // The packs that wait are compared with what it brought.
+            self.imports_in += 1;
             said = crate::i18n::tf(
                 "notices.pack.went_wrong",
                 "Something went wrong, so the rest of the pack was not imported: {pack}.",
                 &[("pack", &crate::coming_in::part_in(&name, came, waiting.opened.songs.len()))],
             );
+            if let Some(kept) = waiting.kept.where_words() {
+                said = format!("{said} {kept}");
+            }
         }
         let job = waiting.job;
         waiting.give_up();
@@ -368,7 +383,8 @@ impl App {
             running.home_window.request_redraw();
         }
         self.on_a_thread(waiting, |waiting, stop| {
-            crate::file_import::pretend_import_panic(&waiting.opened.name);
+            let again = if waiting.kept.rounds > 1 { " again" } else { "" };
+            crate::file_import::pretend_import_panic(&format!("{}{again}", waiting.opened.name));
             waiting.kept.copy(wanted, stop);
         });
         Step::Copying(said)

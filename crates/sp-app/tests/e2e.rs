@@ -18627,6 +18627,39 @@ fn a_big_import_on_a_slow_disk_keeps_answering_and_quitting_keeps_every_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// `--library` names the libraries it took, and an import that can't start leaves out none of them for
+/// the next.
+#[test]
+fn one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out() {
+    use sp_model::pro_example::{field, presentation_of, slide_of};
+    let words = |text: &str| field(1, &[field(2, b"Box"), field(13, &field(5, text.as_bytes()))].concat());
+    let Some(run) = Run::new("one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out") else {
+        return;
+    };
+    let church = run.file("Church");
+    std::fs::create_dir_all(church.join("Playlists")).expect("the playlists' folder");
+    for (library, title) in [("Main", "Lantern Song"), ("Youth", "Harbour Song")] {
+        let line = words(&format!(r"{{\rtf1 A line of {title}}}"));
+        let song = presentation_of(title, &[("a", slide_of("a", &[line], [1920.0, 1080.0], &[]))]);
+        let folder = church.join("Libraries").join(library);
+        std::fs::create_dir_all(&folder).expect("the library's folder");
+        std::fs::write(folder.join(format!("{title}.pro")), song).expect("the song document");
+    }
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--library", "youth"]).text;
+    assert!(brought.starts_with("1 song came in") && brought.contains("Libraries taken: Youth."), "{brought}");
+    assert_eq!((titles_like(&copy, "Harbour Song"), titles_like(&copy, "Lantern Song")), (1, 0));
+    // Everything in Youth is here now: refused, and Main isn't left out by it.
+    find();
+    copy.refused(&["songs", "find", "--import", "1", "--library", "Youth"], "Nothing ticked has songs new");
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(!brought.contains("Libraries taken"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern Song"), 1, "{brought}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in() {
     let Some(run) = Run::new("songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in") else {
@@ -26963,6 +26996,55 @@ fn a_pack_whose_copying_panics_is_said_and_holds_nothing_up() {
     assert!(words("Lamp 0000").contains("in the morning"), "the next came in{}", run.context());
     copy.ok(&["songs", "find", "--undo"]);
     copy.refused(&["song", "text", "Star 0000"], "");
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
+/// Copying goes wrong once some of a pack is in: it says how much, and where the songs as they were
+/// are. A pack that waited is compared again, so a song the first one brought isn't passed over where
+/// its words differ.
+#[test]
+fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again() {
+    let name = "a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack again")]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let [first, next] =
+        ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &first]);
+    copy.ok(&export);
+    // In both packs with different words, and not here: new to both as they are opened.
+    copy.ok(&["song", "words", "Lamp 0006", "[Verse 1]\nA lamp at home"]);
+    copy.ok(&["song", "export", "Lamp 0006", "--to", &next]);
+    copy.ok(&["song", "delete", "Lamp 0006", "--yes"]);
+    let here: Vec<&String> = lamps.iter().filter(|title| *title != "Lamp 0006").collect();
+    for title in &here {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || here.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let (failed, came) = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &first, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        let waiting = scope.spawn(|| run.sp(&["song", "import", &next, "--keep-different"]));
+        // Changed since it was copied: copied again once the others are in.
+        copy.ok(&["song", "words", "Lamp 0007", "[Verse 1]\nLamp in between"]);
+        (import.join().expect("the import"), waiting.join().expect("the next"))
+    });
+    assert!(!failed.ok, "{}{}", failed.text, run.context());
+    for part in ["Lamps.sppack (7 of 8 songs are in the library)", "library's folder, in Backup before replacing "] {
+        assert!(failed.text.contains(part), "{part}: {}{}", failed.text, run.context());
+    }
+    assert!(words("Lamp 0007").contains("in between"), "it stays as it was{}", run.context());
+    assert!(came.ok, "{}{}", came.text, run.context());
+    assert!(words("Lamp 0006").contains("in the morning"), "the first pack's{}", run.context());
+    assert!(words("Lamp 0006 (from home)").contains("at home"), "the next one's{}", run.context());
     let quitted = copy.quit();
     assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
     // The one panic is the testing aid's.

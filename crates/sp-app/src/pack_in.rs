@@ -685,13 +685,7 @@ impl App {
                 &[("error", &kept.why()), ("names", &list(&not_kept))],
             ));
         }
-        if let Some(folder) = &kept.folder_name() {
-            parts.push(crate::i18n::tf(
-                "notices.pack.kept",
-                "The songs as they were are in the library's folder, in {folder}.",
-                &[("folder", folder)],
-            ));
-        }
+        parts.extend(kept.where_words());
         let playlist_in = playlist_name.is_some();
         match playlist_name {
             Some(name) if name.ends_with("(here already)") => {

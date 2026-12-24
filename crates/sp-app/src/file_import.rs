@@ -140,8 +140,9 @@ impl Route {
 
 /// Testing aid: SOFTPRESENTER_IMPORT_PANIC=NAME makes the thread making slides from, or opening,
 /// a file of that name (or comparing a song pack of that name again, or copying the songs it is to
-/// replace) panic before it starts, as a fault nobody has found yet would. Without the switch (and in
-/// any copy that isn't a test copy) there is nothing to do.
+/// replace; "NAME again": copying those changed since they were copied) panic before it starts, as a
+/// fault nobody has found yet would. Without the switch (and in any copy that isn't a test copy) there
+/// is nothing to do.
 pub(crate) fn pretend_import_panic(name: &str) {
     if crate::testing_aids::var("SOFTPRESENTER_IMPORT_PANIC").is_some_and(|panics| panics == name) {
         panic!("Testing aid: reading {name} to import panics here, as SOFTPRESENTER_IMPORT_PANIC asks");
