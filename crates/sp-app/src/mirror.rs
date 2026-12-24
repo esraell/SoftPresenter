@@ -378,6 +378,8 @@ pub struct Mirror {
     saved: Saved,
     /// Writes them (none in a run with no data folder, nor in a test).
     saver: Option<Saver>,
+    /// The settings file, if it was there and couldn't be read: to be said.
+    pub unread: Option<crate::whole_file::Unread>,
     /// A quiet run: the helper is never told to announce itself.
     quiet: bool,
     shared: Arc<Shared>,
@@ -440,21 +442,21 @@ impl Mirror {
     /// helper listens on this computer only (127.0.0.1) and announces nothing, so a test copy
     /// never shows up on anyone's phone.
     pub fn open(quiet: bool) -> Mirror {
-        let saved = settings_file()
-            .and_then(|file| std::fs::read_to_string(file).ok())
-            .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
-            .map(|mut saved| {
-                saved.name = clean_name(&saved.name);
-                if !is_device_id(&saved.device_id) {
-                    saved.device_id.clear();
-                }
-                saved
-            })
-            .unwrap_or_default();
-        let saver = settings_file().map(|file| {
-            Saver::new(file, crate::whole_file::What::Settings, None, crate::whole_file::replace_in_folder)
+        settings_file().map_or_else(|| Mirror::with(Saved::default(), quiet), |file| Mirror::at(file, quiet))
+    }
+
+    /// One that keeps its settings in `file`.
+    fn at(file: PathBuf, quiet: bool) -> Mirror {
+        use crate::whole_file::{What, read_or_default, replace_in_folder};
+        let (mut saved, unread) = read_or_default(&file, What::Settings, |text| {
+            serde_json::from_str::<Saved>(text).map_err(|error| error.to_string())
         });
-        Mirror { saver, ..Mirror::with(saved, quiet) }
+        saved.name = clean_name(&saved.name);
+        if !is_device_id(&saved.device_id) {
+            saved.device_id.clear();
+        }
+        let saver = Some(Saver::new(file, What::Settings, None, replace_in_folder));
+        Mirror { saver, unread, ..Mirror::with(saved, quiet) }
     }
 
     /// One with nothing kept, for a test.
@@ -473,6 +475,7 @@ impl Mirror {
         Mirror {
             saved,
             saver: None,
+            unread: None,
             quiet,
             shared: Arc::default(),
             helper: None,
@@ -1545,12 +1548,38 @@ mod tests {
         }
     }
 
+    /// What another computer with the library saved of AirPlay since the app started is kept beside the
+    /// file before the first save here goes over it.
+    #[test]
+    fn the_first_save_keeps_what_another_computer_changed_since_the_start() {
+        let dir = crate::whole_file::tests::TestDir::new("mirror-elsewhere");
+        let file = dir.0.join("mirror.json");
+        let saved = |name: &str| serde_json::to_vec(&Saved { name: name.to_owned(), ..Saved::default() }).unwrap();
+        std::fs::write(&file, saved("Church")).unwrap();
+        let mut mirror = Mirror::at(file.clone(), true);
+        assert_eq!((mirror.name().as_str(), mirror.unread.is_none()), ("Church", true));
+        std::fs::write(&file, saved("The other computer's")).unwrap();
+        mirror.saved.name = "Ours".to_owned();
+        mirror.save();
+        mirror.saver().unwrap().wait();
+        let now: Saved = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(now.name, "Ours");
+        let kept: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(crate::whole_file::CHANGED_ELSEWHERE))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(kept, [saved("The other computer's")]);
+    }
+
     /// `sp mirror` calls it AirPlay too.
     #[test]
     fn sp_mirror_says_airplay() {
         let mirror = Mirror {
             saved: Saved::default(),
             saver: None,
+            unread: None,
             quiet: true,
             shared: Arc::default(),
             helper: None,

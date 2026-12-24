@@ -11713,8 +11713,9 @@ impl App {
         }
     }
 
-    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, and
-    /// before what they had to tell is kept for the next start (`whole_file::keep_untold`).
+    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, for
+    /// `gear::here::LEAVE_WITHIN` at most from when the quit first asked them to end, and before what
+    /// they had to tell is kept for the next start (`whole_file::keep_untold`).
     fn wait_for_savers(&self) {
         self.savers().for_each(gear::here::Saver::leave);
         self.savers().for_each(gear::here::Saver::wait);
@@ -18854,7 +18855,9 @@ impl App {
         self.say_saving_to_windows();
         self.finish_saves();
         self.wait_for_saves();
-        let failed = self.savers().filter(|saver| saver.wait_tried().is_err()).count() > 0 || self.retries.any();
+        let until = Instant::now() + gear::here::LEAVE_WITHIN;
+        let failed = self.savers().filter(|saver| saver.wait_tried(until) != Some(Ok(()))).count() > 0;
+        let failed = failed || self.retries.any();
         self.stop_saying_saving_to_windows();
         applog::event(
             "quit",
@@ -18980,6 +18983,21 @@ impl App {
     fn finish_quit_start(&mut self) {
         if let Some(output) = self.stopping_output.take() {
             output.wait_for_shutdown();
+        }
+        // Their windows with them, before anything is waited for: nothing draws in them any more.
+        if let Some(running) = self.running.as_mut()
+            && !running.screen_windows.is_empty()
+        {
+            for have in &mut running.screen_windows {
+                have.window.set_visible(false);
+                have.hidden = true;
+            }
+            let (closed, took) =
+                (running.screen_windows.len(), self.quitting.map_or(Duration::ZERO, |at| at.elapsed()));
+            applog::event(
+                "quit",
+                &format!("closed the screens' windows ({closed}), in {:.0} ms", took.as_secs_f64() * 1000.0),
+            );
         }
         // With the screens gone, the display is no longer kept awake, and isn't again.
         self.keep_awake.end();
@@ -19179,9 +19197,10 @@ impl App {
         // never missed between the two.
         let idle = self.writer.is_idle();
         self.finish_saves();
-        // The settings files saved apart from it too: each is tried once more, then kept aside.
+        // The settings files saved apart from it too: each is tried once more, then kept aside. One that
+        // stands still isn't waited for without end (`wait_for_savers` says it at the next start).
         self.savers().for_each(gear::here::Saver::leave);
-        let apart = self.savers().filter(|saver| saver.unsaved()).count();
+        let apart = self.savers().filter(|saver| saver.worth_waiting()).count();
         // (Taking it in may have handed over one more: `save_settled_fits`.)
         if !idle || !self.writer.is_idle() || apart > 0 {
             static SAVING_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -19603,6 +19622,7 @@ impl App {
                     self.outputs = Some(outputs);
                 }
                 self.unread.extend(self.gear.take_unread());
+                self.unread.extend(self.mirror.unread.take());
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -21229,10 +21249,28 @@ fn keep_aside_in(
 /// How long after a quit was stopped another goes ahead (`App::quit_asked`).
 const QUIT_ANYWAY: Duration = Duration::from_secs(5 * 60);
 
-/// Whether the library's "Not saved" folder can take the copies a quit keeps there: a file of a
-/// megabyte, more than any song's, is written and deleted again. The folder is made for the copies
-/// only: without it, the library's own folder is tried.
+/// How long a quit waits to know whether there is room ([`room_in_not_saved`]), with the window and the
+/// screens as they are.
+const ROOM_WITHIN: Duration = Duration::from_secs(2);
+
+/// Whether the library's "Not saved" folder can take the copies a quit keeps there ([`try_room`]).
+/// Tried on a thread of its own, as a network folder may never answer: no answer in time stops no
+/// quit, which then closes the screens and waits for the saves.
 fn room_in_not_saved() -> std::io::Result<()> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("room to save".to_owned()).spawn(move || {
+        gear::here::stand_still("room");
+        let _ = tell.send(try_room());
+    })?;
+    told.recv_timeout(ROOM_WITHIN).unwrap_or_else(|_| {
+        applog::problem("quit", "the library's folder doesn't answer: quitting without knowing if there is room");
+        Ok(())
+    })
+}
+
+/// A file of a megabyte, more than any song's, is written and deleted again. The "Not saved" folder
+/// is made for the copies only: without it, the library's own folder is tried.
+fn try_room() -> std::io::Result<()> {
     let library = bible_store::data_dir().ok_or_else(|| std::io::Error::other("no library folder"))?;
     let kept = library.join("Not saved");
     let file = if kept.is_dir() { kept } else { library }.join(".room.part");

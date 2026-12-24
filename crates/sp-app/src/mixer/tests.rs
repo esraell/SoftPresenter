@@ -1498,10 +1498,13 @@ fn a_change_that_couldnt_be_saved_says_so_for_its_reply() {
     std::fs::write(&dir, "in the way").unwrap();
     let on = command(&mut mixer, &words("mixer automation on")).expect("made");
     assert!(on.ok && mixer.armed);
-    let saved = |mixer: &Connection| mixer.saver().expect("a file").wait_tried();
+    let saved = |mixer: &Connection| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        mixer.saver().expect("a file").wait_tried(until).expect("tried")
+    };
     let problem = saved(&mixer).expect_err("nothing can be written there");
     assert!(problem.starts_with("Could not save the mixer's settings"), "{problem}");
-    assert!(!on.text.contains("stay on"), "{}", on.text);
+    assert!(on.text.ends_with("Once this is saved, they are on again when SoftPresenter starts."), "{}", on.text);
     std::fs::remove_file(&dir).unwrap();
     command(&mut mixer, &words("mixer name 1 Pulpit")).expect("made");
     assert_eq!(saved(&mixer), Ok(()), "saved now, with what wasn't");

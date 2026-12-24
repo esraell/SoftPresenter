@@ -286,7 +286,7 @@ pub(crate) fn carry_out(mixer: &mut Connection, change: Change) -> Result<Reply,
             crate::applog::event("mixer", if on { "automations on" } else { "automations off" });
             Ok(Reply::done(match on {
                 true => {
-                    "Mixer automations are on: rules and macros may mute and unmute. The follow rule acts from the next change of camera."
+                    "Mixer automations are on: rules and macros may mute and unmute. The follow rule acts from the next change of camera. Once this is saved, they are on again when SoftPresenter starts."
                 }
                 false => "Mixer automations are off: rules and macros send nothing to the mixer.",
             }))

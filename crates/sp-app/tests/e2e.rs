@@ -1827,6 +1827,48 @@ fn outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later() {
     assert!(std::fs::read_to_string(kept.path()).expect("read").contains("Piano"));
 }
 
+/// In a folder that doesn't answer (SOFTPRESENTER_STANDS_STILL: three saves and the try for room never
+/// come back), a quit closes the screens' windows without waiting for any of it, then waits for the
+/// saves together, ten seconds, and goes. The next start says once which changes weren't saved.
+#[test]
+fn a_quit_closes_the_screens_and_goes_though_saves_stand_still() {
+    let Some(run) = Run::new("a_quit_closes_the_screens_and_goes_though_saves_stand_still") else { return };
+    let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer,room")]);
+    copy.ok(&["screen", "add", "audience", "Cover", "on", "window"]);
+    let feed = run.file("feed.json");
+    std::fs::write(&feed, "{}").expect("the feed");
+    let feed = feed.to_string_lossy().into_owned();
+    for change in [
+        &["output", "add", "osc", "127.0.0.1:9000", "--paused"][..],
+        &["source", "add", "feed", "file", &feed][..],
+        &["mixer", "name", "1", "Pastor"][..],
+    ] {
+        assert_eq!(copy.ok(change).data["applied"], true, "the reply says it isn't saved{}", run.context());
+    }
+    let began = Instant::now();
+    copy.ok(&["menu", "Quit"]);
+    wait_until(&run, "the screens' windows closed", Duration::from_secs(8), || {
+        run.log().contains("closed the screens' windows")
+    });
+    let closed = began.elapsed();
+    assert!(copy.wait_exit(Duration::from_millis(500)).is_none(), "the saves are still waited for{}", run.context());
+    let quitted = copy.wait_for_quit(QUIT_WITHIN);
+    let gone = began.elapsed();
+    say(&format!("the screens' windows closed after {closed:?}, the app gone after {gone:?}"));
+    // Two seconds for the room, ten for the saves; one after another they would take thirty.
+    assert!(gone >= Duration::from_secs(10) && gone < Duration::from_secs(28), "gone after {gone:?}{}", run.context());
+    assert!(quitted.status.success() && !quitted.log.contains("[crash]"), "{}{}", quitted.status, run.context());
+    let told = |notices: &str| notices.contains("could not save your last changes to:");
+    let copy = run.start(&[]);
+    let notices = copy.ok(&["notices"]).text;
+    let named = ["outputs", "sources", "mixer"].iter().all(|name| notices.contains(name));
+    assert!(told(&notices) && named, "{notices}{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!told(&copy.ok(&["notices"]).text), "said once{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Which videos' scaling was chosen is a file of its own beside the media list: a save of it that
 /// fails is told as its own, tried again, and kept under its own name at quit. It is written only once
 /// the list is: else a scaling whose list was lost would count as decided.
