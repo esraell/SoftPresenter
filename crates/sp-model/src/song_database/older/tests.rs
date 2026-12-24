@@ -33,7 +33,8 @@ fn rich(lines: &str) -> Vec<u8> {
 }
 
 /// Text in a code page of the reader's own.
-fn in_page(page: Page, text: &str) -> Vec<u8> {
+fn in_page(page: i64, text: &str) -> Vec<u8> {
+    let page = Page::of(page);
     let letter =
         |c: char| (0..=255_u8).find(|byte| page.read(&[*byte]) == c.to_string()).expect("a letter of the page");
     text.chars().map(letter).collect()
@@ -89,11 +90,16 @@ fn songs_come_whole_from_every_place_their_words_are_kept() {
 #[test]
 fn the_songs_words_tell_the_titles_alphabet() {
     let lines = [
-        (Page::Windows1251, "Тихо светит ранний свет", "Тихо светит ранний свет\nи поёт ручей"),
-        (Page::Windows1251, "Їде ґанок, є надія", "Їде ґанок\nє надія в гаю"),
-        (Page::Dos866, "Тихо светит ранний свет", "Тихо светит ранний свет"),
-        (Page::Windows1252, "Über den Bächen, mañana", "Über den Bächen\nserá mañana"),
-        (Page::Dos437, "Früh über den Bächen", "Früh über den Bächen"),
+        (1251, "Тихо светит ранний свет", "Тихо светит ранний свет\nи поёт ручей"),
+        (1251, "Їде ґанок, є надія", "Їде ґанок\nє надія в гаю"),
+        (866, "Тихо светит ранний свет", "Тихо светит ранний свет"),
+        (1252, "Über den Bächen, mañana", "Über den Bächen\nserá mañana"),
+        (1250, "Pěkný žlutý květ", "Pěkný žlutý květ\nu řeky"),
+        (1250, "Żółta łódź", "Żółta łódź płynie"),
+        (1253, "Φως της αυγής", "Φως της αυγής"),
+        (1254, "Işık geliyor, çiçeğim", "Işık geliyor çiçeğim"),
+        (1257, "Šviesi žvaigždė", "Šviesi žvaigždė"),
+        (437, "Früh über den Bächen", "Früh über den Bächen"),
     ];
     for (page, title, words) in lines {
         // The other titles say nothing: one in English, and one whose words are other words.
@@ -110,19 +116,97 @@ fn the_songs_words_tell_the_titles_alphabet() {
 
 #[test]
 fn titles_no_words_vouch_for_are_the_likeliest_and_one_is_given_to_show() {
-    for (page, title) in [
-        (Page::Windows1251, "Тихая ночь"),
-        (Page::Dos866, "Тихая ночь"),
-        (Page::Windows1252, "Über den Bächen"),
-        (Page::Dos437, "Über den Bächen"),
-    ] {
+    for (page, title) in
+        [(1251, "Тихая ночь"), (866, "Тихая ночь"), (1252, "Über den Bächen"), (437, "Früh über Bäche")]
+    {
         let of = |words: &str| Song { title: in_page(page, title), words: rich(words), ..Song::default() };
         let (all, sample) = made(&[song("Morning", "Morning light"), of("Lights along the shore")]);
         assert_eq!((all[1].title.as_str(), sample.as_deref()), (title, Some(title)), "{page:?}");
     }
     // Only a writer has such letters: that line is the one to show.
-    let writer = Song { author: in_page(Page::Windows1251, "Й. Дім"), ..song("Morning", "Light") };
+    let writer = Song { author: in_page(1251, "Й. Дім"), ..song("Morning", "Light") };
     assert_eq!(made(&[writer]).1.as_deref(), Some("Й. Дім"));
+}
+
+/// The same words with each letter outside English as a byte of a code page the words don't name, as
+/// the files seen have them.
+fn unsaid(page: i64, lines: &str) -> Vec<u8> {
+    let mut out = br"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset1 Arial;}}\pard\plain\f0 ".to_vec();
+    for byte in in_page(page, lines) {
+        match byte {
+            b'\n' => out.extend(b"\\par\r\n"),
+            0x80.. => out.extend(format!("\\'{byte:02x}").bytes()),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'}');
+    out
+}
+
+#[test]
+fn a_curly_apostrophe_or_a_dash_is_no_letter() {
+    let of =
+        |title: &str, words: &str| Song { title: in_page(1252, title), words: unsaid(1252, words), ..Song::default() };
+    let songs = [of("Morning’s Light", "Morning’s light"), of("Shore – Evening", "Lights along the shore")];
+    let (all, sample) = made(&songs);
+    assert_eq!((all[0].title.as_str(), all[1].title.as_str(), sample), ("Morning’s Light", "Shore – Evening", None));
+    assert_eq!(slides(&all[0]), [("", "Morning’s light")]);
+    // A letter nothing vouches for makes the titles no DOS ones.
+    let (all, sample) = made(&[of("Morning’s Light", "Morning"), of("Café", "Lights along the shore")]);
+    assert_eq!((all[0].title.as_str(), all[1].title.as_str()), ("Morning’s Light", "Café"));
+    assert_eq!(sample.as_deref(), Some("Café"));
+}
+
+#[test]
+fn titles_of_two_alphabets_are_never_called_certain() {
+    let of = |page: i64, line: &str| Song { title: in_page(page, line), words: rich(line), ..Song::default() };
+    let mut songs: Vec<Song> =
+        ["Тихо светит", "Ранний свет", "Поёт ручей", "Ясный день"].iter().map(|line| of(1251, line)).collect();
+    songs.push(of(1252, "Früh über den Bächen"));
+    let (all, sample) = made(&songs);
+    assert_eq!(all[0].title, "Тихо светит");
+    assert_eq!(sample.as_ref(), Some(&all[4].title), "the one that is wrong is shown");
+    // Words of a title that its song doesn't have, where others are there.
+    let songs = [Song { title: in_page(1252, "Früh über Bächen"), words: rich("Früh am Bach"), ..Song::default() }];
+    assert_eq!(made(&songs).1.as_deref(), Some("Früh über Bächen"));
+}
+
+#[test]
+fn words_that_dont_name_their_page_are_told_by_their_look_and_never_certain() {
+    for (page, title, words, came) in [
+        (1251, "Тихо светит", "Тихо светит ранний свет\nи поёт ручей", "Тихо светит ранний свет\nи поёт ручей"),
+        (1251, "Їде ґанок", "Їде ґанок\nє надія", "Їде ґанок\nє надія"),
+        (1252, "Früh über den Bächen", "Früh über den Bächen\nmañana", "Früh über den Bächen\nmañana"),
+        (1252, "À côté", "À côté du port\nl’été là", "À côté du port\nl’été là"),
+    ] {
+        let song = Song { title: in_page(page, title), words: unsaid(page, words), ..Song::default() };
+        let (all, sample) = made(&[song]);
+        assert_eq!((all[0].title.as_str(), sample.as_deref()), (title, Some(title)));
+        assert_eq!(slides(&all[0]), [("", came)]);
+    }
+    // Cyrillic words under a title in plain letters: a line of the words is shown.
+    let quiet = Song {
+        title: b"Morning".to_vec(), words: unsaid(1251, "Тихо светит\nранний свет"), ..Song::default()
+    };
+    let (all, sample) = made(&[quiet.clone()]);
+    assert_eq!((slides(&all[0]), sample.as_deref()), (vec![("", "Тихо светит\nранний свет")], Some("Тихо светит")));
+    // Beside songs whose words do name theirs, the page is known, and so are these.
+    let named =
+        Song { title: in_page(1251, "Ранний свет"), words: rich("Ранний свет"), ..Song::default() };
+    let (all, sample) = made(&[named, quiet]);
+    assert_eq!((slides(&all[1]), sample), (vec![("", "Тихо светит\nранний свет")], None));
+    // So are words of a page that isn't Western or Cyrillic.
+    let named =
+        Song { title: in_page(1250, "Pěkný žlutý květ"), words: rich("Pěkný žlutý květ"), ..Song::default() };
+    let plain = Song { title: b"Morning".to_vec(), words: unsaid(1250, "u řeky"), ..Song::default() };
+    assert_eq!(slides(&made(&[named, plain]).0[1]), [("", "u řeky")]);
+}
+
+#[test]
+fn a_writer_with_a_letter_the_page_doesnt_have_is_said() {
+    let writer = Song { author: b"A. Wr\x81ter".to_vec(), ..song("Morning", "Light") };
+    let (all, sample) = made(&[Song { title: in_page(1252, "Früh über"), ..song("", "Früh über") }, writer]);
+    assert_eq!((all.len(), sample.as_deref()), (2, Some("A. Wr\u{fffd}ter")));
 }
 
 fn change(bytes: &[u8], at: usize, to: &[u8]) -> Vec<u8> {
@@ -198,6 +282,7 @@ fn a_song_whose_words_arent_where_it_says_is_left_out_and_the_others_come() {
         ("a place past the end", 1, pointer(1), &[0, 0, 0, 0x7f][..]),
         ("another song's place", 1, pointer(1), &(place(2) as u32).to_le_bytes()),
         ("another length", 1, pointer(1) + 4, &[60, 0]),
+        ("a length past any file", 1, pointer(1) + 4, &[0xff; 4]),
         ("another change of it", 1, pointer(1) + 8, &[9, 9]),
         ("an entry past the list", 1, pointer(1), &[200]),
         ("another beginning", 1, row(1) + WORDS_AT, b"other"),
@@ -218,7 +303,7 @@ fn a_song_whose_words_arent_where_it_says_is_left_out_and_the_others_come() {
     }
     // The other file cut short, or not there at all.
     assert_eq!(out_of(&songs, &memos[..own]), ["Long: Damaged"]);
-    assert_eq!(read(&songs, b""), Err(Reason::OlderDamaged));
+    assert_eq!(out_of(&songs, b"").len(), 7);
 }
 
 #[test]
