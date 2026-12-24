@@ -1081,6 +1081,27 @@ fn a_hand_on_a_mic_just_being_asked_for_wins() {
     assert_eq!(fake.changes(), vec![], "nothing is sent");
 }
 
+/// The engineer opens a mic while the desk is still being read, after it was read as muted: his, though
+/// nothing is known from before to tell it by.
+#[test]
+fn a_mic_opened_by_hand_while_the_desk_is_being_read_stays_open() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x00, 0x00, 0x01); // ch1 muted
+    // More than a second to read them all.
+    let mut mixer = Connection::with(None, Timing { pace: Duration::from_millis(20), ..quick() });
+    mixer.settings.allow.mutes = true;
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(soon(|| fake.desk().heard.len() >= 3), "ch1 is read, and others after it");
+    fake.change(0x00, 0x00, 0x00, 0x00);
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+    mixer.arm(true);
+    assert_eq!(mixer.muted(ch(1)), Some(false), "as it was left");
+    let shut = mixer.act(Action::Mute { strip: ch(1), on: true }, Origin::Automation { because: None });
+    assert!(matches!(shut, Err(Refused::DeskWins { .. })), "{shut:?}");
+    assert_eq!(fake.changes(), vec![], "nothing is sent");
+}
+
 /// A rule shuts a mic the desk never answers for, and the engineer opens it again at once, while the
 /// mute is being read back: that isn't the desk being slow to take the mute, and he wins.
 #[test]

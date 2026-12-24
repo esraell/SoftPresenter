@@ -768,6 +768,9 @@ impl Session<'_> {
         self.say(Heard::Status { status: Status::Reading, epoch: self.epoch });
         let asked = self.mixer.everything();
         let mut answered = 0;
+        // What it has answered for, and the mutes changed on it by hand since.
+        let mut read = HashSet::new();
+        let mut by_hand = Vec::new();
         for param in asked.iter().copied() {
             let Some(get) = self.mixer.get(param) else { continue };
             if self.write(&get).is_err() {
@@ -783,12 +786,15 @@ impl Session<'_> {
                     Some(Input::Job(_)) => self.say(Heard::Dropped(1)),
                     Some(Input::Bytes { epoch, bytes }) if epoch == self.epoch => {
                         for reading in self.take_in(&bytes) {
-                            match reading {
-                                Reading::Value { param: said, .. } if said == param => got = true,
-                                Reading::Value { param: said, .. } => {
-                                    self.given_up_on(said);
-                                }
-                                Reading::Scene(_) => {}
+                            let Reading::Value { param: said, raw, value } = reading else { continue };
+                            if said == param && !got {
+                                got = true;
+                                read.insert(said);
+                            } else if self.given_up_on(said).is_none()
+                                && read.contains(&said)
+                                && matches!(said, Param::Mute(_))
+                            {
+                                by_hand.push(Heard::Value { param: said, raw, value, by: By::Desk });
                             }
                         }
                     }
@@ -815,6 +821,9 @@ impl Session<'_> {
         }
         crate::applog::event("mixer", &format!("connected; read {answered} of {} values", asked.len()));
         self.say(Heard::Snapshot(self.mixer.state().clone()));
+        for heard in by_hand {
+            self.say(heard);
+        }
         // A scene may still have been being taken meanwhile: read again, as after one here.
         self.say(Heard::SceneSent);
         self.say(Heard::Status { status: Status::Connected, epoch: self.epoch });
