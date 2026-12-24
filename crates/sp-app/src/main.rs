@@ -10804,10 +10804,10 @@ impl App {
     /// One that can't be deleted yet is tried again for a while, and once as the app quits. If the
     /// app ends before, the file stays, and the next start's log names it (`say_left_uploads`).
     pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
+        self.sent_to_delete.retain(|file| file.path != path);
         let Some(then) = file_then(path) else { return };
         if let Err(e) = self.try_delete_sent_file(path, then) {
             applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
-            self.sent_to_delete.retain(|file| file.path != path);
             let wait = Duration::from_secs(1);
             self.sent_to_delete.push(SentFile { path: path.to_owned(), then, next: Instant::now() + wait, wait });
         }
