@@ -229,16 +229,21 @@
   });
   await run('A message’s time and timers', async () => {
     // The app's own test (messages.rs) has the same rows: what is typed, and what the screens show (here with each timer's seconds in place of its time)
-    const had = { timers: DOC.timers, messages: DOC.messages, open: state.msgOpen, draft: state.quickDraft, message: state.message }, wrong = [];
+    const had = { timers: DOC.timers, messages: DOC.messages, open: state.msgOpen, draft: state.quickDraft, message: state.message }, wrong = [], overlay = [];
     try {
       DOC.timers = [['Sermon', 60], ['sermon', 120], ['Part 1: Talk', 180], ['A}B', 240], ['A', 300], ['Walk  In', 360], ['Twin', 420], ['Twin', 480], ['Проповедь', 540], ['Λογος', 600]].map(([name, left], n) => ({ id: 'tk' + n, name, kind: 'down', start: left, left, run: false }));
+      const now = { timers: Object.fromEntries(DOC.timers.map((t, n) => ['z' + (90 - n), { number: n + 1, name: t.name, left: t.left }])) };      // as the overlays have them: by id, in no order
       for (const [typed, want] of [['{Clock} {clock} {CLOCK} { Clock }', 'C C C C'], ['{Timer: Sermon} {timer:Sermon} {TIMER : Sermon }', '60 60 60'], ['{Timer: sermon} {Timer: SERMON}', '120 60'], ['{timer:part 1: talk}', '180'],
         ['{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}', '240 300 300, 300'], ['{timer:walk in}{timer:Twin}', '360420'], ['{timer:проповедь}', '540'], ['{timer:ΛΟΓΟΣ}', '600'], ['In {Timer: Gone} now{timer:}{Timer: }', 'In  now'],
         ['{sic} {Clocks} {Timer} {Timer Sermon} {} {', '{sic} {Clocks} {Timer} {Timer Sermon} {} {'], ['{Timer: Sermon', '{Timer: Sermon'], ['{Timer: oops {Clock} {{Clock}}', '{Timer: oops C {C}']]) {
-        const got = fillMessage(typed, () => 'C', t => String(t.left)); if (got !== want) wrong.push(`${typed}: ${got}`); }
+        const got = fillMessage(typed, () => 'C', t => String(t.left)); if (got !== want) wrong.push(`${typed}: ${got}`);
+        const over = overlayRules.filled(typed, now, () => 'C', t => String(t.left))(); if (over !== want) overlay.push(`${typed}: ${over}`); }
+      ok(`the overlays fill in the same ${overlay.join('; ')}`, !overlay.length);
+      let asked = 0, left = 5; const again = overlayRules.filled('{timer:A} '.repeat(5000), now, () => 'C', () => { asked++; return String(left); }), first = again(); left = 4;
+      ok('an overlay works out a timer once however often it is named, and shows it when it changes', asked === 1 && first === '5 '.repeat(5000) && again() === '4 '.repeat(5000) && asked === 2);
       // Words made to be slow (64 KB of tokens never closed) are read in one pass; the bound is far above what that takes
       DOC.timers = [...DOC.timers, ...['}'.repeat(999), '{timer:'.repeat(142)].map((name, n) => ({ id: 'tl' + n, name, kind: 'down', start: 1, left: 1, run: false }))]; const from = performance.now();
-      for (const slow of ['{timer:'.repeat(9000) + '}', '{timer:'.repeat(4600) + '}'.repeat(32000), '{'.repeat(64000)]) fillMessage(slow, () => 'C', () => 'T');
+      for (const slow of ['{timer:'.repeat(9000) + '}', '{timer:'.repeat(4600) + '}'.repeat(32000), '{'.repeat(64000)]) { fillMessage(slow, () => 'C', () => 'T'); overlayRules.filled(slow, { timers: Object.fromEntries(DOC.timers.map((t, n) => ['s' + n, { number: n + 1, name: t.name }])) }, () => 'C', () => 'T')(); }
       const took = Math.round(performance.now() - from); ok(`and words made to be slow don’t hold the page (${took} ms)`, took < 10000);
       ok(`are filled in as on the screens, in the old form too, and other braces stay ${wrong.join('; ')}`, !wrong.length);
       DOC.messages = [{ id: 'mt1', name: 'Soon', text: 'In {timer:Gone}', leaves: 0, look: 'Band' }, { id: 'mt2', name: 'Talk', text: 'In {timer:Sermon}', leaves: 0, look: 'Band' }];
@@ -251,6 +256,14 @@
       for (const code of ['de', 'es', 'ru', 'uk']) { await UI.set(code); await wait(60); if (/What the screens/.test(hint()) || !/\{Clock\}/.test(hint()) || !/\{Timer: Name\}/.test(hint()) || /There is no such timer/.test(q('#tabbody').textContent)) bad.push(`${code}: ${hint()}`); }
       ok(`the hint beside the words is in the app’s language, its {Clock} and {Timer: …} as they are typed ${bad.join('; ')}`, !bad.length);
     } finally { await UI.set('en'); DOC.timers = had.timers; DOC.messages = had.messages; state.msgOpen = had.open; state.quickDraft = had.draft; state.message = had.message; click('tab:Timers'); }
+  });
+  await run('The timer an overlay’s address names', async () => {
+    const list = names => ({ timers: Object.fromEntries(names.map((name, n) => ['z' + (90 - n), { number: n + 1, name }])) }), at = (names, name) => (overlayRules.timerCalled(list(names), name) || {}).number;
+    const names = ['Проповедь', 'проповедь', 'Walk  In', '7', 'Twin', 'Twin'];
+    ok('none: the first in the list, also when one is added, and with a name of digits after it', at(names, '') === 1 && at([...names, 'Extra', '1'], '') === 1 && at([], '') === undefined);
+    ok('the one called exactly so, before one that differs in capitals', at(names, 'проповедь') === 2 && at(names, 'Проповедь') === 1);
+    ok('else the first that differs in capitals or spaces', at(names, 'ПРОПОВЕДЬ') === 1 && at(names, ' walk in') === 3);
+    ok('a name of digits, the first of two alike, and none that isn’t there', at(names, '7') === 4 && at(names, 'Twin') === 5 && at(names, 'Gone') === undefined);
   });
   await run('A message shown once', async () => {
     click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); q('#quickMsg').value = 'Lights on, north lot'; let i = REMOTE.sent.length;

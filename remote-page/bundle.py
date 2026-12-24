@@ -91,7 +91,8 @@ def pack(sample=False):
              'login.html': read(SRC / 'login.html'), 'login.js': login_js()}
     if sample:      # errors.js first, so an error while app.js starts is counted too; and the page once more, with its checks
         files['index.html'] = files['index.html'].replace('<script src="app.js">', '<script src="errors.js"></script>\n<script src="app.js">')
-        files['checks.html'] = files['index.html'].replace('</body>', '<script src="remotetest.js"></script>\n</body>')
+        files['checks.html'] = files['index.html'].replace('</body>', '<script src="overlay.js"></script>\n<script src="remotetest.js"></script>\n</body>')
+        files['overlay.js'] = read(PAGE.parent / 'overlay' / 'overlay.js')      # the overlays' script too: the checks try its rules
         files['errors.js'] = read(SAMPLE / 'errors.js')
         files['remotetest.js'] = read(SAMPLE / 'remotetest.js')
     return files

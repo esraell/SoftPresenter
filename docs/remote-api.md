@@ -1365,7 +1365,7 @@ app's own bundled faces; nothing comes from anywhere else.
 | `/overlay/words` | The slide's lines as a lower third (`style=full`: the whole picture, no plate) |
 | `/overlay/song` | The song's title and its credits (`hold=8`: it leaves after 8 seconds; `credits=0`) |
 | `/overlay/next` | What Next would show (`label=`: its heading, `0` for none) |
-| `/overlay/timer/NAME` | A timer by its name: its figures, and a line that fills as it runs (`bar=0`, `label=`) |
+| `/overlay/timer/NAME` | A timer by its name: its figures, and a line that fills as it runs (`bar=0`, `label=`). The name exactly as written wins, then the first that differs in capitals or spaces. Without a name, `/overlay/timer`: the first timer in the list |
 | `/overlay/value/NAME` | A live value by its name: a number, a bar toward `goal=`, or a line of words (`style=number`, `bar` or `text`; `label=`) |
 | `/overlay/message` | The message on the screens, its `{Clock}` and `{Timer: NAME}` filled in, in any case and with or without spaces; nothing for a timer that isn't there |
 | `/overlay/bug` | A corner mark: the picture chosen with `sp remote overlays logo FILE`, or `text=LIVE` |

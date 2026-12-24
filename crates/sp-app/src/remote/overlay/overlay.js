@@ -194,22 +194,30 @@
   /// without spaces, by the app's own rule (`each_token` in crates/sp-app/src/messages.rs). A timer's
   /// exact name wins over one that differs in capitals or spaces, and a name may have a brace in it.
   /// Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
-  function filled(text, now) {
-    if (!text.includes("{")) return text;
+  ///
+  /// The words are read once, and what comes back says them as they are now, each time it is asked
+  /// (four times a second): it works out each value once, and joins them anew only when one changed.
+  function filled(text, now, clock = clockText, says = (timer) => timerNow(timer).text) {
     const timers = timersOf(now);
     const names = timers.map((timer) => plainName(timer.name));
     const clockAt = /\{\s*clock\s*\}/iy;
     const timerAt = /\{\s*timer\s*:/iy;
     const brace = /[{}]/g;
-    let out = "";
+    const pieces = []; // Words as typed, or the place of a value.
+    const values = [];
+    const places = new Map();
+    const value = (of, say) => {
+      if (!places.has(of)) places.set(of, values.push(say) - 1);
+      pieces.push(places.get(of));
+    };
     let at = 0;
     for (;;) {
       const open = text.indexOf("{", at);
-      if (open < 0) return out + text.slice(at);
-      out += text.slice(at, open);
+      if (open < 0) break;
+      pieces.push(text.slice(at, open));
       clockAt.lastIndex = timerAt.lastIndex = open;
       if (clockAt.test(text)) {
-        out += new Date(serverNow()).toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" });
+        value("clock", clock);
         at = clockAt.lastIndex;
         continue;
       }
@@ -226,7 +234,8 @@
           if (to > end || (alike && !exact)) [end, exact, found] = [to, alike, timers[i]];
         });
         if (found) {
-          out += timerNow(found).text;
+          const timer = found;
+          value(timer, () => says(timer));
           at = end + 1;
           continue;
         }
@@ -238,10 +247,22 @@
           continue;
         }
       }
-      out += "{";
+      pieces.push("{");
       at = open + 1;
     }
+    pieces.push(text.slice(at));
+    let was = null;
+    let said = "";
+    return () => {
+      const are = values.map((say) => say());
+      if (!was || are.some((word, i) => word !== was[i])) {
+        said = pieces.map((piece) => (typeof piece === "number" ? are[piece] : piece)).join("");
+        was = are;
+      }
+      return said;
+    };
   }
+  const clockText = () => new Date(serverNow()).toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" });
 
   /// The longest name of a timer looked for in a message, in characters: no real one comes near it,
   /// and without a bound words made to be slow would be (`LONGEST_NAME` in messages.rs).
@@ -279,8 +300,14 @@
     Object.values(now.timers || {})
       .filter((timer) => typeof timer.name === "string")
       .sort((a, b) => (a.number || 0) - (b.number || 0));
-  /// By name, the first of two called the same.
-  const namedTimers = (now) => Object.fromEntries(timersOf(now).reverse().map((timer) => [timer.name, timer]));
+  /// The timer an address names: the one called exactly so, or else the first called so but for
+  /// capitals and spaces; the first in the list for an address with no name.
+  function timerCalled(now, name) {
+    const timers = timersOf(now);
+    if (!name) return timers[0];
+    const exact = timers.find((timer) => timer.name.trim() === name.trim());
+    return exact || timers.find((timer) => plainName(timer.name) === plainName(name));
+  }
 
   // ---- The layers ----------------------------------------------------------------------
 
@@ -344,16 +371,18 @@
       };
     },
     message(layer, swap) {
+      let raw = "";
+      let words = () => "";
       return {
         draw(now) {
-          this.tick(now);
+          raw = String(now.message_text ?? now.message ?? "");
+          words = now.audience_on === false ? () => "" : filled(raw, now);
+          this.tick();
         },
-        tick(now) {
-          const raw = now.message_text ?? now.message ?? "";
-          const text = now.audience_on === false ? "" : filled(String(raw), now).trim();
+        tick() {
+          const text = words().trim();
           // A token's figures change in place: the card stays, its words are set again.
-          const key = raw ? String(raw) : null;
-          const card = swap.show(text ? key : null, (made) => plate(made).append(el("div", "text", text)));
+          const card = swap.show(text ? raw : null, (made) => plate(made).append(el("div", "text", text)));
           const shown = card && card.querySelector(".text");
           if (shown && shown.textContent !== text) shown.textContent = text;
         },
@@ -398,9 +427,8 @@
           this.tick(now);
         },
         tick(now) {
-          const found = arg ? byName(namedTimers(now), arg) : Object.entries(namedTimers(now))[0];
-          if (!found) return swap.show(null);
-          const timer = found[1];
+          const timer = timerCalled(now, arg);
+          if (!timer) return swap.show(null);
           const said = named === "0" ? "" : named ? named.slice(0, 60) : timer.name;
           const card = swap.show(`${timer.name}\n${said}`, (made) => {
             const on = plate(made);
@@ -477,7 +505,11 @@
     stage.append(element);
     return { element, ...MAKERS[kind](element, new Swap(element), arg) };
   });
-  if (!layers.length) return;
+  if (!layers.length) {
+    // The page's checks (remote-page/checks.py) load this script with no layer, to try its rules.
+    window.overlayRules = { filled, timerCalled };
+    return;
+  }
 
   let state = null; // The `now` part as last heard.
   let lostAt = 0;
