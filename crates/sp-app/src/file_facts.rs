@@ -1,0 +1,218 @@
+//! What stands in the way of showing a file of the media bin on this computer: one record for each
+//! file, by its path (the bin never holds a file twice). Whoever finds something out writes it here;
+//! [`crate::home::HomeState::media_refusal`] is the one place that says it, and nothing else keeps a
+//! copy.
+//!
+//! A path isn't the file: another may come under the same name. The record is found anew when:
+//! - the bin reads the file again (at the start, a followed folder's file that changed, one back on
+//!   its drive, Locate…): its picture, and its check with it. The check knows a file by its size and
+//!   time of change (`media_check`), so another file is looked at and the same one isn't;
+//! - someone asks for a refused file ([`FileFacts::to_look_at`]), which looks at it again whatever
+//!   was wrong with it: that needs no restart.
+//!
+//! That playing it failed holds only while the file is on the screens.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::i18n::{quoted, tf};
+use crate::media::{Unavailable, is_video};
+use crate::media_check::{Cant, Marks};
+
+#[derive(Default)]
+struct Facts {
+    /// Its picture couldn't be had: the file is missing, or can't be read.
+    picture: Option<Unavailable>,
+    /// What its check found, once it has answered: no marks for a good one.
+    check: Option<Marks>,
+    /// Why playing it on the screens failed.
+    play: Option<String>,
+}
+
+#[derive(Default)]
+pub struct FileFacts {
+    of: HashMap<PathBuf, Facts>,
+    changes: u64,
+}
+
+impl FileFacts {
+    /// Goes up with each change: tells whoever worked something out from the facts, or waits for one
+    /// of them, to look again.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    fn put<T: PartialEq>(&mut self, path: &Path, part: impl Fn(&mut Facts) -> &mut T, now: T) -> bool {
+        let old = part(self.of.entry(path.to_owned()).or_default());
+        let changed = *old != now;
+        *old = now;
+        self.changes += u64::from(changed);
+        changed
+    }
+
+    /// Its picture couldn't be had. True when that is new.
+    pub fn no_picture(&mut self, path: &Path, why: Unavailable) -> bool {
+        self.put(path, |facts| &mut facts.picture, Some(why))
+    }
+
+    /// Its picture was read, or it is no longer the bin's. True when it had been in the way.
+    pub fn has_picture(&mut self, path: &Path) -> bool {
+        self.of.contains_key(path) && self.put(path, |facts| &mut facts.picture, None)
+    }
+
+    /// What its check answered.
+    pub fn checked(&mut self, path: &Path, marks: Marks) {
+        self.put(path, |facts| &mut facts.check, Some(marks));
+    }
+
+    /// Playing it on the screens failed.
+    pub fn play_failed(&mut self, path: &Path, why: String) {
+        self.put(path, |facts| &mut facts.play, Some(why));
+    }
+
+    /// Lets go of the failures to play of the files that aren't among `up`, so they are tried again
+    /// when they are next shown. True when there were any.
+    pub fn forget_failures_but(&mut self, up: &[PathBuf]) -> bool {
+        let mut any = false;
+        for (path, facts) in &mut self.of {
+            any |= !up.contains(path) && facts.play.take().is_some();
+        }
+        self.changes += u64::from(any);
+        any
+    }
+
+    /// Lets go of the failure to play one file. True when there was one.
+    pub fn forget_failure(&mut self, path: &Path) -> bool {
+        self.of.contains_key(path) && self.put(path, |facts| &mut facts.play, None)
+    }
+
+    pub fn any_failure(&self) -> bool {
+        self.of.values().any(|facts| facts.play.is_some())
+    }
+
+    pub fn failed_to_play(&self, path: &Path) -> bool {
+        self.of.get(path).is_some_and(|facts| facts.play.is_some())
+    }
+
+    /// Whether the file is missing or can't be read, for its tile and for what passes it over.
+    pub fn unavailable(&self, path: &Path) -> Option<Unavailable> {
+        self.of.get(path)?.picture
+    }
+
+    /// What its check found wrong with it, if anything.
+    pub fn marks(&self, path: &Path) -> Option<&Marks> {
+        self.of.get(path)?.check.as_ref().filter(|marks| **marks != Marks::default())
+    }
+
+    /// Why its check says it can't be played here.
+    pub fn cant(&self, path: &Path) -> Option<&Cant> {
+        self.marks(path)?.cant.as_ref()
+    }
+
+    /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
+    /// the matter with it, if anything.
+    pub fn unchecked(&self, path: &Path) -> bool {
+        is_video(path)
+            && self
+                .of
+                .get(path)
+                .is_some_and(|facts| facts.picture == Some(Unavailable::Unreadable) && facts.check.is_none())
+    }
+
+    /// Whether asking for it is to have it looked at again: it is there and is refused. It may have been
+    /// saved again under its name, be whole by now, or be one the app may open now. (A missing one is
+    /// looked for every few seconds anyway.)
+    pub fn to_look_at(&self, path: &Path) -> bool {
+        self.unavailable(path) == Some(Unavailable::Unreadable) || self.failed_to_play(path)
+    }
+
+    /// Why a file can't be shown now, in words, for the item called `name`; `None` when it can.
+    pub fn refusal(&self, path: &Path, name: &str) -> Option<String> {
+        let facts = self.of.get(path)?;
+        match facts.picture {
+            Some(Unavailable::Unreadable) if self.unchecked(path) => Some(tf(
+                "notices.video.checking",
+                "{name} is still being checked, so it can't be shown yet.",
+                &[("name", &quoted(name))],
+            )),
+            Some(Unavailable::Unreadable) => {
+                Some(self.cant(path).map_or_else(|| Unavailable::Unreadable.refusal(name), |cant| cant.said(name)))
+            }
+            Some(why) => Some(why.refusal(name)),
+            None => facts.play.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(facts: &FileFacts, path: &Path) -> Option<String> {
+        crate::i18n::with_language(crate::i18n::Language::English, || facts.refusal(path, "Clip"))
+    }
+
+    #[test]
+    fn a_refusal_says_the_first_thing_in_the_way() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        assert_eq!(said(&facts, video), None);
+        facts.play_failed(video, "It failed.".to_owned());
+        assert_eq!(said(&facts, video).as_deref(), Some("It failed."));
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert!(said(&facts, video).expect("refused").contains("still being checked"));
+        facts.checked(video, Marks { cant: Some(Cant::OnlySound), ..Marks::default() });
+        assert!(said(&facts, video).expect("refused").contains("no picture"));
+        facts.no_picture(video, Unavailable::Missing);
+        assert!(said(&facts, video).expect("refused").contains("isn't on this computer"));
+        assert!(facts.has_picture(video) && facts.forget_failure(video));
+        assert_eq!(said(&facts, video), None, "a file whose picture was read can be shown, whatever its check says");
+    }
+
+    /// Whatever was wrong with a file that is there, asking for it has it looked at again: it may be
+    /// another by now, under the same name.
+    #[test]
+    fn asking_for_any_refused_file_has_it_looked_at_again() {
+        let (video, picture) = (Path::new("/a.mp4"), Path::new("/a.png"));
+        let mut facts = FileFacts::default();
+        assert!(!facts.to_look_at(video));
+        facts.no_picture(picture, Unavailable::Unreadable);
+        assert!(facts.to_look_at(picture), "a picture too");
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert!(facts.to_look_at(video), "not checked yet");
+        for cant in [Cant::Unreadable, Cant::OnlySound, Cant::NoDecoder("AV1".to_owned())] {
+            facts.checked(video, Marks { cant: Some(cant.clone()), ..Marks::default() });
+            assert!(facts.to_look_at(video), "{cant:?}");
+        }
+        facts.no_picture(video, Unavailable::Missing);
+        assert!(!facts.to_look_at(video), "a missing file is looked for by itself");
+        facts.has_picture(video);
+        facts.play_failed(video, "It failed.".to_owned());
+        assert!(facts.to_look_at(video), "one that failed as it played");
+    }
+
+    #[test]
+    fn a_failure_to_play_holds_while_the_file_is_up() {
+        let (one, other) = (PathBuf::from("/one.mp4"), PathBuf::from("/other.mp4"));
+        let mut facts = FileFacts::default();
+        facts.play_failed(&one, "It failed.".to_owned());
+        facts.play_failed(&other, "It failed.".to_owned());
+        assert!(facts.forget_failures_but(std::slice::from_ref(&one)));
+        assert!(facts.failed_to_play(&one) && !facts.failed_to_play(&other));
+        assert!(!facts.forget_failures_but(std::slice::from_ref(&one)), "nothing more to let go of");
+        assert!(facts.forget_failures_but(&[]) && !facts.any_failure());
+    }
+
+    #[test]
+    fn only_a_change_counts_as_one() {
+        let mut facts = FileFacts::default();
+        let path = Path::new("/a.mp4");
+        assert!(!facts.has_picture(path));
+        assert!(facts.no_picture(path, Unavailable::Missing));
+        let before = facts.changes();
+        assert!(!facts.no_picture(path, Unavailable::Missing));
+        assert_eq!(facts.changes(), before);
+        assert!(facts.no_picture(path, Unavailable::Unreadable));
+        assert_ne!(facts.changes(), before);
+    }
+}

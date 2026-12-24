@@ -4202,6 +4202,46 @@ fn a_video_the_system_cannot_play_is_tried_once_where_there_is_no_ffmpeg() {
     copy.quit().assert_clean(&run);
 }
 
+/// A file that was refused and is saved again under its name is shown when it is asked for once more,
+/// with no restart: a picture that couldn't be read at the start, and a video that failed as it played
+/// and is still up.
+#[test]
+fn a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again() {
+    let name = "a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let (whole_video, whole_picture) = (std::fs::read(&video).expect("it"), std::fs::read(&picture).expect("it"));
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.quit().assert_clean(&run);
+
+    std::fs::write(&picture, "not a picture at all").expect("junk");
+    let start = run.log().len();
+    let copy = run.start(&[]);
+    wait_for_log(&run, start, "read the bin's", Duration::from_secs(30));
+    copy.refused(&["media", "show", "blue"], "can't be read");
+    std::fs::write(&picture, whole_picture).expect("whole again");
+    wait_until(&run, "the picture shown", Duration::from_secs(10), || {
+        let _ = copy.sp(&["media", "show", "blue"]);
+        copy.status()["media"] == "Blue.png"
+    });
+
+    std::fs::write(&video, "not a video at all").expect("junk");
+    let _ = copy.sp(&["media", "show", "grey"]);
+    wait_until(&run, "the operator told of the video", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("Grey.mkv")
+    });
+    std::fs::write(&video, whole_video).expect("whole again");
+    let whole = run.log().len();
+    copy.refused(&["media", "show", "grey"], "Grey.mkv");
+    wait_for_log(&run, whole, "the first picture of Grey.mkv came", Duration::from_secs(15));
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
 /// clock runs, and no picture comes): lossless video, which no Mac's own player decodes.
 #[cfg(target_os = "macos")]

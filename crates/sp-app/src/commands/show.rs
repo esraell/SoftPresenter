@@ -619,7 +619,7 @@ fn start_refused(app: &crate::App, list: usize, item: usize, stops: &[Stop]) -> 
         return app.place_to_announce(what, from).err();
     }
     let Some(Stop::Media(Some(at))) = stops.get(item) else { return None };
-    crate::media_refusal(state(app)?, app.show.media().get(*at)?)
+    state(app)?.media_refusal(app.show.media().get(*at)?)
 }
 
 /// The playlist in front, by its place.

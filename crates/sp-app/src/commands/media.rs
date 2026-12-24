@@ -1146,7 +1146,7 @@ fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
         Some(at) => (at + count - 1) % count,
         None => 0,
     };
-    let refusal = |at: usize| seen.state.and_then(|state| crate::media_refusal(state, &seen.bin[at]));
+    let refusal = |at: usize| seen.state.and_then(|state| state.media_refusal(&seen.bin[at]));
     let to = match refusal(first) {
         None => first,
         Some(why) => (1..count)
@@ -1641,7 +1641,7 @@ impl crate::App {
                 // and shown once it is; one that can't be shown any more is refused.
                 let state = self.running.as_ref().map(|running| &running.home_state);
                 let asked = state.zip(self.show.media().get(to));
-                if let Some(why) = asked.and_then(|(state, item)| crate::media_refusal(state, item)) {
+                if let Some(why) = asked.and_then(|(state, item)| state.media_refusal(item)) {
                     return Err(why);
                 }
                 let kept = asked.is_some_and(|(state, item)| state.ndi.keeps_show_of(item));
@@ -1950,24 +1950,24 @@ mod tests {
             bench.plan(&["media", step]).map(|planned| planned.data()["item"]["number"].as_u64())
         };
         bench.live = Some(0);
-        bench.state.media_unavailable.insert(bench.bin[1].id, crate::media::Unavailable::Missing);
+        bench.state.files.no_picture(&bench.bin[1].path, crate::media::Unavailable::Missing);
         assert_eq!(item(&bench, "next"), Ok(Some(3)), "past the second, which is missing");
         bench.live = Some(2);
         assert_eq!(item(&bench, "previous"), Ok(Some(1)));
         // Only the one up can be shown: refused, in the words for the next one.
         bench.live = Some(0);
-        bench.state.media_unavailable.insert(bench.bin[2].id, crate::media::Unavailable::Unreadable);
+        bench.state.files.no_picture(&bench.bin[2].path, crate::media::Unavailable::Unreadable);
         assert_eq!(item(&bench, "next"), Err(crate::media::Unavailable::Missing.refusal("Sky.png")));
         assert_eq!(item(&bench, "previous"), Err(crate::media::Unavailable::Unreadable.refusal("Lectern")));
         // Nothing up: the first that can be shown.
         bench.live = None;
         assert_eq!(item(&bench, "next"), Ok(Some(1)));
-        bench.state.media_unavailable.remove(&bench.bin[1].id);
-        bench.state.media_unavailable.insert(bench.bin[0].id, crate::media::Unavailable::Missing);
+        bench.state.files.has_picture(&bench.bin[1].path);
+        bench.state.files.no_picture(&bench.bin[0].path, crate::media::Unavailable::Missing);
         assert_eq!(item(&bench, "next"), Ok(Some(2)));
         // One item, up already: shown again, as before.
         bench.bin.truncate(1);
-        bench.state.media_unavailable.clear();
+        bench.state.files = crate::file_facts::FileFacts::default();
         bench.live = Some(0);
         assert_eq!(item(&bench, "next"), Ok(Some(1)));
     }

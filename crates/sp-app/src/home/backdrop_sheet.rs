@@ -284,7 +284,7 @@ fn tiles_in(
                 let image = Rect::from_min_size(rect.min, picture);
                 ui.painter().rect_filled(image, 7.0, Color32::BLACK);
                 // One missing or unreadable has no picture to wait for.
-                let readable = !state.media_unavailable.contains_key(&item.id);
+                let readable = state.files.unavailable(&item.path).is_none();
                 // Its small copy still being read leaves the tile black: the window is woken
                 // when it comes, so nothing here asks to be drawn again.
                 if readable && let Some((texture, _)) = thumb(ThumbOf::Media(*index)) {

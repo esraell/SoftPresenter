@@ -560,8 +560,8 @@ impl crate::App {
                 };
                 let item = self.show.media().iter().find(|item| Some(item.id) == asked);
                 if let Some(running) = self.running.as_mut() {
-                    if let Some(item) = item.filter(|item| running.home_state.video_to_look_at(item)) {
-                        running.home_state.video_wanted = Some(item.path.clone());
+                    if let Some(item) = item {
+                        running.home_state.asked_for_refused(item);
                     }
                     running.home_state.notices.refuse(said.clone());
                     running.home_window.request_redraw();
@@ -608,12 +608,12 @@ impl crate::App {
                     let item = &self.show.media()[index];
                     // One missing, or that can't be read, isn't shown: said, as a click on it is.
                     match self.running.as_ref().and_then(|running| running.home_state.media_refusal(item)) {
-                        Some(why) => why,
-                        None if item.ndi.is_some() => tf(
+                        _ if item.ndi.is_some() => tf(
                             "tools.announce.input",
                             "{name} is a video input; it can\u{2019}t play on the Announcements layer.",
                             &[("name", &item.name)],
                         ),
+                        Some(why) => why,
                         None => return Ok(index),
                     }
                 }
@@ -919,9 +919,11 @@ impl crate::App {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
                 // was found not to be there).
-                let unavailable =
-                    self.running.as_ref().is_some_and(|running| running.home_state.media_unavailable.contains_key(&id));
-                if unavailable || !self.show.media().iter().any(|have| have.id == id) {
+                let there = self.running.as_ref().is_some_and(|running| {
+                    let item = self.show.media().iter().find(|have| have.id == id);
+                    item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
+                });
+                if !there {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
                     return None;
                 }
