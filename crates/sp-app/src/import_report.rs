@@ -44,6 +44,8 @@ pub struct Report {
     pub from: Vec<(String, usize)>,
     /// Songs left out, the library having them already.
     pub here: usize,
+    /// Those of them taken for the library's by the names of their files, which weren't there.
+    pub by_name: usize,
     /// Songs found in more than one place, which came in once.
     pub twice: usize,
     pub stopped: bool,
@@ -456,6 +458,16 @@ impl Report {
         let alone = |said: String, care: bool| Part { said, names: Vec::new(), care };
         if self.here > 0 {
             parts.push(alone(crate::find_songs::here_words(self.here), false));
+        }
+        if self.by_name > 0 {
+            let said = tn(
+                "settings.import_report.by_name",
+                self.by_name as u64,
+                "{n} presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
+                "{n} presentations are taken for ones you have, by the names of their pictures: their files can\u{2019}t be found.",
+                &[],
+            );
+            parts.push(alone(said, true));
         }
         if self.twice > 0 {
             parts.push(alone(crate::find_songs::twice_words(self.twice), false));
@@ -1200,6 +1212,7 @@ pub(crate) mod tests {
             when: 1_766_500_000,
             from: vec![("Main".to_owned(), 3), ("Youth".to_owned(), 1), ("Empty".to_owned(), 0)],
             here: 2,
+            by_name: 1,
             songs: vec![
                 Came { lost: vec![("timers".to_owned(), 2), ("timer-actions".to_owned(), 1)], ..came("Harbour") },
                 Came { lost: vec![("sounds".to_owned(), 1)], missing: vec!["sky.jpg".to_owned()], ..came("Lantern") },
@@ -1232,6 +1245,7 @@ pub(crate) mod tests {
                     "1 song could not come in.",
                     "1 file had a problem.",
                     "2 already in your library were left out.",
+                    "1 presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
                 ]
             );
             let counts = report.text(false);

@@ -757,7 +757,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Undo Import, there again after a restart. The report gives counts first: what came in; what came
   in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
   Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
-  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what could not come in; the files that had a problem; the presentations known by the names of their
+  pictures alone. Show Names lists the songs of a count, with
   what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
   Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
   (never the one in front), and the songs that are as they came, their
@@ -824,7 +825,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   pictures are two, and the same one is found again under whatever name its pictures were copied.
   Pictures of one length are told apart by their first and last 64 KB (a BMP, TIFF or PSD by all of
   it). When its pictures can't be looked into, as their folder was moved or they are only in the cloud,
-  one of the same title in the library, with pictures of the same names, is it. Bundles
+  one of the same title in the library, with as many pictures, one of them of the same name and none
+  that can be opened another, is it; the report of an import from Find says how many were known so. Bundles
   exported by the program (pictures kept under the paths they had on the computer they came
   from) and ones written by other tools (bare file names) are both read. A picture or video the
   bundle doesn't hold is named in the window's notice and the song's words come in all the same;

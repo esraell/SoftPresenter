@@ -337,6 +337,7 @@
   "settings.import_report.lists.back": ["{n} Ablauf wurde zurückgenommen.", "{n} Abläufe wurden zurückgenommen."],
   "settings.import_report.lists.stay": ["{n} Ablauf bleibt: Er wurde seitdem geändert oder ist geöffnet.", "{n} Abläufe bleiben: Sie wurden seitdem geändert oder sind geöffnet."],
   "settings.import_report.behind": "Auch dort und nicht übernommen: {list}.",
+  "settings.import_report.by_name": ["{n} Präsentation gilt nach den Namen ihrer Bilder als eine, die du schon hast: Ihre Dateien wurden nicht gefunden.", "{n} Präsentationen gelten nach den Namen ihrer Bilder als solche, die du schon hast: Ihre Dateien wurden nicht gefunden."],
   "settings.import_report.kind.bibles": "Bibeln",
   "settings.import_report.kind.languages": "Texte in weiteren Sprachen",
   "settings.import_report.kind.looks": "Designs und das Aussehen der Folien",

@@ -1895,6 +1895,8 @@ pub(crate) struct Wanted {
     pub(crate) came: HashSet<u64>,
     /// How many were in the library already.
     pub(crate) here: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub(crate) by_name: usize,
     /// Where the songs named are that weren't handed over, by their keys there.
     pub(crate) there: Vec<(String, There)>,
 }
@@ -1919,6 +1921,7 @@ impl Wanted {
         let by_key = settled.at.or_else(|| read.other_keys.iter().find_map(|key| self.have.keys.get(key)).copied());
         if let Some(at) = by_key.or_else(|| self.ids.get(&read.song.id).copied()) {
             self.here += 1;
+            self.by_name += usize::from(settled.by_name);
             self.note(read.key.as_ref(), There::At(at));
             return None;
         }
@@ -2333,6 +2336,8 @@ pub struct Brought {
     pub from: Vec<(String, usize)>,
     /// The songs left out, the library having them already.
     pub left_out: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub by_name: usize,
     /// The songs read again after one of them had come in (found in two of the sources, or
     /// twice in one): it came in once.
     pub twice: usize,
@@ -3933,7 +3938,7 @@ pub(crate) mod tests {
         };
         let songs = read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0;
         let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
-        assert_eq!((keys, wanted.here), (vec![Some("Youth/Welcome.pro")], 1));
+        assert_eq!((keys, wanted.here, wanted.by_name), (vec![Some("Youth/Welcome.pro")], 1, 0));
         // Come in, both are found the next time, and the playlist's one is the second.
         let (read, path) = &songs[0];
         let second = load::import_key(&load::as_imported(read.song.clone(), path), &read.files());
@@ -3961,7 +3966,36 @@ pub(crate) mod tests {
         let mut library = welcome_saved_by_1_0_1(&tree);
         assert_eq!(counts(library.clone()), (2, 2, 0, 0), "its picture has another name");
         library.bin.values_mut().for_each(|(name, _)| "Slide1.png".clone_into(name));
-        assert_eq!(counts(library), (2, 0, 2, 0));
+        assert_eq!(counts(library.clone()), (2, 0, 2, 0));
+        // The import counts them, to say so.
+        let source = &search(at(&tree, &["Church"]), Library::default(), Vec::new())[0];
+        let have = load::Lookup::new([(7, library.songs[0].clone())], library.bin.clone());
+        let mut wanted = Wanted { have, ..Wanted::default() };
+        assert!(read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0.is_empty());
+        assert_eq!((wanted.here, wanted.by_name), (2, 2));
+    }
+
+    /// Two with pictures as long as each other: the one unticked stays out and the other comes,
+    /// though the import doesn't read the library that Find read first.
+    #[test]
+    fn a_tick_stays_with_its_song_when_an_import_reads_less_than_the_search_did() {
+        let tree = two_welcomes("welcomes-ticked");
+        for (library, picture) in [("Main", b"10 June"), ("Youth", b"10 July")] {
+            tree.write(&format!("Church/Libraries/{library}/Slide1.png"), picture);
+        }
+        let mut source = search(at(&tree, &["Church"]), Library::default(), Vec::new()).remove(0);
+        let hash = |library: &str| {
+            let song = source.listed.iter().find(|song| song.library.as_deref() == Some(library)).unwrap();
+            let Is::New(hash) = song.is else { panic!("new: {song:?}") };
+            hash
+        };
+        let (main, youth) = (hash("Main"), hash("Youth"));
+        source.libraries.out.insert(Arc::from("Main"));
+        for (unticked, comes) in [(main, vec![Some("Youth/Welcome.pro")]), (youth, vec![])] {
+            let mut wanted = Wanted { without: HashSet::from([unticked]), ..Wanted::default() };
+            let songs = read_within(&source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0;
+            assert_eq!(songs.iter().map(|(read, _)| read.key.as_deref()).collect::<Vec<_>>(), comes);
+        }
     }
 
     /// With only its playlists ticked, a document none of them names isn't opened.

@@ -214,6 +214,7 @@ impl crate::App {
             when: crate::when::unix_now(),
             from: brought.from.clone(),
             here: brought.left_out,
+            by_name: brought.by_name,
             twice: brought.twice,
             stopped: brought.stopped,
             failed: brought.failed,

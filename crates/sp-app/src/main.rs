@@ -14218,7 +14218,8 @@ impl App {
             .collect()
     }
 
-    /// What the media bin's files are called and where they are, to know the library's songs without words by what they show.
+    /// What the media bin's files are called and where they are, to know the library's songs without
+    /// words by what they show.
     fn import_bin(&self) -> load::Bin {
         self.show.media().iter().map(|item| (item.id, (item.name.clone(), item.path.clone()))).collect()
     }
@@ -14299,6 +14300,23 @@ impl App {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
+            // Its pictures that don't open here are named, as those of a song that comes in are.
+            if let Some(Bring::Bundle(bringing, read)) = from
+                && !load::has_words(&song)
+            {
+                let opened = bringing.opened;
+                let files = read.slides.iter().filter_map(|(_, at)| opened.files.get(*at));
+                for file in files.filter(|file| file.mark.is_empty()) {
+                    let said = crate::i18n::tf(
+                        "notices.bundle.unreadable_media",
+                        "{name} (couldn't be read)",
+                        &[("name", &file.name)],
+                    );
+                    if !bringing.failed.contains(&said) {
+                        bringing.failed.push(said);
+                    }
+                }
+            }
             // A song in two of the folders imported goes into both their libraries; one dropped
             // on a library goes into it. Settings › Song files' Find brings only new songs into
             // the library of their songbook (`only_new`).

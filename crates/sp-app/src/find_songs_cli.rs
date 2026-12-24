@@ -97,9 +97,10 @@ enum Taken {
     Problems(Vec<String>),
     /// What the import has had no more room for, all of it so far.
     NoRoom(Vec<String>),
-    /// How many songs of a source (its place in the import) the library has already: they aren't
-    /// handed over. And where those are that its playlists name.
-    Here(usize, usize, Vec<(String, find_songs::There)>),
+    /// How many songs of a source (its place in the import) the library has already, and how many of
+    /// them it is taken to have by the names of their files: they aren't handed over. And where those
+    /// are that its playlists name.
+    Here(usize, (usize, usize), Vec<(String, find_songs::There)>),
     /// Songs of a source that can't come in, each with why.
     Out(Vec<find_songs::LeftOut>),
     Done,
@@ -127,6 +128,8 @@ struct Importing {
     /// Songs that came in, by source, and those the library had already.
     came: Vec<usize>,
     left_out: usize,
+    /// Those of them taken for the library's by the names of their files.
+    by_name: usize,
     /// Where the songs that came in now are in the library, and how many were read again after
     /// one of them had come in (found in two sources, or twice in one).
     brought_at: HashSet<usize>,
@@ -502,8 +505,8 @@ impl crate::App {
                         if until() {
                             break;
                         }
-                        let _ =
-                            tx.send(Taken::Here(at, std::mem::take(&mut look.here), std::mem::take(&mut look.there)));
+                        let here = (std::mem::take(&mut look.here), std::mem::take(&mut look.by_name));
+                        let _ = tx.send(Taken::Here(at, here, std::mem::take(&mut look.there)));
                         if !problems.is_empty() {
                             let _ = tx.send(Taken::Problems(problems));
                         }
@@ -550,6 +553,7 @@ impl crate::App {
             done: crate::Imported::default(),
             came: vec![0; sources.len()],
             left_out: 0,
+            by_name: 0,
             brought_at: HashSet::new(),
             twice: 0,
             problems: Vec::new(),
@@ -628,7 +632,8 @@ impl crate::App {
                 Ok(Taken::Songs(at, songs, brought)) => importing.queue.push_back((at, songs.into(), brought)),
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
                 Ok(Taken::NoRoom(said)) => importing.no_room = said,
-                Ok(Taken::Here(at, songs, there)) => {
+                Ok(Taken::Here(at, (songs, by_name), there)) => {
+                    importing.by_name += by_name;
                     importing.landed.there(at, there);
                     importing.left_out += songs;
                     importing.taken += songs;
@@ -802,6 +807,7 @@ impl crate::App {
             came: importing.done.titles.len(),
             from: importing.names.iter().cloned().zip(importing.came.iter().copied()).collect(),
             left_out: importing.left_out,
+            by_name: importing.by_name,
             twice: importing.twice,
             failed: importing.failed,
             stopped: importing.stopped,

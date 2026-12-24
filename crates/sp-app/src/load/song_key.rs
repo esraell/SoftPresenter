@@ -284,16 +284,27 @@ impl Looks {
     }
 
     /// Whether this one, read for an import, shows what `had` does. `by_name`: by the names of the
-    /// files too, where one of this can't be looked into, as its folder was moved or its disk isn't
-    /// there. That is for the library's songs: two of one import are never one by their names.
+    /// files too, where some of this can't be looked into, as their folder was moved or their disk
+    /// isn't there. That is for the library's songs: two of one import are never one by their names.
+    /// One name that agrees is enough, when no file is another: the library keeps files that are the
+    /// same as one, under the first one's name or that of one it had.
     fn is(&self, had: &Looks, by_name: bool, marks: &mut Marks, until: &dyn Fn() -> bool) -> bool {
-        self.text == had.text
-            && self.files.len() == had.files.len()
-            && self.files.iter().zip(&had.files).all(|(read, had)| match marks.are_one(read, had, until) {
-                Some(true) => true,
-                Some(false) if read.path.is_file() => false,
-                _ => by_name && had.may_be_copy_of(read),
-            })
+        if self.text != had.text || self.files.len() != had.files.len() {
+            return false;
+        }
+        let (mut all_are, mut named) = (true, false);
+        for (read, had) in self.files.iter().zip(&had.files) {
+            match marks.are_one(read, had, until) {
+                Some(true) => {}
+                Some(false) if read.path.is_file() => return false,
+                _ if !by_name => return false,
+                _ => {
+                    all_are = false;
+                    named |= had.may_be_copy_of(read);
+                }
+            }
+        }
+        all_are || named
     }
 }
 
@@ -303,6 +314,8 @@ struct Seen {
     apart: Option<u64>,
     /// Its place, for one of the library's.
     at: Option<usize>,
+    /// This import read it already.
+    found: bool,
 }
 
 /// The songs without words of one title.
@@ -319,8 +332,7 @@ pub(crate) struct Settled {
     pub(crate) key: Key,
     /// Where the library has it.
     pub(crate) at: Option<usize>,
-    /// For the files it shows to keep ([`Files`]), so that its key is this one: another song shows
-    /// files of the same lengths, and they aren't the same.
+    /// For the files it shows to keep ([`Files`]), so that its key is this one: what is in them.
     pub(crate) apart: Option<u64>,
     /// The library's was found by the names of its files, so the song's own key isn't that one's.
     pub(crate) by_name: bool,
@@ -363,40 +375,48 @@ impl Lookup {
         };
         let title = title_of(song);
         let titled = self.wordless.entry(title.clone()).or_default();
+        let marks = &mut self.marks;
         for (at, song) in std::mem::take(&mut titled.waiting) {
             if until() {
                 break;
             }
             // (One whose picture isn't in the bin any more is no other.)
-            let Some(looks) = Looks::of(&song, &Files::Library(&self.bin), &mut self.marks) else { continue };
-            let same = titled.seen.iter().find(|had| looks.is(&had.looks, false, &mut self.marks, until));
+            let Some(looks) = Looks::of(&song, &Files::Library(&self.bin), marks) else { continue };
+            let same = titled.seen.iter().find(|had| looks.is(&had.looks, false, marks, until));
             let apart = match same {
                 Some(had) => had.apart,
-                None => apart(&looks, &titled.seen, &mut self.marks, until),
+                None => apart(&looks, marks, until),
             };
             self.keys.entry((title.clone(), looks.words(apart))).or_insert(at);
-            titled.seen.push(Seen { looks, apart, at: Some(at) });
+            titled.seen.push(Seen { looks, apart, at: Some(at), found: false });
         }
         // The files taken out of a bundle are moved into the library next: they are read now.
         if matches!(files, Files::Bundle(..)) {
             for file in &looks.files {
-                self.marks.inside(&file.path, until);
+                marks.inside(&file.path, until);
             }
         }
-        let seen = &titled.seen;
-        let had = seen.iter().find(|had| looks.is(&had.looks, false, &mut self.marks, until)).or_else(|| {
-            let mut library = seen.iter().filter(|had| had.at.is_some());
-            library.find(|had| looks.is(&had.looks, true, &mut self.marks, until))
-        });
-        if let Some(had) = had {
+        let mut place = titled.seen.iter().position(|had| looks.is(&had.looks, false, marks, until));
+        if place.is_none() {
+            // One not found yet first: two of one title and the same names are two in the library.
+            let named = titled.seen.iter().enumerate();
+            let mut find = |again: bool| {
+                named
+                    .clone()
+                    .find(|(_, had)| had.at.is_some() && had.found == again && looks.is(&had.looks, true, marks, until))
+            };
+            place = find(false).or_else(|| find(true)).map(|(place, _)| place);
+        }
+        if let Some(had) = place.and_then(|place| titled.seen.get_mut(place)) {
+            had.found = true;
             let key = (title, had.looks.words(had.apart));
             let by_name = had.looks.all != looks.all;
             let at = had.at.or_else(|| self.keys.get(&key).copied());
             return Settled { key, at, apart: had.apart.filter(|_| !by_name), by_name };
         }
-        let apart = apart(&looks, &titled.seen, &mut self.marks, until);
+        let apart = apart(&looks, marks, until);
         let key = (title, looks.words(apart));
-        titled.seen.push(Seen { looks, apart, at: None });
+        titled.seen.push(Seen { looks, apart, at: None, found: true });
         Settled { at: self.keys.get(&key).copied(), key, apart, by_name: false }
     }
 
@@ -420,12 +440,13 @@ impl Lookup {
     }
 }
 
-/// What a song's key needs besides what it shows, when another that isn't the same has that key
-/// already: what is in its files, or where they are when they can't be read.
-fn apart(looks: &Looks, seen: &[Seen], marks: &mut Marks, until: &dyn Fn() -> bool) -> Option<u64> {
+/// What a song's key needs besides what it shows, as another may show files of the same lengths: what
+/// is in its files, or where they are when they can't be read. It hangs on the song alone, never on
+/// what was read before it, so a song that Find noted has the same key when its import reads it.
+/// `None` for one that shows no file.
+fn apart(looks: &Looks, marks: &mut Marks, until: &dyn Fn() -> bool) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let alike: Vec<&Seen> = seen.iter().filter(|had| had.looks.all == looks.all).collect();
-    if alike.is_empty() {
+    if looks.files.is_empty() {
         return None;
     }
     let mut hasher = std::hash::DefaultHasher::new();
@@ -435,11 +456,7 @@ fn apart(looks: &Looks, seen: &[Seen], marks: &mut Marks, until: &dyn Fn() -> bo
             None => file.path.hash(&mut hasher),
         }
     }
-    let mut apart = hasher.finish();
-    while alike.iter().any(|had| had.apart == Some(apart)) {
-        apart = apart.wrapping_add(1);
-    }
-    Some(apart)
+    Some(hasher.finish())
 }
 
 #[cfg(test)]
@@ -503,21 +520,100 @@ mod tests {
 
     /// The library's "Welcome", whose slide shows this file from its media bin.
     fn here(file: &Path) -> Lookup {
+        library(&[&[file]])
+    }
+
+    /// A library with a "Welcome" for each of these, at 7 and on, whose slides show these files.
+    fn library(songs: &[&[&Path]]) -> Lookup {
+        let mut bin = Bin::new();
+        let songs: Vec<_> = (7..)
+            .zip(songs)
+            .map(|(at, files)| {
+                let mut song = slides(files.len());
+                for (slide, file) in song.groups[0].slides.iter_mut().zip(*files) {
+                    let id = Uuid::new_v4();
+                    slide.actions = vec![sp_model::ShowAction::Media { id }];
+                    bin.insert(id, (name_of(file), file.to_path_buf()));
+                }
+                (at, Arc::new(song))
+            })
+            .collect();
+        Lookup::new(songs, bin)
+    }
+
+    fn slides(count: usize) -> Presentation {
         let mut song = shows(Vec::new());
-        let id = Uuid::new_v4();
-        song.groups[0].slides[0].actions = vec![sp_model::ShowAction::Media { id }];
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        Lookup::new([(7, Arc::new(song))], Bin::from([(id, (name, file.to_owned()))]))
+        song.groups[0].slides = (0..count).map(|_| Slide::new(Vec::new())).collect();
+        song
+    }
+
+    fn name_of(file: &Path) -> String {
+        file.file_name().unwrap().to_string_lossy().into_owned()
     }
 
     /// Where the library has a "Welcome" read from a document that shows this file, and its key.
     fn settled(lookup: &mut Lookup, file: &Path) -> (Option<usize>, Key) {
-        let song = shows(Vec::new());
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let shown = CarriedFile { path: file.to_owned(), other: None, name, looping: false };
-        let behind = [(song.groups[0].slides[0].id, shown)];
-        let settled = lookup.settle(&song, &Files::Carried(&behind, &[]), &|| false);
+        let settled = settled_all(lookup, &[file]);
         (settled.at, settled.key)
+    }
+
+    /// The same for one whose slides show these.
+    fn settled_all(lookup: &mut Lookup, files: &[&Path]) -> Settled {
+        let song = slides(files.len());
+        let shown =
+            |file: &Path| CarriedFile { path: file.to_owned(), other: None, name: name_of(file), looping: false };
+        let behind: Vec<_> =
+            song.groups[0].slides.iter().zip(files).map(|(slide, file)| (slide.id, shown(file))).collect();
+        lookup.settle(&song, &Files::Carried(&behind, &[]), &|| false)
+    }
+
+    /// The library keeps files that are the same as one, under one name, so a presentation that shows
+    /// a picture twice under two names has only one of them there.
+    #[test]
+    fn a_song_whose_files_are_gone_is_found_when_the_library_keeps_two_of_them_as_one() {
+        let tree = Tree::new("kept-as-one");
+        let (logo, date) = (tree.write("Media/Slide1.png", b"the logo"), tree.write("Media/Slide2.png", b"a date"));
+        let kept: [&Path; 3] = [&logo, &date, &logo];
+        let hall = ["Slide1.png", "Slide2.png", "Slide3.png"].map(|name| tree.0.join("Hall").join(name));
+        let files: Vec<&Path> = hall.iter().map(PathBuf::as_path).collect();
+        let settled = settled_all(&mut library(&[&kept]), &files);
+        assert_eq!((settled.at, settled.by_name), (Some(7), true));
+        // None of the names: it is another.
+        let other = ["A.png", "B.png", "C.png"].map(|name| tree.0.join("Hall").join(name));
+        let files: Vec<&Path> = other.iter().map(PathBuf::as_path).collect();
+        assert_eq!(settled_all(&mut library(&[&kept]), &files).at, None);
+        // One of them is there, and is another picture.
+        tree.write("Hall/Slide2.png", b"the next date");
+        let files: Vec<&Path> = hall.iter().map(PathBuf::as_path).collect();
+        assert_eq!(settled_all(&mut library(&[&kept]), &files).at, None);
+    }
+
+    #[test]
+    fn two_songs_whose_files_are_gone_are_the_librarys_two() {
+        let tree = Tree::new("two-by-name");
+        let (hall, garden) = (tree.write("Media/Slide1.png", b"hall"), tree.write("Media/Slide1 2.png", b"garden"));
+        let mut lookup = library(&[&[&hall], &[&garden]]);
+        let gone = |folder: &str| tree.0.join(folder).join("Slide1.png");
+        let places = ["Hall", "Garden", "Again"].map(|folder| settled(&mut lookup, &gone(folder)).0);
+        assert_eq!(places, [Some(7), Some(8), Some(7)]);
+    }
+
+    /// Two whose files are as long: the key of each is its own, whichever is read first, or alone.
+    #[test]
+    fn a_songs_key_does_not_hang_on_what_was_read_before_it() {
+        let tree = Tree::new("own-key");
+        let (june, july) = (tree.write("June/Slide1.png", b"10 June"), tree.write("July/Slide1.png", b"10 July"));
+        let keys = |files: &[&Path]| {
+            let mut lookup = Lookup::default();
+            files.iter().map(|file| settled(&mut lookup, file).1).collect::<Vec<_>>()
+        };
+        let both = keys(&[&june, &july]);
+        assert_ne!(both[0], both[1]);
+        assert_eq!(keys(&[&july, &june]), [both[1].clone(), both[0].clone()]);
+        assert_eq!((keys(&[&june]), keys(&[&july])), (vec![both[0].clone()], vec![both[1].clone()]));
+        // The library's has the key it was read with.
+        let copy = tree.write("Media/Slide1 2.png", b"10 July");
+        assert_eq!(settled(&mut here(&copy), &july), (Some(7), both[1].clone()));
     }
 
     /// The same slide with another date is often as long. It is told by what is in it, and by all of

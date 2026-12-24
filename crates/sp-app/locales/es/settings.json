@@ -349,6 +349,7 @@
   "settings.import_report.lists.back": ["Se quitó {n} lista.", "Se quitaron {n} listas."],
   "settings.import_report.lists.stay": ["{n} lista se queda: se cambió desde entonces o está abierta.", "{n} listas se quedan: se cambiaron desde entonces o están abiertas."],
   "settings.import_report.behind": "También estaba allí y no se importó: {list}.",
+  "settings.import_report.by_name": ["{n} presentación se toma por una que ya tienes, por los nombres de sus imágenes: no se encuentran sus archivos.", "{n} presentaciones se toman por otras que ya tienes, por los nombres de sus imágenes: no se encuentran sus archivos."],
   "settings.import_report.kind.bibles": "Biblias",
   "settings.import_report.kind.languages": "letras en más idiomas",
   "settings.import_report.kind.looks": "temas y el aspecto de las diapositivas",

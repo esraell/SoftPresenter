@@ -751,6 +751,56 @@ mod tests {
         assert_eq!(read(vec![(3, Arc::new(song))]).1, Some(3));
     }
 
+    /// Two of one title whose files are as long are two to the window's thread as well, which looks at
+    /// no file: what was read of them says so.
+    #[test]
+    fn two_alike_in_length_have_two_keys_on_the_windows_thread() {
+        use sp_model::pro_example::{PICTURE, VIDEO, item, presentation_of, slide_of, typed_media_action};
+        let tree = Tree::new("two-keys");
+        let welcome = |shown: &str, kind: u64| {
+            let shows = [typed_media_action(&item(shown, kind, &[]))];
+            presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))])
+        };
+        let documents = [("Hall", b"10 June"), ("Garden", b"10 July")].map(|(folder, picture)| {
+            tree.write(&format!("{folder}/Slide1.png"), picture);
+            tree.write(&format!("{folder}/Welcome.pro"), &welcome("Slide1.png", PICTURE))
+        });
+        let read = read_within(Asked { paths: documents.to_vec(), ..asked(&tree.0) }, &|| false, Room::here());
+        let keys: Vec<_> = read
+            .songs
+            .iter()
+            .map(|song| {
+                let SongRead::Document { read, path, .. } = song else { panic!("a document") };
+                load::import_key(&load::as_imported(read.song.clone(), path), &read.files())
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        // The same out of a bundle. (A video needn't open to come in.)
+        let (data, bundle) = (tree.0.join("Data"), tree.0.join("Sunday.proBundle"));
+        std::fs::create_dir_all(&data).unwrap();
+        let (june, july) = (welcome("June.mp4", VIDEO), welcome("July.mp4", VIDEO));
+        let entries: [(&str, &[u8]); 4] = [
+            ("June/Welcome.pro", &june),
+            ("July/Welcome.pro", &july),
+            ("June.mp4", b"10 June"),
+            ("July.mp4", b"10 July"),
+        ];
+        crate::bundle::tests::zip_of(&bundle, &entries);
+        let read = read_within(Asked { data: Some(data), ..asked(&bundle) }, &|| false, Room::here());
+        let [SongRead::Bundle { opened, .. }] = read.songs.as_slice() else { panic!("a bundle") };
+        let keys: Vec<_> = opened
+            .songs
+            .iter()
+            .map(|song| {
+                let came = load::as_imported(song.song.clone(), &bundle);
+                load::import_key(&came, &Files::Bundle(song, &opened.files))
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+    }
+
     /// Imported by its file, a presentation whose pictures are gone names the library's to the
     /// window's thread, which looks at no file.
     #[test]
