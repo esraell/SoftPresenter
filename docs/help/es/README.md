@@ -1,0 +1,28 @@
+# Cómo se hace
+
+[English](../README.md) · [Deutsch](../de/README.md) · Español · [Русский](../ru/README.md) · [Українська](../uk/README.md)
+
+Páginas cortas, cada una para una sola tarea.
+
+**Desde el móvil**
+
+- [Enviar imágenes y vídeos desde el móvil](phone-pictures.md)
+- [Añadir una cámara NDI desde el móvil](phone-ndi.md)
+
+**Para una emisión**
+
+- [Mostrar la letra sobre tu emisión](overlays.md)
+- [Mostrar un total o una lista de otro programa](live-values.md)
+
+**Equipo de estudio**
+
+- [Conectar un mezclador ATEM](atem.md)
+- [Conectar una mesa de mezclas CQ de Allen & Heath](mixer.md)
+- [Llevar la presentación con un Stream Deck XL (Linux)](stream-deck.md)
+
+**Este ordenador**
+
+- [Dar control total a un asistente de IA](ai-full-control.md)
+- [Abrir SoftPresenter al iniciar el ordenador](start-with-computer.md)
+
+Todo lo que hace SoftPresenter está en [features.md](../../features.md) (en inglés).
