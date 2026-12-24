@@ -136,6 +136,8 @@
   "settings.screens.back": "Усі екрани",
   "settings.screens.add": "Додати екран",
   "settings.screens.add.about": "Виберіть, куди він виводиться і який має вигляд",
+  "settings.screens.add_stream": "Додати екран для трансляції",
+  "settings.screens.add_stream.about": "Слова внизу, поверх камери",
   "settings.screens.tech.unplugged": "{name} · не підключено",
   "settings.screens.tech.ndi": "NDI {name} · 1920 × 1080 · {rate}",
   "settings.screens.tech.fill_key": "заповнення і ключ",

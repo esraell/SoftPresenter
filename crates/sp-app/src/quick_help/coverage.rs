@@ -394,6 +394,16 @@ fn cases() -> Vec<(String, Drawn)> {
     };
     let mut state = HomeState { screens: three(), ..HomeState::default() };
     case("Settings, Screens with three screens", settings(&show, &mut state, Pane::Screens));
+    // Add a Screen for the Stream: with its screen here and sending, then with no NDI here.
+    let stream = crate::screens::Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+    let sending = crate::output::NdiStatus::On("SoftPresenter Stream".to_owned(), Some(1));
+    let mut state =
+        HomeState { stream_status: vec![(stream.id, sending)], screens: vec![stream], ..HomeState::default() };
+    crate::home::stream_sheet::open(&mut state);
+    case("Add a Screen for the Stream", home(&show, &mut state));
+    let mut state = HomeState { ndi_available: false, ..HomeState::default() };
+    crate::home::stream_sheet::open(&mut state);
+    case("Add a Screen for the Stream, without NDI", home(&show, &mut state));
     for picked in 0..3 {
         let mut state = HomeState { screens: three(), screen_selected: picked, ..HomeState::default() };
         case(&format!("Screens window, screen {picked} of three picked"), screens(&mut state));

@@ -371,6 +371,7 @@
   "control.plan.screen.identify_off": "Den Namen von jedem Bildschirm nehmen.",
   "control.plan.screen.add_stage": "Den Bildschirm für die Bühne {screen} hinzufügen.",
   "control.plan.screen.add_audience": "Den Bildschirm für den Saal {screen} hinzufügen.",
+  "control.plan.screen.add_stream": "Den Bildschirm {screen} für den Stream hinzufügen, über NDI gesendet. Die anderen Bildschirme bleiben, wie sie sind.",
   "control.plan.screen.goes_nowhere": "Er geht nirgendwohin, bis ein Ziel angegeben ist.",
   "control.plan.screen.goes_out": "Er ist der genannten Ausgabe zugewiesen.",
   "control.plan.screen.waits": "Der genannte Monitor ist gerade nicht angeschlossen, darum wartet der Bildschirm auf ihn.",

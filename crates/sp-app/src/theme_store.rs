@@ -50,28 +50,33 @@ const BUILTIN_TEMPLATE_WORDS: [(&str, &str); 4] = [
     tk("themes.builtin.blank", "Blank"),
 ];
 
+/// The templates of the themes the app brings: the built-in theme's, and those of the theme for
+/// the stream, which are named as its first ones are. Each with its id, its English name and the
+/// window's words for it.
+fn app_templates() -> impl Iterator<Item = (Uuid, &'static str, (&'static str, &'static str))> {
+    let stream = sp_model::STREAM_TEMPLATES.into_iter().zip(BUILTIN_TEMPLATE_WORDS);
+    let builtin = sp_model::BUILTIN_TEMPLATES.into_iter().zip(BUILTIN_TEMPLATE_WORDS);
+    builtin.chain(stream).map(|((id, english), words)| (id, english, words))
+}
+
 /// What a template is called in the window. The built-in theme's templates (and their
 /// copies in themes made from it, which keep the ids) are called in the language set while they
 /// keep the name the app gave them; their files keep that English name, so the theme reads in
 /// whatever language the app is in. Any other template, or one a church renamed, is called by
 /// its own name.
 pub fn template_name(id: Uuid, name: &str) -> Cow<'_, str> {
-    sp_model::BUILTIN_TEMPLATES
-        .into_iter()
-        .zip(BUILTIN_TEMPLATE_WORDS)
-        .find(|((builtin, english), _)| *builtin == id && *english == name)
-        .map_or(Cow::Borrowed(name), |(_, (key, words))| Cow::Borrowed(t(key, words)))
+    app_templates()
+        .find(|(ours, english, _)| *ours == id && *english == name)
+        .map_or(Cow::Borrowed(name), |(_, _, (key, words))| Cow::Borrowed(t(key, words)))
 }
 
 /// The name a copy of a template is saved under (a new version's templates): as the window
 /// shows it, but not remembered for turning back into English (`i18n::tg`), as the copy's name
 /// is saved and the command line must show it as it is.
 pub fn given_name(template: &sp_model::ThemeTemplate) -> String {
-    sp_model::BUILTIN_TEMPLATES
-        .into_iter()
-        .zip(BUILTIN_TEMPLATE_WORDS)
-        .find(|((builtin, english), _)| *builtin == template.id && *english == template.name)
-        .map_or_else(|| template.name.clone(), |(_, (key, words))| crate::i18n::tg(key, words).to_owned())
+    app_templates()
+        .find(|(ours, english, _)| *ours == template.id && *english == template.name)
+        .map_or_else(|| template.name.clone(), |(_, _, (key, words))| crate::i18n::tg(key, words).to_owned())
 }
 
 /// What a template is called in the window (see [`template_name`]).
@@ -79,18 +84,25 @@ pub fn shown_name(template: &sp_model::ThemeTemplate) -> Cow<'_, str> {
     template_name(template.id, &template.name)
 }
 
-/// The words the window shows for the built-in theme's name ([`sp_model::BUILTIN_THEME`]).
-const BUILTIN_THEME_WORDS: (&str, &str) = tk("themes.builtin.theme", "Built-in");
+/// A theme the app names: its id and the English name it is given, then the key and the English
+/// of what the window calls it.
+type AppTheme = ((Uuid, &'static str), (&'static str, &'static str));
 
-/// What a theme is called in the window. The built-in theme is called in the language set while
+/// The themes the app names itself, with the words the window shows for each: the built-in theme
+/// ([`sp_model::BUILTIN_THEME`]) and the one for the stream ([`sp_model::STREAM_THEME`]).
+const APP_THEMES: [AppTheme; 2] = [
+    (sp_model::BUILTIN_THEME, tk("themes.builtin.theme", "Built-in")),
+    (sp_model::STREAM_THEME, tk("themes.builtin.stream", "Over the camera")),
+];
+
+/// What a theme is called in the window. A theme the app names is called in the language set while
 /// it keeps the name the app gave it; its file keeps that English name, as its templates' do
 /// ([`template_name`]). Any other theme, or the built-in one renamed, is called by its own name.
 pub fn theme_name(id: Uuid, name: &str) -> Cow<'_, str> {
-    if (id, name) == sp_model::BUILTIN_THEME {
-        Cow::Borrowed(t(BUILTIN_THEME_WORDS.0, BUILTIN_THEME_WORDS.1))
-    } else {
-        Cow::Borrowed(name)
-    }
+    APP_THEMES
+        .into_iter()
+        .find(|(theme, _)| *theme == (id, name))
+        .map_or(Cow::Borrowed(name), |(_, (key, words))| Cow::Borrowed(t(key, words)))
 }
 
 /// What a theme is called in the window (see [`theme_name`]).
@@ -98,16 +110,15 @@ pub fn shown_theme_name(theme: &Theme) -> Cow<'_, str> {
     theme_name(theme.id, &theme.name)
 }
 
-/// The name the theme with this id is given when `typed` is typed for it: the built-in theme
+/// The name the theme with this id is given when `typed` is typed for it: a theme the app names,
 /// typed as the window calls it keeps the name the app gave it, so a translation is never saved
 /// as its name; anything else is the name typed.
 pub fn typed_theme_name(id: Uuid, typed: &str) -> String {
-    let (builtin, english) = sp_model::BUILTIN_THEME;
-    if id == builtin && typed == t(BUILTIN_THEME_WORDS.0, BUILTIN_THEME_WORDS.1) {
-        english.to_owned()
-    } else {
-        typed.to_owned()
-    }
+    APP_THEMES
+        .into_iter()
+        .find(|(theme, words)| theme.0 == id && typed == t(words.0, words.1))
+        .map_or(typed, |((_, english), _)| english)
+        .to_owned()
 }
 
 fn folder() -> Option<PathBuf> {
@@ -365,6 +376,24 @@ mod tests {
             Theme::from_json(&theme.to_json()).unwrap()
         });
         assert_eq!(saved.name, "Built-in");
+    }
+
+    /// The theme for the stream and its templates are called in the language set, and keep their
+    /// English names in the file; renamed, by their own.
+    #[test]
+    fn the_streams_theme_is_called_in_the_language_set_and_keeps_its_english_name() {
+        use crate::i18n::{Language, with_language};
+        let stream = Theme::builtin_stream();
+        assert_eq!(with_language(Language::English, || shown_theme_name(&stream).into_owned()), stream.name);
+        with_language(Language::Spanish, || {
+            assert_eq!(shown_theme_name(&stream), "Sobre la cámara");
+            assert_eq!(typed_theme_name(stream.id, "Sobre la cámara"), stream.name);
+            assert_eq!(typed_theme_name(stream.id, "Incluido"), "Incluido", "another theme's words are just words");
+            let templates: Vec<Cow<str>> = stream.templates.iter().map(shown_name).collect();
+            assert_eq!(templates, ["Dos idiomas", "Un idioma", "Biblia"]);
+        });
+        let renamed = Theme { name: "Directo".to_owned(), ..stream };
+        assert_eq!(with_language(Language::Spanish, || shown_theme_name(&renamed).into_owned()), "Directo");
     }
 
     #[test]

@@ -564,12 +564,16 @@ fn copyright_line(
 }
 
 /// What Clear All, Clear Messages and Clear Props take off: the message and the props; and
-/// Clear All alone, the message on the stage screens. Returns whether anything was showing.
+/// Clear All alone, the message on the stage screens and the line a stream is tried with. Returns
+/// whether anything was showing.
 fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     let mut cleared = false;
     if matches!(command, Command::ClearAll) && std::mem::take(&mut state.stage_message_live) {
         showstate::stage_message(None);
         cleared = true;
+    }
+    if matches!(command, Command::ClearAll) {
+        cleared |= state.test_line.take().is_some();
     }
     if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages))
         && let Some((message, _)) = state.message_live.take()
@@ -584,6 +588,12 @@ fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
         cleared = true;
     }
     cleared
+}
+
+/// Whether the screens' thread is still to be told that the line a stream is tried with is gone:
+/// `line` as it stands, `sent` as that thread was last told, which then says so too.
+fn test_line_gone(line: Option<(Uuid, Instant)>, sent: &mut Option<(Uuid, Instant)>) -> bool {
+    line.is_none() && sent.take().is_some()
 }
 
 /// The screen the screens' thread draws the Program preview for, as that screen draws it, or
@@ -4237,6 +4247,8 @@ struct Running {
     decklink_notice_states: HashMap<Uuid, decklink_notices::Status>,
     /// The names the screens were last told to show while being identified.
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
+    /// The line a screen for the stream is being tried with, as the screens' thread was told it.
+    test_line_sent: Option<(Uuid, Instant)>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
     /// The stage screens the output was last told of, and whether they were on.
@@ -5644,6 +5656,7 @@ impl App {
             decklink_sent: Vec::new(),
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
+            test_line_sent: None,
             looks_sent: Vec::new(),
             stage_sent: None,
             themes_sent: Vec::new(),
@@ -5865,6 +5878,14 @@ impl App {
         }
         if output_changed {
             self.refresh_output();
+        }
+        // The line a stream is tried with, taken off by Clear All, goes from its screen now, not with
+        // the window's next pass; after what was cleared, so nothing of that shows in its place.
+        if let Some(running) = self.running.as_mut()
+            && test_line_gone(running.home_state.test_line, &mut running.test_line_sent)
+            && let Some(output) = &running.output
+        {
+            output.send(OutputMsg::TestLine(None));
         }
         self.count_song_report_use();
         any |= output_changed;
@@ -16147,6 +16168,7 @@ impl App {
             ndi_silent_sent,
             dark_sent,
             identify_sent,
+            test_line_sent,
             home_state,
             looks_sent,
             themes_sent,
@@ -16307,6 +16329,20 @@ impl App {
             output.send(OutputMsg::Identify(names.clone().unwrap_or_default()));
             *identify_sent = names;
         }
+        // The line a screen for the stream is tried with: on that screen alone, until its time is
+        // up (the screens' thread keeps the time too, should this one be held up).
+        let line = screens::test_line_still(home_state.test_line, &list, home_state.identify, Instant::now());
+        home_state.test_line = line;
+        if line != *test_line_sent {
+            let words = i18n::t("screens.stream.test_line", "The words stand here");
+            output.send(OutputMsg::TestLine(line.map(|(screen, until)| output::TestLine::new(screen, words, until))));
+            *test_line_sent = line;
+            // (Its key in the window says which way it is.)
+            running.home_window.request_redraw();
+        }
+        if let Some((_, until)) = line {
+            repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Readout);
+        }
 
         // What each screen is doing, for Settings › Screens.
         let mut starting = false;
@@ -16371,6 +16407,11 @@ impl App {
                 Placed::Fullscreen(_) | Placed::Window => (screens::describe(place, &displays), true),
                 Placed::Nothing(_) => (screens::describe(place, &displays), false),
             })
+            .collect();
+        home_state.stream_status = list
+            .iter()
+            .filter(|screen| screen.is_stream())
+            .map(|screen| (screen.id, output.ndi_status(screen.id)))
             .collect();
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
@@ -17288,6 +17329,13 @@ impl App {
                     "backdrop-choose" => {
                         state.preferences_pane = home::Pane::Screens;
                         state.backdrop_choosing = Some(Default::default());
+                    }
+                    // Testing aid: Screens with the Add a Screen for the Stream window open over
+                    // it, which adds that screen (with SOFTPRESENTER_NDI_DEMO=none, it offers to
+                    // install NDI and adds none).
+                    "stream-screen" => {
+                        state.preferences_pane = home::Pane::Screens;
+                        home::stream_sheet::open(state);
                     }
                     // Any page by its name ("phone-remote", "key mappings", "mcp").
                     other => {
@@ -19526,6 +19574,7 @@ impl App {
         self.handle_reflow();
         self.handle_media_request();
         self.handle_backdrop_request();
+        self.handle_stream_request();
         self.handle_picture_request();
         self.handle_prop_pictures();
         self.handle_bible_file_request();
@@ -23602,6 +23651,24 @@ mod tests {
         assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
     }
 
+    /// Clear All, from wherever it is pressed, takes the line a stream is tried with off, and the
+    /// screens' thread is told so once; a layer cleared leaves it.
+    #[test]
+    fn clear_all_takes_a_streams_test_line_off_and_the_screens_are_told() {
+        let line = Some((Uuid::new_v4(), Instant::now() + Duration::from_secs(30)));
+        let mut state = home::HomeState { test_line: line, ..Default::default() };
+        let mut sent = line;
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Messages)));
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Slides)));
+        assert_eq!(state.test_line, line);
+        assert!(!test_line_gone(state.test_line, &mut sent) && sent == line, "it is still up");
+        assert!(clear_overlays(&mut state, &Command::ClearAll), "something was showing");
+        assert_eq!(state.test_line, None);
+        assert!(test_line_gone(state.test_line, &mut sent), "the screens are told");
+        assert!(!test_line_gone(state.test_line, &mut sent), "once");
+        assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
+    }
+
     #[test]
     fn a_macros_actions_are_done_in_turn() {
         use sp_model::{ClearWhat, ShowAction};
@@ -24065,6 +24132,11 @@ mod tests {
         assert!(!enter_key_is_free(&state, &ctx));
         state.backdrop_choosing = None;
         assert!(!state.settings_dialog_open() && !window_over_the_window(&state));
+        // And so under Add a Screen for the Stream.
+        home::stream_sheet::open(&mut state);
+        assert!(state.settings_dialog_open() && window_over_the_window(&state));
+        assert!(show_key_held_back(&state, &ctx, &us(&escape), true));
+        assert!(show_key_held_back(&state, &ctx, &us(&space), true));
     }
 
     #[test]

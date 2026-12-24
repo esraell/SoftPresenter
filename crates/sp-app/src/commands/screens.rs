@@ -1,4 +1,5 @@
-//! The screens on plan and apply (`commands::perform`): `test` and `identify`, `screen add`,
+//! The screens on plan and apply (`commands::perform`): `test` and `identify`, `screen add`
+//! (`screen add stream`, a screen for the stream in one step, among it),
 //! `set` (its short way `screen SCREEN voxlive on|off` too) and `delete`.
 //!
 //! Each plan reads its words as the command always did, with the same refusals, and changes
@@ -31,7 +32,7 @@ use crate::screen_cli::{
     always_one_audience_screen, audience_screens, decklink_mode, on_off, output_words, parse_output, set_output,
     short_form, weigh_background,
 };
-use crate::screens::{Keyer, Kind, Output, Screen};
+use crate::screens::{Keyer, Kind, Output, Screen, free_ndi_name, next_stream_name};
 
 /// The screen rows' two halves.
 pub const RUN: Run = Run { plan, apply };
@@ -53,6 +54,13 @@ enum Change {
         output: Output,
         said: String,
         waits: bool,
+    },
+    /// A new screen for the stream ([`Screen::stream`]), sent over NDI as `ndi`. `theme`: its
+    /// theme isn't among the themes yet, and is added with it.
+    AddStream {
+        name: String,
+        ndi: String,
+        theme: bool,
     },
     /// The screen at `at` as it will be, with what the reply says of it, and the settings given.
     Set {
@@ -151,6 +159,11 @@ impl Planned {
                 };
                 format!("{made} {goes}")
             }
+            Change::AddStream { name, .. } => tf(
+                "control.plan.screen.add_stream",
+                "Add the screen {screen} for the stream, sent over NDI. The other screens stay as they are.",
+                &[("screen", name)],
+            ),
             Change::Set { against, at, keys, .. } => tf(
                 "control.plan.screen.set",
                 "Change the screen {screen}: {settings}.",
@@ -176,6 +189,11 @@ impl Planned {
                 "screen": {"name": name, "kind": if *kind == Kind::Stage { "stage" } else { "audience" }},
                 "output": (*output != Output::Off).then_some(said),
             }),
+            Change::AddStream { name, ndi, .. } => json!({
+                "does": "add",
+                "screen": {"name": name, "kind": "audience"},
+                "output": format!("NDI as {ndi}"),
+            }),
             Change::Set { against, at, said, .. } => {
                 json!({"does": "set", "screen": named(&against[*at]), "settings": said})
             }
@@ -191,6 +209,11 @@ impl Planned {
         match &self.0 {
             Change::Test(_) | Change::Identify(_) => Vec::new(),
             Change::Add { name, .. } => vec![json!({"kind": "screen", "name": name})],
+            Change::AddStream { name, theme, .. } => {
+                let screen = json!({"kind": "screen", "name": name});
+                let brought = theme.then(|| json!({"kind": "theme", "name": sp_model::STREAM_THEME.1}));
+                std::iter::once(screen).chain(brought).collect()
+            }
             Change::Set { against, at, after, .. } => {
                 let mut screens = against.clone();
                 screens[*at] = (**after).clone();
@@ -236,7 +259,7 @@ pub(crate) fn read_live(args: &[String]) -> Result<Planned, String> {
 /// What a `screen` command would do, from its words (`screen` first) and the screens as they
 /// are; or what to say instead. Any words: those of a row, and those no row fits.
 pub(crate) fn read(look: &Look<'_>, args: &[String]) -> Result<Planned, String> {
-    let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes";
+    let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes";
     let short = short_form(args);
     let args = short.as_deref().unwrap_or(args);
     let words = args.get(2..).unwrap_or_default();
@@ -258,13 +281,15 @@ pub(crate) fn read(look: &Look<'_>, args: &[String]) -> Result<Planned, String> 
     }
 }
 
-/// `screen add audience|stage NAME [on …]`.
+/// `screen add audience|stage NAME [on …]`, or `screen add stream [NAME]`.
 fn add(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
-    let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]";
+    let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]";
     let [kind, rest @ ..] = words else { return Err(usage.to_owned()) };
     let kind = match kind.to_lowercase().as_str() {
         "audience" => Kind::Audience,
         "stage" => Kind::Stage,
+        // It goes over NDI and nowhere else, so it takes no `on …`.
+        "stream" if !rest.iter().any(|word| word.eq_ignore_ascii_case("on")) => return add_stream(look, rest),
         _ => return Err(usage.to_owned()),
     };
     // As the Screens window's + adds one: going nowhere until it is told where, so nothing
@@ -289,6 +314,18 @@ fn add(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
         said.push_str(&format!(" (not connected now; the screen waits for it; connected: {connected})"));
     }
     Ok(Planned(Change::Add { kind, name, output, said, waits }))
+}
+
+/// `screen add stream [NAME]`: a name that is free when none is given.
+fn add_stream(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
+    let typed = words.join(" ").trim().to_owned();
+    let name = if typed.is_empty() { next_stream_name(look.screens) } else { typed };
+    if taken(look.screens, &name) {
+        return Err(format!("There is a screen called {name} already."));
+    }
+    let ndi = free_ndi_name(look.screens, &name);
+    let theme = look.themes.iter().all(|(id, _)| *id != sp_model::STREAM_THEME.0);
+    Ok(Planned(Change::AddStream { name, ndi, theme }))
 }
 
 fn taken(screens: &[Screen], name: &str) -> bool {
@@ -626,11 +663,54 @@ pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
             app.with_state(|state| state.identify = on);
             Ok(Reply::done(if on { "Identifying the screens." } else { "Stopped identifying the screens." }))
         }
-        planned => match app.running.as_mut() {
-            Some(running) => change(&mut running.home_state, planned),
-            None => Err(Refusal::of("The app isn't ready.".to_owned(), "screen")),
-        },
+        planned => {
+            let stream = matches!(planned, Change::AddStream { .. });
+            let running = app.running.as_mut();
+            let running = running.ok_or_else(|| Refusal::of("The app isn't ready.".to_owned(), "screen"))?;
+            let done = change(&mut running.home_state, planned)?;
+            if stream {
+                bring_stream_theme(app);
+            }
+            Ok(done)
+        }
     }
+}
+
+impl crate::App {
+    /// Add a Screen for the Stream in the window has asked for one: added by the same step as
+    /// `screen add stream`, and the window is told which it is. Refused, that window closes.
+    pub(crate) fn handle_stream_request(&mut self) {
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else { return };
+        if !std::mem::take(&mut state.stream_request) {
+            return;
+        }
+        let before = state.screens.len();
+        let words = ["screen", "add", "stream"].map(str::to_owned);
+        if let Err(why) = self.ctl_screen(&words) {
+            crate::applog::problem("screens", &why);
+        }
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let added = state.screens.get(before).map(|screen| screen.id);
+        if let (Some(id), Some(adding)) = (added, state.stream_adding.as_mut()) {
+            adding.screen = Some(id);
+        } else {
+            state.stream_adding = None;
+        }
+        running.home_window.request_redraw();
+    }
+}
+
+/// The theme a screen for the stream is drawn with, put last among the themes where it isn't
+/// there yet: the main theme and every other stay as they are, and one the church has changed is
+/// used as it is.
+fn bring_stream_theme(app: &mut crate::App) {
+    if app.themes.iter().any(|theme| theme.id == sp_model::STREAM_THEME.0) {
+        return;
+    }
+    app.themes.push(sp_model::Theme::builtin_stream());
+    app.write_theme(app.themes.len() - 1, false);
+    app.themes_changed();
 }
 
 /// Changes the list of screens as planned; the outputs follow it.
@@ -655,6 +735,21 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
             } else {
                 format!("Added the {kind} screen {name}, on {said}.")
             }))
+        }
+        // Last in the list: the first audience screen going out is the room's (`room_look`).
+        Change::AddStream { name, ndi, .. } => {
+            if taken(&state.screens, &name) || free_ndi_name(&state.screens, &name) != ndi {
+                return Err(moved(&name));
+            }
+            let mut said = format!(
+                "Added the screen {name} for the stream, on NDI as {ndi}: the words low on a see-through picture, to lay over the camera in your streaming program."
+            );
+            if !state.ndi_available {
+                said.push_str(&format!(" {}", sp_ndi::NOT_INSTALLED));
+            }
+            state.screens.push(Screen::stream(name, ndi));
+            state.screens_changed = true;
+            Ok(Reply::done(said))
         }
         Change::Set { against, at, after, said, switched_off, .. } => {
             if state.screens != against {
@@ -696,7 +791,7 @@ mod tests {
     fn look<'a>(state: &'a HomeState, ndi_elsewhere: Option<&str>) -> Look<'a> {
         Look {
             screens: &state.screens,
-            themes: Vec::new(),
+            themes: vec![(sp_model::STREAM_THEME.0, "Ours".to_owned())],
             layouts: Vec::new(),
             connected: Box::new(Vec::new),
             found: &state.decklink,
@@ -727,6 +822,11 @@ mod tests {
             "Add the audience screen Foyer. It is assigned to the output named.",
         ),
         ("screen.add-ndi", &["screen", "add", "audience", "Web", "on", "ndi", "Web"], "Add the audience screen Web."),
+        (
+            "screen.add-stream",
+            &["screen", "add", "stream", "Web"],
+            "Add the screen Web for the stream, sent over NDI. The other screens stay as they are.",
+        ),
         (
             "screen.set",
             &["screen", "set", "Main", "name=Hall", "color=#000000"],
@@ -782,6 +882,52 @@ mod tests {
             assert_eq!(reply.code.as_deref(), Some("changed"), "{words:?}: {}", reply.text);
             assert!(state.screens == now, "{words:?}: nothing done");
         }
+    }
+
+    /// `screen add stream`: last in the list with a free name and NDI name, its theme named as
+    /// brought only where it isn't there yet, and nothing about the other screens changed: the
+    /// room is the screen it was, and each lamp says what it said.
+    #[test]
+    fn a_screen_for_the_stream_goes_last_and_changes_no_other() {
+        let lamps = |screens: &[Screen]| -> Vec<Value> {
+            let placed = crate::screens::place_all(screens, &[], &[]);
+            let shown = screens.iter().zip(&placed);
+            shown
+                .map(|(screen, placed)| crate::screens::health(screen, screen.on, placed, &[], false, None).json())
+                .collect()
+        };
+        let words = |words: &[&str]| resolved(words).words;
+        let mut state = a_state();
+        let before = state.screens.clone();
+        // Stream is a screen's name already.
+        let typed: [(&[&str], &str); 2] =
+            [(&["screen", "add", "stream"], "Stream 2"), (&["Screen", "ADD", "Stream"], "Stream 3")];
+        for (typed, name) in typed {
+            let planned = crate::i18n::with_language(crate::i18n::Language::English, || {
+                read(&look(&state, None), &words(typed)).expect("planned")
+            });
+            assert_eq!(planned.data()["screen"]["name"], name);
+            assert_eq!(planned.data()["output"], format!("NDI as SoftPresenter {name}"));
+            assert_eq!(planned.changed(), [json!({"kind": "screen", "name": name})], "its theme is here already");
+            assert!(change(&mut state, planned.0).is_ok());
+            assert_eq!(state.screens.last().map(|screen| screen.name.as_str()), Some(name));
+        }
+        assert_eq!(state.screens[..3], before[..]);
+        assert_eq!(lamps(&state.screens)[..3], lamps(&before)[..]);
+        assert_eq!(crate::screens::room_look(&state.screens), crate::screens::room_look(&before));
+        // Without its theme among the themes, that is brought with it.
+        let planned =
+            read(&Look { themes: Vec::new(), ..look(&state, None) }, &words(&["screen", "add", "stream", "Web"]));
+        let changed = planned.expect("planned").changed();
+        assert_eq!(changed[1], json!({"kind": "theme", "name": sp_model::STREAM_THEME.1}));
+        // A name in use, and somewhere else to go, are refused; and without NDI the reply says so.
+        for refused in [&["screen", "add", "stream", "main"][..], &["screen", "add", "stream", "Web", "on", "window"]] {
+            assert!(read(&look(&state, None), &words(refused)).is_err(), "{refused:?}");
+        }
+        state.ndi_available = false;
+        let planned = read(&look(&state, None), &words(&["screen", "add", "stream", "Web"])).expect("planned");
+        let Ok(reply) = change(&mut state, planned.0) else { panic!("refused") };
+        assert!(reply.text.contains("NDI isn't installed"), "{}", reply.text);
     }
 
     /// A plan is refused as the command is: a delete without `--yes` only when it is carried
