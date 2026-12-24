@@ -6694,6 +6694,7 @@ pub fn right_column(
             pictured.less += given.picture_less;
             fold = given.fold;
         }
+        note_fold(ui, fold);
         let contents = |ui: &mut egui::Ui, column: Rect| {
             ui.allocate_rect(column, Sense::hover());
             const SIDE: f32 = RIGHT_INSET;
@@ -6787,6 +6788,7 @@ pub fn right_column(
                     hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
                 ),
             ];
+            let mut keys: ColumnKeys = [(Rect::NOTHING, Command::ClearAll); 7];
             for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
                 // Lit while its layer shows; a layer with something on it has something to clear.
                 let lit = if layer == Layer::Slides { slide_lit } else { held };
@@ -6809,6 +6811,7 @@ pub fn right_column(
                     .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
                     .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
                 let (response, face) = kit::key(ui, rect, id, &look);
+                keys[place] = (response.rect, Command::Clear(layer));
                 // The lamp shows the amount the face has: one value under the key's id, read once.
                 kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
                 let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
@@ -6849,6 +6852,7 @@ pub fn right_column(
             let id = egui::Id::unique("clear all");
             let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
             let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
+            keys[6] = (response.rect, Command::ClearAll);
             let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
             ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
             let pressed = response.hint(hint(
@@ -6880,6 +6884,8 @@ pub fn right_column(
             } else {
                 column_body(ui, under, state, body);
             }
+            // (After the tools, so it is over them.)
+            keys_moved_catch(ui, column.with_min_y(rect.max.y + above_tabs), fold, &keys, commands);
         };
         let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body + pictured.less - fold);
         if !makes_way && fold > 0.0 && overflow > 0.0 {
@@ -7345,8 +7351,6 @@ fn rows_in_use(show: &Show, state: &HomeState) -> bool {
 /// can't pause or move what plays.
 fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32, makes_way: bool) {
     let just_turned = makes_way && box_just_turned(ui);
-    let turned_id = box_turned_id();
-    let time = ui.input(|input| input.time);
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7377,7 +7381,6 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         }
         if toggled {
             state.video_controls_open = !state.video_controls_open;
-            ui.data_mut(|data| data.insert_temp(turned_id, time));
             ui.ctx().request_repaint();
         }
         if let Some(asked) = asked.filter(|_| !just_turned) {
@@ -7393,7 +7396,6 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         }
         if crate::video_inputs::handle(ui, &live, handle, open) {
             state.input_stats_open = !state.input_stats_open;
-            ui.data_mut(|data| data.insert_temp(turned_id, time));
             ui.ctx().request_repaint();
         }
         if open {
@@ -7457,17 +7459,112 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
     }
 }
 
-/// Where the time the box was last opened or closed is kept.
-fn box_turned_id() -> egui::Id {
-    egui::Id::unique("box under the preview turned")
+/// The six layer keys and Clear All of the right column: where each is, and what it asks.
+type ColumnKeys = [(Rect, Command); 7];
+
+/// What is kept of the right column from one frame to the next: the room its open box had, where
+/// its keys were, and the last time the box's room changed.
+#[derive(Clone, Copy)]
+struct ColumnKept {
+    fold: f32,
+    keys: ColumnKeys,
+    moved: Option<KeysMoved>,
 }
 
-/// Whether the box under the preview's rows was opened or closed a moment ago, within the time a
-/// double-click takes.
-fn box_just_turned(ui: &egui::Ui) -> bool {
+/// The box's room changed at `at`, however it came to (its bar pressed, a video begun, ended or
+/// cleared): the pointer was at `pointer` then, and the keys had been at `keys`.
+#[derive(Clone, Copy)]
+struct KeysMoved {
+    at: f64,
+    pointer: Option<egui::Pos2>,
+    keys: ColumnKeys,
+}
+
+impl KeysMoved {
+    /// How long after it a click may still be meant for what stood there before: as long as a
+    /// double-click takes.
     const SETTLES: f64 = 0.4;
-    let turned: Option<f64> = ui.data(|data| data.get_temp(box_turned_id()));
-    turned.is_some_and(|at| (0.0..SETTLES).contains(&(ui.input(|input| input.time) - at)))
+
+    fn fresh(&self, now: f64) -> bool {
+        (0.0..Self::SETTLES).contains(&(now - self.at))
+    }
+
+    /// Whether the pointer, now at `pointer`, is where it was then (but for a hand's tremble).
+    fn still(&self, pointer: Option<egui::Pos2>) -> bool {
+        const TREMBLE: f32 = 6.0;
+        self.pointer.zip(pointer).is_some_and(|(then, now)| then.distance(now) <= TREMBLE)
+    }
+}
+
+fn column_kept_id() -> egui::Id {
+    egui::Id::unique("right column kept")
+}
+
+/// Notes the moment the open box's room becomes another, before anything of the column is drawn.
+/// Changed again within a moment, under a pointer that hasn't moved, what stood there first
+/// counts (one video ending and the next beginning).
+fn note_fold(ui: &egui::Ui, fold: f32) {
+    let (now, pointer) = ui.input(|input| (input.time, input.pointer.interact_pos()));
+    ui.data_mut(|data| {
+        let Some(kept) = data.get_temp::<ColumnKept>(column_kept_id()) else { return };
+        if (kept.fold - fold).abs() <= 0.5 {
+            return;
+        }
+        let first = kept.moved.filter(|moved| moved.fresh(now) && moved.still(pointer));
+        let moved = first.unwrap_or(KeysMoved { at: now, pointer, keys: kept.keys });
+        let moved = Some(KeysMoved { at: now, ..moved });
+        data.insert_temp(column_kept_id(), ColumnKept { fold, moved, ..kept });
+    });
+}
+
+/// Whether the box under the preview's rows came, went or changed its room a moment ago, within
+/// the time a double-click takes ([`note_fold`]).
+fn box_just_turned(ui: &egui::Ui) -> bool {
+    let now = ui.input(|input| input.time);
+    let kept: Option<ColumnKept> = ui.data(|data| data.get_temp(column_kept_id()));
+    kept.and_then(|kept| kept.moved).is_some_and(|moved| moved.fresh(now))
+}
+
+/// For a moment after the layer keys and Clear All have moved ([`note_fold`]), takes the
+/// pointer's presses on what has come under it: on the tools (`tools`, under Clear All) they do
+/// nothing. The keys work all along. Under a pointer that hasn't moved since, a press goes to the
+/// key that stood there before, so a double-click on Clear All is Clear All twice, one on MEDIA
+/// never reaches the key that took its place, and a click aimed at Clear All as a video ends by
+/// itself still clears; and one on a tool that starts a video never reaches Clear All. A press
+/// taken stays taken until it is let go, however long that is.
+///
+/// Only the pointer: the keyboard, `sp`, the phones and a screen reader go past it.
+fn keys_moved_catch(ui: &egui::Ui, tools: Rect, fold: f32, keys: &ColumnKeys, commands: &mut Vec<Command>) {
+    let (now, pointer) = ui.input(|input| (input.time, input.pointer.interact_pos()));
+    let moved = ui.data_mut(|data| {
+        let moved = data.get_temp::<ColumnKept>(column_kept_id()).and_then(|kept| kept.moved);
+        data.insert_temp(column_kept_id(), ColumnKept { fold, keys: *keys, moved });
+        moved
+    });
+    let Some(moved) = moved else { return };
+    let id = egui::Id::unique("right column keys moved");
+    let held =
+        ui.ctx().read_response(id).is_some_and(|response| response.is_pointer_button_down_on() || response.clicked());
+    let fresh = moved.fresh(now);
+    if !fresh && !held {
+        return;
+    }
+    let mut over = tools;
+    if moved.still(pointer) {
+        over.min.y = moved.keys.iter().chain(keys).fold(over.min.y, |top, (key, _)| top.min(key.min.y));
+    }
+    let response = ui.interact(over, id, Sense::CLICK | Sense::DRAG);
+    if clicked_by_pointer(&response)
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let meant = if moved.still(Some(at)) { &moved.keys } else { keys };
+        if let Some((_, command)) = meant.iter().find(|(key, _)| key.contains(at)) {
+            commands.push(*command);
+        }
+    }
+    // Drawn again without it as soon as the moment is over: until then it takes the presses.
+    let left = if fresh { KeysMoved::SETTLES - (now - moved.at) } else { 0.05 };
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
 }
 
 /// The box under the preview's rows, `tall` when whole, in `panel`: `contents` draws it where it
@@ -15017,6 +15114,130 @@ pub mod tests {
                     assert!(state.menu_asked.is_none(), "{size:?}, open: {open}: the view stays where it is");
                 }
             }
+        }
+    }
+
+    /// When a video goes, its open box goes with it and the keys move up under the pointer; when
+    /// one comes, they move down. A click just then is the one that was meant: a double-click on
+    /// Clear All or MEDIA never presses a tool or another key, one on a tool never presses Clear
+    /// All, and Clear All and the layer keys work all along.
+    #[test]
+    fn a_click_as_the_video_box_comes_or_goes_never_presses_what_moved_under_the_pointer() {
+        struct Column {
+            ctx: egui::Context,
+            show: Show,
+            state: HomeState,
+            size: egui::Vec2,
+            time: f64,
+            commands: Vec<Command>,
+            tools: usize,
+        }
+        impl Column {
+            fn new(zoom: f32, size: egui::Vec2, video: bool) -> Self {
+                let ctx = styled();
+                ctx.options_mut(|options| options.zoom_factor = zoom);
+                let state = HomeState {
+                    video_live: video.then(|| announced_video("Walk-in.mp4")),
+                    video_controls_open: true,
+                    ..HomeState::default()
+                };
+                let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+                let mut column = Self { ctx, show, state, size, time: 0.0, commands: vec![], tools: 0 };
+                column.wait(3);
+                column
+            }
+
+            /// One frame, 50 ms after the last. The tools are one key over all their room, which
+            /// starts a video; Clear All and MEDIA take it off, as they do in the app.
+            fn draw(&mut self, events: Vec<Event>) {
+                self.time += 0.05;
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
+                    time: Some(self.time),
+                    events,
+                    ..RawInput::default()
+                };
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                let (mut asked, mut tool) = (Vec::new(), false);
+                let output = self.ctx.run_ui(raw, |ui| {
+                    right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, _| {
+                        tool = ui.interact(ui.max_rect(), egui::Id::unique("tools"), Sense::click()).clicked();
+                    });
+                });
+                output.drop_without_applying_deltas();
+                if tool {
+                    self.tools += 1;
+                    self.state.video_live = Some(announced_video("Walk-in.mp4"));
+                }
+                if asked.iter().any(|asked| matches!(asked, Command::ClearAll | Command::Clear(Layer::Media))) {
+                    self.state.video_live = None;
+                }
+                self.commands.extend(asked);
+            }
+
+            fn wait(&mut self, frames: usize) {
+                (0..frames).for_each(|_| self.draw(vec![]));
+            }
+
+            fn key(&self, id: egui::Id) -> egui::Pos2 {
+                self.ctx.read_response(id).expect("drawn").rect.center()
+            }
+
+            fn click(&mut self, at: egui::Pos2) {
+                self.draw(vec![Event::PointerMoved(at)]);
+                self.draw(vec![press(at, true)]);
+                self.draw(vec![press(at, false)]);
+            }
+        }
+        let (clear_all, media) = (egui::Id::unique("clear all"), egui::Id::unique(("layer key", 0usize)));
+        for (zoom, size) in [(0.9, vec2(1057.0, 600.0)), (1.0, vec2(1280.0, 800.0)), (1.0, vec2(1440.0, 900.0))] {
+            // A double-click on Clear All, and on MEDIA: the same key twice.
+            for (id, command) in [(clear_all, Command::ClearAll), (media, Command::Clear(Layer::Media))] {
+                let mut column = Column::new(zoom, size, true);
+                let at = column.key(id);
+                column.click(at);
+                assert!(column.state.video_live.is_none(), "{size:?}");
+                column.wait(1);
+                assert!(column.key(id).y < at.y - 20.0, "{size:?}: the keys moved up");
+                column.click(at);
+                assert_eq!((column.commands, column.tools), (vec![command; 2], 0), "{size:?}: {command:?} twice");
+            }
+
+            // The video ends by itself just before the click on Clear All, the pointer at rest on it.
+            let mut column = Column::new(zoom, size, true);
+            let at = column.key(clear_all);
+            column.draw(vec![Event::PointerMoved(at)]);
+            column.state.video_live = None;
+            column.wait(2);
+            column.click(at);
+            assert_eq!((column.commands, column.tools), (vec![Command::ClearAll], 0), "{size:?}: as it ends");
+
+            // The pointer moved to where Clear All is now: it works at once. A tool waits a moment.
+            let mut column = Column::new(zoom, size, true);
+            let at = column.key(clear_all);
+            column.draw(vec![Event::PointerMoved(at)]);
+            column.state.video_live = None;
+            column.wait(2);
+            let now_at = column.key(clear_all);
+            column.click(now_at);
+            assert_eq!((column.commands.as_slice(), column.tools), (&[Command::ClearAll][..], 0), "{size:?}: moved");
+            column.wait(12);
+            column.click(at);
+            assert_eq!((column.commands.len(), column.tools), (1, 1), "{size:?}: the tools again");
+
+            // A tool that starts a video, where Clear All comes to be: the second click of a
+            // double-click takes nothing off the screens.
+            let there = {
+                let column = Column::new(zoom, size, true);
+                column.key(clear_all)
+            };
+            let mut column = Column::new(zoom, size, false);
+            column.click(there);
+            assert_eq!(column.tools, 1, "{size:?}: a tool stands there");
+            column.wait(1);
+            assert!(column.key(clear_all).distance(there) < 1.0, "{size:?}: Clear All stands there now");
+            column.click(there);
+            assert_eq!((column.commands, column.tools), (vec![], 1), "{size:?}: a video started");
         }
     }
 

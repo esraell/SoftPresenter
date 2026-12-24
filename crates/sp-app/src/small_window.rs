@@ -58,7 +58,9 @@
 //! ([`with_box`]), without scrolling, in any window. In one smaller than 1440 × 900 as it is laid
 //! out, the preview's picture gives the box its height first, down to its least; then the tools
 //! under Clear All, down to their tab keys; and what the box still lacks it scrolls inside
-//! itself, its JUMP keys on top. The keys move down only by what the picture couldn't give.
+//! itself, its JUMP keys on top. The keys move down only by what the picture couldn't give. As
+//! they move, a click for a moment still means what stood under the pointer before
+//! (`studio::keys_moved_catch`).
 //!
 //! The widths and heights here follow the window's size, the language, and whether more than two
 //! screens are set up (the preview's head then has a key more); never what is on screen, and
@@ -286,11 +288,13 @@ pub fn preview(width: f32, form: &RightColumn) -> PreviewForm {
 
 /// Whether the preview and the tools give way to the box under a video's (or a video input's)
 /// row in this window: one smaller, as it is laid out, than the size the layout was drawn for.
-/// In a larger one there is room for the box, and nothing else changes for it.
+/// In a larger one there is room for the box, and nothing else changes for it. (The size less
+/// [`crate::interface_size::SLACK`], as the factor keeps: a window dragged to a size has the
+/// same order as one opened at it.)
 pub fn box_makes_way(ctx: &egui::Context) -> bool {
-    let (window, base) = (ctx.content_rect().size(), crate::interface_size::BASE);
-    // (Half a point for what is lost in dividing by the factor.)
-    window.x < base.x - 0.5 || window.y < base.y - 0.5
+    use crate::interface_size::{BASE, SLACK};
+    let (window, base) = (ctx.content_rect().size(), BASE * (1.0 - SLACK));
+    window.x < base.x || window.y < base.y
 }
 
 /// How the column makes room for the open box ([`with_box`]).
