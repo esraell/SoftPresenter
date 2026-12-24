@@ -357,8 +357,16 @@
     ok('another reference typed takes Show away, and the verses stay', !p.show() && all('#phBible .ph-b-v').length === 2);
     { const i = REMOTE.sent.length; A.phBShow([]); ok('and nothing else can show it', sentSince(i).length === 0); }
     if (q('[data-a="phBAgain"]')) click('phBAgain'); await wait();
-    { const back = () => (q('#phBible [data-a="phBBack"] .ph-b-back') || { textContent: '' }).textContent; const en = back(); await UI.set('de'); await wait(60); const de = back(); await UI.set('en'); await wait(60);
-      ok('Back has its word, in the page’s language', en === 'Back' && de === 'Zurück' && back() === 'Back'); }
+    // Every key on the passage's screen: the words it carries (its name read out, where it has only a picture), less the app's own.
+    // Two may carry the same only when they do the same, as ‹ Service and the Service tab do.
+    { const word = k => { const c = k.cloneNode(true); c.querySelectorAll('.rm-content, svg').forEach(x => x.remove()); return (c.textContent.trim() || k.getAttribute('aria-label') || k.title || '').replace(/\s+/g, ' ').toLowerCase(); };
+      const twice = () => { const seen = {}, bad = []; for (const k of all('button').filter(x => x.getClientRects().length && word(x))) { const w = word(k); if (w in seen && seen[w] !== k.dataset.a) bad.push(w); seen[w] = k.dataset.a; } return bad; };
+      const at = (q('#phBible [data-a="phBBack"] .ph-b-back') || {}), names = [], bad = [];
+      for (const l of ['de', 'es', 'ru', 'uk', 'en']) { await UI.set(l); await wait(60); names.push(at.textContent);
+        ok(`the keys looked at hold Show, Prev and the key over the passage (${l})`, ['phBShow', 'phBBack', 'step:-1', 'step:1'].every(x => all(`[data-a="${x}"]`).some(k => k.getClientRects().length)));
+        bad.push(...twice().map(w => `${l}: ${w}`)); for (const low of [false, true]) await sideways(low, async () => bad.push(...twice().map(w => `${l}, sideways: ${w}`))); }
+      ok('the key over the passage says where it goes, in the page’s language', names.join() === 'Bibel,Biblia,Библия,Біблія,Bible');
+      ok('no two keys on the passage’s screen carry the same words, unless they do the same' + (bad.length ? ` (${bad.join('; ')})` : ''), !bad.length); }
     ok('Open Again puts its name back, and Show with it', q('#phBRef').value === 'John 3:16-17' && !!p.show());
     let give; p.answer = () => new Promise(r => { give = r; }); await p.look('Psalm 23');
     ok('while another passage is looked up there is no Show', !p.show() && /Looking/.test(q('#phBible [data-a="phBLook"]').textContent));
