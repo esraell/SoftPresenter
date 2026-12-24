@@ -14,7 +14,9 @@
 //! - **A person's own press** may toggle a mute, but only one whose state has been read, and it
 //!   is sent as the explicit on or off; never a mute group's or DCA's (the desk can't toggle
 //!   those, and their state can't be read).
-//! - **Levels have a ceiling** (0 dB unless set), for everyone.
+//! - **Levels have a ceiling** (0 dB unless set), for everyone. A person's step up or down is sent
+//!   as the level it makes, never as the desk's own step: the desk doesn't say those back, so
+//!   where the fader is would no longer be known, nor whether the next step passes the ceiling.
 //! - **A rate limit** ([`Limiter`]) keeps a run of steps from flooding the desk.
 
 use std::time::{Duration, Instant};
@@ -266,13 +268,30 @@ pub fn check(
         }
         Action::Level { fader, to: LevelTo::Up } => {
             let now = rules.state.level(fader).ok_or(Refused::NotRead)?;
-            match now + 1.0 > rules.ceiling_db {
+            // From all the way down, to the lowest level there is.
+            let db = tenths(now.max(LOWEST_DB - 1.0) + 1.0);
+            match db > rules.ceiling_db {
                 true => Err(Refused::Ceiling { db: rules.ceiling_db }),
-                false => Ok(action),
+                false => Ok(Action::Level { fader, to: LevelTo::Db(db) }),
             }
         }
+        Action::Level { fader, to: LevelTo::Down } => match rules.state.level(fader) {
+            // Lower than it is, so the ceiling is not asked about.
+            Some(now) if now - 1.0 >= LOWEST_DB => Ok(Action::Level { fader, to: LevelTo::Db(tenths(now - 1.0)) }),
+            Some(_) => Ok(Action::Level { fader, to: LevelTo::Off }),
+            // A send never read is still turned down, by the desk's own step.
+            None => Ok(action),
+        },
         _ => Ok(action),
     }
+}
+
+/// The lowest level a desk is set to but all the way down.
+const LOWEST_DB: f32 = -89.0;
+
+/// A level in tenths of a dB, as they are read.
+fn tenths(db: f32) -> f32 {
+    (db * 10.0).round() / 10.0
 }
 
 /// At most `per_second` steps a second, in bursts of at most `most`.
@@ -490,7 +509,20 @@ mod tests {
         let other = Action::Level { fader: Fader::of(Strip::Input(2)), to: LevelTo::Up };
         assert_eq!(check(other, Origin::Person, &read, never), Err(Refused::NotRead));
         let down = Action::Level { fader, to: LevelTo::Down };
-        assert_eq!(check(down, Origin::Person, &read, never), Ok(down));
+        assert_eq!(check(down, Origin::Person, &read, never), Ok(at(-1.5)), "sent as the level it makes");
+        let step = |from: f32, to: LevelTo| {
+            let state = State { levels: [(fader, from)].into(), ..State::default() };
+            check(Action::Level { fader, to }, Origin::Person, &rules(all(), true, &state), never)
+        };
+        assert_eq!(step(-5.3, LevelTo::Up), Ok(at(-4.3)));
+        assert_eq!(step(-1.0, LevelTo::Up), Ok(at(0.0)), "up to the ceiling");
+        assert_eq!(step(6.0, LevelTo::Down), Ok(at(5.0)), "down from above the ceiling, as the desk had it");
+        assert_eq!(step(f32::NEG_INFINITY, LevelTo::Up), Ok(at(-89.0)));
+        assert_eq!(step(-89.0, LevelTo::Down), Ok(Action::Level { fader, to: LevelTo::Off }));
+        assert_eq!(step(f32::NEG_INFINITY, LevelTo::Down), Ok(Action::Level { fader, to: LevelTo::Off }));
+        // A send never read.
+        let unread = Action::Level { fader: Fader::Send { from: CH1, to: Bus::Out(3) }, to: LevelTo::Down };
+        assert_eq!(check(unread, Origin::Person, &read, never), Ok(unread));
     }
 
     #[test]

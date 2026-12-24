@@ -15,7 +15,7 @@ use serde_json::{Map, Value as Json, json};
 use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
-use super::{Action, Bus, Fader, Mixer, Param, State, Strip, Value, follow};
+use super::{Action, Bus, Fader, LevelTo, Mixer, Param, State, Strip, Value, follow};
 use crate::gear::here::{self, Here};
 use crate::whole_file::What;
 
@@ -81,6 +81,8 @@ pub struct Connection {
     epoch: u64,
     /// When each value was last changed on the desk itself.
     desk_changed: HashMap<Param, Instant>,
+    /// The levels sent and when, for a step that comes before the worker says one was written.
+    levels_sent: HashMap<Fader, (f32, Instant)>,
     limiter: Limiter,
     /// Makes the steps' bytes; the worker has its own, which reads.
     encoder: Box<dyn Mixer>,
@@ -121,6 +123,7 @@ impl Connection {
             words: HashMap::new(),
             epoch: 0,
             desk_changed: HashMap::new(),
+            levels_sent: HashMap::new(),
             limiter: Limiter::new(),
             encoder,
             timing,
@@ -250,6 +253,7 @@ impl Connection {
                 Heard::Snapshot(state) => {
                     self.state = state.clone();
                     self.desk_changed.clear();
+                    self.levels_sent.clear();
                 }
                 Heard::Value { param, raw, value, by } => {
                     let reading = super::Reading::Value { param: *param, raw: *raw, value: *value };
@@ -258,6 +262,9 @@ impl Connection {
                     }
                     if *by == By::Desk {
                         self.desk_changed.insert(*param, now);
+                        if let Param::Level(fader) = param {
+                            self.levels_sent.remove(fader);
+                        }
                     }
                     // (`By::Us` is said as a step goes out, before the desk has said anything.)
                     if *by != By::Us {
@@ -296,12 +303,19 @@ impl Connection {
     }
 
     pub fn act_all_at(&mut self, actions: &[Action], origin: Origin, now: Instant) -> Result<Vec<Action>, Refused> {
+        // As the desk was last heard, with the levels sent since.
+        let mut state = std::borrow::Cow::Borrowed(&self.state);
+        for (fader, (db, at)) in &self.levels_sent {
+            if now.saturating_duration_since(*at) < self.timing.deadline {
+                state.to_mut().levels.insert(*fader, *db);
+            }
+        }
         let rules = Rules {
             allow: self.settings.allow,
             ceiling_db: self.settings.ceiling_db,
             desk_wins: Duration::from_secs(self.settings.desk_wins_seconds),
             armed: self.armed,
-            state: &self.state,
+            state: &state,
         };
         // A step for the second of a stereo-linked pair goes to the first, and goes once.
         let mut linked: Vec<Action> = Vec::with_capacity(actions.len());
@@ -317,6 +331,7 @@ impl Connection {
                 desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
             })?);
         }
+        drop(state);
         let worker = match &self.worker {
             Some(worker) if self.status.holds() => worker,
             _ => return Err(Refused::NotConnected(self.status)),
@@ -336,8 +351,15 @@ impl Connection {
             }
         }
         for action in &checked {
-            if let Action::Scene(number) = action {
-                self.state.scene = Some(*number);
+            match *action {
+                Action::Scene(number) => self.state.scene = Some(number),
+                Action::Level { fader, to: LevelTo::Db(db) } => {
+                    self.levels_sent.insert(fader, (db, now));
+                }
+                Action::Level { fader, to: LevelTo::Off } => {
+                    self.levels_sent.insert(fader, (f32::NEG_INFINITY, now));
+                }
+                _ => {}
             }
         }
         Ok(checked)

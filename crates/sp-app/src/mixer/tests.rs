@@ -778,6 +778,31 @@ fn the_guards_against_the_desk() {
     );
 }
 
+/// "Up" pressed again and again stops at the ceiling: each press is a level the desk is sent and
+/// asked for again, counted from the one before it, however fast they come.
+#[test]
+fn steps_up_never_pass_the_ceiling() {
+    let fake = Fake::start(Mode::Answer);
+    let raw = super::cq::level_value(-3.0);
+    fake.set(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
+    let (mut mixer, mut seen) = connected(&fake);
+    mixer.settings.allow.levels = true;
+    let fader = Fader::of(ch(1));
+    let up = Action::Level { fader, to: super::LevelTo::Up };
+    let sent: Vec<_> = (0..20).map(|_| mixer.act(up, Origin::Person)).collect();
+    let at = |db| Ok(Action::Level { fader, to: super::LevelTo::Db(db) });
+    assert_eq!(sent[..3], [at(-2.0), at(-1.0), at(0.0)]);
+    assert!(sent[3..].iter().all(|step| *step == Err(Refused::Ceiling { db: 0.0 })), "{sent:?}");
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.level(fader) == Some(0.0)));
+    assert!(soon(|| fake.changes().len() == 3));
+    assert!(fake.changes().iter().all(|heard| matches!(heard, fake::Heard::Set { msb: 0x40, lsb: 0x00, .. })));
+    // The engineer's own move is what the next press counts from.
+    let raw = super::cq::level_value(-20.0);
+    fake.change(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.level(fader) == Some(-20.0)));
+    assert_eq!(mixer.act(up, Origin::Person), at(-19.0));
+}
+
 #[test]
 fn the_rate_limit_refuses_a_flood() {
     let fake = Fake::start(Mode::Answer);
