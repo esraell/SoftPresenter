@@ -488,6 +488,8 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
     let Some(run) = Run::new("a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor") else { return };
     let copy = a_copy_whose_song_changed_outside(&run);
+    // Edit opens the song chosen in the window, which `go` leaves as it was.
+    copy.ok(&["select", "River"]);
     copy.ok(&["view", "edit"]);
     let began = Instant::now();
     let question = loop {
