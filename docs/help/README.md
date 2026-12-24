@@ -1,5 +1,7 @@
 # How to…
 
+English · [Deutsch](de/README.md) · [Español](es/README.md) · [Русский](ru/README.md) · [Українська](uk/README.md)
+
 Short pages, one task each.
 
 **From a phone**
