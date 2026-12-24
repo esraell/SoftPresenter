@@ -1944,8 +1944,9 @@ fn outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later() {
 
 /// In a folder that doesn't answer (SOFTPRESENTER_STANDS_STILL: three saves and the try for room), a
 /// quit closes the screens' windows without waiting for any of it. The app stays until the changes are
-/// saved, says once in the log what it waits for, and goes by itself once the folder answers. The next
-/// start has the changes, and names none as lost.
+/// saved, says once in the log and in the notices what it waits for, and goes by itself once the folder
+/// answers. The next start has the changes, a song's words changed while the app quit too, and names none
+/// as lost.
 #[test]
 fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
     quit_while_saves_stand_still("a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still", false);
@@ -1975,7 +1976,7 @@ fn change_what_stands_still(run: &Run, copy: &Copy<'_>) {
 fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
     let Some(run) = Run::new(name) else { return };
     let song = put_song(&run, "Alpha", "Alpha words");
-    let song_has = || std::fs::read_to_string(&song).is_ok_and(|text| text.contains("Changed"));
+    let song_has = |words: &str| std::fs::read_to_string(&song).is_ok_and(|text| text.contains(words));
     let still = if with_a_song { "outputs,sources,mixer,room,songs" } else { "outputs,sources,mixer,room" };
     let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", still)]);
     change_what_stands_still(&run, &copy);
@@ -1992,11 +1993,21 @@ fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
         run.log().contains("closed the screens' windows")
     });
     say(&format!("the screens' windows closed {:?} after Quit", began.elapsed()));
+    copy.ok(&["slide", "text", "Alpha", "1", "Typed as it quit"]);
     assert!(copy.wait_exit(Duration::from_secs(13)).is_none(), "gone with changes not saved{}", run.context());
-    assert!(!files.iter().any(has) && !song_has(), "the saves stood still{}", run.context());
+    assert!(!files.iter().any(has) && !song_has("Changed"), "the saves stood still{}", run.context());
+    assert_eq!(song_has("Typed as it quit"), !with_a_song, "words changed during the quit{}", run.context());
+    let slow = "Still saving: ";
+    let notices = notices_said(&copy);
+    let slow: Vec<_> = notices.iter().filter(|text| text.contains(slow)).collect();
+    let [slow] = slow.as_slice() else { panic!("said once: {notices:?}{}", run.context()) };
+    assert!(files.iter().all(|(name, _)| slow.contains(&format!("{name}.json"))), "{slow}");
     let log = run.log();
     let at = |words: &str| log.find(words).unwrap_or_else(|| panic!("no {words:?}{}", run.context()));
-    assert!(at("closed the screens' windows") < at("quitting: saving"), "the screens first{}", run.context());
+    // On Linux the windows go once their thread has ended, before anything waits for a save.
+    let then = if cfg!(target_os = "linux") { "quitting still waits for" } else { "quitting: saving" };
+    assert!(at("closed the screens' windows") < at(then), "the screens first{}", run.context());
+    assert!(!log.contains("closed the screens' windows (0)"), "closed by then{}", run.context());
     for (name, _) in &files {
         let said = run.log().matches(&format!("quitting still waits for {name}:")).count();
         assert_eq!(said, 1, "{name}: said once{}", run.context());
@@ -2004,7 +2015,7 @@ fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
     std::fs::write(run.data.join("answers"), "").expect("the folder answers");
     copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
     assert!(files.iter().all(has), "all three are saved{}", run.context());
-    assert_eq!(song_has(), with_a_song, "the song too{}", run.context());
+    assert!(song_has("Typed as it quit"), "the song too, as it was last changed{}", run.context());
     let copy = run.start(&[]);
     let notices = copy.ok(&["notices"]).text;
     assert!(!notices.contains("could not save"), "{notices}{}", run.context());
@@ -2013,6 +2024,83 @@ fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
     assert_eq!(copy.ok(&["outputs"]).data[0]["paused"], true, "{}", run.context());
     copy.quit().assert_clean(&run);
     assert!(files.iter().all(has), "and still there{}", run.context());
+}
+
+/// On a Mac the Dock's Quit ends the app without its own Quit, and is a person's all the same: it waits
+/// until the changes are saved, however long that takes, and nothing is named as lost.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_docks_quit_waits_until_saves_that_stand_still_are_done() {
+    let Some(run) = Run::new("the_docks_quit_waits_until_saves_that_stand_still_are_done") else { return };
+    let mut copy =
+        run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer"), ("SOFTPRESENTER_TERMINATE_AFTER", "10")]);
+    change_what_stands_still(&run, &copy);
+    wait_until(&run, "macOS asked to terminate it", Duration::from_secs(30), || {
+        run.log().contains("asking macOS to terminate the app")
+    });
+    assert!(copy.wait_exit(Duration::from_secs(14)).is_none(), "gone with changes not saved{}", run.context());
+    // Should it be ended now, the next start names them.
+    let note = std::fs::read_to_string(run.data.join("running")).expect("its running note");
+    for name in ["outputs", "sources", "mixer"] {
+        assert!(note.contains(&format!("lost {name}\n")), "{note}{}", run.context());
+    }
+    std::fs::write(run.data.join("answers"), "").expect("the folder answers");
+    copy.ended_within(Duration::from_secs(30)).assert_clean(&run);
+    for (name, words) in [("outputs", "127.0.0.1"), ("sources", "feed.json"), ("mixer", "Pastor")] {
+        let text = std::fs::read_to_string(run.data.join(format!("{name}.json"))).expect("the file");
+        assert!(text.contains(words), "{text}{}", run.context());
+    }
+    let copy = run.start(&[]);
+    let notices = copy.ok(&["notices"]).text;
+    assert!(!notices.contains("could not save"), "{notices}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The copies of old backdrops are cleared away last, once everything is saved and the run is noted as
+/// ended: a folder that doesn't answer then costs nothing.
+#[cfg(unix)]
+#[test]
+fn clearing_away_old_backdrops_holds_up_nothing_of_an_end() {
+    let Some(run) = Run::new("clearing_away_old_backdrops_holds_up_nothing_of_an_end") else { return };
+    let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", "backdrops")]);
+    copy.ok(&["output", "add", "osc", "127.0.0.1:9000", "--paused"]);
+    tell_to_stop(&[copy.child.id()]);
+    wait_until(&run, "the run noted as ended", Duration::from_secs(10), || !run.data.join("running").exists());
+    assert!(copy.wait_exit(Duration::from_millis(500)).is_none(), "the backdrops stood still{}", run.context());
+    let outputs = std::fs::read_to_string(run.data.join("outputs.json")).expect("the outputs");
+    assert!(outputs.contains("127.0.0.1"), "{outputs}");
+    std::fs::write(run.data.join("answers"), "").expect("the folder answers");
+    copy.ended_within(Duration::from_secs(30)).assert_clean(&run);
+}
+
+/// At a Windows log-off while saves stand still, Windows is told why the app keeps it waiting, the app
+/// waits ten seconds for all of them together, and goes. The next start says which weren't saved.
+#[cfg(windows)]
+#[test]
+fn a_windows_log_off_while_saves_stand_still_goes_and_the_next_start_names_them() {
+    let name = "a_windows_log_off_while_saves_stand_still_goes_and_the_next_start_names_them";
+    let Some(run) = Run::new(name) else { return };
+    let log_off = run.file("log off now");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer"),
+        ("SOFTPRESENTER_END_SESSION_WHEN", &log_off.to_string_lossy()),
+    ]);
+    change_what_stands_still(&run, &copy);
+    // The library's writer is done by then: only the three are left to wait for.
+    std::thread::sleep(Duration::from_secs(3));
+    let began = Instant::now();
+    std::fs::write(&log_off, "").expect("the file that sends the log-off");
+    let ended = copy.ended_within(Duration::from_secs(40));
+    let gone = began.elapsed();
+    assert!(gone >= Duration::from_secs(9), "it waited: gone after {gone:?}{}", run.context());
+    assert!(ended.status.success() && !ended.log.contains("[crash]"), "{}{}", ended.status, run.context());
+    let at = |words: &str| ended.log.find(words).unwrap_or_else(|| panic!("no {words:?}{}", run.context()));
+    assert!(at("told Windows the app is saving") < at("what could be is written"), "{}", run.context());
+    let copy = run.start(&[]);
+    let notices = copy.ok(&["notices"]).text;
+    let named = ["outputs", "sources", "mixer"].iter().all(|name| notices.contains(name));
+    assert!(notices.contains("could not save your last changes to:") && named, "{notices}{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// Told to stop by the system while saves stand still, the app waits ten seconds for all of them
