@@ -18,6 +18,7 @@
 //! A share that has gone may never answer, and a thread that waits for it can't be ended. So it is left
 //! behind: the others go on, and that drive is asked again once the thread is back, or after a long pause.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -82,6 +83,14 @@ pub struct ToCome {
     pub wish: Wish,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileMark>,
+}
+
+/// What the media list keeps of an item whose file is a copy in the library: which file it was made of, and
+/// how that was. Added again, that file is in the bin already; one of its name that has changed is another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedFrom {
+    pub path: PathBuf,
+    pub file: FileMark,
 }
 
 /// What the media strip shows of the copies.
@@ -203,6 +212,9 @@ pub(crate) struct LibraryCopies {
     /// Those whose drive is being looked at.
     looked_at: Vec<Uuid>,
     waiting: Vec<Waits>,
+    /// The copies made, by their items, each with what it was made of. It counts for as long as the item's
+    /// file is that copy.
+    made: HashMap<Uuid, (PathBuf, CopiedFrom)>,
     under_way: Option<UnderWay>,
     /// Since when a video or a live input has held the copies up, and the notice that says so.
     held: Option<Instant>,
@@ -284,6 +296,29 @@ impl LibraryCopies {
                 waits.to_come.wish = Wish::OnceAllowed;
             }
         }
+    }
+
+    /// This item's file `copy` was made of another.
+    pub(crate) fn was_copied(&mut self, id: Uuid, copy: PathBuf, from: CopiedFrom) {
+        self.made.insert(id, (copy, from));
+    }
+
+    /// What this item's file, now at `path`, was made of, if it is a copy.
+    pub(crate) fn copied_from(&self, id: Uuid, path: &Path) -> Option<&CopiedFrom> {
+        self.made.get(&id).filter(|(copy, _)| copy == path).map(|(_, from)| from)
+    }
+
+    /// The one of these items whose copy was made of `file`, as that is now. (The file is looked at only when
+    /// a copy was made of one there: somebody has just chosen it, so its drive answers.)
+    fn made_of<'a>(&self, media: &'a [sp_model::MediaItem], file: &Path) -> Option<&'a sp_model::MediaItem> {
+        let from_there = |item: &'a sp_model::MediaItem| {
+            let from = self.copied_from(item.id, &item.path).filter(|from| from.path == file)?;
+            Some((item, from.file))
+        };
+        let mut from_there = media.iter().filter_map(from_there).peekable();
+        from_there.peek()?;
+        let now = FileMark::of(&std::fs::symlink_metadata(file).ok()?);
+        from_there.find(|(_, was)| now.same(*was)).map(|(item, _)| item)
     }
 
     /// The command whose job this is hears what comes of the item's copy.
@@ -511,6 +546,12 @@ pub(crate) enum Asked {
 }
 
 impl App {
+    /// The bin's item of this file: the one that shows it, or whose copy in the library was made of it.
+    pub(crate) fn item_of_file(&self, file: &Path) -> Option<&sp_model::MediaItem> {
+        let media = self.show.media();
+        media.iter().find(|item| item.path == file).or_else(|| self.library_copies.made_of(media, file))
+    }
+
     /// Copy into the Library, or `media copy`: refused with why.
     pub(crate) fn copy_into_library(&mut self, id: Uuid) -> Result<Asked, String> {
         let item = self.show.media().iter().find(|item| item.id == id);
@@ -833,6 +874,10 @@ impl App {
         let waits = self.library_copies.waiting.remove(at);
         let name = self.show.media()[index].name.clone();
         crate::applog::event("media", &format!("{} is copied to {}", waits.from.display(), copy.display()));
+        if let Some(file) = waits.to_come.file {
+            let from = CopiedFrom { path: waits.from.clone(), file };
+            self.library_copies.was_copied(waits.id, copy.to_owned(), from);
+        }
         self.media_file_is(index, copy, name.clone());
         if crate::media::is_video(copy)
             && let Err(problem) = self.play_new_file_next(waits.id, copy)
@@ -1181,6 +1226,32 @@ mod tests {
         assert!(!is_in(Path::new("/media/stick/Sky.mp4"), library));
         assert!(!is_in(&library.join("..").join("Sky.mp4"), library));
         assert!(!is_in(Path::new("/home/anna/SoftPresenter 2/Sky.mp4"), library));
+    }
+
+    /// The file an item's copy was made of is that item's when it is added again. One of its name that has
+    /// changed is another, and so is it for an item that has another file now.
+    #[test]
+    fn a_file_added_again_is_found_by_its_copy_unless_it_has_changed() {
+        let dir = crate::bundle::tests::TempDir::new("again");
+        let (stick, copy) = (dir.0.join("Sky.png"), dir.0.join("Media").join("Sky.png"));
+        std::fs::write(&stick, "sky").unwrap();
+        let mut item = sp_model::MediaItem::new("Sky.png".to_owned(), copy.clone());
+        let mut copies = LibraryCopies::default();
+        let from = CopiedFrom { path: stick.clone(), file: FileMark::of(&std::fs::metadata(&stick).unwrap()) };
+        copies.was_copied(item.id, copy.clone(), from.clone());
+        assert_eq!(copies.copied_from(item.id, &copy), Some(&from));
+        let found = |copies: &LibraryCopies, item: &sp_model::MediaItem, file: &Path| {
+            copies.made_of(std::slice::from_ref(item), file).map(|item| item.id)
+        };
+        assert_eq!(found(&copies, &item, &stick), Some(item.id));
+        assert_eq!(found(&copies, &item, &dir.0.join("Sea.png")), None);
+        std::fs::write(&stick, "another sky").unwrap();
+        assert_eq!(found(&copies, &item, &stick), None, "saved again");
+        std::fs::write(&stick, "sky").unwrap();
+        let file = FileMark::of(&std::fs::metadata(&stick).unwrap());
+        copies.was_copied(item.id, copy, CopiedFrom { path: stick.clone(), file });
+        item.path = dir.0.join("Located.png");
+        assert_eq!(found(&copies, &item, &stick), None, "it was located somewhere else");
     }
 
     /// That a drive is gone is said once; that it has another file now is said also after that.

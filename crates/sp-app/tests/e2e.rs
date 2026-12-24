@@ -27976,6 +27976,39 @@ fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// The same file added again from the stick is in the bin already, by its copy, also after a restart; one of
+/// its name that has changed comes in as another.
+#[test]
+fn a_file_added_again_from_the_stick_is_in_the_bin_already_until_it_changes() {
+    let name = "a_file_added_again_from_the_stick_is_in_the_bin_already_until_it_changes";
+    let Some(run) = Run::new(name) else { return };
+    let stick = run.file("Stick");
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let red = stick.join("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let (file, drive) = (red.to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
+    let start = || run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    let in_bin = |copy: &Copy<'_>| copy.ok(&["media", "--ids"]).data["media"].as_array().map_or(0, Vec::len);
+    let copy = start();
+    copy.ok(&["media", "add", &file]);
+    wait_for(&run, "the picture copied into the library", &|| bin_item(&copy, 0)["in_library"] == true);
+    copy.refused(&["media", "add", &file], "already in the media bin");
+    copy.quit().assert_clean(&run);
+
+    let copy = start();
+    copy.refused(&["media", "add", &file], "already in the media bin");
+    assert_eq!(in_bin(&copy), 1);
+    let again = image::RgbImage::from_pixel(80, 45, image::Rgb([20, 200, 20]));
+    again.save(&red).expect("the picture saved again");
+    copy.ok(&["media", "add", &file]);
+    assert_eq!(in_bin(&copy), 2);
+    wait_for(&run, "the new one copied too", &|| bin_item(&copy, 1)["in_library"] == true);
+    let copied = |file: &str| std::fs::read(run.data.join("Media").join(file)).expect("a copy");
+    assert_eq!(copied("Red 2.png"), std::fs::read(&red).expect("the original"));
+    assert_ne!(copied("Red.png"), copied("Red 2.png"), "the first is as it was");
+    copy.quit().assert_clean(&run);
+}
+
 /// A large picture that is up while it is copied into the library stays sharp: its copy is the same file, so
 /// it isn't read for the screens again.
 #[test]

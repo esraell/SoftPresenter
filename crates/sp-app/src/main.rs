@@ -11413,7 +11413,7 @@ impl App {
             return;
         }
         let Some((index, after)) = *to else { return };
-        let Some(item) = self.show.media().iter().find(|item| item.path == path) else { return };
+        let Some(item) = self.item_of_file(path).cloned() else { return };
         let media = service::Item::Media { id: item.id, name: item.name.clone() };
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
@@ -11610,14 +11610,16 @@ impl App {
     /// id), if it is still there. As [`App::add_media_file`] says.
     fn add_media_file_to(&mut self, path: &std::path::Path, playlist: Option<Uuid>) -> Result<bool, String> {
         let _stall = stall::inside(stall::Doing::Media);
-        // A file already in the bin isn't added twice; it joins the playlist shown, if any. One a
-        // followed folder brought in counts from now on as added by hand, so it stays in the bin
-        // when it leaves the folder.
-        let already = self.show.media().iter().find(|item| item.path == path).map(|item| item.id);
-        if let Some(id) = already {
-            self.followed_items.remove(&id);
+        // A file already in the bin isn't added twice, nor is one the bin shows by its copy in the
+        // library; it joins the playlist shown, if any. One a followed folder brought in counts from
+        // now on as added by hand, so it stays in the bin when it leaves the folder.
+        let have = self.item_of_file(path).map(|item| (item.id, item.path.clone()));
+        if let Some((id, _)) = &have {
+            self.followed_items.remove(id);
         }
-        let already = already.is_some();
+        let already = have.is_some();
+        // (A playlist names a file as the bin does.)
+        let path = have.as_ref().map_or(path, |(_, file)| file.as_path());
         // A video that can't play here says so at once, in words for this system. The reply
         // carries no file name (the caller has it); the notice below names it.
         let no_ffmpeg = !already && media::needs_missing_ffmpeg(path);
@@ -12390,6 +12392,7 @@ impl App {
                 entry.fit_by_shape = None;
             }
             entry.to_library = self.library_copies.to_come(entry.id);
+            entry.copied_from = self.library_copies.copied_from(entry.id, &entry.path).cloned();
         }
         list
     }
@@ -19854,6 +19857,7 @@ impl App {
                     sample: None,
                     name: None,
                     to_library: None,
+                    copied_from: None,
                 });
             }
         }
@@ -19884,6 +19888,9 @@ impl App {
             }
             if let Some(to_come) = entry.to_library {
                 self.library_copies.go_on_with(entry.id, path.clone(), to_come);
+            }
+            if let Some(from) = entry.copied_from.clone() {
+                self.library_copies.was_copied(entry.id, path.clone(), from);
             }
         }
         let loaded_files = self.show.media().len();

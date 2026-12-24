@@ -1130,7 +1130,7 @@ enum Holder {
     /// A media playlist.
     MediaPlaylist,
     /// A picture or video in the media bin. One with another file meanwhile gets nothing back: its
-    /// name and what is still to be copied were the other file's.
+    /// name, what is still to be copied and what it is a copy of were the other file's.
     MediaItem,
 }
 
@@ -1143,7 +1143,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 17] = [
+static ADDED: [Added; 18] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1161,6 +1161,7 @@ static ADDED: [Added; 17] = [
     Added { version: "1.2.0-0", of: Holder::MediaPlaylist, field: "announce" },
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "name" },
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "to_library" },
+    Added { version: "1.2.0-0", of: Holder::MediaItem, field: "copied_from" },
 ];
 
 impl Added {

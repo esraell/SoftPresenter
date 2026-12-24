@@ -99,6 +99,9 @@ pub struct Entry {
     /// taken out, came first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_library: Option<crate::library_copies::ToCome>,
+    /// Its file is a copy in the library, made of this one: the same added again is in the bin already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<crate::library_copies::CopiedFrom>,
 }
 
 /// What an item is called by its file.
@@ -898,8 +901,9 @@ impl List {
                     followed: followed.contains(&item.id),
                     sample: item.sample.clone(),
                     name: (item.name != name_of(&item.path)).then(|| item.name.clone()),
-                    // (Kept by the app: `App::media_list`.)
+                    // (These two are kept by the app: `App::media_list`.)
                     to_library: None,
+                    copied_from: None,
                 });
             }
         }
@@ -923,6 +927,7 @@ impl List {
                     sample: None,
                     name: None,
                     to_library: None,
+                    copied_from: None,
                 })
                 .collect();
             return Ok(List { entries, ..List::default() });
@@ -2181,6 +2186,7 @@ mod tests {
             sample: None,
             name: None,
             to_library: None,
+            copied_from: None,
         });
         list.playlists.push(Playlist::new("Loop".to_owned()));
         let good = serde_json::to_string_pretty(&list).unwrap();
@@ -2321,6 +2327,10 @@ mod tests {
                         wish: crate::library_copies::Wish::OnceAllowed,
                         file: Some(crate::bundle::FileMark { size: 7, changed: 8 }),
                     }),
+                    copied_from: Some(crate::library_copies::CopiedFrom {
+                        path: "/stick/sky.png".into(),
+                        file: crate::bundle::FileMark { size: 7, changed: 8 },
+                    }),
                 },
                 Entry {
                     id: sp_model::Uuid::new_v4(),
@@ -2333,6 +2343,7 @@ mod tests {
                     sample: None,
                     name: None,
                     to_library: None,
+                    copied_from: None,
                 },
             ],
             playlists: vec![backgrounds],
@@ -2340,6 +2351,7 @@ mod tests {
         let text = serde_json::to_string(&list).unwrap();
         assert_eq!(text.matches("followed").count(), 1, "only an item a folder brought in says so");
         assert_eq!(text.matches("to_library").count(), 1, "only one still to be copied into the library says so");
+        assert_eq!(text.matches("copied_from").count(), 1, "only a copy says what it was made of");
         assert_eq!(List::from_json(&text), Ok(list));
         // A list saved before items said where they came from: every item was added by hand.
         let before = r#"{"entries":[{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","path":"/a/sky.png","fit":"fill","looping":true}]}"#;
@@ -2426,6 +2438,7 @@ mod tests {
             sample: Some("Olive.jpg".to_owned()),
             name: None,
             to_library: None,
+            copied_from: None,
         };
         let other = Entry { sample: None, path: "/media/Sky.png".into(), ..sample.clone() };
         let list = List {

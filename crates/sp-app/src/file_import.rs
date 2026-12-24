@@ -421,7 +421,7 @@ impl App {
                 },
                 Entry::Video(path) => {
                     if self.add_media_file_to(&path, None).is_ok()
-                        && let Some(media) = self.show.media().iter().find(|item| item.path == path)
+                        && let Some(media) = self.item_of_file(&path)
                     {
                         if matches!(destination, Destination::Playlist { .. }) {
                             landed.push(Landed::PlaylistItem(Item::Media { id: media.id, name: media.name.clone() }));
