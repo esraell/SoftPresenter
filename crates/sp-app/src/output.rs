@@ -7274,6 +7274,11 @@ impl Output {
     ///
     /// What is on the screens stays there: their windows have their pictures already, and the
     /// next fade starts from those (`cache_sides`). The next picture is sent as it always is.
+    ///
+    /// While a picture is up that the small texture has no room for beside another of its size
+    /// (a 4K screen's), the texture stays as it is: the operator's preview draws both sides of
+    /// the next fade itself, and would have it grow again, with both pictures sent anew, at
+    /// every change. It is given back once words or smaller pictures alone have been up.
     fn rest_pictures(&mut self) -> Option<Duration> {
         let now = Instant::now();
         let due = self.stillness.due_in(now, self.painter.paints())?;
@@ -7291,6 +7296,11 @@ impl Output {
             return Some(due);
         }
         self.stillness.rested = true;
+        let windows = self.targets.iter().filter_map(|target| target.shown.as_ref());
+        let shown = windows.chain(self.ndi_shown.iter().map(|(_, scene)| scene)).chain(&self.preview_shown);
+        if !Painter::may_shrink_pictures(shown) {
+            return None;
+        }
         let was = self.painter.pictures_texture_side();
         let said = match self.painter.shrink_pictures(&self.device, &self.queue) {
             Ok(_) => {

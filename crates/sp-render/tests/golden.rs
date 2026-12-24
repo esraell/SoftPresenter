@@ -3587,6 +3587,53 @@ fn the_texture_of_pictures_is_made_small_while_nothing_moves_and_what_comes_next
     }
 }
 
+/// Pictures as the app reads them for a 4K screen, two of which the small texture has no room for:
+/// the operator's preview draws both sides of a fade between them, so the texture grows. It then
+/// stays, however long the screens stand still, until words alone or smaller pictures are up. Made
+/// small meanwhile, it grew again at every change, with both pictures sent anew.
+#[test]
+fn the_texture_of_pictures_is_kept_for_a_4k_screens_pictures_and_given_back_for_words() {
+    let mut easel = Easel::new();
+    let (w, h) = (1280, 720);
+    let picture = |number: u8, w: u32, h: u32| {
+        let rgba = (0..w * h).flat_map(|at| [number * 60, (at % 251) as u8, 90, 255]).collect();
+        media_scene(&sp_render::Picture::from_rgba(w, h, rgba).expect("picture"), 1280, 720)
+    };
+    let large: Vec<_> = (0..3).map(|number| picture(number, 3840, 2160)).collect();
+    let (small, tall) = (picture(3, 2560, 1440), picture(3, 1440, 2560));
+    let words = slide("Words with no picture", None);
+    let words = sp_render::build_scene(&mut Fonts::bundled_only(), Some(&words), &outlined_theme(), w, h).scene;
+    // What the app does once the screens have stood still with `shown` up.
+    let stood_still = |easel: &mut Easel, shown: &sp_render::vello::Scene| {
+        if Painter::may_shrink_pictures([shown]) {
+            easel.painter.shrink_pictures(&easel.device, &easel.queue).expect("asked");
+        }
+        easel.rest();
+    };
+    easel.paint(&large[0], w, h).expect("drawn");
+    let mut sides = Vec::new();
+    for change in [1, 2, 0] {
+        let before = &large[(change + 2) % 3];
+        easel.painter.something_new();
+        // The screen's window draws the new picture, and the preview both sides of its fade.
+        for scene in [&large[change], before, &large[change]] {
+            sides.push(easel.painter.pictures_texture_side());
+            easel.paint(scene, w, h).expect("drawn");
+        }
+        stood_still(&mut easel, &large[change]);
+    }
+    let grew = sides.windows(2).filter(|pair| pair[1] > pair[0]).count();
+    assert!(grew <= 1, "it grew {grew} times: {sides:?}");
+    assert_eq!(easel.painter.pictures_texture_side(), 8192, "kept while such a picture is up");
+    easel.painter.something_new();
+    easel.paint(&words, w, h).expect("drawn");
+    stood_still(&mut easel, &words);
+    assert_eq!(easel.painter.pictures_texture_side(), 4096, "given back for words");
+    // Two of these have room side by side, whichever way they lie.
+    assert!(Painter::may_shrink_pictures([&small, &tall, &words]));
+    assert!(!Painter::may_shrink_pictures([&words, &large[0]]), "one of several screens is enough");
+}
+
 /// Not a check: what each change costs the thread that draws the screens, with 2560 x 1440
 /// pictures on a 1920 x 1080 screen, as it was (nothing said of a change) and as it is; and what
 /// making the texture small costs, and the first change after it. Run it by name, in a release build:

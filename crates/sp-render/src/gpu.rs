@@ -753,6 +753,20 @@ impl Painter {
         self.pictures_texture_side() > PICTURES_AT_REST
     }
 
+    /// Whether the texture may be made small ([`Painter::shrink_pictures`]) while the screens show
+    /// these: not while one has a picture so large that the small texture has no room for another
+    /// like it. A fade to the next would need both, and have it grow again at each change.
+    pub fn may_shrink_pictures<'a>(shown: impl IntoIterator<Item = &'a Scene>) -> bool {
+        let two_fit = |w: u32, h: u32| {
+            let fit = |w: u32, h: u32| w <= PICTURES_AT_REST / 2 && h <= PICTURES_AT_REST;
+            fit(w, h) || fit(h, w)
+        };
+        !shown.into_iter().any(|scene| {
+            let mut patches = scene.encoding().resources.patches.iter();
+            patches.any(|patch| matches!(patch, Patch::Image { image, .. } if !two_fit(image.width, image.height)))
+        })
+    }
+
     /// Gives back what the renderer's texture of pictures has grown by, if it has outgrown its
     /// ordinary size: a new one of that size takes its place at once, empty and ready. Call only
     /// while nothing moves: a picture on screen is sent to the GPU again when it is next drawn.
