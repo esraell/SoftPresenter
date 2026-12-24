@@ -4,10 +4,21 @@
 
 Kurze Seiten, jede für eine Aufgabe.
 
+**Vor einem Gottesdienst**
+
+- [Lieder aus einem anderen Programm übernehmen](songs-from-other-programs.md)
+- [Einen Gottesdienst auf einen anderen Computer mitnehmen](another-computer.md)
+- [Vor dem Gottesdienst alles prüfen](ready-check.md)
+
 **Vom Handy aus**
 
 - [Bilder und Videos vom Handy senden](phone-pictures.md)
 - [Eine NDI-Kamera vom Handy aus hinzufügen](phone-ndi.md)
+
+**Bildschirme**
+
+- [Eine LED-Wand einrichten](led-walls.md)
+- [Den Bildschirm eines iPhones, iPads oder Macs zeigen](airplay.md)
 
 **Für einen Stream**
 
@@ -24,5 +35,6 @@ Kurze Seiten, jede für eine Aufgabe.
 
 - [Einem KI-Assistenten volle Kontrolle geben](ai-full-control.md)
 - [SoftPresenter mit dem Computer starten](start-with-computer.md)
+- [Nach einem Update zurückgehen](safety-copies.md)
 
 Alles, was SoftPresenter kann, steht in [features.md](../../features.md) (auf Englisch).
