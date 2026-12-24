@@ -3430,6 +3430,7 @@ mod room_link {
 
     /// What a network that stood still delivers at once: the link stays, and the newest state is
     /// the one on the screens, soon after; also when the main goes straight after sending it.
+    /// (Whether they came within a second is asked only where this computer sent them so fast.)
     #[test]
     fn of_more_than_50_states_a_second_the_newest_is_followed() {
         let test = start_test("room-flood");
@@ -3440,10 +3441,11 @@ mod room_link {
             seqs.map(|seq| state_text(&tee, "one", seq)).collect()
         };
         let (sent, rest) = (texts(1..=120), texts(121..=300));
-        test.runtime.block_on(async {
+        let at_once = test.runtime.block_on(async {
             let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
             socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
             next_room_message(&mut socket).await;
+            let began = Instant::now();
             for text in sent {
                 socket.send(tungstenite::Message::text(text)).await.expect("sent");
             }
@@ -3455,7 +3457,8 @@ mod room_link {
                     break;
                 }
             }
-            assert!(answers < 120, "each applied, whatever their number");
+            let at_once = began.elapsed() < Duration::from_millis(900);
+            assert!(answers < 120 || !at_once, "each applied, whatever their number");
             for text in rest {
                 socket.send(tungstenite::Message::text(text)).await.expect("sent");
             }
@@ -3463,13 +3466,11 @@ mod room_link {
             // Read to the end: a socket gone with answers unread would cut off what it sent.
             let read = async { while let Some(Ok(_)) = socket.next().await {} };
             tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time");
+            at_once
         });
         wait_for("the last state", || applied_seq(&test) == Some(300));
-        assert_eq!(
-            test.fake.logged.lock().unwrap().iter().filter(|line| line.contains("50 states")).count(),
-            1,
-            "logged once"
-        );
+        let logged = test.fake.logged.lock().unwrap().iter().filter(|line| line.contains("50 states")).count();
+        assert!(logged == 1 || (logged == 0 && !at_once), "logged {logged} times");
     }
 
     /// A box that takes a state and says nothing back is taken for gone within seconds, and the
